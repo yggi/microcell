@@ -68,7 +68,7 @@ Wi-Fi is **completely OFF by default** during performance to minimize power draw
 | **AtomS3R Screen Button** | Short click: cycle encoder page; Hold (>= 600 ms): MIDI Panic; Long hold (>= 2 s): Toggle Wi-Fi/OTA |
 
 ### Encoders (Relative Mode — Ch 16 CC 85–92 via `B6 45 7F`)
-*(Cutoff, Resonance, ADSR, and Vibrato send Dream SAM2695 GS NRPNs on Bus A and standard CCs on Bus B/C.)*
+*(On Bus A SAM2695, Cutoff drives live bipolar GS CC1/CC2 TVF sweeps on held notes, while Resonance/ADSR/Vibrato send GS NRPNs. Bus B/C receive standard MIDI CCs.)*
 
 | Encoder | Page 1: **SND** | Page 2: **TONE** | Page 3: **MFX** (Bus A SAM2695) |
 | :--- | :--- | :--- | :--- |
@@ -78,7 +78,7 @@ Wi-Fi is **completely OFF by default** during performance to minimize power draw
 | **Enc 4** | Pan (`CC 10`) | Glide Time (`CC 5`) | Reverb Time (Global GS) |
 | **Enc 5** | Reverb Send (`CC 91`) | Vibrato Rate (NRPN `01:08` / `CC 76`) | Chorus Type (`Chorus 1..FB Delay`) |
 | **Enc 6** | Chorus Send (`CC 93`) | Vibrato Depth (NRPN `01:09` / `CC 77`) | Chorus Level (Global GS) |
-| **Enc 7** | Filter Cutoff (NRPN `01:20` / `CC 74`) | Vibrato Delay (NRPN `01:0A` / `CC 78`) | Chorus Depth (Global GS) |
+| **Enc 7** | Filter Cutoff (Live GS CC1/CC2 / `CC 74`) | Vibrato Delay (NRPN `01:0A` / `CC 78`) | Chorus Depth (Global GS) |
 | **Enc 8** | Filter Resonance (NRPN `01:21` / `CC 71`) | Expression (`CC 11`) | Bank Select MSB (`CC 0`) |
 
 ## First-Boot Troubleshooting

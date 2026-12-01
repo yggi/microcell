@@ -65,13 +65,22 @@ public:
 
     // Initialize SAM2695 (Bus A only - never leak to L6max or External Gear)
     setMasterVolume(sam.globals().masterVol);
-    for (uint8_t ch = 1; ch <= 16; ++ch) {
+    for (uint8_t p = 0; p < 16; ++p) {
+      uint8_t ch = p + 1;
       const auto& st = sam.channel(ch);
       sendBusACc(ch, 0, st.bank);
       sendBusA2(0xC0 | chNib(ch), st.program);
       sendBusACc(ch, 7, st.volume);
+      // Map GS CC1 (CC 16) -> TVF Cutoff UP and CC2 (CC 17) -> TVF Cutoff DOWN
+      // for real-time bipolar filter sweeps on already-held notes
+      sendBusAGsSysex(0x40, uint8_t(0x10 | p), 0x1F, 16);
+      sendBusAGsSysex(0x40, uint8_t(0x10 | p), 0x20, 17);
+      sendBusAGsSysex(0x40, uint8_t(0x20 | p), 0x41, 0x7F);
+      sendBusAGsSysex(0x40, uint8_t(0x20 | p), 0x51, 0x00);
+      sendBusACc(ch, 16, 0);
+      sendBusACc(ch, 17, 0);
     }
-    logPrintf("MidiRouter ready: A=G2 B=G5 C=G6");
+    logPrintf("MidiRouter ready: A=G2 B=G5 C=G6 (live TVF CC1/CC2)");
   }
 
   Sam2695& synth() { return sam; }
@@ -183,11 +192,25 @@ public:
     cc(ch, 65, st.glideOn ? 127 : 0);
   }
 
-  // --- SAM2695 GS NRPN (Bus A) + Standard CC (Bus B/C) tone controls ---
+  // --- SAM2695 Live TVF (Bus A CC1/CC2) & GS NRPN + Standard CC (Bus B/C) tone controls ---
   void setFilterCutoff(uint8_t ch, uint8_t val) {
     auto& st = sam.channel(ch);
     st.cutoff = val & 0x7F;
-    sendToneParam(ch, Sam2695::NRPN_TVF_CUTOFF, 74, st.cutoff);
+    if (sendsToA(ch)) {
+      // Live bipolar TVF Cutoff sweep on SAM2695 via GS CC1 (CC 16 = open) & CC2 (CC 17 = close)
+      if (st.cutoff >= 64) {
+        uint8_t up = static_cast<uint8_t>(min<int>(127, (st.cutoff - 64) * 2));
+        sendBusACc(ch, 17, 0);
+        sendBusACc(ch, 16, up);
+      } else {
+        uint8_t dn = static_cast<uint8_t>(min<int>(127, (64 - st.cutoff) * 2));
+        sendBusACc(ch, 16, 0);
+        sendBusACc(ch, 17, dn);
+      }
+    }
+    uint8_t buf[3] = {uint8_t(0xB0 | chNib(ch)), 74, st.cutoff};
+    if (sendsToB(ch)) writeBusB(buf, 3);
+    if (sendsToC(ch)) writeBusC(buf, 3);
   }
 
   void setFilterResonance(uint8_t ch, uint8_t val) {
@@ -381,11 +404,15 @@ private:
     if (sendsToC(ch)) writeBusC(buf, 3);
   }
 
-  void sendBusAGsParam(uint8_t addrLo, uint8_t val) {
+  void sendBusAGsSysex(uint8_t a1, uint8_t a2, uint8_t a3, uint8_t val) {
     uint8_t v = val & 0x7F;
-    uint8_t sum = (0x40 + 0x01 + addrLo + v) & 0x7F;
+    uint8_t sum = (a1 + a2 + a3 + v) & 0x7F;
     uint8_t chk = (128 - sum) & 0x7F;
-    const uint8_t msg[] = {0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x01, addrLo, v, chk, 0xF7};
+    const uint8_t msg[] = {0xF0, 0x41, 0x00, 0x42, 0x12, a1, a2, a3, v, chk, 0xF7};
     writeBusA(msg, sizeof(msg));
+  }
+
+  void sendBusAGsParam(uint8_t addrLo, uint8_t val) {
+    sendBusAGsSysex(0x40, 0x01, addrLo, val);
   }
 };
