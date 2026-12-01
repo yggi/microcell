@@ -8,53 +8,99 @@
 #include <WiFi.h>
 #include "midi_router.h"
 #include "remote_log.h"
+#include "scales.h"
+#include "sequencer.h"
 
 static const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>KeyCompanion Config</title>
+<title>KeyCompanion v2 Config</title>
 <style>
-  :root{--bg:#0f1217;--card:#181d25;--bd:#2a3240;--fg:#e5ebf4;--mut:#8b97ab;--acc:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;}
+  :root{--bg:#0f1217;--card:#181d25;--bd:#2a3240;--fg:#e5ebf4;--mut:#8b97ab;--acc:#38bdf8;--ok:#22c55e;--err:#ef4444;}
   *{box-sizing:border-box}
-  body{margin:0;padding:16px;font:14px/1.45 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);max-width:860px;margin:0 auto}
-  h1{font-size:1.3rem;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center;gap:8px}
-  h2{font-size:1rem;margin:0 0 10px;color:var(--acc)}
+  body{margin:0;padding:14px;font:13.5px/1.45 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);max-width:920px;margin:0 auto}
+  h1{font-size:1.25rem;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+  h2{font-size:.98rem;margin:0 0 10px;color:var(--acc)}
   .pill{font-size:.75rem;padding:3px 9px;border-radius:99px;background:#1f2937;color:var(--ok);border:1px solid var(--bd)}
-  .card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px;margin-bottom:14px}
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}
-  .ch{display:flex;align-items:center;justify-content:space-between;gap:6px;background:#11151c;border:1px solid var(--bd);border-radius:7px;padding:6px 8px}
-  .ch.pad{border-color:#2c4d66}
-  label{font-size:.82rem;color:var(--mut);display:block;margin-bottom:3px}
-  select,input[type=text],input[type=password],input[type=file]{background:#0d1016;color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:6px 8px;font:inherit}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:13px;margin-bottom:13px}
+  table{width:100%;border-collapse:collapse;font-size:.86rem}
+  th,td{padding:5px 6px;border-bottom:1px solid #222936;text-align:left}
+  th{color:var(--mut);font-weight:600}
+  label{font-size:.8rem;color:var(--mut);display:block;margin-bottom:3px}
+  select,input[type=text],input[type=password],input[type=number],input[type=file]{background:#0d1016;color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:5px 7px;font:inherit}
+  input[type=number]{width:68px}
   .row{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:8px}
-  .row>div{flex:1;min-width:160px}
-  .row input[type=text],.row input[type=password]{width:100%}
-  button{background:var(--acc);color:#06121c;font-weight:700;border:0;border-radius:7px;padding:8px 14px;cursor:pointer;font:inherit}
+  .row>div{flex:1;min-width:120px}
+  .row input[type=text],.row input[type=password],.row select{width:100%}
+  .chk{display:flex;align-items:center;gap:6px;font-size:.85rem;color:var(--fg)}
+  button{background:var(--acc);color:#06121c;font-weight:700;border:0;border-radius:7px;padding:7px 13px;cursor:pointer;font:inherit}
   button.sec{background:#252d3b;color:var(--fg)}
   button.danger{background:var(--err);color:#fff}
   button:disabled{opacity:.5;cursor:default}
-  pre{background:#090b10;border:1px solid var(--bd);border-radius:7px;padding:10px;height:210px;overflow:auto;margin:0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:#b8f3c6}
+  pre{background:#090b10;border:1px solid var(--bd);border-radius:7px;padding:10px;height:190px;overflow:auto;margin:0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:#b8f3c6}
   .bar{height:10px;background:#0d1016;border:1px solid var(--bd);border-radius:6px;overflow:hidden;margin-top:8px}
   .bar>div{height:100%;width:0%;background:var(--ok);transition:width .15s}
   .msg{font-size:.82rem;color:var(--mut);margin-left:8px}
 </style>
 </head>
 <body>
-<h1><span>AtomS3R KeyCompanion</span><span id="status" class="pill">Loading...</span></h1>
+<h1><span>AtomS3R KeyCompanion v2</span><span id="status" class="pill">Loading...</span></h1>
 
 <div class="card">
-  <h2>1. MIDI Routing Matrix (Per Channel)</h2>
-  <div id="routes" class="grid"></div>
+  <h2>1. 8-Track Suitcase Routing Matrix</h2>
+  <table>
+    <thead><tr><th>Track</th><th>Bus</th><th>MIDI Ch</th><th>Transpose</th><th>Scale Lock</th></tr></thead>
+    <tbody id="tracks"></tbody>
+  </table>
   <div style="margin-top:10px">
-    <button onclick="saveRoutes()">Save Routes to NVS</button>
-    <span id="routeMsg" class="msg"></span>
+    <button onclick="saveTracks()">Save Tracks to NVS</button>
+    <span id="trkMsg" class="msg"></span>
   </div>
 </div>
 
 <div class="card">
-  <h2>2. Wi-Fi &amp; mDNS Settings</h2>
+  <h2>2. Live Keyboard Transposition &amp; Scale Engine</h2>
+  <div class="row">
+    <div><label>Root Key (MIDI Note)</label><input id="trRoot" type="number" min="24" max="72" value="48"></div>
+    <div><label>Scale</label><select id="trScale">
+      <option value="0">Chromatic</option><option value="1">Major</option>
+      <option value="2">Nat Minor</option><option value="3">Dorian</option>
+      <option value="4">Mixolydian</option><option value="5">Pentatonic</option>
+    </select></div>
+    <div><label>Quantize Boundary</label><select id="trQuant">
+      <option value="0">Immediate</option><option value="1">Beat (24t)</option><option value="2">Bar (96t)</option>
+    </select></div>
+    <div style="flex:0;min-width:150px">
+      <label class="chk"><input id="trLock" type="checkbox"> Scale-Locked</label>
+      <label class="chk"><input id="trBass" type="checkbox"> Bass-Follow Split</label>
+    </div>
+  </div>
+  <button onclick="saveTranspose()">Save Transpose Rules</button>
+  <span id="trMsg" class="msg"></span>
+</div>
+
+<div class="card">
+  <h2>3. Zoom LiveTrak L6max CC Map (Bus B)</h2>
+  <div class="row">
+    <div><label>MIDI Ch</label><input id="l6Ch" type="number" min="1" max="16"></div>
+    <div><label>Level Base</label><input id="l6Lvl" type="number" min="0" max="119"></div>
+    <div><label>Mute Base</label><input id="l6Mut" type="number" min="0" max="119"></div>
+    <div><label>Pan Base</label><input id="l6Pan" type="number" min="0" max="119"></div>
+    <div><label>Hi EQ</label><input id="l6Hi" type="number" min="0" max="119"></div>
+    <div><label>Mid EQ</label><input id="l6Mid" type="number" min="0" max="119"></div>
+    <div><label>Lo EQ</label><input id="l6Lo" type="number" min="0" max="119"></div>
+    <div><label>AUX 1</label><input id="l6A1" type="number" min="0" max="119"></div>
+    <div><label>AUX 2</label><input id="l6A2" type="number" min="0" max="119"></div>
+    <div><label>Trim/Comp</label><input id="l6Trm" type="number" min="0" max="119"></div>
+  </div>
+  <button onclick="saveL6()">Save L6max Map</button>
+  <span id="l6Msg" class="msg"></span>
+</div>
+
+<div class="card">
+  <h2>4. Wi-Fi &amp; mDNS Settings</h2>
   <div class="row">
     <div><label>STA SSID</label><input id="ssid" type="text" placeholder="Wi-Fi network"></div>
     <div><label>STA Password</label><input id="pass" type="password" placeholder="Leave blank to keep"></div>
@@ -69,14 +115,14 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 
 <div class="card">
   <h2 style="display:flex;justify-content:space-between;align-items:center">
-    <span>3. Live Log Console (UDP :5555)</span>
+    <span>5. Live Log Console (UDP :5555)</span>
     <button class="sec" style="padding:4px 10px;font-size:.8rem" onclick="clearLogs()">Clear</button>
   </h2>
   <pre id="logs"></pre>
 </div>
 
 <div class="card">
-  <h2>4. Firmware Update (OTA .bin)</h2>
+  <h2>6. Firmware Update (OTA .bin)</h2>
   <div class="row">
     <div><input id="fw" type="file" accept=".bin"></div>
     <div style="flex:0"><button id="upBtn" onclick="uploadFw()">Upload &amp; Flash</button></div>
@@ -86,49 +132,78 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 </div>
 
 <script>
-const OPTS = [['0','SAM'],['1','L6max'],['2','Ext'],['3','SAM+Ext']];
-const PAD_CHS = new Set([1,2,3,4,5,6,7,10]);
+const BUS_OPTS = [['0','Bus A (SAM)'],['1','Bus B (L6M)'],['2','Bus C (Ext)'],['3','Bus A+C']];
 
-function buildMatrix(routes){
-  const el = document.getElementById('routes');
-  el.innerHTML = '';
-  for(let ch=1; ch<=16; ch++){
-    const d = document.createElement('div');
-    d.className = 'ch' + (PAD_CHS.has(ch) ? ' pad' : '');
-    const lbl = document.createElement('span');
-    lbl.textContent = ch===10 ? 'CH10 (Drums)' : ('CH' + String(ch).padStart(2,'0'));
-    const sel = document.createElement('select');
-    sel.id = 'ch'+ch;
-    for(const [v,t] of OPTS){
-      const o = document.createElement('option');
-      o.value = v; o.textContent = t;
-      if(String(routes[ch-1]||0) === v) o.selected = true;
-      sel.appendChild(o);
-    }
-    d.appendChild(lbl); d.appendChild(sel); el.appendChild(d);
-  }
+function buildTracks(list){
+  const tb = document.getElementById('tracks');
+  tb.innerHTML = '';
+  list.forEach((t,i)=>{
+    const tr = document.createElement('tr');
+    const busSel = `<select id="tb${i}">${BUS_OPTS.map(([v,l])=>`<option value="${v}"${t.bus==v?' selected':''}>${l}</option>`).join('')}</select>`;
+    tr.innerHTML = `<td><b>T${i+1}</b> ${t.lbl}</td><td>${busSel}</td>`+
+      `<td><input id="tc${i}" type="number" min="1" max="16" value="${t.ch}"></td>`+
+      `<td><input id="tf${i}" type="checkbox"${t.tr?' checked':''}></td>`+
+      `<td><input id="ts${i}" type="checkbox"${t.sl?' checked':''}></td>`;
+    tb.appendChild(tr);
+  });
 }
 
 async function loadStatus(){
   try{
     const r = await fetch('/api/status');
     const s = await r.json();
-    document.getElementById('status').textContent = `${s.mode} ${s.ip} | ${s.host}.local | USB:${s.usb?'OK':'WAIT'}`;
+    document.getElementById('status').textContent = `${s.mode} ${s.ip} | ${s.host}.local | ${s.bpm} BPM | USB:${s.usb?'OK':'WAIT'}`;
     document.getElementById('ssid').value = s.ssid || '';
     document.getElementById('host').value = s.host || 'keycompanion';
-    buildMatrix(s.routes || []);
+    buildTracks(s.tracks || []);
+    if(s.tr){
+      document.getElementById('trRoot').value = s.tr.root;
+      document.getElementById('trScale').value = s.tr.scale;
+      document.getElementById('trQuant').value = s.tr.quant;
+      document.getElementById('trLock').checked = s.tr.lock;
+      document.getElementById('trBass').checked = s.tr.bass;
+    }
+    if(s.l6){
+      const m = s.l6;
+      document.getElementById('l6Ch').value = m[0]; document.getElementById('l6Lvl').value = m[1];
+      document.getElementById('l6Mut').value = m[2]; document.getElementById('l6Pan').value = m[3];
+      document.getElementById('l6Hi').value = m[4]; document.getElementById('l6Mid').value = m[5];
+      document.getElementById('l6Lo').value = m[6]; document.getElementById('l6A1').value = m[7];
+      document.getElementById('l6A2').value = m[8]; document.getElementById('l6Trm').value = m[9];
+    }
   }catch(e){}
 }
 
-async function saveRoutes(){
-  const vals = [];
-  for(let ch=1; ch<=16; ch++) vals.push(document.getElementById('ch'+ch).value);
-  const res = await fetch('/api/routes', {
-    method:'POST',
-    headers:{'Content-Type':'application/x-www-form-urlencoded'},
-    body:'r='+encodeURIComponent(vals.join(','))
+async function saveTracks(){
+  const parts = [];
+  for(let i=0;i<8;i++){
+    const b = document.getElementById('tb'+i).value;
+    const c = document.getElementById('tc'+i).value;
+    const f = document.getElementById('tf'+i).checked ? 1 : 0;
+    const s = document.getElementById('ts'+i).checked ? 1 : 0;
+    parts.push(`${b}:${c}:${f}:${s}`);
+  }
+  const res = await fetch('/api/tracks', {method:'POST', body:new URLSearchParams({t:parts.join(',')})});
+  document.getElementById('trkMsg').textContent = res.ok ? 'Saved!' : 'Error';
+}
+
+async function saveTranspose(){
+  const body = new URLSearchParams({
+    root: document.getElementById('trRoot').value,
+    scale: document.getElementById('trScale').value,
+    quant: document.getElementById('trQuant').value,
+    lock: document.getElementById('trLock').checked ? '1' : '0',
+    bass: document.getElementById('trBass').checked ? '1' : '0'
   });
-  document.getElementById('routeMsg').textContent = res.ok ? 'Saved!' : 'Error saving';
+  const res = await fetch('/api/transpose', {method:'POST', body});
+  document.getElementById('trMsg').textContent = res.ok ? 'Saved!' : 'Error';
+}
+
+async function saveL6(){
+  const ids = ['l6Ch','l6Lvl','l6Mut','l6Pan','l6Hi','l6Mid','l6Lo','l6A1','l6A2','l6Trm'];
+  const vals = ids.map(id=>document.getElementById(id).value).join(',');
+  const res = await fetch('/api/l6map', {method:'POST', body:new URLSearchParams({m:vals})});
+  document.getElementById('l6Msg').textContent = res.ok ? 'Saved!' : 'Error';
 }
 
 async function saveWifi(){
@@ -202,7 +277,8 @@ public:
   static constexpr const char* AP_PASS     = "keycompanion";
   static constexpr uint32_t STA_TIMEOUT_MS = 10000;
 
-  explicit NetManager(MidiRouter& routerRef) : router(routerRef) {}
+  NetManager(MidiRouter& routerRef, Sequencer& seqRef)
+      : router(routerRef), seq(seqRef) {}
 
   void beginOff() {
     loadConfig();
@@ -326,18 +402,27 @@ public:
     return d;
   }
 
+  bool consumeConfigChanged() {
+    bool c = configChanged;
+    configChanged = false;
+    return c;
+  }
+
 private:
   MidiRouter& router;
+  Sequencer& seq;
   WebServer server{80};
 
   State state = State::Off;
   bool servicesStarted = false;
   bool stateDirty = false;
+  bool configChanged = false;
   bool usbConnected = false;
   bool dawActive = false;
 
   bool otaActive = false;
   uint8_t otaPercent = 0;
+  size_t otaExpectedBytes = 0;
 
   uint32_t connectStartMs = 0;
   uint32_t pendingStopMs = 0;
@@ -390,13 +475,11 @@ private:
 
   void startServices() {
     if (servicesStarted) return;
-
     if (MDNS.begin(hostname.c_str())) {
       MDNS.addService("http", "tcp", 80);
     } else {
       logPrintf("mDNS start failed");
     }
-
     setupArduinoOta();
     setupWebServer();
     remoteLog.setNetworkActive(true);
@@ -441,55 +524,113 @@ private:
 
     server.on("/api/status", HTTP_GET, [this]() {
       String j;
-      j.reserve(256);
-      j += "{\"mode\":\"";
-      j += modeLabel();
-      j += "\",\"ssid\":\"";
-      j += staSsid;
-      j += "\",\"ip\":\"";
-      j += ipStr;
-      j += "\",\"host\":\"";
-      j += hostname;
-      j += "\",\"usb\":";
-      j += usbConnected ? "true" : "false";
-      j += ",\"daw\":";
-      j += dawActive ? "true" : "false";
-      j += ",\"routes\":[";
-      for (uint8_t ch = 1; ch <= 16; ++ch) {
-        if (ch > 1) j += ',';
-        j += String(static_cast<uint8_t>(router.route(ch)));
+      j.reserve(768);
+      j += "{\"mode\":\""; j += modeLabel();
+      j += "\",\"ssid\":\""; j += staSsid;
+      j += "\",\"ip\":\""; j += ipStr;
+      j += "\",\"host\":\""; j += hostname;
+      j += "\",\"bpm\":"; j += String(seq.bpm());
+      j += ",\"usb\":"; j += usbConnected ? "true" : "false";
+      j += ",\"daw\":"; j += dawActive ? "true" : "false";
+      j += ",\"tracks\":[";
+      for (uint8_t i = 0; i < 8; ++i) {
+        const Track& t = seq.track(i);
+        if (i > 0) j += ',';
+        j += "{\"lbl\":\""; j += t.label;
+        j += "\",\"bus\":"; j += String(static_cast<uint8_t>(t.bus));
+        j += ",\"ch\":"; j += String(t.midiCh);
+        j += ",\"tr\":"; j += t.transposeFollow ? "true" : "false";
+        j += ",\"sl\":"; j += t.scaleLock ? "true" : "false";
+        j += '}';
       }
+      const auto& tr = seq.transposer();
+      j += "],\"tr\":{\"root\":"; j += String(tr.rootNote);
+      j += ",\"scale\":"; j += String(static_cast<uint8_t>(tr.scale));
+      j += ",\"quant\":"; j += String(static_cast<uint8_t>(tr.quantize));
+      j += ",\"lock\":"; j += tr.scaleLocked ? "true" : "false";
+      j += ",\"bass\":"; j += tr.bassFollowSplit ? "true" : "false";
+      const auto& m = router.l6Map();
+      j += "},\"l6\":[";
+      j += String(m.midiCh) + "," + String(m.levelBase) + "," + String(m.muteBase) + "," +
+           String(m.panBase) + "," + String(m.hiEqBase) + "," + String(m.midEqBase) + "," +
+           String(m.loEqBase) + "," + String(m.aux1Base) + "," + String(m.aux2Base) + "," +
+           String(m.trimBase);
       j += "]}";
       server.send(200, "application/json", j);
     });
 
-    server.on("/api/routes", HTTP_POST, [this]() {
-      if (!server.hasArg("r")) {
-        server.send(400, "text/plain", "Missing r");
-        return;
-      }
-      String rStr = server.arg("r");
-      int start = 0;
-      for (uint8_t ch = 1; ch <= 16; ++ch) {
-        int comma = rStr.indexOf(',', start);
-        String tok = (comma < 0) ? rStr.substring(start) : rStr.substring(start, comma);
-        int val = tok.toInt();
-        if (val >= 0 && val <= 3) {
-          router.setRoute(ch, static_cast<BusRoute>(val), false);
+    server.on("/api/tracks", HTTP_POST, [this]() {
+      String s = server.arg("t");
+      int pos = 0;
+      for (uint8_t i = 0; i < 8; ++i) {
+        int comma = s.indexOf(',', pos);
+        String tok = (comma < 0) ? s.substring(pos) : s.substring(pos, comma);
+        int c1 = tok.indexOf(':');
+        int c2 = tok.indexOf(':', c1 + 1);
+        int c3 = tok.indexOf(':', c2 + 1);
+        if (c1 > 0 && c2 > c1 && c3 > c2) {
+          Track& tr = seq.track(i);
+          int b = tok.substring(0, c1).toInt();
+          int ch = tok.substring(c1 + 1, c2).toInt();
+          int tf = tok.substring(c2 + 1, c3).toInt();
+          int sl = tok.substring(c3 + 1).toInt();
+          if (b >= 0 && b <= 3) tr.bus = static_cast<BusRoute>(b);
+          tr.midiCh = constrain(ch, 1, 16);
+          tr.transposeFollow = (tf != 0);
+          tr.scaleLock = (sl != 0);
         }
         if (comma < 0) break;
-        start = comma + 1;
+        pos = comma + 1;
       }
-      router.saveRoutes();
+      seq.saveTrackConfigs();
+      configChanged = true;
       stateDirty = true;
       server.send(200, "text/plain", "OK");
     });
 
+    server.on("/api/transpose", HTTP_POST, [this]() {
+      auto& tr = seq.transposer();
+      tr.rootNote = constrain(server.arg("root").toInt(), 24, 72);
+      int sc = server.arg("scale").toInt();
+      if (sc >= 0 && sc < static_cast<int>(ScaleType::Count)) tr.scale = static_cast<ScaleType>(sc);
+      int q = server.arg("quant").toInt();
+      if (q >= 0 && q < static_cast<int>(QuantizeMode::Count)) tr.quantize = static_cast<QuantizeMode>(q);
+      tr.scaleLocked = (server.arg("lock").toInt() != 0);
+      tr.bassFollowSplit = (server.arg("bass").toInt() != 0);
+      tr.save();
+      logPrintf("Transpose config saved (root:%d scale:%s)", tr.rootNote, music::SCALE_NAMES[static_cast<uint8_t>(tr.scale)]);
+      configChanged = true;
+      server.send(200, "text/plain", "OK");
+    });
+
+    server.on("/api/l6map", HTTP_POST, [this]() {
+      String s = server.arg("m");
+      int vals[10];
+      int pos = 0;
+      for (int i = 0; i < 10; ++i) {
+        int comma = s.indexOf(',', pos);
+        String tok = (comma < 0) ? s.substring(pos) : s.substring(pos, comma);
+        vals[i] = tok.toInt();
+        if (comma < 0) break;
+        pos = comma + 1;
+      }
+      auto& m = router.l6Map();
+      m.midiCh    = constrain(vals[0], 1, 16);
+      m.levelBase = constrain(vals[1], 0, 119);
+      m.muteBase  = constrain(vals[2], 0, 119);
+      m.panBase   = constrain(vals[3], 0, 119);
+      m.hiEqBase  = constrain(vals[4], 0, 119);
+      m.midEqBase = constrain(vals[5], 0, 119);
+      m.loEqBase  = constrain(vals[6], 0, 119);
+      m.aux1Base  = constrain(vals[7], 0, 119);
+      m.aux2Base  = constrain(vals[8], 0, 119);
+      m.trimBase  = constrain(vals[9], 0, 119);
+      router.saveL6Map();
+      server.send(200, "text/plain", "OK");
+    });
+
     server.on("/api/wifi", HTTP_POST, [this]() {
-      String newSsid = server.arg("ssid");
-      String newPass = server.arg("pass");
-      String newHost = server.arg("host");
-      saveWifiConfig(newSsid, newPass, newHost);
+      saveWifiConfig(server.arg("ssid"), server.arg("pass"), server.arg("host"));
       server.send(200, "text/plain", "Reconnecting");
       pendingReconnectMs = millis() + 400;
     });
@@ -562,6 +703,4 @@ private:
 
     server.begin();
   }
-
-  size_t otaExpectedBytes = 0;
 };

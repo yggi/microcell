@@ -6,17 +6,22 @@
 #include "net_manager.h"
 #include "remote_log.h"
 #include "sam2695.h"
+#include "scales.h"
+#include "sequencer.h"
 #include "usb_midi_host.h"
 
 UsbMidiHost usbMidi;
 Sam2695 sam;
 MidiRouter midiRouter(sam);
-NetManager net(midiRouter);
-SynthController controller(midiRouter, usbMidi);
+TransposeEngine transposeEngine;
+Sequencer sequencer(midiRouter, transposeEngine);
+NetManager net(midiRouter, sequencer);
+SynthController controller(midiRouter, sequencer, usbMidi);
 AtomDisplay display;
 
 bool wasConnected = false;
 bool btnWifiToggled = false;
+bool suppressBootHold = false;
 
 void handleWifiToggle() {
   net.toggle();
@@ -33,40 +38,48 @@ void setup() {
   // Check if AtomS3R screen button is held during boot -> enable Wi-Fi/OTA
   M5.update();
   bool bootWifi = M5.BtnA.isPressed();
+  suppressBootHold = bootWifi;
 
   display.begin();
+  transposeEngine.load();
   net.beginOff();
   if (bootWifi) {
     net.start();
     controller.notifyWifiState(true, "Boot Wi-Fi");
   }
-  display.render(controller, midiRouter, net, millis(), true);
+  display.render(controller, midiRouter, sequencer, net, millis(), true);
 
   midiRouter.begin();
+  sequencer.begin();
   usbMidi.begin();
-  logPrintf("KeyCompanion boot complete (Wi-Fi:%s)", net.isActive() ? "ON" : "OFF");
+  logPrintf("KeyCompanion v2 boot complete (Wi-Fi:%s)", net.isActive() ? "ON" : "OFF");
 }
 
 void loop() {
   M5.update();
   usbMidi.task();
 
-  // AtomS3R screen button:
-  //   - Short click (<600ms): cycle encoder page
-  //   - Hold (>=600ms): MIDI Panic once
-  //   - Long hold (>=2000ms): toggle Wi-Fi / OTA mode once
-  if (M5.BtnA.wasClicked()) {
-    controller.cyclePage();
-  } else if (M5.BtnA.wasHold()) {
-    controller.triggerPanic();
-  }
-  if (M5.BtnA.pressedFor(2000)) {
-    if (!btnWifiToggled) {
-      btnWifiToggled = true;
-      handleWifiToggle();
-    }
+  // Suppress accidental Panic/Toggle while user is still releasing boot-hold BtnA
+  if (suppressBootHold) {
+    if (!M5.BtnA.isPressed()) suppressBootHold = false;
   } else {
-    btnWifiToggled = false;
+    // AtomS3R screen button:
+    //   - Short click (<600ms): cycle sub-page / encoder mode
+    //   - Hold (>=600ms): MIDI Panic once
+    //   - Long hold (>=2000ms): toggle Wi-Fi / OTA mode once
+    if (M5.BtnA.wasClicked()) {
+      controller.cyclePage();
+    } else if (M5.BtnA.wasHold()) {
+      controller.triggerPanic();
+    }
+    if (M5.BtnA.pressedFor(2000)) {
+      if (!btnWifiToggled) {
+        btnWifiToggled = true;
+        handleWifiToggle();
+      }
+    } else {
+      btnWifiToggled = false;
+    }
   }
 
   // USB hot-plug state transitions
@@ -93,9 +106,12 @@ void loop() {
   uint32_t now = millis();
   net.setUsbStatus(nowConnected, controller.isDawActive());
   net.task(now);
+  if (net.consumeConfigChanged()) {
+    controller.notifyExternalConfigChanged();
+  }
 
   // Rate-limited Launchkey OLED & AtomS3R PSRAM sprite LCD updates
   controller.updateUi(now);
-  display.render(controller, midiRouter, net, now);
-  display.flushPending(controller, midiRouter, net, now);
+  display.render(controller, midiRouter, sequencer, net, now);
+  display.flushPending(controller, midiRouter, sequencer, net, now);
 }

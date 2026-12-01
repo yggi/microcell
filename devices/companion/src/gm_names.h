@@ -96,4 +96,17 @@ inline uint8_t drumKitIndex(uint8_t prog) {
   return 0;
 }
 
+// 16-Pad Drum layout: indices 0..7 = Top Row (Pads 1-8), 8..15 = Bottom Row (Pads 9-16)
+constexpr uint8_t DRUM_PAD_NOTES[16] = {
+  48, 50, 51, 54, 56, 60, 64, 75, // Top: HiMidTom, HiTom, Ride, Tamb, Cowbell, HiBongo, LoConga, Claves
+  36, 38, 39, 37, 42, 46, 45, 49  // Bot: Kick, Snare, Clap, Rimshot, ClHH, OpHH, LoTom, Crash
+};
+
+constexpr const char* DRUM_PAD_NAMES[16] = {
+  "Hi-Mid Tom", "High Tom", "Ride Cymbal", "Tambourine",
+  "Cowbell", "Hi Bongo", "Low Conga", "Claves",
+  "Kick 1", "Snare 1", "Hand Clap", "Rimshot",
+  "Closed HH", "Open HH", "Low Tom", "Crash Cymb"
+};
+
 } // namespace gm

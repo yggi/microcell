@@ -4,6 +4,7 @@
 #include "controller.h"
 #include "midi_router.h"
 #include "net_manager.h"
+#include "sequencer.h"
 
 class AtomDisplay {
 public:
@@ -13,7 +14,6 @@ public:
     canvas.setPsram(true);
     hasCanvas = canvas.createSprite(lcd.width(), lcd.height()) != nullptr;
     if (!hasCanvas) {
-      // Fallback to internal SRAM sprite if PSRAM allocation unavailable
       canvas.setPsram(false);
       hasCanvas = canvas.createSprite(lcd.width(), lcd.height()) != nullptr;
     }
@@ -21,8 +21,8 @@ public:
     lcd.setTextWrap(false);
   }
 
-  void render(SynthController& ctrl, const MidiRouter& router, NetManager& net,
-              uint32_t nowMs, bool force = false) {
+  void render(SynthController& ctrl, const MidiRouter& router, const Sequencer& seq,
+              NetManager& net, uint32_t nowMs, bool force = false) {
     uint8_t dotMask = computeDotMask(router, nowMs);
     bool dotsChanged = (dotMask != prevDotMask);
     bool netDirty = net.consumeDirty();
@@ -31,7 +31,6 @@ public:
     if (!force) {
       if (!ctrlDirty && !netDirty && !dotsChanged) return;
       if (nowMs - lastDrawMs < 55) {
-        // Re-arm pending redraw so dirty state is never lost during throttle window
         pendingRedraw = true;
         return;
       }
@@ -42,18 +41,19 @@ public:
     lastDrawMs = nowMs;
 
     if (hasCanvas) {
-      drawTo(canvas, ctrl, router, net, dotMask);
+      drawTo(canvas, ctrl, router, seq, net, dotMask);
       canvas.pushSprite(0, 0);
     } else {
       M5.Display.startWrite();
-      drawTo(M5.Display, ctrl, router, net, dotMask);
+      drawTo(M5.Display, ctrl, router, seq, net, dotMask);
       M5.Display.endWrite();
     }
   }
 
-  void flushPending(SynthController& ctrl, const MidiRouter& router, NetManager& net, uint32_t nowMs) {
+  void flushPending(SynthController& ctrl, const MidiRouter& router, const Sequencer& seq,
+                    NetManager& net, uint32_t nowMs) {
     if (pendingRedraw && (nowMs - lastDrawMs >= 55)) {
-      render(ctrl, router, net, nowMs, true);
+      render(ctrl, router, seq, net, nowMs, true);
     }
   }
 
@@ -73,7 +73,7 @@ private:
     return m;
   }
 
-  static uint16_t busBadgeColor(BusRoute r) {
+  static uint16_t busColor(BusRoute r) {
     switch (r) {
       case BusRoute::BusA_Sam:   return TFT_CYAN;
       case BusRoute::BusB_Mixer: return TFT_MAGENTA;
@@ -84,148 +84,229 @@ private:
   }
 
   template <typename Gfx>
-  static void drawGauge(Gfx& g, int y, const char* lbl, uint8_t val, uint16_t col, bool centerTick) {
+  static void drawMiniGauge(Gfx& g, int x, int y, int w, const char* lbl, uint8_t val, uint16_t col) {
     g.setTextSize(1);
     g.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    g.setCursor(2, y);
+    g.setCursor(x, y);
     g.print(lbl);
-
-    const int bx = 24, bw = 78, bh = 8;
-    g.drawRect(bx, y, bw, bh, TFT_DARKGREY);
-    int fillW = (static_cast<int>(val) * (bw - 2)) / 127;
-    if (fillW > 0) {
-      g.fillRect(bx + 1, y + 1, fillW, bh - 2, col);
-    }
-    if (centerTick) {
-      g.drawFastVLine(bx + bw / 2, y, bh, TFT_WHITE);
-    }
-
-    g.setTextColor(TFT_WHITE, TFT_BLACK);
-    g.setCursor(105, y);
-    g.printf("%3d", val);
+    int bx = x + 20;
+    int bw = w - 20;
+    g.drawRect(bx, y + 1, bw, 6, TFT_DARKGREY);
+    int fw = (static_cast<int>(val) * (bw - 2)) / 127;
+    if (fw > 0) g.fillRect(bx + 1, y + 2, fw, 4, col);
   }
 
   template <typename Gfx>
   static void drawTo(Gfx& g, const SynthController& ctrl, const MidiRouter& router,
-                     const NetManager& net, uint8_t dotMask) {
-    const uint8_t ch = ctrl.activeChannel();
-    const auto& st = router.synth().channel(ch);
-    const BusRoute route = ctrl.activeRoute();
+                     const Sequencer& seq, const NetManager& net, uint8_t dotMask) {
+    const uint8_t tIdx = ctrl.activeTrackIdx();
+    const Track& tr = seq.track(tIdx);
 
     g.fillScreen(TFT_BLACK);
     g.setTextSize(1);
 
-    // --- Top Bar Row 1: CH, Page, Bus Badge, DAW & Wi-Fi status dots ---
-    g.setTextColor(ch == 10 ? TFT_ORANGE : TFT_CYAN, TFT_BLACK);
-    g.setCursor(2, 2);
-    g.printf(ch == 10 ? "DRUM" : "CH%02d", ch);
+    // --- Top Bar (y = 0..14): BPM, Clock, Live U/A/B/C Dots, DAW & Wi-Fi ---
+    if (seq.isRecording()) {
+      g.fillCircle(5, 6, 3, TFT_RED);
+    } else if (seq.isPlaying()) {
+      g.fillTriangle(3, 3, 3, 9, 8, 6, TFT_GREEN);
+    } else {
+      g.fillRect(3, 4, 5, 5, TFT_DARKGREY);
+    }
 
     g.setTextColor(TFT_WHITE, TFT_BLACK);
-    g.setCursor(29, 2);
-    g.print(ctrl.pageName());
+    g.setCursor(11, 2);
+    g.printf("%3u", seq.bpm());
 
-    uint16_t bCol = busBadgeColor(route);
-    g.fillRoundRect(58, 1, 24, 10, 2, bCol);
-    g.setTextColor(TFT_BLACK, bCol);
-    g.setCursor(61, 2);
-    g.print(busRouteShortName(route));
+    g.setTextColor(TFT_DARKGREY, TFT_BLACK);
+    g.setCursor(32, 2);
+    g.print("INT");
 
-    // DAW dot (green = active, yellow = waiting)
-    g.fillCircle(104, 6, 3, ctrl.isDawActive() ? TFT_GREEN : TFT_YELLOW);
+    // 4 compact live activity dots (U A B C)
+    const char* actLbl[4] = {"U", "A", "B", "C"};
+    const uint16_t actCol[4] = {TFT_GREEN, TFT_CYAN, TFT_MAGENTA, TFT_YELLOW};
+    for (int i = 0; i < 4; ++i) {
+      int x = 55 + i * 14;
+      bool on = (dotMask & (1 << i)) != 0;
+      g.setTextColor(on ? actCol[i] : TFT_DARKGREY, TFT_BLACK);
+      g.setCursor(x, 2);
+      g.print(actLbl[i]);
+      if (on) g.fillRect(x, 11, 5, 2, actCol[i]);
+    }
 
-    // Wi-Fi dot (cyan = STA, orange = AP, yellow = connecting, darkgrey = off)
+    // DAW & Wi-Fi status dots on far right
+    g.fillCircle(114, 6, 3, ctrl.isDawActive() ? TFT_GREEN : TFT_YELLOW);
     uint16_t wCol = TFT_DARKGREY;
     if (net.currentState() == NetManager::State::RunningSta) wCol = TFT_CYAN;
     else if (net.currentState() == NetManager::State::RunningAp) wCol = TFT_ORANGE;
     else if (net.currentState() == NetManager::State::ConnectingSta) wCol = TFT_YELLOW;
-    g.fillCircle(118, 6, 3, wCol);
+    g.fillCircle(123, 6, 3, wCol);
 
-    // --- Top Bar Row 2: Live Activity Dots (U, A, B, C) ---
-    const char* labels[4] = {"U", "A", "B", "C"};
-    const uint16_t cols[4] = {TFT_GREEN, TFT_CYAN, TFT_MAGENTA, TFT_YELLOW};
-    for (int i = 0; i < 4; ++i) {
-      int x = 4 + i * 32;
-      bool on = (dotMask & (1 << i)) != 0;
-      g.setTextColor(on ? cols[i] : TFT_DARKGREY, TFT_BLACK);
-      g.setCursor(x, 14);
-      g.print(labels[i]);
-      if (on) {
-        g.fillCircle(x + 12, 17, 3, cols[i]);
-      } else {
-        g.drawCircle(x + 12, 17, 3, TFT_DARKGREY);
-      }
-    }
+    g.drawFastHLine(2, 14, 124, TFT_DARKGREY);
 
-    g.drawFastHLine(2, 24, 124, TFT_DARKGREY);
-
-    // --- Center View (Context-Aware) ---
+    // --- Center Canvas (y = 17..103): Context-Aware ---
     if (net.isActive()) {
-      // Network / OTA Mode View
+      // Network / OTA Mode
       uint16_t mCol = (net.currentState() == NetManager::State::RunningSta) ? TFT_GREEN
                     : (net.currentState() == NetManager::State::RunningAp)  ? TFT_ORANGE
                                                                             : TFT_YELLOW;
       g.setTextColor(mCol, TFT_BLACK);
-      g.setCursor(4, 28);
+      g.setCursor(4, 20);
       g.printf("WIFI: %s", net.modeLabel());
 
       g.setTextColor(TFT_WHITE, TFT_BLACK);
-      g.setCursor(4, 41);
+      g.setCursor(4, 34);
       g.printf("SSID:%s", net.currentSsid());
 
       g.setTextColor(TFT_CYAN, TFT_BLACK);
-      g.setCursor(4, 54);
+      g.setCursor(4, 48);
       g.printf("IP:%s", net.currentIp());
 
       g.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-      g.setCursor(4, 67);
+      g.setCursor(4, 62);
       g.printf("%s.local", net.mdnsHost());
 
       if (net.isOtaActive()) {
         g.setTextColor(TFT_YELLOW, TFT_BLACK);
-        g.setCursor(4, 79);
+        g.setCursor(4, 78);
         g.printf("OTA FLASH %3d%%", net.otaProgress());
-        g.drawRect(4, 89, 120, 8, TFT_DARKGREY);
+        g.drawRect(4, 89, 120, 9, TFT_DARKGREY);
         int w = (static_cast<int>(net.otaProgress()) * 118) / 100;
-        if (w > 0) g.fillRect(5, 90, w, 6, TFT_GREEN);
+        if (w > 0) g.fillRect(5, 90, w, 7, TFT_GREEN);
       } else {
         g.setTextColor(TFT_DARKGREY, TFT_BLACK);
-        g.setCursor(4, 84);
+        g.setCursor(4, 82);
         g.print("HTTP :80  UDP :5555");
       }
-    } else {
-      // Performance Mode View: Patch + 4 Compact Horizontal Bar Gauges
-      g.setTextColor(TFT_WHITE, TFT_BLACK);
-      g.setCursor(2, 28);
-      g.printf("%03d %s", st.program, ctrl.currentPatchName());
+    } else if (ctrl.currentWorkspace() == SynthController::Workspace::TrackMix) {
+      // 8 Vertical Channel Level Bars (L6max in Mixer Bank 0, Tracks 1-8 otherwise)
+      bool showL6 = (ctrl.currentEncMode() == SynthController::EncMode::Mixer && ctrl.activeMixerBank() == 0);
+      const int barTop = 18, barH = 38;
+      for (uint8_t i = 0; i < 8; ++i) {
+        int bx = 4 + i * 15;
+        uint8_t lvl = showL6 ? router.l6Strip(i).level : seq.track(i).volume;
+        bool muted = showL6 ? router.l6EffectiveMuted(i) : seq.isTrackEffectivelyMuted(i);
+        bool sel = (!showL6 && i == tIdx);
+        uint16_t col = showL6 ? TFT_MAGENTA : busColor(seq.track(i).bus);
+        if (muted) col = TFT_DARKGREY;
 
-      drawGauge(g, 40, "VOL", st.muted ? 0 : st.volume, st.muted ? TFT_RED : TFT_GREEN, false);
-      drawGauge(g, 52, "CUT", st.cutoff, TFT_CYAN, true);
-      drawGauge(g, 64, "RES", st.resonance, TFT_ORANGE, true);
-      drawGauge(g, 76, "REV", st.reverb, TFT_MAGENTA, false);
+        g.drawRect(bx, barTop, 11, barH, sel ? TFT_WHITE : TFT_DARKGREY);
+        int fh = (static_cast<int>(lvl) * (barH - 2)) / 127;
+        if (fh > 0) {
+          g.fillRect(bx + 1, barTop + barH - 1 - fh, 9, fh, col);
+        }
+        if (muted) {
+          g.drawLine(bx + 1, barTop + 1, bx + 9, barTop + barH - 2, TFT_RED);
+          g.drawLine(bx + 9, barTop + 1, bx + 1, barTop + barH - 2, TFT_RED);
+        }
+      }
+
+      // Active Track Patch + 4 Compact Mini Gauges (VOL, CUT, RES, REV)
+      g.setTextColor(TFT_WHITE, TFT_BLACK);
+      g.setCursor(4, 60);
+      if (showL6) {
+        g.print("L6MAX MIXER (BUS B)");
+      } else {
+        g.printf("T%d %03d %.13s", tIdx + 1, tr.program, ctrl.trackPatchName(tIdx));
+      }
+
+      drawMiniGauge(g, 3,  73, 60, "VOL", tr.muted ? 0 : tr.volume, tr.muted ? TFT_RED : TFT_GREEN);
+      drawMiniGauge(g, 65, 73, 60, "CUT", tr.cutoff, TFT_CYAN);
+      drawMiniGauge(g, 3,  85, 60, "RES", tr.resonance, TFT_ORANGE);
+      drawMiniGauge(g, 65, 85, 60, "REV", tr.reverb, TFT_MAGENTA);
+
+      // Status tags (Transpose / Glide / Mute)
+      char trStr[18];
+      seq.transposer().formatShort(trStr, sizeof(trStr));
+      g.setTextColor(seq.transposer().armed ? TFT_MAGENTA : TFT_LIGHTGREY, TFT_BLACK);
+      g.setCursor(4, 95);
+      g.printf("TR:%s %s", trStr, tr.glideOn ? "GLD" : "");
+    } else if (ctrl.currentWorkspace() == SynthController::Workspace::Sequencer ||
+               ctrl.currentWorkspace() == SynthController::Workspace::Euclidean) {
+      // Sequencer / Euclidean View: Bank badge + 2x8 Step Matrix + Transposition Banner
+      g.setTextColor(TFT_CYAN, TFT_BLACK);
+      g.setCursor(4, 18);
+      g.printf("%s T%d:%s", ctrl.workspaceShortName(), tIdx + 1, tr.label);
+      g.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+      g.setCursor(86, 18);
+      g.print(ctrl.activeStepBank() == 0 ? "1-16" : "17-32");
+
+      // 2x8 Step Matrix (cells 13x18px)
+      uint16_t tCol = busColor(tr.bus);
+      for (uint8_t i = 0; i < 16; ++i) {
+        uint8_t sIdx = static_cast<uint8_t>(ctrl.activeStepBank() * 16 + i);
+        int col = i % 8;
+        int row = i / 8;
+        int cx = 4 + col * 15;
+        int cy = 30 + row * 22;
+
+        bool inLen = (sIdx < tr.length);
+        bool active = inLen && tr.steps[sIdx].active;
+        bool locked = active && tr.steps[sIdx].hasLocks();
+        bool head = seq.isPlaying() && (tr.curStep == sIdx);
+
+        if (active) {
+          g.fillRect(cx + 1, cy + 1, 11, 16, tCol);
+        } else if (inLen) {
+          g.fillRect(cx + 1, cy + 1, 11, 16, 0x10A2);
+        }
+        g.drawRect(cx, cy, 13, 18, head ? TFT_WHITE : (inLen ? TFT_DARKGREY : 0x2104));
+        if (locked) {
+          // Amber P-lock corner marker
+          g.fillRect(cx + 8, cy + 2, 3, 3, TFT_ORANGE);
+        }
+      }
+
+      // High-Contrast Transposition Banner
+      char banner[24];
+      seq.transposer().formatBanner(banner, sizeof(banner));
+      uint16_t banBg = seq.transposer().armed ? 0x4010 : 0x18E3;
+      g.fillRoundRect(4, 77, 120, 14, 3, banBg);
+      g.setTextColor(TFT_WHITE, banBg);
+      g.setCursor(8, 80);
+      g.print(banner);
 
       g.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-      g.setCursor(2, 89);
-      g.printf("MST:%03d", router.synth().globals().masterVol);
-      if (st.muted) {
-        g.setTextColor(TFT_RED, TFT_BLACK);
-        g.setCursor(54, 89);
-        g.print("MUTE");
-      }
-      if (st.glideOn) {
-        g.setTextColor(TFT_MAGENTA, TFT_BLACK);
-        g.setCursor(92, 89);
-        g.print("GLD");
-      }
+      g.setCursor(4, 94);
+      g.printf("LEN:%2d %s %s", tr.length, Sequencer::DIV_NAMES[tr.clockDivIdx % 6],
+               music::SCALE_NAMES[static_cast<uint8_t>(seq.transposer().scale)]);
+    } else {
+      // Drum Pads View (Track 4 - SAM2695 Ch 10)
+      const Track& drm = seq.track(3);
+      g.setTextColor(TFT_ORANGE, TFT_BLACK);
+      g.setCursor(4, 20);
+      g.print("DRUM PADS (CH 10)");
+
+      g.setTextColor(TFT_WHITE, TFT_BLACK);
+      g.setCursor(4, 34);
+      g.printf("%03d %s", drm.program, gm::drumKitName(drm.program));
+
+      g.setTextColor(TFT_YELLOW, TFT_BLACK);
+      g.setCursor(4, 52);
+      g.print("Last Hit:");
+
+      g.setTextSize(2);
+      g.setTextColor(TFT_GREEN, TFT_BLACK);
+      g.setCursor(4, 64);
+      g.printf("%.10s", ctrl.lastDrumName());
+      g.setTextSize(1);
+
+      // Velocity bar
+      g.drawRect(4, 86, 120, 10, TFT_DARKGREY);
+      int vw = (static_cast<int>(ctrl.lastDrumVel()) * 118) / 127;
+      if (vw > 0) g.fillRect(5, 87, vw, 8, TFT_ORANGE);
     }
 
-    // --- Bottom Strip: Last Tweaked Parameter ---
-    g.drawFastHLine(2, 100, 124, TFT_DARKGREY);
-    g.setTextColor(TFT_YELLOW, TFT_BLACK);
-    g.setCursor(4, 104);
-    g.print(ctrl.lastParamLabel());
+    // --- Bottom Strip (y = 104..127): Active Bus/Ch + Last Parameter ---
+    g.drawFastHLine(2, 104, 124, TFT_DARKGREY);
+    g.setTextColor(busColor(tr.bus), TFT_BLACK);
+    g.setCursor(3, 107);
+    g.printf("%s C%02d %s", busRouteShortName(tr.bus), tr.midiCh, ctrl.encModeShortName());
 
+    g.setTextColor(TFT_YELLOW, TFT_BLACK);
+    g.setCursor(3, 118);
+    g.printf("%.9s:", ctrl.lastParamLabel());
     g.setTextColor(TFT_GREEN, TFT_BLACK);
-    g.setCursor(4, 116);
     g.print(ctrl.lastParamValue());
   }
 };

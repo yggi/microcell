@@ -7,12 +7,36 @@ namespace lk4 {
 constexpr uint8_t DAW_PORT             = 1;
 constexpr uint8_t MIDI_PORT            = 0;
 constexpr uint8_t DAW_MODE_NOTE        = 0x0C; // 9F 0C 7F on Port 1
-constexpr uint8_t FEATURE_CC_STATUS    = 0xB6; // Channel 7 CC (Feature Controls)
+
+// Channel 7 (0xB6) Feature Controls & Mode Reporting (Novation MK4 Programmer's Reference)
+constexpr uint8_t FEATURE_CC_STATUS    = 0xB6; // Channel 7 CC
+constexpr uint8_t FEATURE_PAD_MODE_CC  = 0x1D; // CC 29: Pad mode
+constexpr uint8_t FEATURE_ENC_MODE_CC  = 0x1E; // CC 30: Encoder mode
+constexpr uint8_t FEATURE_SHIFT_CC     = 0x3F; // CC 63: Shift held (>0) / released (0)
 constexpr uint8_t FEATURE_ENC_REL_CC   = 0x45; // CC 69: DAW Encoder Relative output (On/Off)
-constexpr uint8_t ENCODER_ABS_CC_START = 21;   // 0x15..0x1C (Absolute mode, Ch 16)
+
+// Official MK4 Encoder Mode values on Ch 7 CC 30 (0x1E)
+constexpr uint8_t ENC_MODE_MIXER       = 0x01;
+constexpr uint8_t ENC_MODE_PLUGIN      = 0x02;
+constexpr uint8_t ENC_MODE_SENDS       = 0x04;
+constexpr uint8_t ENC_MODE_TRANSPORT   = 0x05;
+constexpr uint8_t ENC_MODE_CUSTOM1     = 0x06; // 6..9 = Custom 1..4 (pass through on Port 0)
+
+// Encoders 1..8 on Channel 16 (0xBF), Port 1
+constexpr uint8_t ENCODER_ABS_CC_START = 21;   // 0x15..0x1C (Absolute mode)
 constexpr uint8_t ENCODER_ABS_CC_END   = 28;
-constexpr uint8_t ENCODER_REL_CC_START = 85;   // 0x55..0x5C (Relative mode, Ch 16)
+constexpr uint8_t ENCODER_REL_CC_START = 85;   // 0x55..0x5C (Relative mode, 64 +/- delta)
 constexpr uint8_t ENCODER_REL_CC_END   = 92;
+
+// Official MK4 DAW Control Button CCs (Port 1, Ch 1 0xB0)
+constexpr uint8_t BTN_ENC_UP           = 51;   // Encoder ▲
+constexpr uint8_t BTN_ENC_DOWN         = 52;   // Encoder ▼
+constexpr uint8_t BTN_SCENE_GT         = 104;  // Top-Right '>' (Workspace cycle)
+constexpr uint8_t BTN_FUNC             = 105;  // Bottom-Right 'Func'
+constexpr uint8_t BTN_PAD_UP           = 106;  // Pad ▲
+constexpr uint8_t BTN_PAD_DOWN         = 107;  // Pad ▼
+constexpr uint8_t BTN_PLAY             = 115;  // Play ▶
+constexpr uint8_t BTN_RECORD           = 117;  // Record ●
 
 // DAW Pad notes (Ch 1 on Port 1)
 constexpr uint8_t PAD_TOP_ROW[8] = {96, 97, 98, 99, 100, 101, 102, 103};
