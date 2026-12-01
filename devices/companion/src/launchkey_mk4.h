@@ -4,11 +4,15 @@
 
 namespace lk4 {
 
-constexpr uint8_t DAW_PORT         = 1;
-constexpr uint8_t MIDI_PORT        = 0;
-constexpr uint8_t DAW_MODE_NOTE    = 0x0C; // 9F 0C 7F on Port 1
-constexpr uint8_t ENCODER_CC_START = 21;
-constexpr uint8_t ENCODER_CC_END   = 28;
+constexpr uint8_t DAW_PORT             = 1;
+constexpr uint8_t MIDI_PORT            = 0;
+constexpr uint8_t DAW_MODE_NOTE        = 0x0C; // 9F 0C 7F on Port 1
+constexpr uint8_t FEATURE_CC_STATUS    = 0xB6; // Channel 7 CC (Feature Controls)
+constexpr uint8_t FEATURE_ENC_REL_CC   = 0x45; // CC 69: DAW Encoder Relative output (On/Off)
+constexpr uint8_t ENCODER_ABS_CC_START = 21;   // 0x15..0x1C (Absolute mode, Ch 16)
+constexpr uint8_t ENCODER_ABS_CC_END   = 28;
+constexpr uint8_t ENCODER_REL_CC_START = 85;   // 0x55..0x5C (Relative mode, Ch 16)
+constexpr uint8_t ENCODER_REL_CC_END   = 92;
 
 // DAW Pad notes (Ch 1 on Port 1)
 constexpr uint8_t PAD_TOP_ROW[8] = {96, 97, 98, 99, 100, 101, 102, 103};

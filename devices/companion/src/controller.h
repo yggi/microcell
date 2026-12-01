@@ -13,11 +13,17 @@ public:
 
   void onUsbConnected() {
     const uint8_t dawOn[3] = {0x9F, lk4::DAW_MODE_NOTE, 0x7F};
-    const uint8_t relEnc[3] = {0xBF, 0x45, 0x7F}; // Enable Relative Encoders (64 +/- delta)
     usb.send(lk4::DAW_PORT, dawOn, sizeof(dawOn));
+    // Give Launchkey a brief moment to enter DAW mode before sending Ch 7 feature control
+    for (int i = 0; i < 20; ++i) {
+      usb.task();
+      delay(1);
+    }
+    const uint8_t relEnc[3] = {lk4::FEATURE_CC_STATUS, lk4::FEATURE_ENC_REL_CC, 0x7F};
     usb.send(lk4::DAW_PORT, relEnc, sizeof(relEnc));
 
     dawActive = true;
+    triedAltRel = false;
     snprintf(lastLabel, sizeof(lastLabel), "DAW Connected");
     snprintf(lastValue, sizeof(lastValue), "CH %d Ready", activeCh);
     padsDirty = statDirty = lcdDirty = true;
@@ -26,6 +32,7 @@ public:
   void onUsbDisconnected() {
     dawActive = false;
     auditionActive = false;
+    triedAltRel = false;
     snprintf(lastLabel, sizeof(lastLabel), "Waiting USB...");
     snprintf(lastValue, sizeof(lastValue), "Plug Launchkey");
     lcdDirty = true;
@@ -66,10 +73,20 @@ public:
       handleDawPadPress(ev.data1);
     } else if (type == 0x80 || (type == 0x90 && ev.data2 == 0)) {
       handleDawPadRelease(ev.data1);
-    } else if (type == 0xB0 && ev.data1 >= lk4::ENCODER_CC_START && ev.data1 <= lk4::ENCODER_CC_END) {
-      uint8_t encIdx = ev.data1 - lk4::ENCODER_CC_START; // 0..7
-      int delta = static_cast<int>(ev.data2) - 64;
-      if (delta != 0) handleEncoder(encIdx, delta);
+    } else if (ev.status == 0xBF) {
+      if (ev.data1 >= lk4::ENCODER_REL_CC_START && ev.data1 <= lk4::ENCODER_REL_CC_END) {
+        uint8_t encIdx = ev.data1 - lk4::ENCODER_REL_CC_START; // 0..7
+        int delta = static_cast<int>(ev.data2) - 64;
+        if (delta != 0) applyEncoder(encIdx, delta, true);
+      } else if (ev.data1 >= lk4::ENCODER_ABS_CC_START && ev.data1 <= lk4::ENCODER_ABS_CC_END) {
+        if (!triedAltRel) {
+          triedAltRel = true;
+          const uint8_t relEncAlt[3] = {lk4::FEATURE_CC_STATUS, lk4::FEATURE_ENC_REL_CC, 0x01};
+          usb.send(lk4::DAW_PORT, relEncAlt, sizeof(relEncAlt));
+        }
+        uint8_t encIdx = ev.data1 - lk4::ENCODER_ABS_CC_START; // 0..7
+        applyEncoder(encIdx, ev.data2, false);
+      }
     }
   }
 
@@ -125,6 +142,7 @@ private:
   Page page = Page::Sound;
   bool dawActive = false;
   bool auditionActive = false;
+  bool triedAltRel = false;
 
   bool padsDirty = false;
   bool statDirty = false;
@@ -198,15 +216,18 @@ private:
     }
   }
 
-  void handleEncoder(uint8_t enc, int delta) {
+  void applyEncoder(uint8_t enc, int val, bool isRel) {
     auto& st = synth.channel(activeCh);
     auto& gl = synth.globals();
+    auto step = [isRel, val](uint8_t cur) -> uint8_t {
+      return isRel ? clamp7(static_cast<int>(cur) + val) : clamp7(val);
+    };
     char valBuf[24];
 
     if (page == Page::Sound) {
       switch (enc) {
         case 0: {
-          uint8_t p = clamp7(st.program + delta);
+          uint8_t p = step(st.program);
           synth.setProgram(activeCh, st.bank, p);
           snprintf(valBuf, sizeof(valBuf), "%03d %s", p, currentPatchName());
           showPopup("Program", valBuf);
@@ -214,7 +235,8 @@ private:
           break;
         }
         case 1: {
-          int fam = constrain((st.program / 8) + (delta > 0 ? 1 : -1), 0, 15);
+          int fam = isRel ? constrain((st.program / 8) + (val > 0 ? 1 : -1), 0, 15)
+                          : constrain(val / 8, 0, 15);
           uint8_t p = static_cast<uint8_t>(fam * 8);
           synth.setProgram(activeCh, st.bank, p);
           showPopup(gm::FAMILY_NAMES[fam], currentPatchName());
@@ -222,37 +244,37 @@ private:
           break;
         }
         case 2:
-          st.volume = clamp7(st.volume + delta);
+          st.volume = step(st.volume);
           if (!st.muted) synth.cc(activeCh, 7, st.volume);
           snprintf(valBuf, sizeof(valBuf), "%d", st.volume);
           showPopup("Volume", valBuf);
           break;
         case 3:
-          st.pan = clamp7(st.pan + delta);
+          st.pan = step(st.pan);
           synth.cc(activeCh, 10, st.pan);
           snprintf(valBuf, sizeof(valBuf), "%d", static_cast<int>(st.pan) - 64);
           showPopup("Pan", valBuf);
           break;
         case 4:
-          st.reverb = clamp7(st.reverb + delta);
+          st.reverb = step(st.reverb);
           synth.cc(activeCh, 91, st.reverb);
           snprintf(valBuf, sizeof(valBuf), "%d", st.reverb);
           showPopup("Reverb Send", valBuf);
           break;
         case 5:
-          st.chorus = clamp7(st.chorus + delta);
+          st.chorus = step(st.chorus);
           synth.cc(activeCh, 93, st.chorus);
           snprintf(valBuf, sizeof(valBuf), "%d", st.chorus);
           showPopup("Chorus Send", valBuf);
           break;
         case 6:
-          st.cutoff = clamp7(st.cutoff + delta);
+          st.cutoff = step(st.cutoff);
           synth.cc(activeCh, 74, st.cutoff);
           snprintf(valBuf, sizeof(valBuf), "%d", st.cutoff);
           showPopup("Cutoff", valBuf);
           break;
         case 7:
-          st.resonance = clamp7(st.resonance + delta);
+          st.resonance = step(st.resonance);
           synth.cc(activeCh, 71, st.resonance);
           snprintf(valBuf, sizeof(valBuf), "%d", st.resonance);
           showPopup("Resonance", valBuf);
@@ -261,49 +283,49 @@ private:
     } else if (page == Page::Tone) {
       switch (enc) {
         case 0:
-          st.attack = clamp7(st.attack + delta);
+          st.attack = step(st.attack);
           synth.cc(activeCh, 73, st.attack);
           snprintf(valBuf, sizeof(valBuf), "%d", st.attack);
           showPopup("Attack", valBuf);
           break;
         case 1:
-          st.decay = clamp7(st.decay + delta);
+          st.decay = step(st.decay);
           synth.cc(activeCh, 75, st.decay);
           snprintf(valBuf, sizeof(valBuf), "%d", st.decay);
           showPopup("Decay", valBuf);
           break;
         case 2:
-          st.release = clamp7(st.release + delta);
+          st.release = step(st.release);
           synth.cc(activeCh, 72, st.release);
           snprintf(valBuf, sizeof(valBuf), "%d", st.release);
           showPopup("Release", valBuf);
           break;
         case 3:
-          st.glideTime = clamp7(st.glideTime + delta);
+          st.glideTime = step(st.glideTime);
           synth.cc(activeCh, 5, st.glideTime);
           snprintf(valBuf, sizeof(valBuf), "%d", st.glideTime);
           showPopup("Glide Time", valBuf);
           break;
         case 4:
-          st.vibRate = clamp7(st.vibRate + delta);
+          st.vibRate = step(st.vibRate);
           synth.cc(activeCh, 76, st.vibRate);
           snprintf(valBuf, sizeof(valBuf), "%d", st.vibRate);
           showPopup("Vib Rate", valBuf);
           break;
         case 5:
-          st.vibDepth = clamp7(st.vibDepth + delta);
+          st.vibDepth = step(st.vibDepth);
           synth.cc(activeCh, 77, st.vibDepth);
           snprintf(valBuf, sizeof(valBuf), "%d", st.vibDepth);
           showPopup("Vib Depth", valBuf);
           break;
         case 6:
-          st.vibDelay = clamp7(st.vibDelay + delta);
+          st.vibDelay = step(st.vibDelay);
           synth.cc(activeCh, 78, st.vibDelay);
           snprintf(valBuf, sizeof(valBuf), "%d", st.vibDelay);
           showPopup("Vib Delay", valBuf);
           break;
         case 7:
-          st.expr = clamp7(st.expr + delta);
+          st.expr = step(st.expr);
           synth.cc(activeCh, 11, st.expr);
           snprintf(valBuf, sizeof(valBuf), "%d", st.expr);
           showPopup("Expression", valBuf);
@@ -312,49 +334,55 @@ private:
     } else if (page == Page::MasterFx) {
       switch (enc) {
         case 0:
-          synth.sendMasterVolume(clamp7(gl.masterVol + delta));
+          synth.sendMasterVolume(step(gl.masterVol));
           snprintf(valBuf, sizeof(valBuf), "%d", gl.masterVol);
           showPopup("Master Vol", valBuf);
           break;
         case 1:
-          gl.reverbType = static_cast<uint8_t>(constrain(gl.reverbType + (delta > 0 ? 1 : -1), 0, 7));
+          gl.reverbType = static_cast<uint8_t>(
+              isRel ? constrain(gl.reverbType + (val > 0 ? 1 : -1), 0, 7)
+                    : constrain(val / 16, 0, 7));
           synth.sendGsParam(0x30, gl.reverbType);
           showPopup("Reverb Type", gm::REVERB_TYPES[gl.reverbType]);
           break;
         case 2:
-          gl.reverbLevel = clamp7(gl.reverbLevel + delta);
+          gl.reverbLevel = step(gl.reverbLevel);
           synth.sendGsParam(0x33, gl.reverbLevel);
           snprintf(valBuf, sizeof(valBuf), "%d", gl.reverbLevel);
           showPopup("Reverb Level", valBuf);
           break;
         case 3:
-          gl.reverbTime = clamp7(gl.reverbTime + delta);
+          gl.reverbTime = step(gl.reverbTime);
           synth.sendGsParam(0x34, gl.reverbTime);
           snprintf(valBuf, sizeof(valBuf), "%d", gl.reverbTime);
           showPopup("Reverb Time", valBuf);
           break;
         case 4:
-          gl.chorusType = static_cast<uint8_t>(constrain(gl.chorusType + (delta > 0 ? 1 : -1), 0, 7));
+          gl.chorusType = static_cast<uint8_t>(
+              isRel ? constrain(gl.chorusType + (val > 0 ? 1 : -1), 0, 7)
+                    : constrain(val / 16, 0, 7));
           synth.sendGsParam(0x38, gl.chorusType);
           showPopup("Chorus Type", gm::CHORUS_TYPES[gl.chorusType]);
           break;
         case 5:
-          gl.chorusLevel = clamp7(gl.chorusLevel + delta);
+          gl.chorusLevel = step(gl.chorusLevel);
           synth.sendGsParam(0x3A, gl.chorusLevel);
           snprintf(valBuf, sizeof(valBuf), "%d", gl.chorusLevel);
           showPopup("Chorus Level", valBuf);
           break;
         case 6:
-          gl.chorusDepth = clamp7(gl.chorusDepth + delta);
+          gl.chorusDepth = step(gl.chorusDepth);
           synth.sendGsParam(0x3C, gl.chorusDepth);
           snprintf(valBuf, sizeof(valBuf), "%d", gl.chorusDepth);
           showPopup("Chorus Depth", valBuf);
           break;
-        case 7:
-          synth.setProgram(activeCh, clamp7(st.bank + (delta > 0 ? 1 : -1)), st.program);
+        case 7: {
+          uint8_t nextBank = isRel ? clamp7(st.bank + (val > 0 ? 1 : -1)) : clamp7(val);
+          synth.setProgram(activeCh, nextBank, st.program);
           snprintf(valBuf, sizeof(valBuf), "Bank %d", st.bank);
           showPopup("Bank MSB", valBuf);
           break;
+        }
       }
     }
   }
