@@ -40,21 +40,33 @@ pio run -t upload
 
 *(On NixOS, ensure your user is in the `dialout` group and has udev permissions for `/dev/ttyACM*`.)*
 
-## Controls (Milestone 1)
+## Controls
 
+### Pads & Performance
 | Control | Function |
 | :--- | :--- |
-| **Keys / Pitch / Mod** | Play currently selected SAM2695 channel (Ch 1–8) |
-| **Top 8 RGB Pads** | Select active SAM2695 MIDI channel (active = green, others = blue) |
-| **Encoder 1 (CC 21)** | Program Change (0–127) |
-| **Encoder 2 (CC 22)** | Bank Select MSB (CC 0) |
-| **Encoder 3 (CC 23)** | Channel Volume (CC 7) |
-| **Encoder 4 (CC 24)** | Pan (CC 10) |
-| **Encoder 5 (CC 25)** | Reverb Send (CC 91) |
-| **Encoder 6 (CC 26)** | Chorus Send (CC 93) |
-| **Encoder 7 (CC 27)** | Filter Cutoff (CC 74) |
-| **Encoder 8 (CC 28)** | Filter Resonance (CC 71) |
-| **AtomS3R Screen Button** | Manually re-send DAW Mode handshake (`9F 0C 7F`) |
+| **Keys / Pitch / Mod / Aftertouch** | Play currently selected SAM2695 channel (held notes & sustain track original channel across switches) |
+| **Top Pads 1–7** | Select MIDI Channels **1–7** (active = bright green, others = dim blue) |
+| **Top Pad 8** | Select MIDI **Channel 10 (GM Drums)** (amber) |
+| **Bottom Pads 1–3** | Select Encoder Page (**1: Sound**, **2: Tone**, **3: Master FX**) |
+| **Bottom Pad 4** | Jump to next **GM Family** (or next **GM Drum Kit** on Ch 10) |
+| **Bottom Pad 5** | **Channel Mute** toggle (bright red when muted; restores volume on unmute) |
+| **Bottom Pad 6** | **Audition** (holds C4 on melodic channels, Kick on Ch 10 while held) |
+| **Bottom Pad 7** | **Glide / Portamento** toggle (`CC 65` + applies stored `CC 5` glide time) |
+| **Bottom Pad 8** | **MIDI Panic** (All Notes Off / Sustain Off across all 16 channels) |
+| **AtomS3R Screen Button** | Short click: cycle encoder page; Hold (>= 600 ms): MIDI Panic |
+
+### Encoders (Relative Mode — Ch 16 CC 85–92 via `B6 45 7F`)
+| Encoder | Page 1: **SND** | Page 2: **TONE** | Page 3: **MFX** |
+| :--- | :--- | :--- | :--- |
+| **Enc 1** | Program (`0–127`, GM name) | Attack (`CC 73`) | Master Volume (SysEx) |
+| **Enc 2** | GM Family (`0–15`) / Drum Kit | Decay (`CC 75`) | Reverb Type (`Room 1..Pan Delay`) |
+| **Enc 3** | Volume (`CC 7`) | Release (`CC 72`) | Reverb Level (Global GS) |
+| **Enc 4** | Pan (`CC 10`) | Glide Time (`CC 5`) | Reverb Time (Global GS) |
+| **Enc 5** | Reverb Send (`CC 91`) | Vibrato Rate (`CC 76`) | Chorus Type (`Chorus 1..FB Delay`) |
+| **Enc 6** | Chorus Send (`CC 93`) | Vibrato Depth (`CC 77`) | Chorus Level (Global GS) |
+| **Enc 7** | Filter Cutoff (`CC 74`) | Vibrato Delay (`CC 78`) | Chorus Depth (Global GS) |
+| **Enc 8** | Filter Resonance (`CC 71`) | Expression (`CC 11`) | Bank Select MSB (`CC 0`) |
 
 ## First-Boot Troubleshooting
 * **Screen says `Waiting USB...`:** Check 5V VBUS voltage (>= 4.75V under load), verify `D+`/`D-` aren't swapped, and confirm Easy Start is disabled.

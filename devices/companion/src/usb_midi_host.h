@@ -70,7 +70,7 @@ public:
 
 private:
   static constexpr size_t RX_QUEUE_SIZE = 256;
-  static constexpr size_t TX_QUEUE_SIZE = 24;
+  static constexpr size_t TX_QUEUE_SIZE = 64;
   static constexpr size_t MAX_TX_BYTES  = 48;
   static constexpr size_t MAX_EPS       = 4;
 
@@ -182,7 +182,11 @@ private:
     if (usb_host_device_open(clientHdl, addr, &devHdl) != ESP_OK) return;
 
     const usb_config_desc_t* cfgDesc = nullptr;
-    if (usb_host_get_active_config_descriptor(devHdl, &cfgDesc) != ESP_OK || !cfgDesc) return;
+    if (usb_host_get_active_config_descriptor(devHdl, &cfgDesc) != ESP_OK || !cfgDesc) {
+      usb_host_device_close(clientHdl, devHdl);
+      devHdl = nullptr;
+      return;
+    }
 
     const uint8_t* raw = reinterpret_cast<const uint8_t*>(cfgDesc);
     size_t offset = 0;
@@ -229,6 +233,11 @@ private:
       offset += desc->bLength;
     }
 
+    if (inCount == 0 && outCount == 0) {
+      closeDevice();
+      return;
+    }
+
     connected = true;
     for (uint8_t i = 0; i < inCount; ++i) {
       usb_host_transfer_submit(inXfers[i]);
@@ -247,6 +256,8 @@ private:
     }
     for (uint8_t i = 0; i < outCount; ++i) {
       if (outXfers[i]) {
+        usb_host_endpoint_halt(devHdl, outXfers[i]->bEndpointAddress);
+        usb_host_endpoint_flush(devHdl, outXfers[i]->bEndpointAddress);
         usb_host_transfer_free(outXfers[i]);
         outXfers[i] = nullptr;
       }

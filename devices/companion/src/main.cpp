@@ -21,6 +21,9 @@ void setup() {
   M5.BtnA.setHoldThresh(600);
   M5.Ex_I2C.release();
 
+  display.begin();
+  display.render(controller, sam, millis(), true);
+
   sam.begin(SAM_RX_PIN, SAM_TX_PIN);
   usbMidi.begin();
 }

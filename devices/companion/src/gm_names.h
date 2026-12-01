@@ -71,6 +71,9 @@ constexpr const char* PATCH_NAMES[128] = {
   "Telephone", "Helicopter", "Applause", "Gunshot"
 };
 
+constexpr uint8_t DRUM_KITS[9] = {0, 8, 16, 24, 25, 32, 40, 48, 56};
+constexpr size_t DRUM_KIT_COUNT = sizeof(DRUM_KITS) / sizeof(DRUM_KITS[0]);
+
 inline const char* drumKitName(uint8_t prog) {
   switch (prog) {
     case 0:  return "Standard Kit";
@@ -84,6 +87,13 @@ inline const char* drumKitName(uint8_t prog) {
     case 56: return "SFX Kit";
     default: return "Drum Kit";
   }
+}
+
+inline uint8_t drumKitIndex(uint8_t prog) {
+  for (uint8_t i = 0; i < DRUM_KIT_COUNT; ++i) {
+    if (DRUM_KITS[i] == prog) return i;
+  }
+  return 0;
 }
 
 } // namespace gm

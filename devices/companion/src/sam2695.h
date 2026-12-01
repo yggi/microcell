@@ -63,6 +63,10 @@ public:
     send3(0xE0 | chNib(ch), lsb, msb);
   }
 
+  void channelPressure(uint8_t ch, uint8_t pressure) {
+    send2(0xD0 | chNib(ch), pressure);
+  }
+
   void cc(uint8_t ch, uint8_t controller, uint8_t val) {
     send3(0xB0 | chNib(ch), controller, val);
   }
@@ -84,6 +88,9 @@ public:
   void setGlide(uint8_t ch, bool on) {
     auto& st = channel(ch);
     st.glideOn = on;
+    if (st.glideOn) {
+      cc(ch, 5, st.glideTime);
+    }
     cc(ch, 65, st.glideOn ? 127 : 0);
   }
 
