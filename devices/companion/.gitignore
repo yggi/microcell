@@ -1,0 +1,17 @@
+# PlatformIO
+.pio/
+.pio-venv/
+.pioenvs/
+.piolibdeps/
+
+# Editor / IDE / LSP
+.vscode/
+.clangd/
+compile_commands.json
+*.swp
+*~
+.DS_Store
+
+# Nix
+result
+result-*
