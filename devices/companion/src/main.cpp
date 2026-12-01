@@ -2,18 +2,27 @@
 #include <M5Unified.h>
 #include "atom_display.h"
 #include "controller.h"
+#include "midi_router.h"
+#include "net_manager.h"
+#include "remote_log.h"
 #include "sam2695.h"
 #include "usb_midi_host.h"
 
-constexpr int SAM_RX_PIN = 1;
-constexpr int SAM_TX_PIN = 2;
-
 UsbMidiHost usbMidi;
 Sam2695 sam;
-SynthController controller(sam, usbMidi);
+MidiRouter midiRouter(sam);
+NetManager net(midiRouter);
+SynthController controller(midiRouter, usbMidi);
 AtomDisplay display;
 
 bool wasConnected = false;
+bool btnWifiToggled = false;
+
+void handleWifiToggle() {
+  net.toggle();
+  controller.notifyWifiState(net.isActive(),
+                             net.isActive() ? net.mdnsHost() : "Perf Mode");
+}
 
 void setup() {
   auto cfg = M5.config();
@@ -21,22 +30,43 @@ void setup() {
   M5.BtnA.setHoldThresh(600);
   M5.Ex_I2C.release();
 
-  display.begin();
-  display.render(controller, sam, millis(), true);
+  // Check if AtomS3R screen button is held during boot -> enable Wi-Fi/OTA
+  M5.update();
+  bool bootWifi = M5.BtnA.isPressed();
 
-  sam.begin(SAM_RX_PIN, SAM_TX_PIN);
+  display.begin();
+  net.beginOff();
+  if (bootWifi) {
+    net.start();
+    controller.notifyWifiState(true, "Boot Wi-Fi");
+  }
+  display.render(controller, midiRouter, net, millis(), true);
+
+  midiRouter.begin();
   usbMidi.begin();
+  logPrintf("KeyCompanion boot complete (Wi-Fi:%s)", net.isActive() ? "ON" : "OFF");
 }
 
 void loop() {
   M5.update();
   usbMidi.task();
 
-  // AtomS3R screen button: short click cycles knob page; hold >=600ms triggers MIDI Panic once
+  // AtomS3R screen button:
+  //   - Short click (<600ms): cycle encoder page
+  //   - Hold (>=600ms): MIDI Panic once
+  //   - Long hold (>=2000ms): toggle Wi-Fi / OTA mode once
   if (M5.BtnA.wasClicked()) {
     controller.cyclePage();
   } else if (M5.BtnA.wasHold()) {
     controller.triggerPanic();
+  }
+  if (M5.BtnA.pressedFor(2000)) {
+    if (!btnWifiToggled) {
+      btnWifiToggled = true;
+      handleWifiToggle();
+    }
+  } else {
+    btnWifiToggled = false;
   }
 
   // USB hot-plug state transitions
@@ -55,8 +85,17 @@ void loop() {
     controller.handleMidi(ev);
   }
 
-  // Rate-limited OLED & LCD updates
+  if (controller.consumeWifiToggleRequest()) {
+    handleWifiToggle();
+  }
+
+  // On-demand Wi-Fi / WebServer / ArduinoOTA (no-op when Wi-Fi is off)
   uint32_t now = millis();
+  net.setUsbStatus(nowConnected, controller.isDawActive());
+  net.task(now);
+
+  // Rate-limited Launchkey OLED & AtomS3R PSRAM sprite LCD updates
   controller.updateUi(now);
-  display.render(controller, sam, now);
+  display.render(controller, midiRouter, net, now);
+  display.flushPending(controller, midiRouter, net, now);
 }

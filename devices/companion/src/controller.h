@@ -3,46 +3,59 @@
 #include <cstring>
 #include "gm_names.h"
 #include "launchkey_mk4.h"
-#include "sam2695.h"
+#include "midi_router.h"
+#include "remote_log.h"
 #include "usb_midi_host.h"
 
 class SynthController {
 public:
   enum class Page : uint8_t { Sound = 0, Tone = 1, MasterFx = 2 };
 
-  SynthController(Sam2695& s, UsbMidiHost& u) : synth(s), usb(u) {}
+  SynthController(MidiRouter& r, UsbMidiHost& u)
+      : router(r), synth(r.synth()), usb(u) {}
 
   void onUsbConnected() {
     const uint8_t dawOn[3] = {0x9F, lk4::DAW_MODE_NOTE, 0x7F};
     usb.send(lk4::DAW_PORT, dawOn, sizeof(dawOn));
-    // Give Launchkey a brief moment to enter DAW mode before sending Ch 7 feature control
-    for (int i = 0; i < 20; ++i) {
+    // Give Launchkey a brief moment to enter DAW mode before Ch 7 feature controls & display config
+    for (int i = 0; i < 25; ++i) {
       usb.task();
       delay(1);
     }
     const uint8_t relEnc[3] = {lk4::FEATURE_CC_STATUS, lk4::FEATURE_ENC_REL_CC, 0x7F};
     usb.send(lk4::DAW_PORT, relEnc, sizeof(relEnc));
 
+    // Disable raw numeric auto-popups on encoder targets 0x15..0x1C (Bit 6 = 0)
+    // so our named string popups on DISP_POPUP (0x21) stay clean and readable.
+    uint8_t buf[16];
+    for (uint8_t i = 0; i < 8; ++i) {
+      usb.send(lk4::DAW_PORT, buf,
+               lk4::buildDisplayConfig(buf, lk4::DISP_ENCODER_BASE + i, lk4::DISP_CFG_2LINE));
+    }
+
     dawActive = true;
     triedAltRel = false;
     padCacheValid = false;
+    panicPadHeld = false;
+    panicComboUsed = false;
     snprintf(lastLabel, sizeof(lastLabel), "DAW Connected");
-    snprintf(lastValue, sizeof(lastValue), "CH %d Ready", activeCh);
-    lastBarVal = -1;
-    lastBarBipolar = false;
-    padsDirty = statDirty = lcdDirty = true;
+    snprintf(lastValue, sizeof(lastValue), "CH %d [%s]", activeCh,
+             busRouteShortName(router.route(activeCh)));
+    padsDirty = statDirty = popupDirty = lcdDirty = true;
+    logPrintf("USB MIDI connected -> DAW mode + RelEnc active");
   }
 
   void onUsbDisconnected() {
     dawActive = false;
     triedAltRel = false;
     padCacheValid = false;
+    panicPadHeld = false;
+    panicComboUsed = false;
     releaseAllTrackedNotes();
     snprintf(lastLabel, sizeof(lastLabel), "Waiting USB...");
     snprintf(lastValue, sizeof(lastValue), "Plug Launchkey");
-    lastBarVal = -1;
-    lastBarBipolar = false;
     lcdDirty = true;
+    logPrintf("USB MIDI disconnected");
   }
 
   void cyclePage() {
@@ -55,9 +68,27 @@ public:
     releaseAllTrackedNotes();
     showPopup("MIDI Panic", "All Notes Off");
     padsDirty = true;
+    logPrintf("MIDI Panic triggered");
+  }
+
+  void notifyWifiState(bool enabled, const char* info) {
+    showPopup(enabled ? "Wi-Fi ON" : "Wi-Fi OFF", info);
+    statDirty = true;
+  }
+
+  void notifyRouteChanged() {
+    statDirty = true;
+    lcdDirty = true;
+  }
+
+  bool consumeWifiToggleRequest() {
+    bool req = wifiToggleReq;
+    wifiToggleReq = false;
+    return req;
   }
 
   void handleMidi(const UsbMidiEvent& ev) {
+    router.markUsbActivity(millis());
     const uint8_t type = ev.status & 0xF0;
 
     // 1. Hot-path real-time voice routing (zero UI calls here!)
@@ -65,36 +96,35 @@ public:
       if (type == 0x90 && ev.data2 > 0) {
         uint8_t note = ev.data1 & 0x7F;
         if (heldNoteCh[note] != 0 && heldNoteCh[note] != activeCh) {
-          synth.noteOff(heldNoteCh[note], note, 0);
+          router.noteOff(heldNoteCh[note], note, 0);
         }
         heldNoteCh[note] = activeCh;
-        synth.noteOn(activeCh, note, ev.data2);
+        router.noteOn(activeCh, note, ev.data2);
       } else if (type == 0x80 || (type == 0x90 && ev.data2 == 0)) {
         uint8_t note = ev.data1 & 0x7F;
         uint8_t ch = heldNoteCh[note] ? heldNoteCh[note] : activeCh;
         heldNoteCh[note] = 0;
-        synth.noteOff(ch, note, ev.data2);
+        router.noteOff(ch, note, ev.data2);
       } else if (type == 0xB0) {
         if (ev.data1 == 64) {
-          // Track sustain pedal channel so switching channels mid-sustain never hangs notes
           if (ev.data2 >= 64) {
             if (sustainCh != 0 && sustainCh != activeCh) {
-              synth.cc(sustainCh, 64, 0);
+              router.cc(sustainCh, 64, 0);
             }
             sustainCh = activeCh;
-            synth.cc(activeCh, 64, ev.data2);
+            router.cc(activeCh, 64, ev.data2);
           } else {
             uint8_t ch = sustainCh ? sustainCh : activeCh;
             sustainCh = 0;
-            synth.cc(ch, 64, ev.data2);
+            router.cc(ch, 64, ev.data2);
           }
         } else {
-          synth.cc(activeCh, ev.data1, ev.data2);
+          router.cc(activeCh, ev.data1, ev.data2);
         }
       } else if (type == 0xE0) {
-        synth.pitchBend(activeCh, ev.data1, ev.data2);
+        router.pitchBend(activeCh, ev.data1, ev.data2);
       } else if (type == 0xD0) {
-        synth.channelPressure(activeCh, ev.data1);
+        router.channelPressure(activeCh, ev.data1);
       }
       return;
     }
@@ -114,6 +144,7 @@ public:
           triedAltRel = true;
           const uint8_t relEncAlt[3] = {lk4::FEATURE_CC_STATUS, lk4::FEATURE_ENC_REL_CC, 0x01};
           usb.send(lk4::DAW_PORT, relEncAlt, sizeof(relEncAlt));
+          logPrintf("Abs encoder CC seen; retried B6 45 01");
         }
         uint8_t encIdx = ev.data1 - lk4::ENCODER_ABS_CC_START; // 0..7
         applyEncoder(encIdx, ev.data2, false);
@@ -144,6 +175,7 @@ public:
   // Accessors for AtomS3R LCD
   bool isDawActive() const { return dawActive; }
   uint8_t activeChannel() const { return activeCh; }
+  BusRoute activeRoute() const { return router.route(activeCh); }
   const char* pageName() const {
     switch (page) {
       case Page::Sound:    return "SND";
@@ -158,8 +190,6 @@ public:
   }
   const char* lastParamLabel() const { return lastLabel; }
   const char* lastParamValue() const { return lastValue; }
-  int8_t lastParamBar() const { return lastBarVal; }
-  bool isLastParamBipolar() const { return lastBarBipolar; }
   bool consumeLcdDirty() {
     bool d = lcdDirty;
     lcdDirty = false;
@@ -167,6 +197,7 @@ public:
   }
 
 private:
+  MidiRouter& router;
   Sam2695& synth;
   UsbMidiHost& usb;
 
@@ -177,6 +208,9 @@ private:
   Page page = Page::Sound;
   bool dawActive = false;
   bool triedAltRel = false;
+  bool wifiToggleReq = false;
+  bool panicPadHeld = false;
+  bool panicComboUsed = false;
 
   uint8_t heldNoteCh[128] = {};
   uint8_t sustainCh = 0;
@@ -194,8 +228,6 @@ private:
 
   char lastLabel[24] = "Waiting USB...";
   char lastValue[24] = "Plug Launchkey";
-  int8_t lastBarVal = -1;
-  bool lastBarBipolar = false;
 
   static uint8_t clamp7(int v) { return static_cast<uint8_t>(constrain(v, 0, 127)); }
 
@@ -211,29 +243,48 @@ private:
   }
 
   void releaseAllTrackedNotes() {
-    synth.panic();
+    router.panic();
     std::memset(heldNoteCh, 0, sizeof(heldNoteCh));
     sustainCh = 0;
     auditionCh = 0;
     auditionNote = 0;
   }
 
-  void showPopup(const char* label, const char* val, int8_t barVal = -1, bool bipolar = false) {
+  void showPopup(const char* label, const char* val) {
     snprintf(lastLabel, sizeof(lastLabel), "%s", label);
     snprintf(lastValue, sizeof(lastValue), "%s", val);
-    lastBarVal = barVal;
-    lastBarBipolar = bipolar;
     popupDirty = true;
     lcdDirty = true;
   }
 
   void handleDawPadPress(uint8_t note) {
+    // Combo while holding Bottom Pad 8 (Panic, note 119):
+    //   + Top Pad 1 (96): Toggle Wi-Fi/OTA mode
+    //   + Top Pad 2 (97): Cycle MIDI Bus route for active channel
+    if (panicPadHeld) {
+      if (note == lk4::PAD_TOP_ROW[0]) {
+        panicComboUsed = true;
+        wifiToggleReq = true;
+        return;
+      }
+      if (note == lk4::PAD_TOP_ROW[1]) {
+        panicComboUsed = true;
+        BusRoute r = router.cycleRoute(activeCh);
+        char title[24];
+        snprintf(title, sizeof(title), "CH%02d Route", activeCh);
+        showPopup(title, busRouteLongName(r));
+        statDirty = true;
+        return;
+      }
+    }
+
     // Top row: Channel select
     for (uint8_t i = 0; i < 8; ++i) {
       if (note == lk4::PAD_TOP_ROW[i]) {
         activeCh = PAD_CHANNELS[i];
-        char chTitle[20];
-        snprintf(chTitle, sizeof(chTitle), activeCh == 10 ? "CH 10 Drums" : "CH %d", activeCh);
+        char chTitle[24];
+        snprintf(chTitle, sizeof(chTitle), "CH%02d [%s]", activeCh,
+                 busRouteShortName(router.route(activeCh)));
         showPopup(chTitle, currentPatchName());
         padsDirty = statDirty = true;
         return;
@@ -249,48 +300,55 @@ private:
       case 115: { // Next GM family (+8 aligned) or next GM drum kit on Ch 10
         if (activeCh == 10) {
           uint8_t nextIdx = (gm::drumKitIndex(st.program) + 1) % gm::DRUM_KIT_COUNT;
-          synth.setProgram(activeCh, st.bank, gm::DRUM_KITS[nextIdx]);
+          router.setProgram(activeCh, st.bank, gm::DRUM_KITS[nextIdx]);
           showPopup("Drum Kit", currentPatchName());
         } else {
           uint8_t nextFam = ((st.program / 8) + 1) % 16;
-          synth.setProgram(activeCh, st.bank, static_cast<uint8_t>(nextFam * 8));
+          router.setProgram(activeCh, st.bank, static_cast<uint8_t>(nextFam * 8));
           showPopup(gm::FAMILY_NAMES[nextFam], currentPatchName());
         }
         statDirty = true;
         break;
       }
       case 116: // Mute toggle
-        synth.setMute(activeCh, !st.muted);
+        router.setMute(activeCh, !st.muted);
         showPopup(st.muted ? "Channel Muted" : "Channel Active", currentPatchName());
         padsDirty = true;
         break;
-      case 117: // Audition note on (remember channel + note so release never hangs)
+      case 117: // Audition note on
         if (auditionCh != 0) {
-          synth.noteOff(auditionCh, auditionNote, 0);
+          router.noteOff(auditionCh, auditionNote, 0);
         }
         auditionCh = activeCh;
         auditionNote = (activeCh == 10) ? 36 : 60;
-        synth.noteOn(auditionCh, auditionNote, 110);
+        router.noteOn(auditionCh, auditionNote, 110);
         showPopup("Audition", currentPatchName());
         padsDirty = true;
         break;
       case 118: // Glide toggle
-        synth.setGlide(activeCh, !st.glideOn);
+        router.setGlide(activeCh, !st.glideOn);
         showPopup("Glide", st.glideOn ? "ON" : "OFF");
         padsDirty = true;
         break;
-      case 119: // MIDI Panic
-        triggerPanic();
+      case 119: // Panic (fires on release unless used as combo modifier)
+        panicPadHeld = true;
+        panicComboUsed = false;
         break;
     }
   }
 
   void handleDawPadRelease(uint8_t note) {
     if (note == 117 && auditionCh != 0) {
-      synth.noteOff(auditionCh, auditionNote, 0);
+      router.noteOff(auditionCh, auditionNote, 0);
       auditionCh = 0;
       auditionNote = 0;
       padsDirty = true;
+    } else if (note == 119) {
+      if (panicPadHeld && !panicComboUsed) {
+        triggerPanic();
+      }
+      panicPadHeld = false;
+      panicComboUsed = false;
     }
   }
 
@@ -306,7 +364,7 @@ private:
       switch (enc) {
         case 0: {
           uint8_t p = step(st.program);
-          synth.setProgram(activeCh, st.bank, p);
+          router.setProgram(activeCh, st.bank, p);
           snprintf(valBuf, sizeof(valBuf), "%03d %s", p, currentPatchName());
           showPopup("Program", valBuf);
           statDirty = true;
@@ -315,15 +373,16 @@ private:
         case 1: {
           if (activeCh == 10) {
             int maxIdx = static_cast<int>(gm::DRUM_KIT_COUNT) - 1;
-            int idx = isRel ? constrain(static_cast<int>(gm::drumKitIndex(st.program)) + (val > 0 ? 1 : -1), 0, maxIdx)
-                            : constrain((val * static_cast<int>(gm::DRUM_KIT_COUNT)) / 128, 0, maxIdx);
-            synth.setProgram(activeCh, st.bank, gm::DRUM_KITS[idx]);
+            int idx = isRel
+                          ? constrain(static_cast<int>(gm::drumKitIndex(st.program)) + (val > 0 ? 1 : -1), 0, maxIdx)
+                          : constrain((val * static_cast<int>(gm::DRUM_KIT_COUNT)) / 128, 0, maxIdx);
+            router.setProgram(activeCh, st.bank, gm::DRUM_KITS[idx]);
             showPopup("Drum Kit", currentPatchName());
           } else {
             int fam = isRel ? constrain((st.program / 8) + (val > 0 ? 1 : -1), 0, 15)
                             : constrain(val / 8, 0, 15);
             uint8_t p = static_cast<uint8_t>(fam * 8);
-            synth.setProgram(activeCh, st.bank, p);
+            router.setProgram(activeCh, st.bank, p);
             showPopup(gm::FAMILY_NAMES[fam], currentPatchName());
           }
           statDirty = true;
@@ -331,140 +390,130 @@ private:
         }
         case 2:
           st.volume = step(st.volume);
-          if (!st.muted) synth.cc(activeCh, 7, st.volume);
+          if (!st.muted) router.cc(activeCh, 7, st.volume);
           snprintf(valBuf, sizeof(valBuf), "%d", st.volume);
-          showPopup("Volume", valBuf, st.volume);
+          showPopup("Volume", valBuf);
           break;
         case 3:
           st.pan = step(st.pan);
-          synth.cc(activeCh, 10, st.pan);
+          router.cc(activeCh, 10, st.pan);
           formatPan(valBuf, sizeof(valBuf), st.pan);
-          showPopup("Pan", valBuf, st.pan, true);
+          showPopup("Pan", valBuf);
           break;
         case 4:
           st.reverb = step(st.reverb);
-          synth.cc(activeCh, 91, st.reverb);
+          router.cc(activeCh, 91, st.reverb);
           snprintf(valBuf, sizeof(valBuf), "%d", st.reverb);
-          showPopup("Reverb Send", valBuf, st.reverb);
+          showPopup("Reverb Send", valBuf);
           break;
         case 5:
           st.chorus = step(st.chorus);
-          synth.cc(activeCh, 93, st.chorus);
+          router.cc(activeCh, 93, st.chorus);
           snprintf(valBuf, sizeof(valBuf), "%d", st.chorus);
-          showPopup("Chorus Send", valBuf, st.chorus);
+          showPopup("Chorus Send", valBuf);
           break;
         case 6:
-          st.cutoff = step(st.cutoff);
-          synth.cc(activeCh, 74, st.cutoff);
+          router.setFilterCutoff(activeCh, step(st.cutoff));
           snprintf(valBuf, sizeof(valBuf), "%d", st.cutoff);
-          showPopup("Cutoff", valBuf, st.cutoff);
+          showPopup("Cutoff", valBuf);
           break;
         case 7:
-          st.resonance = step(st.resonance);
-          synth.cc(activeCh, 71, st.resonance);
+          router.setFilterResonance(activeCh, step(st.resonance));
           snprintf(valBuf, sizeof(valBuf), "%d", st.resonance);
-          showPopup("Resonance", valBuf, st.resonance);
+          showPopup("Resonance", valBuf);
           break;
       }
     } else if (page == Page::Tone) {
       switch (enc) {
         case 0:
-          st.attack = step(st.attack);
-          synth.cc(activeCh, 73, st.attack);
+          router.setAttack(activeCh, step(st.attack));
           snprintf(valBuf, sizeof(valBuf), "%d", st.attack);
-          showPopup("Attack", valBuf, st.attack);
+          showPopup("Attack", valBuf);
           break;
         case 1:
-          st.decay = step(st.decay);
-          synth.cc(activeCh, 75, st.decay);
+          router.setDecay(activeCh, step(st.decay));
           snprintf(valBuf, sizeof(valBuf), "%d", st.decay);
-          showPopup("Decay", valBuf, st.decay);
+          showPopup("Decay", valBuf);
           break;
         case 2:
-          st.release = step(st.release);
-          synth.cc(activeCh, 72, st.release);
+          router.setRelease(activeCh, step(st.release));
           snprintf(valBuf, sizeof(valBuf), "%d", st.release);
-          showPopup("Release", valBuf, st.release);
+          showPopup("Release", valBuf);
           break;
         case 3:
           st.glideTime = step(st.glideTime);
-          synth.cc(activeCh, 5, st.glideTime);
+          router.cc(activeCh, 5, st.glideTime);
           snprintf(valBuf, sizeof(valBuf), "%d", st.glideTime);
-          showPopup("Glide Time", valBuf, st.glideTime);
+          showPopup("Glide Time", valBuf);
           break;
         case 4:
-          st.vibRate = step(st.vibRate);
-          synth.cc(activeCh, 76, st.vibRate);
+          router.setVibRate(activeCh, step(st.vibRate));
           snprintf(valBuf, sizeof(valBuf), "%d", st.vibRate);
-          showPopup("Vib Rate", valBuf, st.vibRate);
+          showPopup("Vib Rate", valBuf);
           break;
         case 5:
-          st.vibDepth = step(st.vibDepth);
-          synth.cc(activeCh, 77, st.vibDepth);
+          router.setVibDepth(activeCh, step(st.vibDepth));
           snprintf(valBuf, sizeof(valBuf), "%d", st.vibDepth);
-          showPopup("Vib Depth", valBuf, st.vibDepth);
+          showPopup("Vib Depth", valBuf);
           break;
         case 6:
-          st.vibDelay = step(st.vibDelay);
-          synth.cc(activeCh, 78, st.vibDelay);
+          router.setVibDelay(activeCh, step(st.vibDelay));
           snprintf(valBuf, sizeof(valBuf), "%d", st.vibDelay);
-          showPopup("Vib Delay", valBuf, st.vibDelay);
+          showPopup("Vib Delay", valBuf);
           break;
         case 7:
           st.expr = step(st.expr);
-          synth.cc(activeCh, 11, st.expr);
+          router.cc(activeCh, 11, st.expr);
           snprintf(valBuf, sizeof(valBuf), "%d", st.expr);
-          showPopup("Expression", valBuf, st.expr);
+          showPopup("Expression", valBuf);
           break;
       }
     } else if (page == Page::MasterFx) {
       switch (enc) {
         case 0:
-          synth.sendMasterVolume(step(gl.masterVol));
+          router.setMasterVolume(step(gl.masterVol));
           snprintf(valBuf, sizeof(valBuf), "%d", gl.masterVol);
-          showPopup("Master Vol", valBuf, gl.masterVol);
+          showPopup("Master Vol", valBuf);
           break;
-        case 1:
-          gl.reverbType = static_cast<uint8_t>(
+        case 1: {
+          uint8_t rt = static_cast<uint8_t>(
               isRel ? constrain(gl.reverbType + (val > 0 ? 1 : -1), 0, 7)
                     : constrain(val / 16, 0, 7));
-          synth.sendGsParam(0x30, gl.reverbType);
+          router.setReverbType(rt);
           showPopup("Reverb Type", gm::REVERB_TYPES[gl.reverbType]);
           break;
+        }
         case 2:
-          gl.reverbLevel = step(gl.reverbLevel);
-          synth.sendGsParam(0x33, gl.reverbLevel);
+          router.setReverbLevel(step(gl.reverbLevel));
           snprintf(valBuf, sizeof(valBuf), "%d", gl.reverbLevel);
-          showPopup("Reverb Level", valBuf, gl.reverbLevel);
+          showPopup("Reverb Level", valBuf);
           break;
         case 3:
-          gl.reverbTime = step(gl.reverbTime);
-          synth.sendGsParam(0x34, gl.reverbTime);
+          router.setReverbTime(step(gl.reverbTime));
           snprintf(valBuf, sizeof(valBuf), "%d", gl.reverbTime);
-          showPopup("Reverb Time", valBuf, gl.reverbTime);
+          showPopup("Reverb Time", valBuf);
           break;
-        case 4:
-          gl.chorusType = static_cast<uint8_t>(
+        case 4: {
+          uint8_t ct = static_cast<uint8_t>(
               isRel ? constrain(gl.chorusType + (val > 0 ? 1 : -1), 0, 7)
                     : constrain(val / 16, 0, 7));
-          synth.sendGsParam(0x38, gl.chorusType);
+          router.setChorusType(ct);
           showPopup("Chorus Type", gm::CHORUS_TYPES[gl.chorusType]);
           break;
+        }
         case 5:
-          gl.chorusLevel = step(gl.chorusLevel);
-          synth.sendGsParam(0x3A, gl.chorusLevel);
+          router.setChorusLevel(step(gl.chorusLevel));
           snprintf(valBuf, sizeof(valBuf), "%d", gl.chorusLevel);
-          showPopup("Chorus Level", valBuf, gl.chorusLevel);
+          showPopup("Chorus Level", valBuf);
           break;
         case 6:
-          gl.chorusDepth = step(gl.chorusDepth);
-          synth.sendGsParam(0x3C, gl.chorusDepth);
+          router.setChorusDepth(step(gl.chorusDepth));
           snprintf(valBuf, sizeof(valBuf), "%d", gl.chorusDepth);
-          showPopup("Chorus Depth", valBuf, gl.chorusDepth);
+          showPopup("Chorus Depth", valBuf);
           break;
         case 7: {
           uint8_t nextBank = isRel ? clamp7(st.bank + (val > 0 ? 1 : -1)) : clamp7(val);
-          synth.setProgram(activeCh, nextBank, st.program);
+          router.setProgram(activeCh, nextBank, st.program);
           snprintf(valBuf, sizeof(valBuf), "Bank %d", st.bank);
           showPopup("Bank MSB", valBuf);
           break;
@@ -507,20 +556,15 @@ private:
                        sel ? 0x20 : 0x05,
                        sel ? 0x7F : 0x20);
     }
-    // Pad 4: Family / Drum Kit jump (cyan)
     sendPadIfChanged(11, lk4::PAD_BOT_ROW[3], 0x00, 0x30, 0x40);
-    // Pad 5: Mute (bright red when muted)
     sendPadIfChanged(12, lk4::PAD_BOT_ROW[4],
                      st.muted ? 0x7F : 0x10,
                      st.muted ? 0x00 : 0x20, 0x00);
-    // Pad 6: Audition (bright white while held, dim otherwise)
     uint8_t aud = (auditionCh != 0) ? 0x7F : 0x25;
     sendPadIfChanged(13, lk4::PAD_BOT_ROW[5], aud, aud, aud);
-    // Pad 7: Glide (purple when active)
     sendPadIfChanged(14, lk4::PAD_BOT_ROW[6],
                      st.glideOn ? 0x60 : 0x10, 0x00,
                      st.glideOn ? 0x7F : 0x15);
-    // Pad 8: Panic (dim red)
     sendPadIfChanged(15, lk4::PAD_BOT_ROW[7], 0x35, 0x00, 0x00);
 
     padCacheValid = true;
@@ -529,18 +573,21 @@ private:
   void sendStationaryOled() {
     uint8_t buf[44];
     char line0[20], line1[20];
-    snprintf(line0, sizeof(line0), "CH%02d [%s]", activeCh, pageName());
+    snprintf(line0, sizeof(line0), "CH%02d %s %s", activeCh, pageName(),
+             busRouteShortName(router.route(activeCh)));
     snprintf(line1, sizeof(line1), "%03d %s", synth.channel(activeCh).program, currentPatchName());
 
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayConfig(buf, lk4::DISP_STATIONARY, 0x01));
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayConfig(buf, lk4::DISP_STATIONARY, lk4::DISP_CFG_2LINE));
     usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), lk4::DISP_STATIONARY, 0, line0));
     usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), lk4::DISP_STATIONARY, 1, line1));
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayTrigger(buf, lk4::DISP_STATIONARY));
   }
 
   void sendPopupOled() {
     uint8_t buf[44];
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayConfig(buf, lk4::DISP_POPUP, 0x01));
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayConfig(buf, lk4::DISP_POPUP, lk4::DISP_CFG_2LINE));
     usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), lk4::DISP_POPUP, 0, lastLabel));
     usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), lk4::DISP_POPUP, 1, lastValue));
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayTrigger(buf, lk4::DISP_POPUP));
   }
 };
