@@ -5,7 +5,7 @@
 
 struct UsbMidiEvent {
   uint8_t port;   // 0 = standard MIDI port, 1 = DAW port
-  uint8_t status; // MIDI status byte (e.g. 0x90, 0x80, 0xB0, 0xE0)
+  uint8_t status; // MIDI status byte (0x90, 0x80, 0xB0, 0xE0, ...)
   uint8_t data1;
   uint8_t data2;
 };
@@ -20,7 +20,7 @@ public:
 
     usb_host_client_config_t clientCfg = {};
     clientCfg.is_synchronous = false;
-    clientCfg.max_num_event_msg = 8;
+    clientCfg.max_num_event_msg = 16;
     clientCfg.async.client_event_callback = onClientEvent;
     clientCfg.async.callback_arg = this;
     return usb_host_client_register(&clientCfg, &clientHdl) == ESP_OK;
@@ -32,6 +32,9 @@ public:
     if (clientHdl) {
       usb_host_client_handle_events(clientHdl, 0);
     }
+    for (uint8_t ep = 0; ep < outCount; ++ep) {
+      if (!outBusy[ep]) flushTx(ep);
+    }
   }
 
   bool isConnected() const { return connected && outCount > 0; }
@@ -39,43 +42,43 @@ public:
   bool popEvent(UsbMidiEvent& out) {
     if (qTail == qHead) return false;
     out = queue[qTail];
-    qTail = (qTail + 1) % QUEUE_SIZE;
+    qTail = (qTail + 1) % RX_QUEUE_SIZE;
     return true;
   }
 
-  // Send raw MIDI bytes (Channel Voice or SysEx) to logical port 0 (MIDI) or 1 (DAW)
+  // Non-blocking enqueue/send to logical port 0 (MIDI) or 1 (DAW)
   bool send(uint8_t port, const uint8_t* data, size_t len) {
-    if (!isConnected() || !data || len == 0) return false;
+    if (!isConnected() || !data || len == 0 || len > MAX_TX_BYTES) return false;
 
-    // Devices with 2 bulk OUT endpoints use endpoint[port] + cable 0;
-    // devices with 1 bulk OUT endpoint multiplex ports via USB cable nibble.
-    uint8_t epIdx = (outCount >= 2 && port < outCount) ? port : 0;
+    uint8_t ep = (outCount >= 2 && port < outCount) ? port : 0;
     uint8_t cable = (outCount >= 2) ? 0 : (port & 0x0F);
 
-    for (int tries = 0; tries < 25; ++tries) {
-      if (!outBusy[epIdx]) break;
-      task();
-      delay(1);
+    if (!outBusy[ep] && txHead[ep] == txTail[ep]) {
+      return submitNow(ep, cable, data, len);
     }
-    if (outBusy[epIdx]) return false;
 
-    usb_transfer_t* xfer = outXfers[epIdx];
-    size_t maxPkts = xfer->data_buffer_size / 4;
-    size_t pkts = packUsbMidi(data, len, xfer->data_buffer, maxPkts, cable);
-    if (pkts == 0) return false;
+    uint8_t next = (txHead[ep] + 1) % TX_QUEUE_SIZE;
+    if (next == txTail[ep]) return false; // TX queue full
 
-    xfer->num_bytes = pkts * 4;
-    outBusy[epIdx] = true;
-    if (usb_host_transfer_submit(xfer) != ESP_OK) {
-      outBusy[epIdx] = false;
-      return false;
-    }
+    TxPacket& pkt = txRing[ep][txHead[ep]];
+    pkt.cable = cable;
+    pkt.len = static_cast<uint8_t>(len);
+    std::memcpy(pkt.data, data, len);
+    txHead[ep] = next;
     return true;
   }
 
 private:
-  static constexpr size_t QUEUE_SIZE = 64;
-  static constexpr size_t MAX_EPS = 4;
+  static constexpr size_t RX_QUEUE_SIZE = 256;
+  static constexpr size_t TX_QUEUE_SIZE = 24;
+  static constexpr size_t MAX_TX_BYTES  = 48;
+  static constexpr size_t MAX_EPS       = 4;
+
+  struct TxPacket {
+    uint8_t cable;
+    uint8_t len;
+    uint8_t data[MAX_TX_BYTES];
+  };
 
   usb_host_client_handle_t clientHdl = nullptr;
   usb_device_handle_t devHdl = nullptr;
@@ -91,15 +94,42 @@ private:
   volatile bool outBusy[MAX_EPS] = {};
   uint8_t outCount = 0;
 
-  UsbMidiEvent queue[QUEUE_SIZE] = {};
-  volatile uint8_t qHead = 0;
-  volatile uint8_t qTail = 0;
+  UsbMidiEvent queue[RX_QUEUE_SIZE] = {};
+  volatile uint16_t qHead = 0;
+  volatile uint16_t qTail = 0;
+
+  TxPacket txRing[MAX_EPS][TX_QUEUE_SIZE] = {};
+  volatile uint8_t txHead[MAX_EPS] = {};
+  volatile uint8_t txTail[MAX_EPS] = {};
 
   void pushEvent(uint8_t port, uint8_t status, uint8_t d1, uint8_t d2) {
-    uint8_t next = (qHead + 1) % QUEUE_SIZE;
-    if (next == qTail) return; // Drop if full
+    uint16_t next = (qHead + 1) % RX_QUEUE_SIZE;
+    if (next == qTail) return;
     queue[qHead] = {port, status, d1, d2};
     qHead = next;
+  }
+
+  bool submitNow(uint8_t ep, uint8_t cable, const uint8_t* data, size_t len) {
+    usb_transfer_t* xfer = outXfers[ep];
+    if (!xfer) return false;
+    size_t maxPkts = xfer->data_buffer_size / 4;
+    size_t pkts = packUsbMidi(data, len, xfer->data_buffer, maxPkts, cable);
+    if (pkts == 0) return false;
+
+    xfer->num_bytes = pkts * 4;
+    outBusy[ep] = true;
+    if (usb_host_transfer_submit(xfer) != ESP_OK) {
+      outBusy[ep] = false;
+      return false;
+    }
+    return true;
+  }
+
+  void flushTx(uint8_t ep) {
+    if (!connected || outBusy[ep] || txTail[ep] == txHead[ep]) return;
+    const TxPacket& pkt = txRing[ep][txTail[ep]];
+    txTail[ep] = (txTail[ep] + 1) % TX_QUEUE_SIZE;
+    submitNow(ep, pkt.cable, pkt.data, pkt.len);
   }
 
   static size_t packUsbMidi(const uint8_t* data, size_t len, uint8_t* dst,
@@ -152,9 +182,7 @@ private:
     if (usb_host_device_open(clientHdl, addr, &devHdl) != ESP_OK) return;
 
     const usb_config_desc_t* cfgDesc = nullptr;
-    if (usb_host_get_active_config_descriptor(devHdl, &cfgDesc) != ESP_OK || !cfgDesc) {
-      return;
-    }
+    if (usb_host_get_active_config_descriptor(devHdl, &cfgDesc) != ESP_OK || !cfgDesc) return;
 
     const uint8_t* raw = reinterpret_cast<const uint8_t*>(cfgDesc);
     size_t offset = 0;
@@ -192,6 +220,7 @@ private:
               xfer->callback = onOutTransfer;
               xfer->context = this;
               outBusy[outCount] = false;
+              txHead[outCount] = txTail[outCount] = 0;
               outXfers[outCount++] = xfer;
             }
           }
@@ -222,6 +251,7 @@ private:
         outXfers[i] = nullptr;
       }
       outBusy[i] = false;
+      txHead[i] = txTail[i] = 0;
     }
     inCount = outCount = 0;
 
@@ -279,6 +309,7 @@ private:
     for (uint8_t i = 0; i < self->outCount; ++i) {
       if (self->outXfers[i] == xfer) {
         self->outBusy[i] = false;
+        self->flushTx(i);
         break;
       }
     }

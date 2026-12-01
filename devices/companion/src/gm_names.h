@@ -1,0 +1,89 @@
+#pragma once
+#include <Arduino.h>
+
+namespace gm {
+
+constexpr const char* FAMILY_NAMES[16] = {
+  "Piano", "ChromPerc", "Organ", "Guitar",
+  "Bass", "Strings", "Ensemble", "Brass",
+  "Reed", "Pipe", "SynthLead", "SynthPad",
+  "SynthFX", "Ethnic", "Percuss", "SoundFX"
+};
+
+constexpr const char* REVERB_TYPES[8] = {
+  "Room 1", "Room 2", "Room 3", "Hall 1",
+  "Hall 2", "Plate", "Delay", "Pan Delay"
+};
+
+constexpr const char* CHORUS_TYPES[8] = {
+  "Chorus 1", "Chorus 2", "Chorus 3", "Chorus 4",
+  "FB Chorus", "Flanger", "Short Dly", "FB Delay"
+};
+
+constexpr const char* PATCH_NAMES[128] = {
+  // 0-7 Piano
+  "Grand Piano", "Bright Piano", "Elec Grand", "Honky-Tonk",
+  "E.Piano 1", "E.Piano 2", "Harpsichord", "Clavinet",
+  // 8-15 Chromatic Percussion
+  "Celesta", "Glockenspiel", "Music Box", "Vibraphone",
+  "Marimba", "Xylophone", "TubularBells", "Dulcimer",
+  // 16-23 Organ
+  "Drawbar Org", "Perc Organ", "Rock Organ", "Church Organ",
+  "Reed Organ", "Accordion", "Harmonica", "Tango Accord",
+  // 24-31 Guitar
+  "Nylon Guitar", "Steel Guitar", "Jazz Guitar", "Clean Guitar",
+  "Muted Guitar", "Overdrive Gt", "Dist Guitar", "Gt Harmonics",
+  // 32-39 Bass
+  "Acoustic Bs", "Finger Bass", "Pick Bass", "Fretless Bs",
+  "Slap Bass 1", "Slap Bass 2", "Synth Bass 1", "Synth Bass 2",
+  // 40-47 Strings
+  "Violin", "Viola", "Cello", "Contrabass",
+  "Trem Strings", "Pizz Strings", "Orch Harp", "Timpani",
+  // 48-55 Ensemble
+  "Strings 1", "Strings 2", "SynStrings 1", "SynStrings 2",
+  "Choir Aahs", "Voice Oohs", "Synth Voice", "Orch Hit",
+  // 56-63 Brass
+  "Trumpet", "Trombone", "Tuba", "MutedTrumpet",
+  "French Horn", "Brass Sect", "SynthBrass 1", "SynthBrass 2",
+  // 64-71 Reed
+  "Soprano Sax", "Alto Sax", "Tenor Sax", "Baritone Sax",
+  "Oboe", "English Horn", "Bassoon", "Clarinet",
+  // 72-79 Pipe
+  "Piccolo", "Flute", "Recorder", "Pan Flute",
+  "Blown Bottle", "Shakuhachi", "Whistle", "Ocarina",
+  // 80-87 Synth Lead
+  "Square Lead", "Saw Lead", "Calliope", "Chiff Lead",
+  "Charang", "Voice Lead", "Fifths Lead", "Bass + Lead",
+  // 88-95 Synth Pad
+  "New Age Pad", "Warm Pad", "Polysynth", "Choir Pad",
+  "Bowed Pad", "Metallic Pad", "Halo Pad", "Sweep Pad",
+  // 96-103 Synth Effects
+  "FX Rain", "FXSoundtrack", "FX Crystal", "FXAtmosphere",
+  "FXBrightness", "FX Goblins", "FX Echoes", "FX Sci-Fi",
+  // 104-111 Ethnic
+  "Sitar", "Banjo", "Shamisen", "Koto",
+  "Kalimba", "Bagpipe", "Fiddle", "Shanai",
+  // 112-119 Percussive
+  "Tinkle Bell", "Agogo", "Steel Drums", "Woodblock",
+  "Taiko Drum", "Melodic Tom", "Synth Drum", "Rev Cymbal",
+  // 120-127 Sound Effects
+  "Fret Noise", "Breath Noise", "Seashore", "Bird Tweet",
+  "Telephone", "Helicopter", "Applause", "Gunshot"
+};
+
+inline const char* drumKitName(uint8_t prog) {
+  switch (prog) {
+    case 0:  return "Standard Kit";
+    case 8:  return "Room Kit";
+    case 16: return "Power Kit";
+    case 24: return "Electronic";
+    case 25: return "TR-808 Kit";
+    case 32: return "Jazz Kit";
+    case 40: return "Brush Kit";
+    case 48: return "OrchestraKit";
+    case 56: return "SFX Kit";
+    default: return "Drum Kit";
+  }
+}
+
+} // namespace gm
