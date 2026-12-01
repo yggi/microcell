@@ -49,9 +49,16 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 <h1><span>AtomS3R KeyCompanion v2</span><span id="status" class="pill">Loading...</span></h1>
 
 <div class="card">
-  <h2>1. 8-Track Suitcase Routing Matrix</h2>
+  <h2 style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <span>1. 8-Track Suitcase Routing Matrix</span>
+    <span style="display:flex;align-items:center;gap:6px;font-weight:400">
+      <button id="playBtn" class="sec" style="padding:4px 10px;font-size:.8rem" onclick="togglePlay()">Play</button>
+      <input id="bpmIn" type="number" min="40" max="240" value="120" style="width:62px;padding:3px 6px">
+      <button class="sec" style="padding:4px 9px;font-size:.8rem" onclick="setBpm()">BPM</button>
+    </span>
+  </h2>
   <table>
-    <thead><tr><th>Track</th><th>Bus</th><th>MIDI Ch</th><th>Transpose</th><th>Scale Lock</th></tr></thead>
+    <thead><tr><th>Track</th><th>Bus</th><th>MIDI Ch</th><th>Transpose</th><th>Scale Lock</th><th>Pattern</th></tr></thead>
     <tbody id="tracks"></tbody>
   </table>
   <div style="margin-top:10px">
@@ -143,7 +150,8 @@ function buildTracks(list){
     tr.innerHTML = `<td><b>T${i+1}</b> ${t.lbl}</td><td>${busSel}</td>`+
       `<td><input id="tc${i}" type="number" min="1" max="16" value="${t.ch}"></td>`+
       `<td><input id="tf${i}" type="checkbox"${t.tr?' checked':''}></td>`+
-      `<td><input id="ts${i}" type="checkbox"${t.sl?' checked':''}></td>`;
+      `<td><input id="ts${i}" type="checkbox"${t.sl?' checked':''}></td>`+
+      `<td><button class="sec" style="padding:3px 8px;font-size:.78rem" onclick="clearTrack(${i})">Clear</button></td>`;
     tb.appendChild(tr);
   });
 }
@@ -153,6 +161,8 @@ async function loadStatus(){
     const r = await fetch('/api/status');
     const s = await r.json();
     document.getElementById('status').textContent = `${s.mode} ${s.ip} | ${s.host}.local | ${s.bpm} BPM | USB:${s.usb?'OK':'WAIT'}`;
+    document.getElementById('playBtn').textContent = s.play ? 'Stop' : 'Play';
+    document.getElementById('bpmIn').value = s.bpm || 120;
     document.getElementById('ssid').value = s.ssid || '';
     document.getElementById('host').value = s.host || 'keycompanion';
     buildTracks(s.tracks || []);
@@ -172,6 +182,22 @@ async function loadStatus(){
       document.getElementById('l6A2').value = m[8]; document.getElementById('l6Trm').value = m[9];
     }
   }catch(e){}
+}
+
+async function togglePlay(){
+  const res = await fetch('/api/transport', {method:'POST', body:new URLSearchParams({play:'toggle'})});
+  if(res.ok) loadStatus();
+}
+
+async function setBpm(){
+  const bpm = document.getElementById('bpmIn').value;
+  const res = await fetch('/api/transport', {method:'POST', body:new URLSearchParams({bpm})});
+  if(res.ok) loadStatus();
+}
+
+async function clearTrack(i){
+  const res = await fetch('/api/tracks/clear', {method:'POST', body:new URLSearchParams({i})});
+  document.getElementById('trkMsg').textContent = res.ok ? `T${i+1} pattern cleared` : 'Error';
 }
 
 async function saveTracks(){
@@ -365,6 +391,7 @@ public:
         startServices();
         logPrintf("Wi-Fi STA up: %s (%s.local)", ipStr.c_str(), hostname.c_str());
         stateDirty = true;
+        ipPopupPending = true;
       } else if (nowMs - connectStartMs >= STA_TIMEOUT_MS) {
         logPrintf("STA timeout -> fallback SoftAP");
         WiFi.disconnect(true);
@@ -408,6 +435,12 @@ public:
     return c;
   }
 
+  bool consumeIpPopup() {
+    bool p = ipPopupPending;
+    ipPopupPending = false;
+    return p;
+  }
+
 private:
   MidiRouter& router;
   Sequencer& seq;
@@ -417,6 +450,7 @@ private:
   bool servicesStarted = false;
   bool stateDirty = false;
   bool configChanged = false;
+  bool ipPopupPending = false;
   bool usbConnected = false;
   bool dawActive = false;
 
@@ -434,6 +468,21 @@ private:
   String hostname = "keycompanion";
   String activeSsid;
   String ipStr = "0.0.0.0";
+
+  static String jsonEscape(const String& in) {
+    String out;
+    out.reserve(in.length() + 4);
+    for (size_t i = 0; i < in.length(); ++i) {
+      char c = in.charAt(i);
+      if (c == '"' || c == '\\') {
+        out += '\\';
+        out += c;
+      } else if (static_cast<uint8_t>(c) >= 0x20) {
+        out += c;
+      }
+    }
+    return out;
+  }
 
   void loadConfig() {
     Preferences prefs;
@@ -471,6 +520,7 @@ private:
     startServices();
     logPrintf("SoftAP up: %s (%s)", AP_SSID, ipStr.c_str());
     stateDirty = true;
+    ipPopupPending = true;
   }
 
   void startServices() {
@@ -524,19 +574,20 @@ private:
 
     server.on("/api/status", HTTP_GET, [this]() {
       String j;
-      j.reserve(768);
+      j.reserve(820);
       j += "{\"mode\":\""; j += modeLabel();
-      j += "\",\"ssid\":\""; j += staSsid;
+      j += "\",\"ssid\":\""; j += jsonEscape(staSsid);
       j += "\",\"ip\":\""; j += ipStr;
-      j += "\",\"host\":\""; j += hostname;
+      j += "\",\"host\":\""; j += jsonEscape(hostname);
       j += "\",\"bpm\":"; j += String(seq.bpm());
+      j += ",\"play\":"; j += seq.isPlaying() ? "true" : "false";
       j += ",\"usb\":"; j += usbConnected ? "true" : "false";
       j += ",\"daw\":"; j += dawActive ? "true" : "false";
       j += ",\"tracks\":[";
       for (uint8_t i = 0; i < 8; ++i) {
         const Track& t = seq.track(i);
         if (i > 0) j += ',';
-        j += "{\"lbl\":\""; j += t.label;
+        j += "{\"lbl\":\""; j += jsonEscape(String(t.label));
         j += "\",\"bus\":"; j += String(static_cast<uint8_t>(t.bus));
         j += ",\"ch\":"; j += String(t.midiCh);
         j += ",\"tr\":"; j += t.transposeFollow ? "true" : "false";
@@ -562,30 +613,59 @@ private:
     server.on("/api/tracks", HTTP_POST, [this]() {
       String s = server.arg("t");
       int pos = 0;
-      for (uint8_t i = 0; i < 8; ++i) {
-        int comma = s.indexOf(',', pos);
-        String tok = (comma < 0) ? s.substring(pos) : s.substring(pos, comma);
-        int c1 = tok.indexOf(':');
-        int c2 = tok.indexOf(':', c1 + 1);
-        int c3 = tok.indexOf(':', c2 + 1);
-        if (c1 > 0 && c2 > c1 && c3 > c2) {
-          Track& tr = seq.track(i);
-          int b = tok.substring(0, c1).toInt();
-          int ch = tok.substring(c1 + 1, c2).toInt();
-          int tf = tok.substring(c2 + 1, c3).toInt();
-          int sl = tok.substring(c3 + 1).toInt();
-          if (b >= 0 && b <= 3) tr.bus = static_cast<BusRoute>(b);
-          tr.midiCh = constrain(ch, 1, 16);
-          tr.transposeFollow = (tf != 0);
-          tr.scaleLock = (sl != 0);
+      seq.withLock([&]() {
+        for (uint8_t i = 0; i < 8; ++i) {
+          int comma = s.indexOf(',', pos);
+          String tok = (comma < 0) ? s.substring(pos) : s.substring(pos, comma);
+          int c1 = tok.indexOf(':');
+          int c2 = tok.indexOf(':', c1 + 1);
+          int c3 = tok.indexOf(':', c2 + 1);
+          if (c1 > 0 && c2 > c1 && c3 > c2) {
+            Track& tr = seq.track(i);
+            int b = tok.substring(0, c1).toInt();
+            int ch = constrain(tok.substring(c1 + 1, c2).toInt(), 1, 16);
+            int tf = tok.substring(c2 + 1, c3).toInt();
+            int sl = tok.substring(c3 + 1).toInt();
+            BusRoute newBus = (b >= 0 && b <= 3) ? static_cast<BusRoute>(b) : tr.bus;
+            if (newBus != tr.bus || static_cast<uint8_t>(ch) != tr.midiCh) {
+              seq.flushTrackNotes(i);
+            }
+            tr.bus = newBus;
+            tr.midiCh = static_cast<uint8_t>(ch);
+            tr.transposeFollow = (tf != 0);
+            tr.scaleLock = (sl != 0);
+          }
+          if (comma < 0) break;
+          pos = comma + 1;
         }
-        if (comma < 0) break;
-        pos = comma + 1;
-      }
+      });
       seq.saveTrackConfigs();
       configChanged = true;
       stateDirty = true;
       server.send(200, "text/plain", "OK");
+    });
+
+    server.on("/api/transport", HTTP_POST, [this]() {
+      if (server.hasArg("play") && server.arg("play") == "toggle") {
+        seq.togglePlay();
+      }
+      if (server.hasArg("bpm")) {
+        seq.setBpm(static_cast<uint16_t>(constrain(server.arg("bpm").toInt(), 40, 240)));
+      }
+      configChanged = true;
+      stateDirty = true;
+      server.send(200, "text/plain", "OK");
+    });
+
+    server.on("/api/tracks/clear", HTTP_POST, [this]() {
+      int idx = server.arg("i").toInt();
+      if (idx >= 0 && idx < 8) {
+        seq.clearTrackPattern(static_cast<uint8_t>(idx));
+        configChanged = true;
+        server.send(200, "text/plain", "OK");
+      } else {
+        server.send(400, "text/plain", "Bad track index");
+      }
     });
 
     server.on("/api/transpose", HTTP_POST, [this]() {

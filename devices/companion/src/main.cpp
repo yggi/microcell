@@ -106,6 +106,9 @@ void loop() {
   uint32_t now = millis();
   net.setUsbStatus(nowConnected, controller.isDawActive());
   net.task(now);
+  if (net.consumeIpPopup()) {
+    controller.notifyWifiState(true, net.currentIp());
+  }
   if (net.consumeConfigChanged()) {
     controller.notifyExternalConfigChanged();
   }

@@ -92,10 +92,9 @@ public:
     setMasterVolume(sam.globals().masterVol);
     for (uint8_t p = 0; p < 16; ++p) {
       uint8_t ch = p + 1;
-      const auto& st = sam.channel(ch);
-      sendBusACc(ch, 0, st.bank);
-      sendBusA2(0xC0 | chNib(ch), st.program);
-      sendBusACc(ch, 7, st.volume);
+      sendBusACc(ch, 0, 0);
+      sendBusA2(0xC0 | chNib(ch), 0);
+      sendBusACc(ch, 7, 105);
       // Map GS CC1 (CC 16) -> TVF Cutoff UP and CC2 (CC 17) -> TVF Cutoff DOWN
       // for real-time bipolar filter sweeps on already-held notes
       sendBusAGsSysex(0x40, uint8_t(0x10 | p), 0x1F, 16);
@@ -275,21 +274,11 @@ public:
   }
 
   void setProgram(BusRoute bus, uint8_t ch, uint8_t bank, uint8_t prog) {
-    if (sendsToA(bus)) {
-      auto& st = sam.channel(ch);
-      st.bank = bank & 0x7F;
-      st.program = prog & 0x7F;
-    }
     cc(bus, ch, 0, bank & 0x7F);
     sendRouted2(bus, 0xC0 | chNib(ch), prog & 0x7F);
   }
 
   void setGlide(BusRoute bus, uint8_t ch, bool on, uint8_t glideTime) {
-    if (sendsToA(bus)) {
-      auto& st = sam.channel(ch);
-      st.glideOn = on;
-      st.glideTime = glideTime & 0x7F;
-    }
     if (on) cc(bus, ch, 5, glideTime & 0x7F);
     cc(bus, ch, 65, on ? 127 : 0);
   }
@@ -297,7 +286,6 @@ public:
   void setFilterCutoff(BusRoute bus, uint8_t ch, uint8_t val) {
     uint8_t v = val & 0x7F;
     if (sendsToA(bus)) {
-      sam.channel(ch).cutoff = v;
       // Live bipolar TVF Cutoff sweep on SAM2695 via GS CC1 (CC 16 = open) & CC2 (CC 17 = close)
       if (v >= 64) {
         uint8_t up = static_cast<uint8_t>(min<int>(127, (v - 64) * 2));
@@ -315,45 +303,31 @@ public:
   }
 
   void setFilterResonance(BusRoute bus, uint8_t ch, uint8_t val) {
-    uint8_t v = val & 0x7F;
-    if (sendsToA(bus)) sam.channel(ch).resonance = v;
-    sendToneParam(bus, ch, Sam2695::NRPN_TVF_RES, 71, v);
+    sendToneParam(bus, ch, Sam2695::NRPN_TVF_RES, 71, val & 0x7F);
   }
 
   void setAttack(BusRoute bus, uint8_t ch, uint8_t val) {
-    uint8_t v = val & 0x7F;
-    if (sendsToA(bus)) sam.channel(ch).attack = v;
-    sendToneParam(bus, ch, Sam2695::NRPN_ENV_ATTACK, 73, v);
+    sendToneParam(bus, ch, Sam2695::NRPN_ENV_ATTACK, 73, val & 0x7F);
   }
 
   void setDecay(BusRoute bus, uint8_t ch, uint8_t val) {
-    uint8_t v = val & 0x7F;
-    if (sendsToA(bus)) sam.channel(ch).decay = v;
-    sendToneParam(bus, ch, Sam2695::NRPN_ENV_DECAY, 75, v);
+    sendToneParam(bus, ch, Sam2695::NRPN_ENV_DECAY, 75, val & 0x7F);
   }
 
   void setRelease(BusRoute bus, uint8_t ch, uint8_t val) {
-    uint8_t v = val & 0x7F;
-    if (sendsToA(bus)) sam.channel(ch).release = v;
-    sendToneParam(bus, ch, Sam2695::NRPN_ENV_RELEASE, 72, v);
+    sendToneParam(bus, ch, Sam2695::NRPN_ENV_RELEASE, 72, val & 0x7F);
   }
 
   void setVibRate(BusRoute bus, uint8_t ch, uint8_t val) {
-    uint8_t v = val & 0x7F;
-    if (sendsToA(bus)) sam.channel(ch).vibRate = v;
-    sendToneParam(bus, ch, Sam2695::NRPN_VIB_RATE, 76, v);
+    sendToneParam(bus, ch, Sam2695::NRPN_VIB_RATE, 76, val & 0x7F);
   }
 
   void setVibDepth(BusRoute bus, uint8_t ch, uint8_t val) {
-    uint8_t v = val & 0x7F;
-    if (sendsToA(bus)) sam.channel(ch).vibDepth = v;
-    sendToneParam(bus, ch, Sam2695::NRPN_VIB_DEPTH, 77, v);
+    sendToneParam(bus, ch, Sam2695::NRPN_VIB_DEPTH, 77, val & 0x7F);
   }
 
   void setVibDelay(BusRoute bus, uint8_t ch, uint8_t val) {
-    uint8_t v = val & 0x7F;
-    if (sendsToA(bus)) sam.channel(ch).vibDelay = v;
-    sendToneParam(bus, ch, Sam2695::NRPN_VIB_DELAY, 78, v);
+    sendToneParam(bus, ch, Sam2695::NRPN_VIB_DELAY, 78, val & 0x7F);
   }
 
   void sendCircuitMasterFilter(uint8_t val) {

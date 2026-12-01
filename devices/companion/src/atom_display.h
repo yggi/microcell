@@ -181,12 +181,13 @@ private:
     } else if (ctrl.currentWorkspace() == SynthController::Workspace::TrackMix) {
       // 8 Vertical Channel Level Bars (L6max in Mixer Bank 0, Tracks 1-8 otherwise)
       bool showL6 = (ctrl.currentEncMode() == SynthController::EncMode::Mixer && ctrl.activeMixerBank() == 0);
+      uint8_t l6Idx = ctrl.activeL6StripIdx();
       const int barTop = 18, barH = 38;
       for (uint8_t i = 0; i < 8; ++i) {
         int bx = 4 + i * 15;
         uint8_t lvl = showL6 ? router.l6Strip(i).level : seq.track(i).volume;
         bool muted = showL6 ? router.l6EffectiveMuted(i) : seq.isTrackEffectivelyMuted(i);
-        bool sel = (!showL6 && i == tIdx);
+        bool sel = showL6 ? (i == l6Idx) : (i == tIdx);
         uint16_t col = showL6 ? TFT_MAGENTA : busColor(seq.track(i).bus);
         if (muted) col = TFT_DARKGREY;
 
@@ -201,19 +202,25 @@ private:
         }
       }
 
-      // Active Track Patch + 4 Compact Mini Gauges (VOL, CUT, RES, REV)
+      // Active Track Patch or L6max Strip + 4 Compact Mini Gauges
       g.setTextColor(TFT_WHITE, TFT_BLACK);
       g.setCursor(4, 60);
       if (showL6) {
-        g.print("L6MAX MIXER (BUS B)");
+        const auto& s = router.l6Strip(l6Idx);
+        bool l6Mut = router.l6EffectiveMuted(l6Idx);
+        g.printf("L6M CH%d (BUS B)%s", l6Idx + 1, s.solo ? " S" : (l6Mut ? " M" : ""));
+        drawMiniGauge(g, 3,  73, 60, "LVL", l6Mut ? 0 : s.level, l6Mut ? TFT_RED : TFT_MAGENTA);
+        drawMiniGauge(g, 65, 73, 60, "PAN", s.pan, TFT_CYAN);
+        drawMiniGauge(g, 3,  85, 60, "AX1", s.aux1, TFT_ORANGE);
+        drawMiniGauge(g, 65, 85, 60, "AX2", s.aux2, TFT_GREEN);
       } else {
         g.printf("T%d %03d %.13s", tIdx + 1, tr.program, ctrl.trackPatchName(tIdx));
+        bool trMut = seq.isTrackEffectivelyMuted(tIdx);
+        drawMiniGauge(g, 3,  73, 60, "VOL", trMut ? 0 : tr.volume, trMut ? TFT_RED : TFT_GREEN);
+        drawMiniGauge(g, 65, 73, 60, "CUT", tr.cutoff, TFT_CYAN);
+        drawMiniGauge(g, 3,  85, 60, "RES", tr.resonance, TFT_ORANGE);
+        drawMiniGauge(g, 65, 85, 60, "REV", tr.reverb, TFT_MAGENTA);
       }
-
-      drawMiniGauge(g, 3,  73, 60, "VOL", tr.muted ? 0 : tr.volume, tr.muted ? TFT_RED : TFT_GREEN);
-      drawMiniGauge(g, 65, 73, 60, "CUT", tr.cutoff, TFT_CYAN);
-      drawMiniGauge(g, 3,  85, 60, "RES", tr.resonance, TFT_ORANGE);
-      drawMiniGauge(g, 65, 85, 60, "REV", tr.reverb, TFT_MAGENTA);
 
       // Status tags (Transpose / Glide / Mute)
       char trStr[18];
@@ -268,8 +275,13 @@ private:
 
       g.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
       g.setCursor(4, 94);
-      g.printf("LEN:%2d %s %s", tr.length, Sequencer::DIV_NAMES[tr.clockDivIdx % 6],
-               music::SCALE_NAMES[static_cast<uint8_t>(seq.transposer().scale)]);
+      if (ctrl.currentWorkspace() == SynthController::Workspace::Euclidean) {
+        g.printf("P:%d/%d R:%d %s", tr.euclid.pulses, tr.euclid.steps,
+                 tr.euclid.rotation, Sequencer::DIV_NAMES[tr.clockDivIdx % 6]);
+      } else {
+        g.printf("LEN:%2d %s %s", tr.length, Sequencer::DIV_NAMES[tr.clockDivIdx % 6],
+                 music::SCALE_NAMES[static_cast<uint8_t>(seq.transposer().scale)]);
+      }
     } else {
       // Drum Pads View (Track 4 - SAM2695 Ch 10)
       const Track& drm = seq.track(3);
@@ -305,7 +317,7 @@ private:
 
     g.setTextColor(TFT_YELLOW, TFT_BLACK);
     g.setCursor(3, 118);
-    g.printf("%.9s:", ctrl.lastParamLabel());
+    g.printf("%.8s ", ctrl.lastParamLabel());
     g.setTextColor(TFT_GREEN, TFT_BLACK);
     g.print(ctrl.lastParamValue());
   }

@@ -37,6 +37,7 @@ public:
     dawActive = true;
     triedAltRel = false;
     padCacheValid = false;
+    btnCacheValid = false;
     shiftHeld = false;
     funcHeld = false;
     funcComboUsed = false;
@@ -53,6 +54,7 @@ public:
     dawActive = false;
     triedAltRel = false;
     padCacheValid = false;
+    btnCacheValid = false;
     shiftHeld = false;
     funcHeld = false;
     heldPad = -1;
@@ -123,7 +125,11 @@ public:
     // 2. DAW Port (Port 1): Channel 7 Feature Reports (Shift / Encoder Mode)
     if (ev.status == lk4::FEATURE_CC_STATUS) {
       if (ev.data1 == lk4::FEATURE_SHIFT_CC) {
-        shiftHeld = (ev.data2 > 0);
+        bool nowShift = (ev.data2 > 0);
+        if (nowShift != shiftHeld) {
+          shiftHeld = nowShift;
+          padsDirty = true;
+        }
       } else if (ev.data1 == lk4::FEATURE_ENC_MODE_CC) {
         handleLaunchkeyEncModeReport(ev.data2);
       }
@@ -201,6 +207,7 @@ public:
   uint8_t activeTrackIdx() const { return activeTrack; }
   uint8_t activeStepBank() const { return stepBank; }
   uint8_t activeMixerBank() const { return mixerBank; }
+  uint8_t activeL6StripIdx() const { return lastL6Idx; }
   uint8_t activePluginSubPage() const { return pluginSubPage; }
   const char* lastDrumName() const { return lastDrumHitName; }
   uint8_t lastDrumVel() const { return lastDrumHitVel; }
@@ -274,6 +281,7 @@ private:
   uint8_t   pluginSubPage = 0; // 0: Sound, 1: Tone
   uint8_t   mixerBank     = 0; // 0: L6max (Bus B), 1: SAM/Tracks
   uint8_t   stepBank      = 0; // 0: Steps 1-16, 1: Steps 17-32
+  uint8_t   lastL6Idx     = 0; // 0..7 last touched L6max strip
 
   bool dawActive       = false;
   bool triedAltRel     = false;
@@ -299,6 +307,8 @@ private:
 
   uint8_t padRgbCache[16][3] = {};
   bool    padCacheValid = false;
+  uint8_t btnLedCache[4][2] = {}; // [slot]{status, color} for Play, Rec, '>', Func
+  bool    btnCacheValid = false;
 
   bool     padsDirty  = false;
   bool     statDirty  = false;
@@ -500,7 +510,7 @@ private:
         // Hold Step Pad + tap Func -> Clear step P-locks
         if (workspace == Workspace::Sequencer && heldPad >= 0) {
           uint8_t stepIdx = static_cast<uint8_t>(stepBank * 16 + heldPad);
-          seq.track(activeTrack).steps[stepIdx].clearLocks();
+          seq.clearStepLocks(activeTrack, stepIdx);
           heldPadUsedAsMod = true;
           char title[20];
           snprintf(title, sizeof(title), "STP %02d", stepIdx + 1);
@@ -575,13 +585,13 @@ private:
       case lk4::BTN_PLAY:
         seq.togglePlay();
         showPopup("Transport", seq.isPlaying() ? "PLAY" : "STOP");
-        statDirty = true;
+        padsDirty = statDirty = true;
         break;
 
       case lk4::BTN_RECORD:
         seq.toggleRecord();
         showPopup("Record", seq.isRecording() ? "ARMED" : "OFF");
-        statDirty = true;
+        padsDirty = statDirty = true;
         break;
     }
   }
@@ -674,6 +684,7 @@ private:
         heldPadUsedAsMod = true;
         char title[20];
         if (mixerBank == 0) {
+          lastL6Idx = static_cast<uint8_t>(idx);
           snprintf(title, sizeof(title), "L6M CH%d STRIP", idx + 1);
           showPopup(title, "EQ/Pan/Aux/Lvl");
         } else {
@@ -684,6 +695,7 @@ private:
       } else {
         uint8_t chIdx = static_cast<uint8_t>(idx - 8);
         if (mixerBank == 0) {
+          lastL6Idx = chIdx;
           if (shiftHeld) {
             router.toggleL6Solo(chIdx);
             char t[20];
@@ -866,8 +878,14 @@ private:
       case 0: { // Target Bus A/B/C/A+C
         int nxt = isRel ? constrain(static_cast<int>(tr.bus) + (val > 0 ? 1 : -1), 0, 3)
                         : constrain(val / 32, 0, 3);
-        tr.bus = static_cast<BusRoute>(nxt);
-        seq.saveTrackConfigs();
+        BusRoute newBus = static_cast<BusRoute>(nxt);
+        if (newBus != tr.bus) {
+          seq.withLock([&]() {
+            seq.flushTrackNotes(tIdx);
+            tr.bus = newBus;
+          });
+          seq.saveTrackConfigs();
+        }
         showPopup(title, busRouteLongName(tr.bus));
         padsDirty = statDirty = true;
         break;
@@ -875,8 +893,14 @@ private:
       case 1: { // MIDI Channel 1..16
         int nxt = isRel ? constrain(static_cast<int>(tr.midiCh) + (val > 0 ? 1 : -1), 1, 16)
                         : constrain(1 + val / 8, 1, 16);
-        tr.midiCh = static_cast<uint8_t>(nxt);
-        seq.saveTrackConfigs();
+        uint8_t newCh = static_cast<uint8_t>(nxt);
+        if (newCh != tr.midiCh) {
+          seq.withLock([&]() {
+            seq.flushTrackNotes(tIdx);
+            tr.midiCh = newCh;
+          });
+          seq.saveTrackConfigs();
+        }
         snprintf(vBuf, sizeof(vBuf), "MIDI Ch %d", tr.midiCh);
         showPopup(title, vBuf);
         statDirty = true;
@@ -1031,6 +1055,7 @@ private:
     };
     char title[24], vBuf[16];
     if (mixerBank == 0) {
+      lastL6Idx = enc;
       uint8_t lvl = step(router.l6Strip(enc).level);
       router.setL6Level(enc, lvl);
       snprintf(title, sizeof(title), "L6M CH%d LVL", enc + 1);
@@ -1054,6 +1079,7 @@ private:
     char title[24], vBuf[24];
 
     if (mixerBank == 0) {
+      lastL6Idx = chIdx;
       const auto& s = router.l6Strip(chIdx);
       switch (enc) {
         case 0: { uint8_t v = step(s.eqHigh); router.setL6EqHigh(chIdx, v); snprintf(title, sizeof(title), "L6M CH%d HI EQ", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showPopup(title, vBuf); break; }
@@ -1238,75 +1264,78 @@ private:
   }
 
   void applyStepPLockEncoder(uint8_t stepIdx, uint8_t enc, int val, bool isRel) {
-    Step& st = seq.track(activeTrack).steps[stepIdx & 0x1F];
-    char title[24], vBuf[24];
-    switch (enc) {
-      case 0: // Pitch Offset (-24..+24)
-        st.pitchOff = static_cast<int8_t>(isRel ? constrain(static_cast<int>(st.pitchOff) + (val > 0 ? 1 : -1), -24, 24)
-                                                : constrain(((val - 64) * 24) / 64, -24, 24));
-        snprintf(title, sizeof(title), "STP %02d PITCH", stepIdx + 1);
-        snprintf(vBuf, sizeof(vBuf), "%+d st", static_cast<int>(st.pitchOff));
-        showPopup(title, vBuf);
-        break;
-      case 1: // Step Velocity (1..127)
-        st.vel = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.vel) + val * 2, 1, 127) : constrain(val, 1, 127));
-        snprintf(title, sizeof(title), "STP %02d VEL", stepIdx + 1);
-        snprintf(vBuf, sizeof(vBuf), "%d", st.vel);
-        showPopup(title, vBuf);
-        break;
-      case 2: // Gate Length (5..100% Tie)
-        st.gatePct = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.gatePct) + val * 5, 5, 100)
-                                                : constrain(5 + (val * 95) / 127, 5, 100));
-        snprintf(title, sizeof(title), "STP %02d GATE", stepIdx + 1);
-        if (st.gatePct >= 100) snprintf(vBuf, sizeof(vBuf), "100%% [TIE]");
-        else snprintf(vBuf, sizeof(vBuf), "%d%%", st.gatePct);
-        showPopup(title, vBuf);
-        break;
-      case 3: // Probability (0..100%)
-        st.prob = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.prob) + val * 5, 0, 100)
-                                             : constrain((val * 100) / 127, 0, 100));
-        snprintf(title, sizeof(title), "STP %02d PROB", stepIdx + 1);
-        snprintf(vBuf, sizeof(vBuf), "%d%%", st.prob);
-        showPopup(title, vBuf);
-        break;
-      case 4: { // Cutoff Lock (Off, 0..127)
-        int cur = (st.cutLock == 0xFF) ? -1 : static_cast<int>(st.cutLock);
-        int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
-        st.cutLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
-        snprintf(title, sizeof(title), "STP %02d CUTOFF", stepIdx + 1);
-        if (st.cutLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
-        else snprintf(vBuf, sizeof(vBuf), "%d [LOCKED]", st.cutLock);
-        showPopup(title, vBuf);
-        break;
+    char title[24] = "";
+    char vBuf[24] = "";
+    seq.withLock([&]() {
+      Track& tr = seq.track(activeTrack);
+      Step& st = tr.steps[stepIdx & 0x1F];
+      if (!st.active) {
+        st.active = true;
+        if (st.headNote < 0) {
+          seq.addStepNote(activeTrack, stepIdx, tr.defaultNote, st.vel);
+        }
       }
-      case 5: { // Resonance Lock (Off, 0..127)
-        int cur = (st.resLock == 0xFF) ? -1 : static_cast<int>(st.resLock);
-        int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
-        st.resLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
-        snprintf(title, sizeof(title), "STP %02d RES", stepIdx + 1);
-        if (st.resLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
-        else snprintf(vBuf, sizeof(vBuf), "%d [LOCKED]", st.resLock);
-        showPopup(title, vBuf);
-        break;
+      switch (enc) {
+        case 0: // Pitch Offset (-24..+24)
+          st.pitchOff = static_cast<int8_t>(isRel ? constrain(static_cast<int>(st.pitchOff) + (val > 0 ? 1 : -1), -24, 24)
+                                                  : constrain(((val - 64) * 24) / 64, -24, 24));
+          snprintf(title, sizeof(title), "STP %02d PITCH", stepIdx + 1);
+          snprintf(vBuf, sizeof(vBuf), "%+d st", static_cast<int>(st.pitchOff));
+          break;
+        case 1: // Step Velocity (1..127)
+          st.vel = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.vel) + val * 2, 1, 127) : constrain(val, 1, 127));
+          snprintf(title, sizeof(title), "STP %02d VEL", stepIdx + 1);
+          snprintf(vBuf, sizeof(vBuf), "%d", st.vel);
+          break;
+        case 2: // Gate Length (5..100% Tie)
+          st.gatePct = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.gatePct) + val * 5, 5, 100)
+                                                  : constrain(5 + (val * 95) / 127, 5, 100));
+          snprintf(title, sizeof(title), "STP %02d GATE", stepIdx + 1);
+          if (st.gatePct >= 100) snprintf(vBuf, sizeof(vBuf), "100%% [TIE]");
+          else snprintf(vBuf, sizeof(vBuf), "%d%%", st.gatePct);
+          break;
+        case 3: // Probability (0..100%)
+          st.prob = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.prob) + val * 5, 0, 100)
+                                               : constrain((val * 100) / 127, 0, 100));
+          snprintf(title, sizeof(title), "STP %02d PROB", stepIdx + 1);
+          snprintf(vBuf, sizeof(vBuf), "%d%%", st.prob);
+          break;
+        case 4: { // Cutoff Lock (Off, 0..127)
+          int cur = (st.cutLock == 0xFF) ? -1 : static_cast<int>(st.cutLock);
+          int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
+          st.cutLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
+          snprintf(title, sizeof(title), "STP %02d CUTOFF", stepIdx + 1);
+          if (st.cutLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
+          else snprintf(vBuf, sizeof(vBuf), "%d [LOCKED]", st.cutLock);
+          break;
+        }
+        case 5: { // Resonance Lock (Off, 0..127)
+          int cur = (st.resLock == 0xFF) ? -1 : static_cast<int>(st.resLock);
+          int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
+          st.resLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
+          snprintf(title, sizeof(title), "STP %02d RES", stepIdx + 1);
+          if (st.resLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
+          else snprintf(vBuf, sizeof(vBuf), "%d [LOCKED]", st.resLock);
+          break;
+        }
+        case 6: { // FX Send Lock (Off, 0..127)
+          int cur = (st.fxLock == 0xFF) ? -1 : static_cast<int>(st.fxLock);
+          int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
+          st.fxLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
+          snprintf(title, sizeof(title), "STP %02d FX", stepIdx + 1);
+          if (st.fxLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
+          else snprintf(vBuf, sizeof(vBuf), "%d [LOCKED]", st.fxLock);
+          break;
+        }
+        case 7: // Ratchet (1x..4x)
+          st.ratchet = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.ratchet) + (val > 0 ? 1 : -1), 1, 4)
+                                                  : constrain(1 + val / 32, 1, 4));
+          snprintf(title, sizeof(title), "STP %02d RATCH", stepIdx + 1);
+          snprintf(vBuf, sizeof(vBuf), "%dx", st.ratchet);
+          break;
       }
-      case 6: { // FX Send Lock (Off, 0..127)
-        int cur = (st.fxLock == 0xFF) ? -1 : static_cast<int>(st.fxLock);
-        int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
-        st.fxLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
-        snprintf(title, sizeof(title), "STP %02d FX", stepIdx + 1);
-        if (st.fxLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
-        else snprintf(vBuf, sizeof(vBuf), "%d [LOCKED]", st.fxLock);
-        showPopup(title, vBuf);
-        break;
-      }
-      case 7: // Ratchet (1x..4x)
-        st.ratchet = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.ratchet) + (val > 0 ? 1 : -1), 1, 4)
-                                                : constrain(1 + val / 32, 1, 4));
-        snprintf(title, sizeof(title), "STP %02d RATCH", stepIdx + 1);
-        snprintf(vBuf, sizeof(vBuf), "%dx", st.ratchet);
-        showPopup(title, vBuf);
-        break;
-    }
+    });
+    if (title[0]) showPopup(title, vBuf);
     padsDirty = true;
   }
 
@@ -1383,6 +1412,35 @@ private:
     usb.send(lk4::DAW_PORT, buf, lk4::buildPadRgb(buf, note, r, g, b));
   }
 
+  void sendBtnLedIfChanged(uint8_t slot, uint8_t status, uint8_t cc, uint8_t color) {
+    if (btnCacheValid &&
+        btnLedCache[slot][0] == status &&
+        btnLedCache[slot][1] == color) {
+      return;
+    }
+    btnLedCache[slot][0] = status;
+    btnLedCache[slot][1] = color;
+    const uint8_t msg[3] = {status, cc, color};
+    usb.send(lk4::DAW_PORT, msg, sizeof(msg));
+  }
+
+  void sendDawButtonLeds() {
+    // Play LED: bright green when playing, dim green when stopped
+    sendBtnLedIfChanged(0, 0xB0, lk4::BTN_PLAY, seq.isPlaying() ? 21 : 23);
+    // Record LED: pulsing red (0xB2) when armed, dim red when off
+    sendBtnLedIfChanged(1, seq.isRecording() ? 0xB2 : 0xB0, lk4::BTN_RECORD,
+                        seq.isRecording() ? 5 : 7);
+    // '>' Workspace LED: Cyan=TrackMix, Green=Sequencer, Purple=Euclidean, Orange=DrumPads
+    uint8_t wsCol = 37;
+    if (workspace == Workspace::Sequencer) wsCol = 21;
+    else if (workspace == Workspace::Euclidean) wsCol = 49;
+    else if (workspace == Workspace::DrumPads) wsCol = 9;
+    sendBtnLedIfChanged(2, 0xB0, lk4::BTN_SCENE_GT, wsCol);
+    // Func LED: Red while Shift is held (Panic armed), dim white otherwise
+    sendBtnLedIfChanged(3, 0xB0, lk4::BTN_FUNC, shiftHeld ? 5 : 1);
+    btnCacheValid = true;
+  }
+
   static void trackBaseColor(uint8_t tIdx, uint8_t& r, uint8_t& g, uint8_t& b) {
     if (tIdx < 3) { r = 0x00; g = 0x18; b = 0x55; }      // SAM 1-3: Blue
     else if (tIdx == 3) { r = 0x55; g = 0x28; b = 0x00; } // SAM Drums: Amber
@@ -1390,6 +1448,7 @@ private:
   }
 
   void sendPads() {
+    sendDawButtonLeds();
     auto padNote = [](uint8_t idx) -> uint8_t {
       return (idx < 8) ? lk4::PAD_TOP_ROW[idx] : lk4::PAD_BOT_ROW[idx - 8];
     };

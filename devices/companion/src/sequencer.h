@@ -296,7 +296,47 @@ public:
     }
   }
 
-  // --- Bjorklund Euclidean Pattern Generator (Non-destructive + XOR override) ---
+  template <typename Fn>
+  void withLock(Fn&& fn) {
+    Lock lk(seqMutex);
+    fn();
+  }
+
+  void clearStepLocks(uint8_t tIdx, uint8_t sIdx) {
+    Lock lk(seqMutex);
+    tracks[tIdx & 0x07].steps[sIdx & 0x1F].clearLocks();
+  }
+
+  void clearTrackPattern(uint8_t tIdx) {
+    Lock lk(seqMutex);
+    tIdx &= 0x07;
+    Track& tr = tracks[tIdx];
+    for (uint8_t s = 0; s < MAX_STEPS; ++s) {
+      clearStepNotes(tIdx, s);
+      tr.steps[s].active = false;
+      tr.steps[s].clearLocks();
+    }
+    tr.euclid.xorMask = 0;
+    flushTrackNotes(tIdx);
+    playheadDirty = true;
+    logPrintf("Cleared pattern T%d (%s)", tIdx + 1, tr.label);
+  }
+
+  void flushTrackNotes(uint8_t tIdx) {
+    Lock lk(seqMutex);
+    const Track& tr = tracks[tIdx & 0x07];
+    for (auto& p : noteOffs) {
+      if (p.active && p.bus == tr.bus && p.ch == tr.midiCh) {
+        router.noteOff(p.bus, p.ch, p.note, 0);
+        p.active = false;
+      }
+    }
+    for (auto& r : ratchets) {
+      if (r.active && r.trackIdx == (tIdx & 0x07)) r.active = false;
+    }
+  }
+
+  // --- Bjorklund Euclidean Pattern Generator (Downbeat-first + XOR override) ---
   void applyEuclidean(uint8_t tIdx) {
     Lock lk(seqMutex);
     Track& tr = tracks[tIdx & 0x07];
@@ -308,8 +348,8 @@ public:
 
     bool pat[32] = {};
     if (k > 0) {
-      // Exact Bresenham / Bjorklund maximally even pulse distribution
-      int bucket = 0;
+      // Downbeat-first Bresenham/Bjorklund pulse distribution (E(4,16) -> steps 1,5,9,13)
+      int bucket = n - k;
       for (uint8_t i = 0; i < n; ++i) {
         bucket += k;
         if (bucket >= n) {
@@ -335,6 +375,9 @@ public:
         clearStepNotes(tIdx, i);
         addStepNote(tIdx, i, ec.baseNote, vel);
       }
+    }
+    for (uint8_t i = n; i < MAX_STEPS; ++i) {
+      tr.steps[i].active = false;
     }
   }
 
@@ -578,6 +621,14 @@ private:
                                               tr.transposeFollow, tr.scaleLock);
       uint8_t vel = static_cast<uint8_t>(constrain(
           (static_cast<int>(sn.vel) * static_cast<int>(st.vel)) / 100, 1, 127));
+      // Prevent double-stacking identical pitch while allowing different pitches to overlap for legato glide
+      for (auto& p : noteOffs) {
+        if (p.active && p.bus == tr.bus && p.ch == tr.midiCh && p.note == finalNote) {
+          router.noteOff(p.bus, p.ch, p.note, 0);
+          p.active = false;
+          break;
+        }
+      }
       router.noteOn(tr.bus, tr.midiCh, finalNote, vel);
       scheduleNoteOff(tr.bus, tr.midiCh, finalNote, nowTick + max<uint8_t>(1, gateTicks));
       cur = sn.next;
@@ -653,7 +704,7 @@ private:
       uint8_t gatePct = st.gatePct ? st.gatePct : tr.defaultGate;
       uint8_t subTicks = max<uint8_t>(1, stepTicks / rat);
       uint8_t gateTicks = max<uint8_t>(1, static_cast<uint8_t>((subTicks * gatePct) / 100));
-      if (gatePct >= 100) gateTicks = stepTicks;
+      if (gatePct >= 100 && rat == 1) gateTicks = stepTicks + 1; // 1-tick overlap for legato glide
 
       fireStepNotes(tIdx, sIdx, tick, gateTicks);
 
