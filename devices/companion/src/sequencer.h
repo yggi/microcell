@@ -697,10 +697,17 @@ private:
 
   void applyInitialSamVoices() {
     for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
-      const Track& t = tracks[i];
+      Track& t = tracks[i];
       if (t.bus == BusRoute::BusA_Sam || t.bus == BusRoute::BusA_And_C) {
+        if (t.midiCh == 10) {
+          t.bank = 0;
+          t.program = gm::sanitizeDrumKit(t.program);
+        }
         router.setProgram(BusRoute::BusA_Sam, t.midiCh, t.bank, t.program);
         router.cc(BusRoute::BusA_Sam, t.midiCh, 7, t.volume);
+        router.cc(BusRoute::BusA_Sam, t.midiCh, 11, t.expr);
+        router.cc(BusRoute::BusA_Sam, t.midiCh, 10, t.pan);
+        delay(2);
       }
     }
   }

@@ -4,6 +4,7 @@
 #include <microcell/midi.h>
 #include "devices/l6max_device.h"
 #include "devices/sam2695_device.h"
+#include "gm_names.h"
 
 enum class BusRoute : uint8_t {
   BusA_Sam   = 0, // Internal SAM2695
@@ -79,8 +80,20 @@ public:
     sendRouted(bus, mc::MidiMsg::cc(ch, controller, val));
   }
   void setProgram(BusRoute bus, uint8_t ch, uint8_t bank, uint8_t prog) {
-    cc(bus, ch, 0, bank & 0x7F);
-    sendRouted(bus, mc::MidiMsg::programChange(ch, prog));
+    if (sendsToA(bus)) {
+      if (ch == 10) {
+        // SAM2695 Ch 10 is dedicated Rhythm: never send CC 0 Bank Select; snap to valid ROM kit
+        busA.programChange(10, gm::sanitizeDrumKit(prog));
+      } else {
+        busA.bankProgram(ch, bank & 0x7F, prog & 0x7F);
+      }
+    }
+    if (sendsToB(bus)) {
+      busB.bankProgram(ch, bank & 0x7F, prog & 0x7F);
+    }
+    if (sendsToC(bus)) {
+      busC.bankProgram(ch, bank & 0x7F, prog & 0x7F);
+    }
   }
   void setGlide(BusRoute bus, uint8_t ch, bool on, uint8_t glideTime) {
     if (on) cc(bus, ch, 5, glideTime & 0x7F);

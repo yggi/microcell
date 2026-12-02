@@ -30,32 +30,63 @@ public:
 
   explicit Sam2695Device(mc::MidiOut& midiOut) : out(midiOut) {}
 
+  // Roland GS / Dream SAM2695 Part index for 1-based MIDI channel (Ch 10 = Part 0 Rhythm).
+  static uint8_t gsPartForChannel(uint8_t ch) {
+    if (ch == 10) return 0;
+    if (ch >= 1 && ch <= 9) return ch;
+    if (ch >= 11 && ch <= 16) return static_cast<uint8_t>(ch - 1);
+    return 1;
+  }
+
   void begin() {
-    delay(600); // SAM2695 boot reset window
+    delay(600); // SAM2695 cold boot reset window
+    // Hardware-safe MIDI System Reset (0xFF) so OTA reboots always restore a clean SAM2695 state
+    out.realtime(0xFF, false);
+    delay(150);
+
     setMasterVolume(global.masterVol);
-    for (uint8_t p = 0; p < 16; ++p) {
-      uint8_t ch = p + 1;
-      out.bankProgram(ch, 0, 0);
-      out.cc(ch, 7, 105);
-      // Map GS CC1 (CC 16) -> TVF Cutoff UP and CC2 (CC 17) -> TVF Cutoff DOWN
-      // so filter sweeps work live on already-held notes
-      sendGsSysex(0x40, static_cast<uint8_t>(0x10 | p), 0x1F, 16);
-      sendGsSysex(0x40, static_cast<uint8_t>(0x10 | p), 0x20, 17);
-      sendGsSysex(0x40, static_cast<uint8_t>(0x20 | p), 0x41, 0x7F);
-      sendGsSysex(0x40, static_cast<uint8_t>(0x20 | p), 0x51, 0x00);
+    delay(10);
+
+    for (uint8_t ch = 1; ch <= 16; ++ch) {
+      out.cc(ch, 121, 0);   // Reset All Controllers
+      out.cc(ch, 7, 105);   // Channel Volume
+      out.cc(ch, 11, 127);  // Full Expression
+      out.cc(ch, 10, 64);   // Center Pan
       out.cc(ch, 16, 0);
       out.cc(ch, 17, 0);
+
+      if (ch == 10) {
+        // Explicitly keep Part 0 allocated as Rhythm/Drum Part; skip melodic TVF SysEx & CC 0 Bank Select
+        sendGsSysex(0x40, 0x10, 0x15, 0x01);
+        out.programChange(10, 0); // Standard Set
+      } else {
+        uint8_t p = gsPartForChannel(ch);
+        out.bankProgram(ch, 0, 0);
+        // Map GS CC1 (CC 16) -> TVF Cutoff UP and CC2 (CC 17) -> TVF Cutoff DOWN
+        // so filter sweeps work live on already-held melodic notes
+        sendGsSysex(0x40, static_cast<uint8_t>(0x10 | p), 0x1F, 16);
+        sendGsSysex(0x40, static_cast<uint8_t>(0x10 | p), 0x20, 17);
+        sendGsSysex(0x40, static_cast<uint8_t>(0x20 | p), 0x41, 0x7F);
+        sendGsSysex(0x40, static_cast<uint8_t>(0x20 | p), 0x51, 0x00);
+      }
+      // Pace SysEx writes so SAM2695's internal UART RX FIFO never drops bytes
+      delay(4);
     }
-    mc::logPrintf("Sam2695Device ready (live bipolar TVF sweeps)");
+    mc::logPrintf("Sam2695Device ready (reset + live TVF + Ch10 drums)");
   }
 
   GlobalState& globals() { return global; }
   const GlobalState& globals() const { return global; }
   mc::MidiOut& port() { return out; }
 
-  // Live bipolar TVF Cutoff sweep on held notes (0..63 = close via CC17, 64..127 = open via CC16)
+  // Live bipolar TVF Cutoff sweep on held melodic notes (0..63 = close via CC17, 64..127 = open via CC16).
+  // On Ch 10 (Drums), fall back to safe GS NRPN TVF Cutoff so Part 0 rhythm voices are never silenced.
   void setFilterCutoff(uint8_t ch, uint8_t val) {
     uint8_t v = val & 0x7F;
+    if (ch == 10) {
+      setNrpnParam(10, NRPN_TVF_CUTOFF, v);
+      return;
+    }
     if (v >= 64) {
       uint8_t up = static_cast<uint8_t>(min<int>(127, (v - 64) * 2));
       out.cc(ch, 17, 0);

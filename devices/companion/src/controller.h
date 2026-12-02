@@ -1230,10 +1230,19 @@ private:
     if (activeEncBank() == 0) {
       switch (enc) {
         case 0:
-          tr.program = step(tr.program);
-          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-          snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, trackPatchName(activeTrack));
-          showPopup("Program", vBuf);
+          if (!isExt && tr.midiCh == 10) {
+            int maxI = static_cast<int>(gm::DRUM_KIT_COUNT) - 1;
+            int idx = isRel ? constrain(static_cast<int>(gm::drumKitIndex(tr.program)) + (val > 0 ? 1 : -1), 0, maxI)
+                            : constrain((val * static_cast<int>(gm::DRUM_KIT_COUNT)) / 128, 0, maxI);
+            tr.program = gm::DRUM_KITS[idx];
+            router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+            showPopup("Drum Kit", gm::drumKitName(tr.program));
+          } else {
+            tr.program = step(tr.program);
+            router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+            snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, trackPatchName(activeTrack));
+            showPopup("Program", vBuf);
+          }
           statDirty = true;
           break;
         case 1:

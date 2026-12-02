@@ -71,21 +71,18 @@ constexpr const char* PATCH_NAMES[128] = {
   "Telephone", "Helicopter", "Applause", "Gunshot"
 };
 
-constexpr uint8_t DRUM_KITS[9] = {0, 8, 16, 24, 25, 32, 40, 48, 56};
+// Verified Dream SAM2695 ROM Drum Kits (MIDI Ch 10 Program Change, 0-indexed)
+constexpr uint8_t DRUM_KITS[5] = {0, 16, 40, 48, 127};
 constexpr size_t DRUM_KIT_COUNT = sizeof(DRUM_KITS) / sizeof(DRUM_KITS[0]);
 
 inline const char* drumKitName(uint8_t prog) {
   switch (prog) {
-    case 0:  return "Standard Kit";
-    case 8:  return "Room Kit";
-    case 16: return "Power Kit";
-    case 24: return "Electronic";
-    case 25: return "TR-808 Kit";
-    case 32: return "Jazz Kit";
-    case 40: return "Brush Kit";
-    case 48: return "OrchestraKit";
-    case 56: return "SFX Kit";
-    default: return "Drum Kit";
+    case 0:   return "Standard Kit";
+    case 16:  return "Power Kit";
+    case 40:  return "Brush Kit";
+    case 48:  return "OrchestraKit";
+    case 127: return "CM-64/32 Kit";
+    default:  return "Standard Kit";
   }
 }
 
@@ -94,6 +91,13 @@ inline uint8_t drumKitIndex(uint8_t prog) {
     if (DRUM_KITS[i] == prog) return i;
   }
   return 0;
+}
+
+inline uint8_t sanitizeDrumKit(uint8_t prog) {
+  for (uint8_t i = 0; i < DRUM_KIT_COUNT; ++i) {
+    if (DRUM_KITS[i] == prog) return prog;
+  }
+  return 0; // Standard Set
 }
 
 // 16-Pad Drum layout: indices 0..7 = Top Row (Pads 1-8), 8..15 = Bottom Row (Pads 9-16)
