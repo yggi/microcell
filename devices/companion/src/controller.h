@@ -4,41 +4,21 @@
 #include <microcell/log.h>
 #include <microcell/midi.h>
 #include <microcell/scales.h>
-#include <microcell/usb_midi_host.h>
+#include "devices/launchkey_mk4_card.h"
 #include "gm_names.h"
-#include "launchkey_mk4.h"
 #include "midi_router.h"
 #include "sequencer.h"
 
-class SynthController {
+class SynthController : public Lk4Handler {
 public:
   enum class Workspace : uint8_t { TrackMix = 0, Sequencer = 1, Euclidean = 2, DrumPads = 3 };
   enum class EncMode   : uint8_t { Plugin = 0, Mixer = 1, Sends = 2, Transport = 3 };
 
-  SynthController(MidiRouter& r, Sequencer& s, mc::UsbMidiHost& u)
-      : router(r), seq(s), synth(r.sam()), l6(r.l6()), transpose(s.transposer()), usb(u) {}
+  SynthController(MidiRouter& r, Sequencer& s, LaunchkeyMk4Card& lkCard)
+      : router(r), seq(s), synth(r.sam()), l6(r.l6()), transpose(s.transposer()), lk(lkCard) {}
 
-  void onUsbConnected() {
-    const uint8_t dawOn[3] = {0x9F, lk4::DAW_MODE_NOTE, 0x7F};
-    usb.send(lk4::DAW_PORT, dawOn, sizeof(dawOn));
-    for (int i = 0; i < 25; ++i) {
-      usb.task();
-      delay(1);
-    }
-    const uint8_t relEnc[3] = {lk4::FEATURE_CC_STATUS, lk4::FEATURE_ENC_REL_CC, 0x7F};
-    usb.send(lk4::DAW_PORT, relEnc, sizeof(relEnc));
-
-    // Disable raw numeric auto-popups on encoder targets 0x15..0x1C (Bit 6 = 0)
-    uint8_t buf[16];
-    for (uint8_t i = 0; i < 8; ++i) {
-      usb.send(lk4::DAW_PORT, buf,
-               lk4::buildDisplayConfig(buf, lk4::DISP_ENCODER_BASE + i, lk4::DISP_CFG_2LINE));
-    }
-
-    dawActive = true;
-    triedAltRel = false;
-    padCacheValid = false;
-    btnCacheValid = false;
+  // --- Lk4Handler Semantic Callbacks ---
+  void onLk4Connected() override {
     shiftHeld = false;
     funcHeld = false;
     funcComboUsed = false;
@@ -48,14 +28,9 @@ public:
     snprintf(lastValue, sizeof(lastValue), "T%d:%s Ready", activeTrack + 1,
              seq.track(activeTrack).label);
     padsDirty = statDirty = popupDirty = lcdDirty = true;
-    mc::logPrintf("USB MIDI connected -> DAW mode + RelEnc active");
   }
 
-  void onUsbDisconnected() {
-    dawActive = false;
-    triedAltRel = false;
-    padCacheValid = false;
-    btnCacheValid = false;
+  void onLk4Disconnected() override {
     shiftHeld = false;
     funcHeld = false;
     heldPad = -1;
@@ -63,8 +38,28 @@ public:
     snprintf(lastLabel, sizeof(lastLabel), "Waiting USB...");
     snprintf(lastValue, sizeof(lastValue), "Plug Launchkey");
     lcdDirty = true;
-    mc::logPrintf("USB MIDI disconnected");
   }
+
+  void onLk4Activity(uint32_t nowMs) override { router.markUsbActivity(nowMs); }
+
+  void onLk4KeybedMsg(const mc::MidiMsg& ev) override { handleKeybedPort(ev, ev.type()); }
+
+  void onLk4Shift(bool held) override {
+    if (held != shiftHeld) {
+      shiftHeld = held;
+      padsDirty = true;
+    }
+  }
+
+  void onLk4EncModeReport(uint8_t hwMode) override { handleLaunchkeyEncModeReport(hwMode); }
+
+  void onLk4PadPress(uint8_t padIdx, uint8_t vel) override { handleDawPadPress(padIdx, vel); }
+
+  void onLk4PadRelease(uint8_t padIdx) override { handleDawPadRelease(padIdx); }
+
+  void onLk4Encoder(uint8_t encIdx, int val, bool isRel) override { dispatchEncoder(encIdx, val, isRel); }
+
+  void onLk4DawButton(uint8_t cc, bool pressed) override { handleDawButton(cc, pressed); }
 
   void cycleWorkspace() {
     workspace = static_cast<Workspace>((static_cast<uint8_t>(workspace) + 1) % 4);
@@ -113,67 +108,6 @@ public:
     return req;
   }
 
-  void handleMidi(const mc::MidiMsg& ev) {
-    router.markUsbActivity(millis());
-    const uint8_t type = ev.type();
-
-    // 1. Hot-path real-time keyboard / custom-mode routing (Port 0)
-    if (ev.port == lk4::MIDI_PORT) {
-      handleKeybedPort(ev, type);
-      return;
-    }
-
-    // 2. DAW Port (Port 1): Channel 7 Feature Reports (Shift / Encoder Mode)
-    if (ev.status == lk4::FEATURE_CC_STATUS) {
-      if (ev.data1 == lk4::FEATURE_SHIFT_CC) {
-        bool nowShift = (ev.data2 > 0);
-        if (nowShift != shiftHeld) {
-          shiftHeld = nowShift;
-          padsDirty = true;
-        }
-      } else if (ev.data1 == lk4::FEATURE_ENC_MODE_CC) {
-        handleLaunchkeyEncModeReport(ev.data2);
-      }
-      return;
-    }
-
-    // 3. DAW Port (Port 1): Pads (Notes on Ch 1)
-    if (ev.isNoteOn()) {
-      handleDawPadPress(ev.data1, ev.data2);
-      return;
-    }
-    if (ev.isNoteOff()) {
-      handleDawPadRelease(ev.data1);
-      return;
-    }
-
-    // 4. DAW Port (Port 1): Relative/Absolute Encoders on Ch 16 (0xBF)
-    if (ev.status == 0xBF) {
-      if (ev.data1 >= lk4::ENCODER_REL_CC_START && ev.data1 <= lk4::ENCODER_REL_CC_END) {
-        uint8_t encIdx = ev.data1 - lk4::ENCODER_REL_CC_START;
-        int delta = static_cast<int>(ev.data2) - 64;
-        if (delta != 0) dispatchEncoder(encIdx, delta, true);
-        return;
-      }
-      if (ev.data1 >= lk4::ENCODER_ABS_CC_START && ev.data1 <= lk4::ENCODER_ABS_CC_END) {
-        if (!triedAltRel) {
-          triedAltRel = true;
-          const uint8_t relEncAlt[3] = {lk4::FEATURE_CC_STATUS, lk4::FEATURE_ENC_REL_CC, 0x01};
-          usb.send(lk4::DAW_PORT, relEncAlt, sizeof(relEncAlt));
-          mc::logPrintf("Abs encoder CC seen; retried B6 45 01");
-        }
-        uint8_t encIdx = ev.data1 - lk4::ENCODER_ABS_CC_START;
-        dispatchEncoder(encIdx, ev.data2, false);
-        return;
-      }
-    }
-
-    // 5. DAW Port (Port 1): Control Buttons (Ch 1 0xB0 or Ch 16 0xBF)
-    if (ev.status == 0xB0 || ev.status == 0xBF) {
-      handleDawButton(ev.data1, ev.data2);
-    }
-  }
-
   void updateUi(uint32_t nowMs) {
     if (seq.consumePlayheadDirty()) {
       if (workspace == Workspace::Sequencer || workspace == Workspace::Euclidean) {
@@ -182,7 +116,7 @@ public:
       lcdDirty = true;
     }
 
-    if (!dawActive) return;
+    if (!lk.isDawActive()) return;
     if (!padsDirty && !statDirty && !popupDirty) return;
     if (nowMs - lastOledMs < 35) return;
 
@@ -202,7 +136,7 @@ public:
   }
 
   // --- Accessors for AtomDisplay ---
-  bool isDawActive() const { return dawActive; }
+  bool isDawActive() const { return lk.isDawActive(); }
   Workspace currentWorkspace() const { return workspace; }
   EncMode currentEncMode() const { return encMode; }
   uint8_t activeTrackIdx() const { return activeTrack; }
@@ -275,7 +209,7 @@ private:
   Sam2695Device& synth;
   L6MaxDevice& l6;
   mc::TransposeEngine& transpose;
-  mc::UsbMidiHost& usb;
+  LaunchkeyMk4Card& lk;
 
   Workspace workspace = Workspace::TrackMix;
   EncMode   encMode   = EncMode::Plugin;
@@ -285,8 +219,6 @@ private:
   uint8_t   stepBank      = 0; // 0: Steps 1-16, 1: Steps 17-32
   uint8_t   lastL6Idx     = 0; // 0..7 last touched L6max strip
 
-  bool dawActive       = false;
-  bool triedAltRel     = false;
   bool shiftHeld       = false;
   bool funcHeld        = false;
   bool funcComboUsed   = false;
@@ -307,11 +239,6 @@ private:
   LiveVoice sustainVoice;
   LiveVoice auditionVoice;
 
-  uint8_t padRgbCache[16][3] = {};
-  bool    padCacheValid = false;
-  uint8_t btnLedCache[4][2] = {}; // [slot]{status, color} for Play, Rec, '>', Func
-  bool    btnCacheValid = false;
-
   bool     padsDirty  = false;
   bool     statDirty  = false;
   bool     popupDirty = false;
@@ -324,14 +251,6 @@ private:
   uint8_t lastDrumHitVel      = 0;
 
   static uint8_t clamp7(int v) { return static_cast<uint8_t>(constrain(v, 0, 127)); }
-
-  static int8_t padIndexFromNote(uint8_t note) {
-    for (uint8_t i = 0; i < 8; ++i) {
-      if (note == lk4::PAD_TOP_ROW[i]) return static_cast<int8_t>(i);
-      if (note == lk4::PAD_BOT_ROW[i]) return static_cast<int8_t>(8 + i);
-    }
-    return -1;
-  }
 
   static void formatPan(char* buf, size_t len, uint8_t pan) {
     int c = static_cast<int>(pan) - 64;
@@ -372,8 +291,7 @@ private:
       case EncMode::Sends:     hwMode = lk4::ENC_MODE_SENDS; break;
       case EncMode::Transport: hwMode = lk4::ENC_MODE_TRANSPORT; break;
     }
-    const uint8_t msg[3] = {lk4::FEATURE_CC_STATUS, lk4::FEATURE_ENC_MODE_CC, hwMode};
-    usb.send(lk4::DAW_PORT, msg, sizeof(msg));
+    lk.setEncoderMode(hwMode);
     inCustomEncMode = false;
   }
 
@@ -499,8 +417,7 @@ private:
   }
 
   // --- DAW Control Buttons (Port 1) ---
-  void handleDawButton(uint8_t cc, uint8_t val) {
-    bool pressed = (val > 0);
+  void handleDawButton(uint8_t cc, bool pressed) {
     if (cc == lk4::BTN_FUNC) {
       if (pressed) {
         if (shiftHeld) {
@@ -627,9 +544,8 @@ private:
   }
 
   // --- DAW Pad Press & Release (Port 1, 2x8 RGB Grid) ---
-  void handleDawPadPress(uint8_t note, uint8_t vel) {
-    int8_t idx = padIndexFromNote(note);
-    if (idx < 0) return;
+  void handleDawPadPress(uint8_t idx, uint8_t vel) {
+    if (idx >= 16) return;
 
     // Combo: Hold Func + Top Pad 1 -> Toggle Wi-Fi/OTA
     if (funcHeld && idx == 0) {
@@ -788,9 +704,8 @@ private:
     }
   }
 
-  void handleDawPadRelease(uint8_t note) {
-    int8_t idx = padIndexFromNote(note);
-    if (idx < 0) return;
+  void handleDawPadRelease(uint8_t idx) {
+    if (idx >= 16) return;
 
     if (workspace == Workspace::DrumPads) {
       Track& drm = seq.track(3);
@@ -1399,48 +1314,22 @@ private:
     padsDirty = true;
   }
 
-  // --- Launchkey Mini MK4 RGB Pads (Delta-Cached) ---
-  void sendPadIfChanged(uint8_t idx, uint8_t note, uint8_t r, uint8_t g, uint8_t b) {
-    if (padCacheValid &&
-        padRgbCache[idx][0] == r &&
-        padRgbCache[idx][1] == g &&
-        padRgbCache[idx][2] == b) {
-      return;
-    }
-    padRgbCache[idx][0] = r;
-    padRgbCache[idx][1] = g;
-    padRgbCache[idx][2] = b;
-    uint8_t buf[16];
-    usb.send(lk4::DAW_PORT, buf, lk4::buildPadRgb(buf, note, r, g, b));
-  }
-
-  void sendBtnLedIfChanged(uint8_t slot, uint8_t status, uint8_t cc, uint8_t color) {
-    if (btnCacheValid &&
-        btnLedCache[slot][0] == status &&
-        btnLedCache[slot][1] == color) {
-      return;
-    }
-    btnLedCache[slot][0] = status;
-    btnLedCache[slot][1] = color;
-    const uint8_t msg[3] = {status, cc, color};
-    usb.send(lk4::DAW_PORT, msg, sizeof(msg));
-  }
-
+  // --- Launchkey Mini MK4 Surface Feedback (Delegated to LaunchkeyMk4Card) ---
   void sendDawButtonLeds() {
     // Play LED: bright green when playing, dim green when stopped
-    sendBtnLedIfChanged(0, 0xB0, lk4::BTN_PLAY, seq.isPlaying() ? 21 : 23);
+    lk.setButtonLed(0, 0xB0, lk4::BTN_PLAY, seq.isPlaying() ? 21 : 23);
     // Record LED: pulsing red (0xB2) when armed, dim red when off
-    sendBtnLedIfChanged(1, seq.isRecording() ? 0xB2 : 0xB0, lk4::BTN_RECORD,
-                        seq.isRecording() ? 5 : 7);
+    lk.setButtonLed(1, seq.isRecording() ? 0xB2 : 0xB0, lk4::BTN_RECORD,
+                    seq.isRecording() ? 5 : 7);
     // '>' Workspace LED: Cyan=TrackMix, Green=Sequencer, Purple=Euclidean, Orange=DrumPads
     uint8_t wsCol = 37;
     if (workspace == Workspace::Sequencer) wsCol = 21;
     else if (workspace == Workspace::Euclidean) wsCol = 49;
     else if (workspace == Workspace::DrumPads) wsCol = 9;
-    sendBtnLedIfChanged(2, 0xB0, lk4::BTN_SCENE_GT, wsCol);
+    lk.setButtonLed(2, 0xB0, lk4::BTN_SCENE_GT, wsCol);
     // Func LED: Red while Shift is held (Panic armed), dim white otherwise
-    sendBtnLedIfChanged(3, 0xB0, lk4::BTN_FUNC, shiftHeld ? 5 : 1);
-    btnCacheValid = true;
+    lk.setButtonLed(3, 0xB0, lk4::BTN_FUNC, shiftHeld ? 5 : 1);
+    lk.commitButtons();
   }
 
   static void trackBaseColor(uint8_t tIdx, uint8_t& r, uint8_t& g, uint8_t& b) {
@@ -1451,9 +1340,6 @@ private:
 
   void sendPads() {
     sendDawButtonLeds();
-    auto padNote = [](uint8_t idx) -> uint8_t {
-      return (idx < 8) ? lk4::PAD_TOP_ROW[idx] : lk4::PAD_BOT_ROW[idx - 8];
-    };
 
     if (workspace == Workspace::DrumPads) {
       for (uint8_t i = 0; i < 16; ++i) {
@@ -1461,9 +1347,9 @@ private:
         uint8_t r = hit ? 0x7F : ((i >= 8) ? 0x50 : 0x20);
         uint8_t g = hit ? 0x7F : ((i >= 8) ? 0x22 : 0x30);
         uint8_t b = hit ? 0x7F : ((i >= 8) ? 0x00 : 0x45);
-        sendPadIfChanged(i, padNote(i), r, g, b);
+        lk.setPadRgb(i, r, g, b);
       }
-      padCacheValid = true;
+      lk.commitPads();
       return;
     }
 
@@ -1492,9 +1378,9 @@ private:
         } else if (inLen) {
           r = 0x06; g = 0x06; b = 0x0A; // Dim rest inside track length
         }
-        sendPadIfChanged(i, padNote(i), r, g, b);
+        lk.setPadRgb(i, r, g, b);
       }
-      padCacheValid = true;
+      lk.commitPads();
       return;
     }
 
@@ -1505,24 +1391,24 @@ private:
         uint8_t lvl = (mixerBank == 0) ? l6.strip(i).level : seq.track(i).volume;
         uint8_t bright = static_cast<uint8_t>(0x08 + (lvl * 0x6F) / 127);
         if (isHeld) {
-          sendPadIfChanged(i, padNote(i), 0x7F, 0x7F, 0x7F);
+          lk.setPadRgb(i, 0x7F, 0x7F, 0x7F);
         } else if (mixerBank == 0) {
-          sendPadIfChanged(i, padNote(i), bright, 0x00, bright); // L6max Magenta meters
+          lk.setPadRgb(i, bright, 0x00, bright); // L6max Magenta meters
         } else {
-          sendPadIfChanged(i, padNote(i), 0x00, bright, bright / 2); // Track Green/Cyan meters
+          lk.setPadRgb(i, 0x00, bright, bright / 2); // Track Green/Cyan meters
         }
 
         bool muted = (mixerBank == 0) ? l6.effectiveMuted(i) : seq.isTrackEffectivelyMuted(i);
         bool solo  = (mixerBank == 0) ? l6.strip(i).solo     : seq.track(i).solo;
         if (solo) {
-          sendPadIfChanged(8 + i, padNote(8 + i), 0x7F, 0x65, 0x00); // Solo yellow
+          lk.setPadRgb(8 + i, 0x7F, 0x65, 0x00); // Solo yellow
         } else if (muted) {
-          sendPadIfChanged(8 + i, padNote(8 + i), 0x60, 0x00, 0x00); // Muted red
+          lk.setPadRgb(8 + i, 0x60, 0x00, 0x00); // Muted red
         } else {
-          sendPadIfChanged(8 + i, padNote(8 + i), 0x08, 0x28, 0x08); // Active green
+          lk.setPadRgb(8 + i, 0x08, 0x28, 0x08); // Active green
         }
       }
-      padCacheValid = true;
+      lk.commitPads();
       return;
     }
 
@@ -1540,29 +1426,27 @@ private:
       } else {
         trackBaseColor(i, r, g, b);
       }
-      sendPadIfChanged(i, padNote(i), r, g, b);
+      lk.setPadRgb(i, r, g, b);
     }
 
     const Track& tr = seq.track(activeTrack);
     for (uint8_t i = 0; i < 4; ++i) {
       bool sel = (static_cast<uint8_t>(encMode) == i);
-      sendPadIfChanged(8 + i, padNote(8 + i),
-                       sel ? 0x50 : 0x10,
-                       sel ? 0x20 : 0x05,
-                       sel ? 0x7F : 0x20);
+      lk.setPadRgb(8 + i,
+                   sel ? 0x50 : 0x10,
+                   sel ? 0x20 : 0x05,
+                   sel ? 0x7F : 0x20);
     }
-    sendPadIfChanged(12, padNote(12), 0x00, 0x30, 0x40); // Next GM Family
+    lk.setPadRgb(12, 0x00, 0x30, 0x40); // Next GM Family
     uint8_t aud = (auditionVoice.ch != 0) ? 0x7F : 0x25;
-    sendPadIfChanged(13, padNote(13), aud, aud, aud);    // Audition
-    sendPadIfChanged(14, padNote(14), tr.glideOn ? 0x60 : 0x10, 0x00, tr.glideOn ? 0x7F : 0x15); // Glide
-    sendPadIfChanged(15, padNote(15), transpose.armed ? 0x65 : 0x14, 0x00, transpose.armed ? 0x7F : 0x20); // Transpose Arm
+    lk.setPadRgb(13, aud, aud, aud);    // Audition
+    lk.setPadRgb(14, tr.glideOn ? 0x60 : 0x10, 0x00, tr.glideOn ? 0x7F : 0x15); // Glide
+    lk.setPadRgb(15, transpose.armed ? 0x65 : 0x14, 0x00, transpose.armed ? 0x7F : 0x20); // Transpose Arm
 
-    padCacheValid = true;
+    lk.commitPads();
   }
 
-  // --- Launchkey Mini MK4 OLED (0x20 Stationary & 0x21 Popup with 0x7F Trigger) ---
   void sendStationaryOled() {
-    uint8_t buf[44];
     char line0[22], line1[22], trStr[8];
     const Track& tr = seq.track(activeTrack);
     transpose.formatShort(trStr, sizeof(trStr));
@@ -1572,17 +1456,10 @@ private:
     snprintf(line1, sizeof(line1), "%03d %.10s %s", tr.program,
              trackPatchName(activeTrack), trStr);
 
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayConfig(buf, lk4::DISP_STATIONARY, lk4::DISP_CFG_2LINE));
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), lk4::DISP_STATIONARY, 0, line0));
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), lk4::DISP_STATIONARY, 1, line1));
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayTrigger(buf, lk4::DISP_STATIONARY));
+    lk.showStationaryOled(line0, line1);
   }
 
   void sendPopupOled() {
-    uint8_t buf[44];
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayConfig(buf, lk4::DISP_POPUP, lk4::DISP_CFG_2LINE));
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), lk4::DISP_POPUP, 0, lastLabel));
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), lk4::DISP_POPUP, 1, lastValue));
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayTrigger(buf, lk4::DISP_POPUP));
+    lk.showPopupOled(lastLabel, lastValue);
   }
 };

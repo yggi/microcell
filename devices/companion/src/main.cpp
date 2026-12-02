@@ -13,37 +13,42 @@
 #include "companion_web.h"
 #include "controller.h"
 #include "devices/l6max_device.h"
+#include "devices/launchkey_mk4_card.h"
 #include "devices/sam2695_device.h"
 #include "midi_router.h"
 #include "sequencer.h"
 
-// --- 1. Board Hardware Topology & Core Transports ---
+// ============================================================================
+// Declarative microcell-style Wiring Manifest for AtomS3R KeyCompanion v2
+// ============================================================================
+
+// 1. Board Hardware Topology & Core Transports
 mc::Storage      storage(board::atoms3r::NVS_NAMESPACE);
 mc::UsbMidiHost  usbMidi;
 mc::UartMidiPort busA(board::atoms3r::BUS_A_SAM);
 mc::UartMidiPort busB(board::atoms3r::BUS_B_MIXER);
 mc::UartMidiPort busC(board::atoms3r::BUS_C_EXT);
 
-// --- 2. Core Clock, Musical Engines & Control Plane (Core 0 on-demand) ---
+// 2. Core Clock, Musical Engines & On-Demand Control Plane (Core 0)
 mc::MasterClock     masterClock;
 mc::MidiClockOut    midiClockOut;
 mc::TransposeEngine transposeEngine(storage);
 mc::ParamRegistry   params;
 mc::NetShell        net(storage, &params);
 
-// --- 3. Hardware Device Cards ---
-Sam2695Device samDevice(busA);
-L6MaxDevice   l6Device(busB, storage);
+// 3. Reusable Hardware Device Cards
+Sam2695Device    samDevice(busA);
+L6MaxDevice      l6Device(busB, storage);
+LaunchkeyMk4Card launchkey(usbMidi);
 
-// --- 4. Companion App Wiring ---
+// 4. Companion Application Modules
 MidiRouter      midiRouter(samDevice, l6Device, busA, busB, busC);
 Sequencer       sequencer(masterClock, midiRouter, transposeEngine, storage);
 CompanionWeb    companionWeb(midiRouter, sequencer, params);
-SynthController controller(midiRouter, sequencer, usbMidi);
+SynthController controller(midiRouter, sequencer, launchkey);
 AtomDisplay     display;
 
-bool wasConnected = false;
-bool btnWifiToggled = false;
+bool btnWifiToggled   = false;
 bool suppressBootHold = false;
 
 void handleWifiToggle() {
@@ -58,7 +63,7 @@ void setup() {
   M5.BtnA.setHoldThresh(600);
   M5.Ex_I2C.release();
 
-  // Check if AtomS3R screen button is held during boot -> enable Wi-Fi/OTA
+  // Hold AtomS3R screen button during boot -> enable Wi-Fi/OTA immediately
   M5.update();
   bool bootWifi = M5.BtnA.isPressed();
   suppressBootHold = bootWifi;
@@ -80,7 +85,7 @@ void setup() {
   samDevice.begin();
   sequencer.begin();
 
-  // Wire 24 PPQN MasterClock fan-out: Hardware Clock Out -> Transpose -> Sequencer
+  // 24 PPQN MasterClock fan-out: Hardware Clock Out -> Transpose -> Sequencer
   midiClockOut.addOutput(busB);
   midiClockOut.addOutput(busC);
   masterClock.addListener(&midiClockOut);
@@ -94,16 +99,12 @@ void setup() {
 
 void loop() {
   M5.update();
-  usbMidi.task();
+  launchkey.task(controller);
 
   // Suppress accidental Panic/Toggle while user is still releasing boot-hold BtnA
   if (suppressBootHold) {
     if (!M5.BtnA.isPressed()) suppressBootHold = false;
   } else {
-    // AtomS3R screen button:
-    //   - Short click (<600ms): cycle sub-page / encoder mode
-    //   - Hold (>=600ms): MIDI Panic once
-    //   - Long hold (>=2000ms): toggle Wi-Fi / OTA mode once
     if (M5.BtnA.wasClicked()) {
       controller.cyclePage();
     } else if (M5.BtnA.wasHold()) {
@@ -119,29 +120,13 @@ void loop() {
     }
   }
 
-  // USB hot-plug state transitions
-  bool nowConnected = usbMidi.isConnected();
-  if (nowConnected && !wasConnected) {
-    delay(150);
-    controller.onUsbConnected();
-  } else if (!nowConnected && wasConnected) {
-    controller.onUsbDisconnected();
-  }
-  wasConnected = nowConnected;
-
-  // Drain all pending USB MIDI events with zero UI blocking
-  mc::MidiMsg ev;
-  while (usbMidi.popEvent(ev)) {
-    controller.handleMidi(ev);
-  }
-
   if (controller.consumeWifiToggleRequest()) {
     handleWifiToggle();
   }
 
-  // Control plane runs on Core 0 when Wi-Fi is active; Core 1 only syncs flags
+  // Control plane runs on Core 0 while Wi-Fi is active; Core 1 stays dedicated to RT MIDI & UI
   uint32_t now = millis();
-  companionWeb.setUsbStatus(nowConnected, controller.isDawActive());
+  companionWeb.setUsbStatus(launchkey.isConnected(), launchkey.isDawActive());
   if (net.consumeIpPopup()) {
     controller.notifyWifiState(true, net.currentIp());
   }
@@ -149,7 +134,6 @@ void loop() {
     controller.notifyExternalConfigChanged();
   }
 
-  // Rate-limited Launchkey OLED & AtomS3R PSRAM sprite LCD updates
   controller.updateUi(now);
   display.render(controller, midiRouter, sequencer, net, now);
   display.flushPending(controller, midiRouter, sequencer, net, now);

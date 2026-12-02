@@ -68,6 +68,17 @@ See [companion_ux_mixer_synth_specification.md](companion_ux_mixer_synth_specifi
 | **Pad 16 (`Track/Mix`)** | Tap / `Shift + Key` | Arm/trigger Live Keyboard Transposition (Scale-Locked, Beat/Bar quantized) |
 | **AtomS3R `BtnA`** | Click / Hold / 2s | Short click: cycle sub-page · Hold >= 600 ms: MIDI Panic · Hold >= 2 s: Toggle Wi-Fi/OTA |
 
+## Architecture (`microcell` Core vs. Companion App)
+The firmware is structured around a reusable, hard-real-time **`microcell_core`** local PlatformIO library (`lib/microcell_core/`) and explicit declarative wiring in `src/main.cpp`:
+
+* **`lib/microcell_core/src/microcell/` (Reusable Core):**
+  * `midi.h` (`mc::MidiMsg`, `mc::MidiOut`), `uart_midi.h` (`mc::UartMidiPort`), `usb_midi_host.h` (`mc::UsbMidiHost`)
+  * `clock.h` (`mc::MasterClock`, `mc::MidiClockOut`, `mc::ClockListener`), `scales.h` (`mc::music`, `mc::TransposeEngine`)
+  * `log.h` (`mc::RemoteLog`, UDP :5555), `storage.h` (`mc::Storage`), `params.h` (`mc::ParamRegistry` / `/api/params`), `net_shell.h` (Core-0 on-demand `mc::NetShell`)
+* **`src/board_atoms3r.h`:** Compile-time board pinout & UART topology (Bus A/B/C, reserved I2C `G38/G39`).
+* **`src/devices/` (Reusable Hardware Device Cards):** `sam2695_device.h`, `l6max_device.h`, `launchkey_mk4_card.h`.
+* **`src/` (Companion App):** `midi_router.h`, `sequencer.h`, `controller.h`, `companion_web.h`, `atom_display.h`, `main.cpp`.
+
 ## First-Boot Troubleshooting
 * **Screen says `Waiting USB...`:** Check 5V VBUS voltage (>= 4.75V under load), verify `D+`/`D-` aren't swapped, and confirm Easy Start is disabled.
 * **Keys play SAM2695, but pads/OLED don't react:** The Launchkey exposes two USB-MIDI interfaces (Interface 0 = MIDI, Interface 1 = DAW). This means the USB host driver bound only to Interface 0 and needs to target Interface 1 / Virtual Cable 1 for DAW SysEx and handshake messages.
