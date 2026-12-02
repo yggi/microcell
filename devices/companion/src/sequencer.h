@@ -1,12 +1,12 @@
 #pragma once
 #include <Arduino.h>
-#include <Preferences.h>
 #include <cstring>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <microcell/log.h>
+#include <microcell/storage.h>
 #include "midi_router.h"
-#include "remote_log.h"
 #include "scales.h"
 
 struct StepNote {
@@ -110,7 +110,8 @@ public:
   static constexpr uint8_t DIV_TICKS[6]     = {24, 12, 6, 3, 8, 4};
   static constexpr const char* DIV_NAMES[6] = {"1/4", "1/8", "1/16", "1/32", "1/8T", "1/16T"};
 
-  Sequencer(MidiRouter& r, TransposeEngine& tr) : router(r), transpose(tr) {
+  Sequencer(MidiRouter& r, TransposeEngine& tr, const mc::Storage& storeRef)
+      : router(r), transpose(tr), store(storeRef) {
     initPool();
     initDefaultTracks();
   }
@@ -169,7 +170,7 @@ public:
       esp_timer_start_periodic(clockTimer, usPerTick());
     }
     playheadDirty = true;
-    logPrintf("Clock START (%u BPM)", curBpm);
+    mc::logPrintf("Clock START (%u BPM)", curBpm);
   }
 
   void stop() {
@@ -183,7 +184,7 @@ public:
     flushAllPendingNotes();
     router.sendClockStop();
     playheadDirty = true;
-    logPrintf("Clock STOP");
+    mc::logPrintf("Clock STOP");
   }
 
   void toggleRecord() {
@@ -319,7 +320,7 @@ public:
     tr.euclid.xorMask = 0;
     flushTrackNotes(tIdx);
     playheadDirty = true;
-    logPrintf("Cleared pattern T%d (%s)", tIdx + 1, tr.label);
+    mc::logPrintf("Cleared pattern T%d (%s)", tIdx + 1, tr.label);
   }
 
   void flushTrackNotes(uint8_t tIdx) {
@@ -398,8 +399,6 @@ public:
   };
 
   void saveTrackConfigs() const {
-    Preferences p;
-    if (!p.begin("keycomp", false)) return;
     TrackPersist buf[NUM_TRACKS];
     for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
       buf[i].bus = static_cast<uint8_t>(tracks[i].bus);
@@ -408,16 +407,13 @@ public:
       buf[i].bank = tracks[i].bank;
       buf[i].flags = (tracks[i].transposeFollow ? 1 : 0) | (tracks[i].scaleLock ? 2 : 0);
     }
-    p.putBytes("tracks", buf, sizeof(buf));
-    p.end();
-    logPrintf("Saved 8-track routes to NVS");
+    store.putBytes("tracks", buf, sizeof(buf));
+    mc::logPrintf("Saved 8-track routes to NVS");
   }
 
   void loadTrackConfigs() {
-    Preferences p;
-    if (!p.begin("keycomp", true)) return;
     TrackPersist buf[NUM_TRACKS];
-    if (p.getBytes("tracks", buf, sizeof(buf)) == sizeof(buf)) {
+    if (store.getBytes("tracks", buf, sizeof(buf))) {
       for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
         tracks[i].bus = (buf[i].bus <= 3) ? static_cast<BusRoute>(buf[i].bus) : tracks[i].bus;
         tracks[i].midiCh = constrain(buf[i].midiCh, 1, 16);
@@ -427,7 +423,6 @@ public:
         tracks[i].scaleLock = (buf[i].flags & 2) != 0;
       }
     }
-    p.end();
   }
 
 private:
@@ -451,6 +446,7 @@ private:
 
   MidiRouter& router;
   TransposeEngine& transpose;
+  const mc::Storage& store;
   SemaphoreHandle_t seqMutex = nullptr;
   esp_timer_handle_t clockTimer = nullptr;
 

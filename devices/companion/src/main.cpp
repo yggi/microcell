@@ -1,23 +1,33 @@
 #include <Arduino.h>
 #include <M5Unified.h>
+#include <microcell/log.h>
+#include <microcell/storage.h>
+#include <microcell/uart_midi.h>
+#include <microcell/usb_midi_host.h>
 #include "atom_display.h"
+#include "board_atoms3r.h"
 #include "controller.h"
 #include "midi_router.h"
 #include "net_manager.h"
-#include "remote_log.h"
 #include "sam2695.h"
 #include "scales.h"
 #include "sequencer.h"
-#include "usb_midi_host.h"
 
-UsbMidiHost usbMidi;
-Sam2695 sam;
-MidiRouter midiRouter(sam);
-TransposeEngine transposeEngine;
-Sequencer sequencer(midiRouter, transposeEngine);
-NetManager net(midiRouter, sequencer);
+// --- 1. Board Hardware Topology & Core Transports ---
+mc::Storage      storage(board::atoms3r::NVS_NAMESPACE);
+mc::UsbMidiHost  usbMidi;
+mc::UartMidiPort busA(board::atoms3r::BUS_A_SAM);
+mc::UartMidiPort busB(board::atoms3r::BUS_B_MIXER);
+mc::UartMidiPort busC(board::atoms3r::BUS_C_EXT);
+
+// --- 2. Musical Modules & Companion App Wiring ---
+Sam2695         sam;
+MidiRouter      midiRouter(sam, busA, busB, busC, storage);
+TransposeEngine transposeEngine(storage);
+Sequencer       sequencer(midiRouter, transposeEngine, storage);
+NetManager      net(midiRouter, sequencer, storage);
 SynthController controller(midiRouter, sequencer, usbMidi);
-AtomDisplay display;
+AtomDisplay     display;
 
 bool wasConnected = false;
 bool btnWifiToggled = false;
@@ -49,10 +59,13 @@ void setup() {
   }
   display.render(controller, midiRouter, sequencer, net, millis(), true);
 
+  busA.begin();
+  busB.begin();
+  busC.begin();
   midiRouter.begin();
   sequencer.begin();
   usbMidi.begin();
-  logPrintf("KeyCompanion v2 boot complete (Wi-Fi:%s)", net.isActive() ? "ON" : "OFF");
+  mc::logPrintf("KeyCompanion v2 boot complete (Wi-Fi:%s)", net.isActive() ? "ON" : "OFF");
 }
 
 void loop() {
@@ -93,7 +106,7 @@ void loop() {
   wasConnected = nowConnected;
 
   // Drain all pending USB MIDI events with zero UI blocking
-  UsbMidiEvent ev;
+  mc::MidiMsg ev;
   while (usbMidi.popEvent(ev)) {
     controller.handleMidi(ev);
   }

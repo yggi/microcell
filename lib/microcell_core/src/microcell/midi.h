@@ -1,0 +1,127 @@
+#pragma once
+#include <Arduino.h>
+#include <cstddef>
+#include <cstdint>
+
+namespace mc {
+
+// Unified 4-byte MIDI channel/realtime message used across USB Host, UART, and processors.
+struct MidiMsg {
+  uint8_t port   = 0; // Logical port/cable index (e.g. 0 = MIDI, 1 = DAW)
+  uint8_t status = 0; // MIDI status byte (0x80..0xFF)
+  uint8_t data1  = 0;
+  uint8_t data2  = 0;
+
+  uint8_t type() const { return status & 0xF0; }
+  uint8_t channel() const { return static_cast<uint8_t>((status & 0x0F) + 1); } // 1..16
+  bool isRealtime() const { return status >= 0xF8; }
+  bool isNoteOn() const { return type() == 0x90 && data2 > 0; }
+  bool isNoteOff() const { return type() == 0x80 || (type() == 0x90 && data2 == 0); }
+  bool isCc() const { return type() == 0xB0; }
+  bool isProgramChange() const { return type() == 0xC0; }
+  bool isChannelPressure() const { return type() == 0xD0; }
+  bool isPitchBend() const { return type() == 0xE0; }
+
+  uint8_t byteLength() const {
+    if (status >= 0xF8) return 1;
+    uint8_t t = type();
+    if (t == 0xC0 || t == 0xD0) return 2;
+    if (t >= 0x80 && t <= 0xE0) return 3;
+    return 0;
+  }
+
+  static uint8_t chNib(uint8_t ch) { return static_cast<uint8_t>((ch - 1) & 0x0F); }
+
+  static MidiMsg noteOn(uint8_t ch, uint8_t note, uint8_t vel, uint8_t port = 0) {
+    return {port, static_cast<uint8_t>(0x90 | chNib(ch)), static_cast<uint8_t>(note & 0x7F),
+            static_cast<uint8_t>(vel & 0x7F)};
+  }
+  static MidiMsg noteOff(uint8_t ch, uint8_t note, uint8_t vel = 0, uint8_t port = 0) {
+    return {port, static_cast<uint8_t>(0x80 | chNib(ch)), static_cast<uint8_t>(note & 0x7F),
+            static_cast<uint8_t>(vel & 0x7F)};
+  }
+  static MidiMsg cc(uint8_t ch, uint8_t ctrl, uint8_t val, uint8_t port = 0) {
+    return {port, static_cast<uint8_t>(0xB0 | chNib(ch)), static_cast<uint8_t>(ctrl & 0x7F),
+            static_cast<uint8_t>(val & 0x7F)};
+  }
+  static MidiMsg programChange(uint8_t ch, uint8_t prog, uint8_t port = 0) {
+    return {port, static_cast<uint8_t>(0xC0 | chNib(ch)), static_cast<uint8_t>(prog & 0x7F), 0};
+  }
+  static MidiMsg channelPressure(uint8_t ch, uint8_t pressure, uint8_t port = 0) {
+    return {port, static_cast<uint8_t>(0xD0 | chNib(ch)), static_cast<uint8_t>(pressure & 0x7F), 0};
+  }
+  static MidiMsg pitchBend(uint8_t ch, uint8_t lsb, uint8_t msb, uint8_t port = 0) {
+    return {port, static_cast<uint8_t>(0xE0 | chNib(ch)), static_cast<uint8_t>(lsb & 0x7F),
+            static_cast<uint8_t>(msb & 0x7F)};
+  }
+  static MidiMsg realtime(uint8_t rtByte, uint8_t port = 0) {
+    return {port, rtByte, 0, 0};
+  }
+};
+
+// Lightweight, non-allocating MIDI output sink abstraction (UART, USB, CV/Gate, LED, etc.)
+class MidiOut {
+public:
+  virtual ~MidiOut() = default;
+
+  virtual void writeRaw(const uint8_t* data, size_t len, bool markActivity = true) = 0;
+  virtual bool isActive(uint32_t nowMs, uint32_t winMs = 120) const {
+    (void)nowMs;
+    (void)winMs;
+    return false;
+  }
+
+  void send(const MidiMsg& msg, bool markActivity = true) {
+    uint8_t n = msg.byteLength();
+    if (n == 0) return;
+    const uint8_t buf[3] = {msg.status, msg.data1, msg.data2};
+    writeRaw(buf, n, markActivity);
+  }
+
+  void noteOn(uint8_t ch, uint8_t note, uint8_t vel) {
+    send(MidiMsg::noteOn(ch, note, vel));
+  }
+  void noteOff(uint8_t ch, uint8_t note, uint8_t vel = 0) {
+    send(MidiMsg::noteOff(ch, note, vel));
+  }
+  void cc(uint8_t ch, uint8_t ctrl, uint8_t val) {
+    send(MidiMsg::cc(ch, ctrl, val));
+  }
+  void programChange(uint8_t ch, uint8_t prog) {
+    send(MidiMsg::programChange(ch, prog));
+  }
+  void bankProgram(uint8_t ch, uint8_t bankMsb, uint8_t prog) {
+    cc(ch, 0, bankMsb);
+    programChange(ch, prog);
+  }
+  void channelPressure(uint8_t ch, uint8_t pressure) {
+    send(MidiMsg::channelPressure(ch, pressure));
+  }
+  void pitchBend(uint8_t ch, uint8_t lsb, uint8_t msb) {
+    send(MidiMsg::pitchBend(ch, lsb, msb));
+  }
+  void nrpn(uint8_t ch, uint8_t msb, uint8_t lsb, uint8_t val) {
+    uint8_t st = static_cast<uint8_t>(0xB0 | MidiMsg::chNib(ch));
+    const uint8_t msg[9] = {
+      st, 0x63, static_cast<uint8_t>(msb & 0x7F),
+      st, 0x62, static_cast<uint8_t>(lsb & 0x7F),
+      st, 0x06, static_cast<uint8_t>(val & 0x7F)
+    };
+    writeRaw(msg, sizeof(msg));
+  }
+  void sysex(const uint8_t* data, size_t len) {
+    writeRaw(data, len);
+  }
+  void realtime(uint8_t rtByte, bool markActivity = false) {
+    writeRaw(&rtByte, 1, markActivity);
+  }
+  void panic() {
+    for (uint8_t ch = 1; ch <= 16; ++ch) {
+      uint8_t st = static_cast<uint8_t>(0xB0 | MidiMsg::chNib(ch));
+      const uint8_t msg[9] = {st, 64, 0, st, 123, 0, st, 120, 0};
+      writeRaw(msg, sizeof(msg));
+    }
+  }
+};
+
+} // namespace mc

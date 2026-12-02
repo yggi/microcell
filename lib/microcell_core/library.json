@@ -1,0 +1,7 @@
+{
+  "name": "microcell_core",
+  "version": "0.1.0",
+  "description": "Lean, real-time C++ core primitives for microcell musical-companion firmware (MIDI transports, clock, logging, NVS storage, control plane).",
+  "frameworks": ["arduino"],
+  "platforms": ["espressif32"]
+}

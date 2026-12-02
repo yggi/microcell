@@ -1,20 +1,21 @@
 #pragma once
 #include <Arduino.h>
 #include <cstring>
+#include <microcell/log.h>
+#include <microcell/midi.h>
+#include <microcell/usb_midi_host.h>
 #include "gm_names.h"
 #include "launchkey_mk4.h"
 #include "midi_router.h"
-#include "remote_log.h"
 #include "scales.h"
 #include "sequencer.h"
-#include "usb_midi_host.h"
 
 class SynthController {
 public:
   enum class Workspace : uint8_t { TrackMix = 0, Sequencer = 1, Euclidean = 2, DrumPads = 3 };
   enum class EncMode   : uint8_t { Plugin = 0, Mixer = 1, Sends = 2, Transport = 3 };
 
-  SynthController(MidiRouter& r, Sequencer& s, UsbMidiHost& u)
+  SynthController(MidiRouter& r, Sequencer& s, mc::UsbMidiHost& u)
       : router(r), seq(s), synth(r.synth()), transpose(s.transposer()), usb(u) {}
 
   void onUsbConnected() {
@@ -47,7 +48,7 @@ public:
     snprintf(lastValue, sizeof(lastValue), "T%d:%s Ready", activeTrack + 1,
              seq.track(activeTrack).label);
     padsDirty = statDirty = popupDirty = lcdDirty = true;
-    logPrintf("USB MIDI connected -> DAW mode + RelEnc active");
+    mc::logPrintf("USB MIDI connected -> DAW mode + RelEnc active");
   }
 
   void onUsbDisconnected() {
@@ -62,7 +63,7 @@ public:
     snprintf(lastLabel, sizeof(lastLabel), "Waiting USB...");
     snprintf(lastValue, sizeof(lastValue), "Plug Launchkey");
     lcdDirty = true;
-    logPrintf("USB MIDI disconnected");
+    mc::logPrintf("USB MIDI disconnected");
   }
 
   void cycleWorkspace() {
@@ -94,7 +95,7 @@ public:
     seq.panic();
     showPopup("MIDI Panic", "All Notes Off");
     padsDirty = true;
-    logPrintf("MIDI Panic triggered");
+    mc::logPrintf("MIDI Panic triggered");
   }
 
   void notifyWifiState(bool enabled, const char* info) {
@@ -112,9 +113,9 @@ public:
     return req;
   }
 
-  void handleMidi(const UsbMidiEvent& ev) {
+  void handleMidi(const mc::MidiMsg& ev) {
     router.markUsbActivity(millis());
-    const uint8_t type = ev.status & 0xF0;
+    const uint8_t type = ev.type();
 
     // 1. Hot-path real-time keyboard / custom-mode routing (Port 0)
     if (ev.port == lk4::MIDI_PORT) {
@@ -137,11 +138,11 @@ public:
     }
 
     // 3. DAW Port (Port 1): Pads (Notes on Ch 1)
-    if (type == 0x90 && ev.data2 > 0) {
+    if (ev.isNoteOn()) {
       handleDawPadPress(ev.data1, ev.data2);
       return;
     }
-    if (type == 0x80 || (type == 0x90 && ev.data2 == 0)) {
+    if (ev.isNoteOff()) {
       handleDawPadRelease(ev.data1);
       return;
     }
@@ -159,7 +160,7 @@ public:
           triedAltRel = true;
           const uint8_t relEncAlt[3] = {lk4::FEATURE_CC_STATUS, lk4::FEATURE_ENC_REL_CC, 0x01};
           usb.send(lk4::DAW_PORT, relEncAlt, sizeof(relEncAlt));
-          logPrintf("Abs encoder CC seen; retried B6 45 01");
+          mc::logPrintf("Abs encoder CC seen; retried B6 45 01");
         }
         uint8_t encIdx = ev.data1 - lk4::ENCODER_ABS_CC_START;
         dispatchEncoder(encIdx, ev.data2, false);
@@ -273,7 +274,7 @@ private:
   Sequencer& seq;
   Sam2695& synth;
   TransposeEngine& transpose;
-  UsbMidiHost& usb;
+  mc::UsbMidiHost& usb;
 
   Workspace workspace = Workspace::TrackMix;
   EncMode   encMode   = EncMode::Plugin;
@@ -394,7 +395,7 @@ private:
   }
 
   // --- USB Port 0: Keys, Pitch, Mod, Sustain, Custom 1-4 Pass-Through ---
-  void handleKeybedPort(const UsbMidiEvent& ev, uint8_t type) {
+  void handleKeybedPort(const mc::MidiMsg& ev, uint8_t type) {
     const Track& tr = seq.track(activeTrack);
 
     if (type == 0x90 && ev.data2 > 0) {

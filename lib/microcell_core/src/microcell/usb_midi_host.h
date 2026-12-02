@@ -1,15 +1,13 @@
 #pragma once
 #include <Arduino.h>
 #include <cstring>
+#include "midi.h"
 #include "usb/usb_host.h"
 
-struct UsbMidiEvent {
-  uint8_t port;   // 0 = standard MIDI port, 1 = DAW port
-  uint8_t status; // MIDI status byte (0x90, 0x80, 0xB0, 0xE0, ...)
-  uint8_t data1;
-  uint8_t data2;
-};
+namespace mc {
 
+// Zero-dependency ESP-IDF USB Host MIDI driver supporting multi-endpoint & multi-cable devices.
+// Non-blocking RX ring (256 msgs) and per-endpoint TX ring (64 packets).
 class UsbMidiHost {
 public:
   bool begin() {
@@ -39,14 +37,18 @@ public:
 
   bool isConnected() const { return connected && outCount > 0; }
 
-  bool popEvent(UsbMidiEvent& out) {
+  bool isActive(uint32_t nowMs, uint32_t winMs = 120) const {
+    return seenRx && (nowMs - lastRxMs < winMs);
+  }
+
+  bool popEvent(MidiMsg& out) {
     if (qTail == qHead) return false;
     out = queue[qTail];
     qTail = (qTail + 1) % RX_QUEUE_SIZE;
     return true;
   }
 
-  // Non-blocking enqueue/send to logical port 0 (MIDI) or 1 (DAW)
+  // Non-blocking enqueue/send to logical port (e.g. 0 = standard MIDI, 1 = DAW)
   bool send(uint8_t port, const uint8_t* data, size_t len) {
     if (!isConnected() || !data || len == 0 || len > MAX_TX_BYTES) return false;
 
@@ -66,6 +68,13 @@ public:
     std::memcpy(pkt.data, data, len);
     txHead[ep] = next;
     return true;
+  }
+
+  bool sendMsg(const MidiMsg& msg) {
+    uint8_t n = msg.byteLength();
+    if (n == 0) return false;
+    const uint8_t buf[3] = {msg.status, msg.data1, msg.data2};
+    return send(msg.port, buf, n);
   }
 
 private:
@@ -94,7 +103,7 @@ private:
   volatile bool outBusy[MAX_EPS] = {};
   uint8_t outCount = 0;
 
-  UsbMidiEvent queue[RX_QUEUE_SIZE] = {};
+  MidiMsg queue[RX_QUEUE_SIZE] = {};
   volatile uint16_t qHead = 0;
   volatile uint16_t qTail = 0;
 
@@ -102,11 +111,16 @@ private:
   volatile uint8_t txHead[MAX_EPS] = {};
   volatile uint8_t txTail[MAX_EPS] = {};
 
+  volatile uint32_t lastRxMs = 0;
+  volatile bool seenRx = false;
+
   void pushEvent(uint8_t port, uint8_t status, uint8_t d1, uint8_t d2) {
     uint16_t next = (qHead + 1) % RX_QUEUE_SIZE;
     if (next == qTail) return;
     queue[qHead] = {port, status, d1, d2};
     qHead = next;
+    lastRxMs = millis();
+    seenRx = true;
   }
 
   bool submitNow(uint8_t ep, uint8_t cable, const uint8_t* data, size_t len) {
@@ -326,3 +340,5 @@ private:
     }
   }
 };
+
+} // namespace mc

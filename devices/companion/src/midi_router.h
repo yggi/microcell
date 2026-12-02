@@ -1,16 +1,15 @@
 #pragma once
 #include <Arduino.h>
-#include <Preferences.h>
 #include <cstring>
-#include <freertos/FreeRTOS.h>
-#include <freertos/semphr.h>
-#include "remote_log.h"
+#include <microcell/log.h>
+#include <microcell/midi.h>
+#include <microcell/storage.h>
 #include "sam2695.h"
 
 enum class BusRoute : uint8_t {
-  BusA_Sam   = 0, // Internal SAM2695 (UART2, TX=GPIO2, RX=GPIO1)
-  BusB_Mixer = 1, // Zoom LiveTrak L6max (UART1, TX=GPIO5) - isolated
-  BusC_Ext   = 2, // External synth/groovebox gear (UART0, TX=GPIO6)
+  BusA_Sam   = 0, // Internal SAM2695
+  BusB_Mixer = 1, // Zoom LiveTrak L6max - isolated
+  BusC_Ext   = 2, // External synth/groovebox gear
   BusA_And_C = 3, // Layer SAM2695 + External gear
 };
 
@@ -62,49 +61,30 @@ struct L6MaxCcMap {
 
 class MidiRouter {
 public:
-  // AtomS3R UART MIDI Bus Pins (GPIO 38 & 39 reserved for future I2C Nunchuck)
-  static constexpr int BUS_A_RX_PIN = 1;
-  static constexpr int BUS_A_TX_PIN = 2;
-  static constexpr int BUS_B_TX_PIN = 5;
-  static constexpr int BUS_C_TX_PIN = 6;
-
-  explicit MidiRouter(Sam2695& samRef) : sam(samRef) {}
+  MidiRouter(Sam2695& samRef, mc::MidiOut& busAPort, mc::MidiOut& busBPort,
+             mc::MidiOut& busCPort, const mc::Storage& storeRef)
+      : sam(samRef), busA(busAPort), busB(busBPort), busC(busCPort), store(storeRef) {}
 
   void begin() {
-    txMutex = xSemaphoreCreateRecursiveMutex();
     loadL6Map();
-
-    // Bus A: SAM2695 on Grove port (UART2)
-    uartA.setTxBufferSize(512);
-    uartA.begin(31250, SERIAL_8N1, BUS_A_RX_PIN, BUS_A_TX_PIN);
-
-    // Bus B: Zoom LiveTrak L6max TRS MIDI Out (UART1, TX-only)
-    uartB.setTxBufferSize(256);
-    uartB.begin(31250, SERIAL_8N1, -1, BUS_B_TX_PIN);
-
-    // Bus C: External Gear TRS MIDI Out (UART0, TX-only; no Serial debug prints!)
-    uartC.setTxBufferSize(512);
-    uartC.begin(31250, SERIAL_8N1, -1, BUS_C_TX_PIN);
-
     delay(600); // SAM2695 boot reset window
 
     // Initialize SAM2695 (Bus A only - never leak to L6max or External Gear)
     setMasterVolume(sam.globals().masterVol);
     for (uint8_t p = 0; p < 16; ++p) {
       uint8_t ch = p + 1;
-      sendBusACc(ch, 0, 0);
-      sendBusA2(0xC0 | chNib(ch), 0);
-      sendBusACc(ch, 7, 105);
+      busA.bankProgram(ch, 0, 0);
+      busA.cc(ch, 7, 105);
       // Map GS CC1 (CC 16) -> TVF Cutoff UP and CC2 (CC 17) -> TVF Cutoff DOWN
       // for real-time bipolar filter sweeps on already-held notes
       sendBusAGsSysex(0x40, uint8_t(0x10 | p), 0x1F, 16);
       sendBusAGsSysex(0x40, uint8_t(0x10 | p), 0x20, 17);
       sendBusAGsSysex(0x40, uint8_t(0x20 | p), 0x41, 0x7F);
       sendBusAGsSysex(0x40, uint8_t(0x20 | p), 0x51, 0x00);
-      sendBusACc(ch, 16, 0);
-      sendBusACc(ch, 17, 0);
+      busA.cc(ch, 16, 0);
+      busA.cc(ch, 17, 0);
     }
-    logPrintf("MidiRouter ready: A=G2 B=G5 C=G6 (live TVF + L6M)");
+    mc::logPrintf("MidiRouter ready (live TVF + L6M)");
   }
 
   Sam2695& synth() { return sam; }
@@ -116,20 +96,14 @@ public:
   const L6MaxCcMap& l6Map() const { return l6Cc; }
 
   void loadL6Map() {
-    Preferences p;
-    if (!p.begin("keycomp", true)) return;
-    if (p.getBytes("l6map", &l6Cc, sizeof(l6Cc)) == sizeof(l6Cc)) {
+    if (store.getBytes("l6map", &l6Cc, sizeof(l6Cc))) {
       l6Cc.midiCh = constrain(l6Cc.midiCh, 1, 16);
     }
-    p.end();
   }
 
   void saveL6Map() const {
-    Preferences p;
-    if (!p.begin("keycomp", false)) return;
-    p.putBytes("l6map", &l6Cc, sizeof(l6Cc));
-    p.end();
-    logPrintf("Saved L6max CC map (Ch %d)", l6Cc.midiCh);
+    store.putBytes("l6map", &l6Cc, sizeof(l6Cc));
+    mc::logPrintf("Saved L6max CC map (Ch %d)", l6Cc.midiCh);
   }
 
   bool anyL6Solo() const {
@@ -224,58 +198,55 @@ public:
     return seenUsb && (nowMs - lastUsbMs < winMs);
   }
   bool busAActive(uint32_t nowMs, uint32_t winMs = 120) const {
-    return seenBusA && (nowMs - lastBusAMs < winMs);
+    return busA.isActive(nowMs, winMs);
   }
   bool busBActive(uint32_t nowMs, uint32_t winMs = 120) const {
-    return seenBusB && (nowMs - lastBusBMs < winMs);
+    return busB.isActive(nowMs, winMs);
   }
   bool busCActive(uint32_t nowMs, uint32_t winMs = 120) const {
-    return seenBusC && (nowMs - lastBusCMs < winMs);
+    return busC.isActive(nowMs, winMs);
   }
 
   // --- MIDI Realtime Clock (Bus B L6max + Bus C External Gear) ---
   void sendClockTick() {
-    const uint8_t b = 0xF8;
-    writeBusB(&b, 1, false);
-    writeBusC(&b, 1, false);
+    busB.realtime(0xF8, false);
+    busC.realtime(0xF8, false);
   }
 
   void sendClockStart() {
-    const uint8_t b = 0xFA;
-    writeBusB(&b, 1, true);
-    writeBusC(&b, 1, true);
+    busB.realtime(0xFA, true);
+    busC.realtime(0xFA, true);
   }
 
   void sendClockStop() {
-    const uint8_t b = 0xFC;
-    writeBusB(&b, 1, true);
-    writeBusC(&b, 1, true);
+    busB.realtime(0xFC, true);
+    busC.realtime(0xFC, true);
   }
 
   // --- Explicit Bus-Routed MIDI Voice & CC Methods ---
   void noteOn(BusRoute bus, uint8_t ch, uint8_t note, uint8_t vel) {
-    sendRouted3(bus, 0x90 | chNib(ch), note, vel);
+    sendRouted(bus, mc::MidiMsg::noteOn(ch, note, vel));
   }
 
   void noteOff(BusRoute bus, uint8_t ch, uint8_t note, uint8_t vel = 0) {
-    sendRouted3(bus, 0x80 | chNib(ch), note, vel);
+    sendRouted(bus, mc::MidiMsg::noteOff(ch, note, vel));
   }
 
   void pitchBend(BusRoute bus, uint8_t ch, uint8_t lsb, uint8_t msb) {
-    sendRouted3(bus, 0xE0 | chNib(ch), lsb, msb);
+    sendRouted(bus, mc::MidiMsg::pitchBend(ch, lsb, msb));
   }
 
   void channelPressure(BusRoute bus, uint8_t ch, uint8_t pressure) {
-    sendRouted2(bus, 0xD0 | chNib(ch), pressure);
+    sendRouted(bus, mc::MidiMsg::channelPressure(ch, pressure));
   }
 
   void cc(BusRoute bus, uint8_t ch, uint8_t controller, uint8_t val) {
-    sendRouted3(bus, 0xB0 | chNib(ch), controller, val);
+    sendRouted(bus, mc::MidiMsg::cc(ch, controller, val));
   }
 
   void setProgram(BusRoute bus, uint8_t ch, uint8_t bank, uint8_t prog) {
     cc(bus, ch, 0, bank & 0x7F);
-    sendRouted2(bus, 0xC0 | chNib(ch), prog & 0x7F);
+    sendRouted(bus, mc::MidiMsg::programChange(ch, prog));
   }
 
   void setGlide(BusRoute bus, uint8_t ch, bool on, uint8_t glideTime) {
@@ -289,17 +260,16 @@ public:
       // Live bipolar TVF Cutoff sweep on SAM2695 via GS CC1 (CC 16 = open) & CC2 (CC 17 = close)
       if (v >= 64) {
         uint8_t up = static_cast<uint8_t>(min<int>(127, (v - 64) * 2));
-        sendBusACc(ch, 17, 0);
-        sendBusACc(ch, 16, up);
+        busA.cc(ch, 17, 0);
+        busA.cc(ch, 16, up);
       } else {
         uint8_t dn = static_cast<uint8_t>(min<int>(127, (64 - v) * 2));
-        sendBusACc(ch, 16, 0);
-        sendBusACc(ch, 17, dn);
+        busA.cc(ch, 16, 0);
+        busA.cc(ch, 17, dn);
       }
     }
-    uint8_t buf[3] = {uint8_t(0xB0 | chNib(ch)), 74, v};
-    if (sendsToB(bus)) writeBusB(buf, 3);
-    if (sendsToC(bus)) writeBusC(buf, 3);
+    if (sendsToB(bus)) busB.cc(ch, 74, v);
+    if (sendsToC(bus)) busC.cc(ch, 74, v);
   }
 
   void setFilterResonance(BusRoute bus, uint8_t ch, uint8_t val) {
@@ -332,19 +302,14 @@ public:
 
   void sendCircuitMasterFilter(uint8_t val) {
     circuitMasterFilter = val & 0x7F;
-    uint8_t buf[3] = {0xBF, 74, circuitMasterFilter}; // Ch 16 CC 74 on Bus C
-    writeBusC(buf, 3);
+    busC.cc(16, 74, circuitMasterFilter); // Ch 16 CC 74 on Bus C
   }
   uint8_t getCircuitMasterFilter() const { return circuitMasterFilter; }
 
   void panic() {
-    for (uint8_t ch = 1; ch <= 16; ++ch) {
-      uint8_t st = 0xB0 | chNib(ch);
-      const uint8_t msg[9] = {st, 64, 0, st, 123, 0, st, 120, 0};
-      writeBusA(msg, sizeof(msg));
-      writeBusB(msg, sizeof(msg));
-      writeBusC(msg, sizeof(msg));
-    }
+    busA.panic();
+    busB.panic();
+    busC.panic();
   }
 
   // --- SAM2695 Global Master FX (strictly Bus A) ---
@@ -352,13 +317,13 @@ public:
     auto& gl = sam.globals();
     gl.masterVol = vol & 0x7F;
     const uint8_t msg[] = {0xF0, 0x7F, 0x7F, 0x04, 0x01, 0x00, gl.masterVol, 0xF7};
-    writeBusA(msg, sizeof(msg));
+    busA.sysex(msg, sizeof(msg));
   }
 
   void setReverbType(uint8_t type) {
     auto& gl = sam.globals();
     gl.reverbType = type & 0x07;
-    sendBusACc(1, 0x50, gl.reverbType);
+    busA.cc(1, 0x50, gl.reverbType);
     sendBusAGsParam(0x30, gl.reverbType);
   }
 
@@ -377,7 +342,7 @@ public:
   void setChorusType(uint8_t type) {
     auto& gl = sam.globals();
     gl.chorusType = type & 0x07;
-    sendBusACc(1, 0x51, gl.chorusType);
+    busA.cc(1, 0x51, gl.chorusType);
     sendBusAGsParam(0x38, gl.chorusType);
   }
 
@@ -395,112 +360,38 @@ public:
 
 private:
   Sam2695& sam;
-  HardwareSerial& uartA = Serial2;
-  HardwareSerial& uartB = Serial1;
-  HardwareSerial& uartC = Serial;
-  SemaphoreHandle_t txMutex = nullptr;
+  mc::MidiOut& busA;
+  mc::MidiOut& busB;
+  mc::MidiOut& busC;
+  const mc::Storage& store;
 
   L6MaxStrip l6Strips[8];
   L6MaxCcMap l6Cc;
   uint8_t circuitMasterFilter = 64;
 
-  volatile uint32_t lastUsbMs  = 0;
-  volatile uint32_t lastBusAMs = 0;
-  volatile uint32_t lastBusBMs = 0;
-  volatile uint32_t lastBusCMs = 0;
-  volatile bool seenUsb  = false;
-  volatile bool seenBusA = false;
-  volatile bool seenBusB = false;
-  volatile bool seenBusC = false;
+  volatile uint32_t lastUsbMs = 0;
+  volatile bool seenUsb = false;
 
-  struct Lock {
-    SemaphoreHandle_t m;
-    explicit Lock(SemaphoreHandle_t mtx) : m(mtx) {
-      if (m) xSemaphoreTakeRecursive(m, portMAX_DELAY);
-    }
-    ~Lock() {
-      if (m) xSemaphoreGiveRecursive(m);
-    }
-  };
-
-  static uint8_t chNib(uint8_t ch) { return (ch - 1) & 0x0F; }
   static bool sendsToA(BusRoute r) { return r == BusRoute::BusA_Sam || r == BusRoute::BusA_And_C; }
   static bool sendsToB(BusRoute r) { return r == BusRoute::BusB_Mixer; }
   static bool sendsToC(BusRoute r) { return r == BusRoute::BusC_Ext || r == BusRoute::BusA_And_C; }
 
-  void writeBusA(const uint8_t* data, size_t len, bool markActivity = true) {
-    Lock lk(txMutex);
-    uartA.write(data, len);
-    if (markActivity) {
-      lastBusAMs = millis();
-      seenBusA = true;
-    }
-  }
-
-  void writeBusB(const uint8_t* data, size_t len, bool markActivity = true) {
-    Lock lk(txMutex);
-    uartB.write(data, len);
-    if (markActivity) {
-      lastBusBMs = millis();
-      seenBusB = true;
-    }
-  }
-
-  void writeBusC(const uint8_t* data, size_t len, bool markActivity = true) {
-    Lock lk(txMutex);
-    uartC.write(data, len);
-    if (markActivity) {
-      lastBusCMs = millis();
-      seenBusC = true;
-    }
-  }
-
-  void sendRouted2(BusRoute bus, uint8_t status, uint8_t d1) {
-    uint8_t buf[2] = {status, uint8_t(d1 & 0x7F)};
-    if (sendsToA(bus)) writeBusA(buf, 2);
-    if (sendsToB(bus)) writeBusB(buf, 2);
-    if (sendsToC(bus)) writeBusC(buf, 2);
-  }
-
-  void sendRouted3(BusRoute bus, uint8_t status, uint8_t d1, uint8_t d2) {
-    uint8_t buf[3] = {status, uint8_t(d1 & 0x7F), uint8_t(d2 & 0x7F)};
-    if (sendsToA(bus)) writeBusA(buf, 3);
-    if (sendsToB(bus)) writeBusB(buf, 3);
-    if (sendsToC(bus)) writeBusC(buf, 3);
-  }
-
-  void sendBusA2(uint8_t status, uint8_t d1) {
-    uint8_t buf[2] = {status, uint8_t(d1 & 0x7F)};
-    writeBusA(buf, 2);
-  }
-
-  void sendBusACc(uint8_t ch, uint8_t controller, uint8_t val) {
-    uint8_t buf[3] = {uint8_t(0xB0 | chNib(ch)), uint8_t(controller & 0x7F), uint8_t(val & 0x7F)};
-    writeBusA(buf, 3);
+  void sendRouted(BusRoute bus, const mc::MidiMsg& msg) {
+    if (sendsToA(bus)) busA.send(msg);
+    if (sendsToB(bus)) busB.send(msg);
+    if (sendsToC(bus)) busC.send(msg);
   }
 
   void sendBusBCc(uint8_t ch, uint8_t controller, uint8_t val) {
-    uint8_t buf[3] = {uint8_t(0xB0 | chNib(ch)), uint8_t(controller & 0x7F), uint8_t(val & 0x7F)};
-    writeBusB(buf, 3);
-  }
-
-  void sendBusANrpn(uint8_t ch, uint8_t msb, uint8_t lsb, uint8_t val) {
-    uint8_t st = 0xB0 | chNib(ch);
-    const uint8_t msg[9] = {
-      st, 0x63, uint8_t(msb & 0x7F),
-      st, 0x62, uint8_t(lsb & 0x7F),
-      st, 0x06, uint8_t(val & 0x7F)
-    };
-    writeBusA(msg, sizeof(msg));
+    busB.cc(ch, controller, val);
   }
 
   void sendToneParam(BusRoute bus, uint8_t ch, uint8_t samNrpnLsb, uint8_t stdCc, uint8_t val) {
     if (sendsToA(bus)) {
-      sendBusANrpn(ch, Sam2695::NRPN_MSB_GS, samNrpnLsb, val);
+      busA.nrpn(ch, Sam2695::NRPN_MSB_GS, samNrpnLsb, val);
     }
-    uint8_t buf[3] = {uint8_t(0xB0 | chNib(ch)), uint8_t(stdCc & 0x7F), uint8_t(val & 0x7F)};
-    if (sendsToB(bus)) writeBusB(buf, 3);
-    if (sendsToC(bus)) writeBusC(buf, 3);
+    if (sendsToB(bus)) busB.cc(ch, stdCc, val);
+    if (sendsToC(bus)) busC.cc(ch, stdCc, val);
   }
 
   void sendBusAGsSysex(uint8_t a1, uint8_t a2, uint8_t a3, uint8_t val) {
@@ -508,7 +399,7 @@ private:
     uint8_t sum = (a1 + a2 + a3 + v) & 0x7F;
     uint8_t chk = (128 - sum) & 0x7F;
     const uint8_t msg[] = {0xF0, 0x41, 0x00, 0x42, 0x12, a1, a2, a3, v, chk, 0xF7};
-    writeBusA(msg, sizeof(msg));
+    busA.sysex(msg, sizeof(msg));
   }
 
   void sendBusAGsParam(uint8_t addrLo, uint8_t val) {

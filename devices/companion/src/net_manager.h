@@ -2,12 +2,12 @@
 #include <Arduino.h>
 #include <ArduinoOTA.h>
 #include <ESPmDNS.h>
-#include <Preferences.h>
 #include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <microcell/log.h>
+#include <microcell/storage.h>
 #include "midi_router.h"
-#include "remote_log.h"
 #include "scales.h"
 #include "sequencer.h"
 
@@ -303,8 +303,8 @@ public:
   static constexpr const char* AP_PASS     = "keycompanion";
   static constexpr uint32_t STA_TIMEOUT_MS = 10000;
 
-  NetManager(MidiRouter& routerRef, Sequencer& seqRef)
-      : router(routerRef), seq(seqRef) {}
+  NetManager(MidiRouter& routerRef, Sequencer& seqRef, const mc::Storage& storeRef)
+      : router(routerRef), seq(seqRef), store(storeRef) {}
 
   void beginOff() {
     loadConfig();
@@ -330,7 +330,7 @@ public:
       state = State::ConnectingSta;
       connectStartMs = millis();
       stateDirty = true;
-      logPrintf("Wi-Fi STA connecting: %s", staSsid.c_str());
+      mc::logPrintf("Wi-Fi STA connecting: %s", staSsid.c_str());
     } else {
       startSoftAp();
     }
@@ -338,8 +338,8 @@ public:
 
   void stop() {
     if (state == State::Off) return;
-    logPrintf("Wi-Fi disabled (Perf mode)");
-    remoteLog.setNetworkActive(false);
+    mc::logPrintf("Wi-Fi disabled (Perf mode)");
+    mc::log.setNetworkActive(false);
     if (servicesStarted) {
       server.stop();
       MDNS.end();
@@ -389,11 +389,11 @@ public:
         ipStr = WiFi.localIP().toString();
         activeSsid = staSsid;
         startServices();
-        logPrintf("Wi-Fi STA up: %s (%s.local)", ipStr.c_str(), hostname.c_str());
+        mc::logPrintf("Wi-Fi STA up: %s (%s.local)", ipStr.c_str(), hostname.c_str());
         stateDirty = true;
         ipPopupPending = true;
       } else if (nowMs - connectStartMs >= STA_TIMEOUT_MS) {
-        logPrintf("STA timeout -> fallback SoftAP");
+        mc::logPrintf("STA timeout -> fallback SoftAP");
         WiFi.disconnect(true);
         startSoftAp();
       }
@@ -444,6 +444,7 @@ public:
 private:
   MidiRouter& router;
   Sequencer& seq;
+  const mc::Storage& store;
   WebServer server{80};
 
   State state = State::Off;
@@ -485,30 +486,28 @@ private:
   }
 
   void loadConfig() {
-    Preferences prefs;
-    if (!prefs.begin("keycomp", true)) return;
-    staSsid = prefs.getString("ssid", "");
-    staPass = prefs.getString("pass", "");
-    hostname = prefs.getString("host", "keycompanion");
-    if (hostname.length() == 0) hostname = "keycompanion";
-    prefs.end();
+    store.readSession([this](Preferences& prefs) {
+      staSsid = prefs.getString("ssid", "");
+      staPass = prefs.getString("pass", "");
+      hostname = prefs.getString("host", "keycompanion");
+      if (hostname.length() == 0) hostname = "keycompanion";
+    });
   }
 
   void saveWifiConfig(const String& newSsid, const String& newPass, const String& newHost) {
-    Preferences prefs;
-    if (!prefs.begin("keycomp", false)) return;
-    bool changedSsid = (newSsid != staSsid);
-    prefs.putString("ssid", newSsid);
-    if (newPass.length() > 0 || changedSsid) {
-      prefs.putString("pass", newPass);
-      staPass = newPass;
-    }
     String h = newHost.length() > 0 ? newHost : String("keycompanion");
-    prefs.putString("host", h);
-    prefs.end();
+    bool changedSsid = (newSsid != staSsid);
+    store.writeSession([&](Preferences& prefs) {
+      prefs.putString("ssid", newSsid);
+      if (newPass.length() > 0 || changedSsid) {
+        prefs.putString("pass", newPass);
+        staPass = newPass;
+      }
+      prefs.putString("host", h);
+    });
     staSsid = newSsid;
     hostname = h;
-    logPrintf("Wi-Fi config saved (SSID:%s host:%s)", staSsid.c_str(), hostname.c_str());
+    mc::logPrintf("Wi-Fi config saved (SSID:%s host:%s)", staSsid.c_str(), hostname.c_str());
   }
 
   void startSoftAp() {
@@ -518,7 +517,7 @@ private:
     activeSsid = AP_SSID;
     ipStr = WiFi.softAPIP().toString();
     startServices();
-    logPrintf("SoftAP up: %s (%s)", AP_SSID, ipStr.c_str());
+    mc::logPrintf("SoftAP up: %s (%s)", AP_SSID, ipStr.c_str());
     stateDirty = true;
     ipPopupPending = true;
   }
@@ -528,11 +527,11 @@ private:
     if (MDNS.begin(hostname.c_str())) {
       MDNS.addService("http", "tcp", 80);
     } else {
-      logPrintf("mDNS start failed");
+      mc::logPrintf("mDNS start failed");
     }
     setupArduinoOta();
     setupWebServer();
-    remoteLog.setNetworkActive(true);
+    mc::log.setNetworkActive(true);
     servicesStarted = true;
   }
 
@@ -542,7 +541,7 @@ private:
       otaActive = true;
       otaPercent = 0;
       stateDirty = true;
-      logPrintf("ArduinoOTA start");
+      mc::logPrintf("ArduinoOTA start");
     });
     ArduinoOTA.onProgress([this](unsigned int progress, unsigned int total) {
       uint8_t pct = total ? static_cast<uint8_t>((progress * 100U) / total) : 0;
@@ -554,12 +553,12 @@ private:
     ArduinoOTA.onEnd([this]() {
       otaPercent = 100;
       stateDirty = true;
-      logPrintf("ArduinoOTA complete, rebooting");
+      mc::logPrintf("ArduinoOTA complete, rebooting");
     });
     ArduinoOTA.onError([this](ota_error_t err) {
       otaActive = false;
       stateDirty = true;
-      logPrintf("ArduinoOTA error %u", static_cast<unsigned>(err));
+      mc::logPrintf("ArduinoOTA error %u", static_cast<unsigned>(err));
     });
     ArduinoOTA.begin();
   }
@@ -678,7 +677,7 @@ private:
       tr.scaleLocked = (server.arg("lock").toInt() != 0);
       tr.bassFollowSplit = (server.arg("bass").toInt() != 0);
       tr.save();
-      logPrintf("Transpose config saved (root:%d scale:%s)", tr.rootNote, music::SCALE_NAMES[static_cast<uint8_t>(tr.scale)]);
+      mc::logPrintf("Transpose config saved (root:%d scale:%s)", tr.rootNote, music::SCALE_NAMES[static_cast<uint8_t>(tr.scale)]);
       configChanged = true;
       server.send(200, "text/plain", "OK");
     });
@@ -722,12 +721,12 @@ private:
 
     server.on("/api/logs", HTTP_GET, [this]() {
       String out;
-      remoteLog.dumpTo(out);
+      mc::log.dumpTo(out);
       server.send(200, "text/plain", out);
     });
 
     server.on("/api/logs/clear", HTTP_POST, [this]() {
-      remoteLog.clear();
+      mc::log.clear();
       server.send(200, "text/plain", "OK");
     });
 
@@ -739,12 +738,12 @@ private:
         if (ok) {
           otaPercent = 100;
           stateDirty = true;
-          logPrintf("Web OTA success, rebooting");
+          mc::logPrintf("Web OTA success, rebooting");
           pendingRebootMs = millis() + 500;
         } else {
           otaActive = false;
           stateDirty = true;
-          logPrintf("Web OTA error: %s", Update.errorString());
+          mc::logPrintf("Web OTA error: %s", Update.errorString());
         }
       },
       [this]() {
@@ -754,13 +753,13 @@ private:
           otaPercent = 0;
           otaExpectedBytes = static_cast<size_t>(server.header("Content-Length").toInt());
           stateDirty = true;
-          logPrintf("Web OTA start: %s", up.filename.c_str());
+          mc::logPrintf("Web OTA start: %s", up.filename.c_str());
           if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
-            logPrintf("Update.begin failed: %s", Update.errorString());
+            mc::logPrintf("Update.begin failed: %s", Update.errorString());
           }
         } else if (up.status == UPLOAD_FILE_WRITE) {
           if (Update.write(up.buf, up.currentSize) != up.currentSize) {
-            logPrintf("Update.write failed: %s", Update.errorString());
+            mc::logPrintf("Update.write failed: %s", Update.errorString());
           }
           if (otaExpectedBytes > 0) {
             uint8_t pct = static_cast<uint8_t>(min<size_t>(99, (up.totalSize * 100ULL) / otaExpectedBytes));
@@ -771,13 +770,13 @@ private:
           }
         } else if (up.status == UPLOAD_FILE_END) {
           if (!Update.end(true)) {
-            logPrintf("Update.end failed: %s", Update.errorString());
+            mc::logPrintf("Update.end failed: %s", Update.errorString());
           }
         } else if (up.status == UPLOAD_FILE_ABORTED) {
           Update.abort();
           otaActive = false;
           stateDirty = true;
-          logPrintf("Web OTA aborted");
+          mc::logPrintf("Web OTA aborted");
         }
       });
 

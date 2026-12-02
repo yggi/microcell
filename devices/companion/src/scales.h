@@ -1,7 +1,7 @@
 #pragma once
 #include <Arduino.h>
-#include <Preferences.h>
 #include <cstdio>
+#include <microcell/storage.h>
 
 enum class ScaleType : uint8_t {
   Chromatic = 0,
@@ -88,6 +88,8 @@ inline uint8_t quantizeNote(int note, uint8_t rootPc, ScaleType scale) {
 
 class TransposeEngine {
 public:
+  explicit TransposeEngine(const mc::Storage& storeRef) : store(storeRef) {}
+
   uint8_t      rootNote        = 48; // C3
   ScaleType    scale           = ScaleType::Major;
   bool         scaleLocked     = true;
@@ -101,27 +103,25 @@ public:
   uint8_t      lastKeyNote     = 48;
 
   void load() {
-    Preferences p;
-    if (!p.begin("keycomp", true)) return;
-    rootNote = constrain(p.getUChar("tr_root", 48), 24, 72);
-    uint8_t sc = p.getUChar("tr_scale", static_cast<uint8_t>(ScaleType::Major));
-    scale = (sc < static_cast<uint8_t>(ScaleType::Count)) ? static_cast<ScaleType>(sc) : ScaleType::Major;
-    scaleLocked = p.getBool("tr_lock", true);
-    uint8_t q = p.getUChar("tr_quant", static_cast<uint8_t>(QuantizeMode::Beat));
-    quantize = (q < static_cast<uint8_t>(QuantizeMode::Count)) ? static_cast<QuantizeMode>(q) : QuantizeMode::Beat;
-    bassFollowSplit = p.getBool("tr_bass", false);
-    p.end();
+    store.readSession([this](Preferences& p) {
+      rootNote = constrain(p.getUChar("tr_root", 48), 24, 72);
+      uint8_t sc = p.getUChar("tr_scale", static_cast<uint8_t>(ScaleType::Major));
+      scale = (sc < static_cast<uint8_t>(ScaleType::Count)) ? static_cast<ScaleType>(sc) : ScaleType::Major;
+      scaleLocked = p.getBool("tr_lock", true);
+      uint8_t q = p.getUChar("tr_quant", static_cast<uint8_t>(QuantizeMode::Beat));
+      quantize = (q < static_cast<uint8_t>(QuantizeMode::Count)) ? static_cast<QuantizeMode>(q) : QuantizeMode::Beat;
+      bassFollowSplit = p.getBool("tr_bass", false);
+    });
   }
 
   void save() const {
-    Preferences p;
-    if (!p.begin("keycomp", false)) return;
-    p.putUChar("tr_root", rootNote);
-    p.putUChar("tr_scale", static_cast<uint8_t>(scale));
-    p.putBool("tr_lock", scaleLocked);
-    p.putUChar("tr_quant", static_cast<uint8_t>(quantize));
-    p.putBool("tr_bass", bassFollowSplit);
-    p.end();
+    store.writeSession([this](Preferences& p) {
+      p.putUChar("tr_root", rootNote);
+      p.putUChar("tr_scale", static_cast<uint8_t>(scale));
+      p.putBool("tr_lock", scaleLocked);
+      p.putUChar("tr_quant", static_cast<uint8_t>(quantize));
+      p.putBool("tr_bass", bassFollowSplit);
+    });
   }
 
   void requestFromKey(uint8_t keyNote, bool clockRunning) {
@@ -184,4 +184,7 @@ public:
              rBuf, kBuf, static_cast<int>(s), music::romanForSemis(s),
              hasPending ? "*" : "");
   }
+
+private:
+  const mc::Storage& store;
 };
