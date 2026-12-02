@@ -7,9 +7,10 @@
 #include "atom_display.h"
 #include "board_atoms3r.h"
 #include "controller.h"
+#include "devices/l6max_device.h"
+#include "devices/sam2695_device.h"
 #include "midi_router.h"
 #include "net_manager.h"
-#include "sam2695.h"
 #include "scales.h"
 #include "sequencer.h"
 
@@ -20,9 +21,12 @@ mc::UartMidiPort busA(board::atoms3r::BUS_A_SAM);
 mc::UartMidiPort busB(board::atoms3r::BUS_B_MIXER);
 mc::UartMidiPort busC(board::atoms3r::BUS_C_EXT);
 
-// --- 2. Musical Modules & Companion App Wiring ---
-Sam2695         sam;
-MidiRouter      midiRouter(sam, busA, busB, busC, storage);
+// --- 2. Hardware Device Cards ---
+Sam2695Device samDevice(busA);
+L6MaxDevice   l6Device(busB, storage);
+
+// --- 3. Musical Modules & Companion App Wiring ---
+MidiRouter      midiRouter(samDevice, l6Device, busA, busB, busC);
 TransposeEngine transposeEngine(storage);
 Sequencer       sequencer(midiRouter, transposeEngine, storage);
 NetManager      net(midiRouter, sequencer, storage);
@@ -62,7 +66,8 @@ void setup() {
   busA.begin();
   busB.begin();
   busC.begin();
-  midiRouter.begin();
+  l6Device.begin();
+  samDevice.begin();
   sequencer.begin();
   usbMidi.begin();
   mc::logPrintf("KeyCompanion v2 boot complete (Wi-Fi:%s)", net.isActive() ? "ON" : "OFF");

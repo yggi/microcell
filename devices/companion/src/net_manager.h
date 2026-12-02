@@ -599,7 +599,7 @@ private:
       j += ",\"quant\":"; j += String(static_cast<uint8_t>(tr.quantize));
       j += ",\"lock\":"; j += tr.scaleLocked ? "true" : "false";
       j += ",\"bass\":"; j += tr.bassFollowSplit ? "true" : "false";
-      const auto& m = router.l6Map();
+      const auto& m = router.l6().ccMap();
       j += "},\"l6\":[";
       j += String(m.midiCh) + "," + String(m.levelBase) + "," + String(m.muteBase) + "," +
            String(m.panBase) + "," + String(m.hiEqBase) + "," + String(m.midEqBase) + "," +
@@ -693,7 +693,7 @@ private:
         if (comma < 0) break;
         pos = comma + 1;
       }
-      auto& m = router.l6Map();
+      auto& m = router.l6().ccMap();
       m.midiCh    = constrain(vals[0], 1, 16);
       m.levelBase = constrain(vals[1], 0, 119);
       m.muteBase  = constrain(vals[2], 0, 119);
@@ -704,7 +704,7 @@ private:
       m.aux1Base  = constrain(vals[7], 0, 119);
       m.aux2Base  = constrain(vals[8], 0, 119);
       m.trimBase  = constrain(vals[9], 0, 119);
-      router.saveL6Map();
+      router.l6().saveMap();
       server.send(200, "text/plain", "OK");
     });
 

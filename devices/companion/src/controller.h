@@ -16,7 +16,7 @@ public:
   enum class EncMode   : uint8_t { Plugin = 0, Mixer = 1, Sends = 2, Transport = 3 };
 
   SynthController(MidiRouter& r, Sequencer& s, mc::UsbMidiHost& u)
-      : router(r), seq(s), synth(r.synth()), transpose(s.transposer()), usb(u) {}
+      : router(r), seq(s), synth(r.sam()), l6(r.l6()), transpose(s.transposer()), usb(u) {}
 
   void onUsbConnected() {
     const uint8_t dawOn[3] = {0x9F, lk4::DAW_MODE_NOTE, 0x7F};
@@ -272,7 +272,8 @@ public:
 private:
   MidiRouter& router;
   Sequencer& seq;
-  Sam2695& synth;
+  Sam2695Device& synth;
+  L6MaxDevice& l6;
   TransposeEngine& transpose;
   mc::UsbMidiHost& usb;
 
@@ -698,15 +699,15 @@ private:
         if (mixerBank == 0) {
           lastL6Idx = chIdx;
           if (shiftHeld) {
-            router.toggleL6Solo(chIdx);
+            l6.toggleSolo(chIdx);
             char t[20];
             snprintf(t, sizeof(t), "L6M CH%d", chIdx + 1);
-            showPopup(t, router.l6Strip(chIdx).solo ? "SOLO ON" : "SOLO OFF");
+            showPopup(t, l6.strip(chIdx).solo ? "SOLO ON" : "SOLO OFF");
           } else {
-            router.toggleL6Mute(chIdx);
+            l6.toggleMute(chIdx);
             char t[20];
             snprintf(t, sizeof(t), "L6M CH%d", chIdx + 1);
-            showPopup(t, router.l6Strip(chIdx).muted ? "MUTED" : "ACTIVE");
+            showPopup(t, l6.strip(chIdx).muted ? "MUTED" : "ACTIVE");
           }
         } else {
           Track& tr = seq.track(chIdx);
@@ -1057,8 +1058,8 @@ private:
     char title[24], vBuf[16];
     if (mixerBank == 0) {
       lastL6Idx = enc;
-      uint8_t lvl = step(router.l6Strip(enc).level);
-      router.setL6Level(enc, lvl);
+      uint8_t lvl = step(l6.strip(enc).level);
+      l6.setLevel(enc, lvl);
       snprintf(title, sizeof(title), "L6M CH%d LVL", enc + 1);
       snprintf(vBuf, sizeof(vBuf), "%d", lvl);
       showPopup(title, vBuf);
@@ -1081,16 +1082,16 @@ private:
 
     if (mixerBank == 0) {
       lastL6Idx = chIdx;
-      const auto& s = router.l6Strip(chIdx);
+      const auto& s = l6.strip(chIdx);
       switch (enc) {
-        case 0: { uint8_t v = step(s.eqHigh); router.setL6EqHigh(chIdx, v); snprintf(title, sizeof(title), "L6M CH%d HI EQ", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showPopup(title, vBuf); break; }
-        case 1: { uint8_t v = step(s.eqMid);  router.setL6EqMid(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d MID EQ", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showPopup(title, vBuf); break; }
-        case 2: { uint8_t v = step(s.eqLow);  router.setL6EqLow(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d LO EQ", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showPopup(title, vBuf); break; }
-        case 3: { uint8_t v = step(s.pan);    router.setL6Pan(chIdx, v);    snprintf(title, sizeof(title), "L6M CH%d PAN", chIdx + 1); formatPan(vBuf, sizeof(vBuf), v); showPopup(title, vBuf); break; }
-        case 4: { uint8_t v = step(s.aux1);   router.setL6Aux1(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d AUX1", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d (MS-70CDR)", v); showPopup(title, vBuf); break; }
-        case 5: { uint8_t v = step(s.aux2);   router.setL6Aux2(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d AUX2", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d (NTS-1)", v); showPopup(title, vBuf); break; }
-        case 6: { uint8_t v = step(s.trim);   router.setL6Trim(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d TRIM", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showPopup(title, vBuf); break; }
-        case 7: { uint8_t v = step(s.level);  router.setL6Level(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d LVL", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showPopup(title, vBuf); break; }
+        case 0: { uint8_t v = step(s.eqHigh); l6.setEqHigh(chIdx, v); snprintf(title, sizeof(title), "L6M CH%d HI EQ", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showPopup(title, vBuf); break; }
+        case 1: { uint8_t v = step(s.eqMid);  l6.setEqMid(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d MID EQ", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showPopup(title, vBuf); break; }
+        case 2: { uint8_t v = step(s.eqLow);  l6.setEqLow(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d LO EQ", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showPopup(title, vBuf); break; }
+        case 3: { uint8_t v = step(s.pan);    l6.setPan(chIdx, v);    snprintf(title, sizeof(title), "L6M CH%d PAN", chIdx + 1); formatPan(vBuf, sizeof(vBuf), v); showPopup(title, vBuf); break; }
+        case 4: { uint8_t v = step(s.aux1);   l6.setAux1(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d AUX1", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d (MS-70CDR)", v); showPopup(title, vBuf); break; }
+        case 5: { uint8_t v = step(s.aux2);   l6.setAux2(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d AUX2", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d (NTS-1)", v); showPopup(title, vBuf); break; }
+        case 6: { uint8_t v = step(s.trim);   l6.setTrim(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d TRIM", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showPopup(title, vBuf); break; }
+        case 7: { uint8_t v = step(s.level);  l6.setLevel(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d LVL", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showPopup(title, vBuf); break; }
       }
     } else {
       Track& tr = seq.track(chIdx);
@@ -1116,21 +1117,21 @@ private:
     switch (enc) {
       case 0: {
         uint8_t rt = static_cast<uint8_t>(isRel ? constrain(gl.reverbType + (val > 0 ? 1 : -1), 0, 7) : constrain(val / 16, 0, 7));
-        router.setReverbType(rt);
+        synth.setReverbType(rt);
         showPopup("SAM Rev Type", gm::REVERB_TYPES[gl.reverbType]);
         break;
       }
-      case 1: router.setReverbLevel(step(gl.reverbLevel)); snprintf(vBuf, sizeof(vBuf), "%d", gl.reverbLevel); showPopup("SAM Rev Level", vBuf); break;
-      case 2: router.setReverbTime(step(gl.reverbTime));   snprintf(vBuf, sizeof(vBuf), "%d", gl.reverbTime);  showPopup("SAM Rev Time", vBuf); break;
+      case 1: synth.setReverbLevel(step(gl.reverbLevel)); snprintf(vBuf, sizeof(vBuf), "%d", gl.reverbLevel); showPopup("SAM Rev Level", vBuf); break;
+      case 2: synth.setReverbTime(step(gl.reverbTime));   snprintf(vBuf, sizeof(vBuf), "%d", gl.reverbTime);  showPopup("SAM Rev Time", vBuf); break;
       case 3: {
         uint8_t ct = static_cast<uint8_t>(isRel ? constrain(gl.chorusType + (val > 0 ? 1 : -1), 0, 7) : constrain(val / 16, 0, 7));
-        router.setChorusType(ct);
+        synth.setChorusType(ct);
         showPopup("SAM Cho Type", gm::CHORUS_TYPES[gl.chorusType]);
         break;
       }
-      case 4: router.setChorusLevel(step(gl.chorusLevel)); snprintf(vBuf, sizeof(vBuf), "%d", gl.chorusLevel); showPopup("SAM Cho Level", vBuf); break;
-      case 5: router.setChorusDepth(step(gl.chorusDepth)); snprintf(vBuf, sizeof(vBuf), "%d", gl.chorusDepth); showPopup("SAM Cho Depth", vBuf); break;
-      case 6: router.setMasterVolume(step(gl.masterVol));  snprintf(vBuf, sizeof(vBuf), "%d", gl.masterVol);   showPopup("SAM Master Vol", vBuf); break;
+      case 4: synth.setChorusLevel(step(gl.chorusLevel)); snprintf(vBuf, sizeof(vBuf), "%d", gl.chorusLevel); showPopup("SAM Cho Level", vBuf); break;
+      case 5: synth.setChorusDepth(step(gl.chorusDepth)); snprintf(vBuf, sizeof(vBuf), "%d", gl.chorusDepth); showPopup("SAM Cho Depth", vBuf); break;
+      case 6: synth.setMasterVolume(step(gl.masterVol));  snprintf(vBuf, sizeof(vBuf), "%d", gl.masterVol);   showPopup("SAM Master Vol", vBuf); break;
       case 7: {
         uint8_t mf = step(router.getCircuitMasterFilter());
         router.sendCircuitMasterFilter(mf);
@@ -1501,7 +1502,7 @@ private:
     if (encMode == EncMode::Mixer) {
       for (uint8_t i = 0; i < 8; ++i) {
         bool isHeld = (heldPad == i);
-        uint8_t lvl = (mixerBank == 0) ? router.l6Strip(i).level : seq.track(i).volume;
+        uint8_t lvl = (mixerBank == 0) ? l6.strip(i).level : seq.track(i).volume;
         uint8_t bright = static_cast<uint8_t>(0x08 + (lvl * 0x6F) / 127);
         if (isHeld) {
           sendPadIfChanged(i, padNote(i), 0x7F, 0x7F, 0x7F);
@@ -1511,8 +1512,8 @@ private:
           sendPadIfChanged(i, padNote(i), 0x00, bright, bright / 2); // Track Green/Cyan meters
         }
 
-        bool muted = (mixerBank == 0) ? router.l6EffectiveMuted(i) : seq.isTrackEffectivelyMuted(i);
-        bool solo  = (mixerBank == 0) ? router.l6Strip(i).solo     : seq.track(i).solo;
+        bool muted = (mixerBank == 0) ? l6.effectiveMuted(i) : seq.isTrackEffectivelyMuted(i);
+        bool solo  = (mixerBank == 0) ? l6.strip(i).solo     : seq.track(i).solo;
         if (solo) {
           sendPadIfChanged(8 + i, padNote(8 + i), 0x7F, 0x65, 0x00); // Solo yellow
         } else if (muted) {

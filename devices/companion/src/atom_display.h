@@ -185,8 +185,8 @@ private:
       const int barTop = 18, barH = 38;
       for (uint8_t i = 0; i < 8; ++i) {
         int bx = 4 + i * 15;
-        uint8_t lvl = showL6 ? router.l6Strip(i).level : seq.track(i).volume;
-        bool muted = showL6 ? router.l6EffectiveMuted(i) : seq.isTrackEffectivelyMuted(i);
+        uint8_t lvl = showL6 ? router.l6().strip(i).level : seq.track(i).volume;
+        bool muted = showL6 ? router.l6().effectiveMuted(i) : seq.isTrackEffectivelyMuted(i);
         bool sel = showL6 ? (i == l6Idx) : (i == tIdx);
         uint16_t col = showL6 ? TFT_MAGENTA : busColor(seq.track(i).bus);
         if (muted) col = TFT_DARKGREY;
@@ -206,8 +206,8 @@ private:
       g.setTextColor(TFT_WHITE, TFT_BLACK);
       g.setCursor(4, 60);
       if (showL6) {
-        const auto& s = router.l6Strip(l6Idx);
-        bool l6Mut = router.l6EffectiveMuted(l6Idx);
+        const auto& s = router.l6().strip(l6Idx);
+        bool l6Mut = router.l6().effectiveMuted(l6Idx);
         g.printf("L6M CH%d (BUS B)%s", l6Idx + 1, s.solo ? " S" : (l6Mut ? " M" : ""));
         drawMiniGauge(g, 3,  73, 60, "LVL", l6Mut ? 0 : s.level, l6Mut ? TFT_RED : TFT_MAGENTA);
         drawMiniGauge(g, 65, 73, 60, "PAN", s.pan, TFT_CYAN);
