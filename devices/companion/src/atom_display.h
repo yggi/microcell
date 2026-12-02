@@ -27,11 +27,13 @@ public:
               mc::NetShell& net, uint32_t nowMs, bool force = false) {
     uint8_t dotMask = computeDotMask(router, nowMs);
     bool dotsChanged = (dotMask != prevDotMask);
+    bool beatOn = seq.isPlaying() && ((seq.tickCount() % 24U) < 6U);
+    bool beatChanged = (beatOn != prevBeatOn);
     bool netDirty = net.consumeDirty();
     bool ctrlDirty = ctrl.consumeLcdDirty();
 
     if (!force) {
-      if (!ctrlDirty && !netDirty && !dotsChanged) return;
+      if (!ctrlDirty && !netDirty && !dotsChanged && !beatChanged) return;
       if (nowMs - lastDrawMs < 50) {
         pendingRedraw = true;
         return;
@@ -40,6 +42,7 @@ public:
 
     pendingRedraw = false;
     prevDotMask = dotMask;
+    prevBeatOn = beatOn;
     lastDrawMs = nowMs;
 
     if (hasCanvas) {
@@ -64,6 +67,7 @@ private:
   bool hasCanvas = false;
   bool pendingRedraw = false;
   uint8_t prevDotMask = 0xFF;
+  bool prevBeatOn = false;
   uint32_t lastDrawMs = 0;
 
   static uint8_t computeDotMask(const MidiRouter& router, uint32_t nowMs) {

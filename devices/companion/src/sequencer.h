@@ -296,6 +296,11 @@ public:
     Step& st = tr.steps[sIdx];
     uint8_t target = note & 0x7F;
 
+    // Never resurrect stale hidden notes from a previously deactivated step
+    if (!st.active && st.headNote >= 0) {
+      clearStepNotes(tIdx, sIdx);
+    }
+
     // If note already exists on this step, remove ONLY that note
     int16_t prev = -1;
     for (int16_t cur = st.headNote; cur >= 0; cur = notePool[cur].next) {
@@ -304,6 +309,7 @@ public:
         else notePool[prev].next = notePool[cur].next;
         freeNode(cur);
         st.active = (st.headNote >= 0);
+        if (!st.active) st.tieSteps = 1;
         return false;
       }
       prev = cur;
@@ -313,6 +319,7 @@ public:
     if (sIdx >= tr.length) {
       tr.length = (sIdx >= 16) ? 32 : static_cast<uint8_t>(sIdx + 1);
     }
+    truncateOverlappingTies(tIdx, sIdx);
     addStepNote(tIdx, sIdx, target, vel);
     return true;
   }
@@ -327,6 +334,7 @@ public:
       if (sIdx >= tr.length) {
         tr.length = (sIdx >= 16) ? 32 : static_cast<uint8_t>(sIdx + 1);
       }
+      truncateOverlappingTies(tIdx, sIdx);
       if (st.headNote < 0) {
         addStepNote(tIdx, sIdx, tr.defaultNote, st.vel);
       }
@@ -334,6 +342,22 @@ public:
       st.tieSteps = 1;
     }
     return st.active;
+  }
+
+  // Trim any earlier active step's tie tail so it stops cleanly right before `sIdx`.
+  void truncateOverlappingTies(uint8_t tIdx, uint8_t sIdx) {
+    Track& tr = tracks[tIdx & 0x07];
+    sIdx &= 0x1F;
+    for (int s = static_cast<int>(sIdx) - 1; s >= 0; --s) {
+      Step& prev = tr.steps[s];
+      if (prev.active) {
+        uint8_t maxSpan = static_cast<uint8_t>(sIdx - s);
+        if (prev.tieSteps > maxSpan) {
+          prev.tieSteps = max<uint8_t>(1, maxSpan);
+        }
+        break;
+      }
+    }
   }
 
   // Tie a step across [startStep..endStep] as a single held note; clears colliding intermediate triggers.
@@ -347,6 +371,7 @@ public:
     if (endStep >= tr.length) {
       tr.length = (endStep >= 16) ? 32 : static_cast<uint8_t>(endStep + 1);
     }
+    truncateOverlappingTies(tIdx, startStep);
     Step& head = tr.steps[startStep];
     if (!head.active) {
       head.active = true;
@@ -406,8 +431,11 @@ public:
     Lock lk(seqMutex);
     Track& tr = tracks[tIdx & 0x07];
     sIdx &= 0x1F;
-    if (clip.active && sIdx >= tr.length) {
-      tr.length = (sIdx >= 16) ? 32 : static_cast<uint8_t>(sIdx + 1);
+    if (clip.active) {
+      if (sIdx >= tr.length) {
+        tr.length = (sIdx >= 16) ? 32 : static_cast<uint8_t>(sIdx + 1);
+      }
+      truncateOverlappingTies(tIdx, sIdx);
     }
     clearStepNotes(tIdx, sIdx);
     Step& dst = tr.steps[sIdx];
@@ -845,7 +873,7 @@ public:
       if (effProb < 100 && nextRand100() >= static_cast<uint8_t>(effProb)) continue;
 
       uint8_t rat = constrain(st.ratchet, 1, 4);
-      uint8_t tie = constrain(st.tieSteps, 1, 32);
+      uint8_t tie = constrain(st.tieSteps, 1, len);
       uint8_t gatePct = st.gatePct ? st.gatePct : tr.defaultGate;
       uint8_t subTicks = max<uint8_t>(1, stepTicks / rat);
       uint8_t subGateTicks = max<uint8_t>(1, static_cast<uint8_t>((subTicks * gatePct) / 100));

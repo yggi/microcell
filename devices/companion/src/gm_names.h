@@ -1,5 +1,6 @@
 #pragma once
-#include <Arduino.h>
+#include <cstddef>
+#include <cstdint>
 
 namespace gm {
 

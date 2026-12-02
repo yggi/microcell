@@ -154,13 +154,11 @@ public:
   uint8_t activeStepBank() const { return stepBank; }
   uint8_t activeMixerBank() const { return encBank[static_cast<uint8_t>(EncMode::Mixer)]; }
   uint8_t activeL6StripIdx() const { return lastL6Idx; }
-  uint8_t activePluginSubPage() const { return encBank[static_cast<uint8_t>(EncMode::Plugin)]; }
   bool isDrumSeqTrack() const { return seq.track(activeTrack).midiCh == 10; }
   uint8_t selectedDrumPadIdx() const { return selectedDrumPad; }
   uint8_t selectedDrumNote() const { return gm::DRUM_PAD_NOTES[selectedDrumPad]; }
   const char* selectedDrumName() const { return gm::DRUM_PAD_NAMES[selectedDrumPad]; }
   int8_t copySourceStep() const { return funcHeld ? funcCopySourceStep : -1; }
-  const char* lastDrumName() const { return lastDrumHitName; }
   uint8_t lastDrumVel() const { return lastDrumHitVel; }
   const char* lastParamLabel() const { return lastLabel; }
   const char* lastParamValue() const { return lastValue; }
@@ -405,7 +403,6 @@ private:
   int     lastBarMin          = 0;
   int     lastBarMax          = 127;
 
-  char    lastDrumHitName[18] = "Kick 1";
   uint8_t lastDrumHitVel      = 0;
 
   static uint8_t clamp7(int v) { return static_cast<uint8_t>(constrain(v, 0, 127)); }
@@ -576,7 +573,6 @@ private:
         int8_t dIdx = drumPadIndexForNote(key);
         if (dIdx >= 0) {
           selectedDrumPad = static_cast<uint8_t>(dIdx);
-          snprintf(lastDrumHitName, sizeof(lastDrumHitName), "%s", gm::DRUM_PAD_NAMES[dIdx]);
           lastDrumHitVel = vel;
           showPopup("Drum Lane", gm::DRUM_PAD_NAMES[dIdx]);
           padsDirty = statDirty = true;
@@ -845,7 +841,6 @@ private:
       if (seq.isRecording() && seq.isPlaying()) {
         seq.addStepNote(3, drm.curStep, drumNote, vel);
       }
-      snprintf(lastDrumHitName, sizeof(lastDrumHitName), "%s", gm::DRUM_PAD_NAMES[idx]);
       lastDrumHitVel = vel;
       char vStr[16];
       snprintf(vStr, sizeof(vStr), "Vel %d", vel);
@@ -876,7 +871,6 @@ private:
         selectedDrumPad = idx;
         uint8_t drumNote = gm::DRUM_PAD_NOTES[idx];
         router.noteOn(drm.bus, drm.midiCh, drumNote, vel ? vel : 110);
-        snprintf(lastDrumHitName, sizeof(lastDrumHitName), "%s", gm::DRUM_PAD_NAMES[idx]);
         lastDrumHitVel = vel;
         showPopup("Drum Lane", gm::DRUM_PAD_NAMES[idx]);
         padsDirty = statDirty = true;
@@ -1181,18 +1175,32 @@ private:
         statDirty = true;
         break;
       }
-      case 2: // Program
-        tr.program = step(tr.program);
-        router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-        snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, trackPatchName(tIdx));
-        showPopup(title, vBuf);
+      case 2: // Program (snaps to valid SAM2695 drum kits on Bus A Ch 10)
+        if ((tr.bus == BusRoute::BusA_Sam || tr.bus == BusRoute::BusA_And_C) && tr.midiCh == 10) {
+          int maxI = static_cast<int>(gm::DRUM_KIT_COUNT) - 1;
+          int idx = isRel ? constrain(static_cast<int>(gm::drumKitIndex(tr.program)) + (val > 0 ? 1 : -1), 0, maxI)
+                          : constrain((val * static_cast<int>(gm::DRUM_KIT_COUNT)) / 128, 0, maxI);
+          tr.program = gm::DRUM_KITS[idx];
+          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+          showPopup(title, gm::drumKitName(tr.program));
+        } else {
+          tr.program = step(tr.program);
+          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+          snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, trackPatchName(tIdx));
+          showPopup(title, vBuf);
+        }
         statDirty = true;
         break;
       case 3: // Bank MSB
-        tr.bank = isRel ? clamp7(static_cast<int>(tr.bank) + (val > 0 ? 1 : -1)) : clamp7(val);
-        router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-        snprintf(vBuf, sizeof(vBuf), "Bank %d", tr.bank);
-        showPopup(title, vBuf);
+        if (tr.bus == BusRoute::BusA_Sam && tr.midiCh == 10) {
+          tr.bank = 0;
+          showPopup(title, "Drum Bank Fixed");
+        } else {
+          tr.bank = isRel ? clamp7(static_cast<int>(tr.bank) + (val > 0 ? 1 : -1)) : clamp7(val);
+          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+          snprintf(vBuf, sizeof(vBuf), "Bank %d", tr.bank);
+          showPopup(title, vBuf);
+        }
         break;
       case 4: // Transpose Follow On/Off
         tr.transposeFollow = isRel ? (val > 0) : (val >= 64);

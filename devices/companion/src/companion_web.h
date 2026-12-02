@@ -452,6 +452,8 @@ private:
         j += "{\"lbl\":\""; j += mc::NetShell::jsonEscape(String(t.label));
         j += "\",\"bus\":"; j += String(static_cast<uint8_t>(t.bus));
         j += ",\"ch\":"; j += String(t.midiCh);
+        j += ",\"prog\":"; j += String(t.program);
+        j += ",\"len\":"; j += String(t.length);
         j += ",\"tr\":"; j += t.transposeFollow ? "true" : "false";
         j += ",\"sl\":"; j += t.scaleLock ? "true" : "false";
         j += '}';
