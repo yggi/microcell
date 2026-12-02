@@ -8,6 +8,7 @@
 #include "gm_names.h"
 #include "midi_router.h"
 #include "sequencer.h"
+#include "ui/tft_widgets.h"
 
 class SynthController : public Lk4Handler {
 public:
@@ -28,9 +29,8 @@ public:
     heldPad = -1;
     heldPadUsedAsMod = false;
     inCustomEncMode = false;
-    snprintf(lastLabel, sizeof(lastLabel), "DAW Connected");
-    snprintf(lastValue, sizeof(lastValue), "T%d:%s Ready", activeTrack + 1,
-             seq.track(activeTrack).label);
+    encMapOverlayUntilMs = 0;
+    showPopup("DAW Connected", seq.track(activeTrack).label);
     padsDirty = statDirty = popupDirty = lcdDirty = true;
   }
 
@@ -41,9 +41,11 @@ public:
     sceneHeld = false;
     heldPad = -1;
     heldPadUsedAsMod = false;
+    encMapOverlayUntilMs = 0;
     releaseAllLiveNotes();
     snprintf(lastLabel, sizeof(lastLabel), "Waiting USB...");
     snprintf(lastValue, sizeof(lastValue), "Plug Launchkey");
+    lastHasBar = false;
     lcdDirty = true;
   }
 
@@ -75,6 +77,7 @@ public:
     workspace = static_cast<Workspace>((static_cast<uint8_t>(workspace) + 1) % 4);
     heldPad = -1;
     heldPadUsedAsMod = false;
+    encMapOverlayUntilMs = 0;
     showPopup("Workspace", workspaceLongName());
     padsDirty = statDirty = lcdDirty = true;
   }
@@ -83,7 +86,7 @@ public:
   void cyclePage() {
     uint8_t m = static_cast<uint8_t>(encMode);
     encBank[m] = (encBank[m] + 1) & 1;
-    showPopup(encBankTitle(), encBankHint());
+    showEncBankGrid();
     padsDirty = statDirty = lcdDirty = true;
   }
 
@@ -111,6 +114,11 @@ public:
   }
 
   void updateUi(uint32_t nowMs) {
+    if (encMapOverlayUntilMs != 0 && static_cast<int32_t>(nowMs - encMapOverlayUntilMs) >= 0) {
+      encMapOverlayUntilMs = 0;
+      lcdDirty = true;
+    }
+
     if (seq.consumePlayheadDirty()) {
       if (workspace == Workspace::Sequencer || workspace == Workspace::Euclidean) {
         padsDirty = true;
@@ -156,6 +164,14 @@ public:
   uint8_t lastDrumVel() const { return lastDrumHitVel; }
   const char* lastParamLabel() const { return lastLabel; }
   const char* lastParamValue() const { return lastValue; }
+  bool lastParamHasBar() const { return lastHasBar; }
+  bool lastParamBarBipolar() const { return lastBarBipolar; }
+  int lastParamBarVal() const { return lastBarVal; }
+  int lastParamBarMin() const { return lastBarMin; }
+  int lastParamBarMax() const { return lastBarMax; }
+  bool isEncMapOverlayActive(uint32_t nowMs) const {
+    return encMapOverlayUntilMs != 0 && static_cast<int32_t>(encMapOverlayUntilMs - nowMs) > 0;
+  }
 
   const char* workspaceShortName() const {
     switch (workspace) {
@@ -199,15 +215,119 @@ public:
     return "Plug-in 1/2";
   }
 
-  const char* encBankHint() const {
+  void fillActiveEncLabels(const char* out[8]) const {
     uint8_t b = activeEncBank();
-    switch (encMode) {
-      case EncMode::Plugin:    return b == 0 ? "Pgm Fam Vol Pan FX Cut" : "Atk Dec Rel Gld Vib Exp";
-      case EncMode::Mixer:     return b == 0 ? "Tracks 1-8 Vol"         : "L6max BusB Ch1-8";
-      case EncMode::Sends:     return b == 0 ? "SAM Rev/Cho MVol CMF"   : "Bus Ch Pgm Bnk Tr Sc";
-      case EncMode::Transport: return b == 0 ? "BPM Swg Len Div Rot Gt" : "Stp Pls Rot Not Vel Pr";
+    const Track& tr = seq.track(activeTrack);
+    bool isExt = (tr.bus == BusRoute::BusC_Ext);
+    if (encMode == EncMode::Plugin) {
+      if (b == 0) {
+        out[0] = "Pgm";
+        out[1] = isExt ? "Bank" : (tr.midiCh == 10 ? "Kit" : "Fam");
+        out[2] = "Vol"; out[3] = "Pan";
+        out[4] = isExt ? "Mac1" : "Rev";
+        out[5] = isExt ? "Mac2" : "Cho";
+        out[6] = "Cut"; out[7] = "Res";
+      } else {
+        static const char* const L[8] = {"Atk", "Dec", "Rel", "Gld", "VRat", "VDep", "VDly", "Expr"};
+        for (int i = 0; i < 8; ++i) out[i] = L[i];
+      }
+    } else if (encMode == EncMode::Mixer) {
+      static const char* const L0[8] = {"T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"};
+      static const char* const L1[8] = {"CH1", "CH2", "CH3", "CH4", "CH5", "CH6", "CH7", "CH8"};
+      for (int i = 0; i < 8; ++i) out[i] = (b == 0) ? L0[i] : L1[i];
+    } else if (encMode == EncMode::Sends) {
+      static const char* const L0[8] = {"RevT", "RevL", "RevD", "ChoT", "ChoL", "ChoD", "MVol", "CMF"};
+      static const char* const L1[8] = {"Bus", "Ch", "Pgm", "Bank", "TrFl", "ScLk", "Pan", "Vol"};
+      for (int i = 0; i < 8; ++i) out[i] = (b == 0) ? L0[i] : L1[i];
+    } else {
+      static const char* const L0[8] = {"BPM", "GSwg", "Len", "Div", "TSwg", "Rot", "Gate", "Prob"};
+      static const char* const L1[8] = {"Stp", "Pls", "Rot", "Note", "Vel", "Prob", "Seed", "Scl"};
+      for (int i = 0; i < 8; ++i) out[i] = (b == 0) ? L0[i] : L1[i];
     }
-    return "";
+  }
+
+  void fillActiveEncValues(char out[8][6]) const {
+    uint8_t b = activeEncBank();
+    const Track& tr = seq.track(activeTrack);
+    bool isExt = (tr.bus == BusRoute::BusC_Ext);
+    auto panShort = [](char* dst, uint8_t p) {
+      int c = static_cast<int>(p) - 64;
+      if (c == 0) snprintf(dst, 6, "C");
+      else if (c < 0) snprintf(dst, 6, "L%d", -c);
+      else snprintf(dst, 6, "R%d", c);
+    };
+    if (encMode == EncMode::Plugin) {
+      if (b == 0) {
+        snprintf(out[0], 6, "%d", tr.program);
+        if (isExt) snprintf(out[1], 6, "%d", tr.bank);
+        else if (tr.midiCh == 10) snprintf(out[1], 6, "K%d", gm::drumKitIndex(tr.program));
+        else snprintf(out[1], 6, "%.4s", gm::FAMILY_NAMES[tr.program / 8]);
+        snprintf(out[2], 6, "%d", tr.volume);
+        panShort(out[3], tr.pan);
+        snprintf(out[4], 6, "%d", isExt ? tr.macro1 : tr.reverb);
+        snprintf(out[5], 6, "%d", isExt ? tr.macro2 : tr.chorus);
+        snprintf(out[6], 6, "%d", tr.cutoff);
+        snprintf(out[7], 6, "%d", tr.resonance);
+      } else {
+        snprintf(out[0], 6, "%d", tr.attack);
+        snprintf(out[1], 6, "%d", tr.decay);
+        snprintf(out[2], 6, "%d", tr.release);
+        snprintf(out[3], 6, "%d", tr.glideTime);
+        snprintf(out[4], 6, "%d", tr.vibRate);
+        snprintf(out[5], 6, "%d", tr.vibDepth);
+        snprintf(out[6], 6, "%d", tr.vibDelay);
+        snprintf(out[7], 6, "%d", tr.expr);
+      }
+    } else if (encMode == EncMode::Mixer) {
+      for (int i = 0; i < 8; ++i) {
+        uint8_t v = (b == 0) ? seq.track(i).volume : l6.strip(i).level;
+        bool m = (b == 0) ? seq.isTrackEffectivelyMuted(i) : l6.effectiveMuted(i);
+        if (m) snprintf(out[i], 6, "MUTE");
+        else snprintf(out[i], 6, "%d", v);
+      }
+    } else if (encMode == EncMode::Sends) {
+      if (b == 0) {
+        const auto& gl = synth.globals();
+        snprintf(out[0], 6, "%.4s", gm::REVERB_TYPES[gl.reverbType]);
+        snprintf(out[1], 6, "%d", gl.reverbLevel);
+        snprintf(out[2], 6, "%d", gl.reverbTime);
+        snprintf(out[3], 6, "%.4s", gm::CHORUS_TYPES[gl.chorusType]);
+        snprintf(out[4], 6, "%d", gl.chorusLevel);
+        snprintf(out[5], 6, "%d", gl.chorusDepth);
+        snprintf(out[6], 6, "%d", gl.masterVol);
+        snprintf(out[7], 6, "%+d", static_cast<int>(router.getCircuitMasterFilter()) - 64);
+      } else {
+        snprintf(out[0], 6, "%.4s", busRouteShortName(tr.bus));
+        snprintf(out[1], 6, "C%d", tr.midiCh);
+        snprintf(out[2], 6, "%d", tr.program);
+        snprintf(out[3], 6, "%d", tr.bank);
+        snprintf(out[4], 6, "%s", tr.transposeFollow ? "ON" : "OFF");
+        snprintf(out[5], 6, "%s", tr.scaleLock ? "ON" : "OFF");
+        panShort(out[6], tr.pan);
+        snprintf(out[7], 6, "%d", tr.volume);
+      }
+    } else {
+      if (b == 0) {
+        snprintf(out[0], 6, "%u", seq.bpm());
+        snprintf(out[1], 6, "%d%%", seq.globalSwing());
+        snprintf(out[2], 6, "%d", tr.length);
+        snprintf(out[3], 6, "%.4s", Sequencer::DIV_NAMES[tr.clockDivIdx % 6]);
+        snprintf(out[4], 6, "%d%%", tr.swing);
+        snprintf(out[5], 6, "<->");
+        snprintf(out[6], 6, "%d%%", tr.defaultGate);
+        snprintf(out[7], 6, "%+d", static_cast<int>(tr.probBias));
+      } else {
+        const auto& ec = tr.euclid;
+        snprintf(out[0], 6, "%d", ec.steps);
+        snprintf(out[1], 6, "%d", ec.pulses);
+        snprintf(out[2], 6, "%d", ec.rotation);
+        mc::music::formatNote(ec.baseNote, out[3], 6);
+        snprintf(out[4], 6, "%d", ec.accentVel);
+        snprintf(out[5], 6, "%d%%", ec.prob);
+        snprintf(out[6], 6, "%d", ec.seed);
+        snprintf(out[7], 6, "%.4s", mc::music::SCALE_NAMES[static_cast<uint8_t>(transpose.scale)]);
+      }
+    }
   }
 
   const char* trackPatchName(uint8_t tIdx) const {
@@ -270,9 +390,21 @@ private:
   bool     popupDirty = false;
   bool     lcdDirty   = true;
   uint32_t lastOledMs = 0;
+  uint32_t encMapOverlayUntilMs = 0;
+
+  enum class PopupKind : uint8_t { Line3 = 0, Grid2x4 = 1 };
+  PopupKind popupKind = PopupKind::Line3;
 
   char    lastLabel[24]       = "Waiting USB...";
   char    lastValue[24]       = "Plug Launchkey";
+  char    popupSub[24]        = "";
+  const char* popupGrid[8]    = {};
+  bool    lastHasBar          = false;
+  bool    lastBarBipolar      = false;
+  int     lastBarVal          = 0;
+  int     lastBarMin          = 0;
+  int     lastBarMax          = 127;
+
   char    lastDrumHitName[18] = "Kick 1";
   uint8_t lastDrumHitVel      = 0;
 
@@ -293,10 +425,50 @@ private:
   }
 
   void showPopup(const char* label, const char* val) {
+    popupKind = PopupKind::Line3;
     snprintf(lastLabel, sizeof(lastLabel), "%s", label);
     snprintf(lastValue, sizeof(lastValue), "%s", val);
+    snprintf(popupSub, sizeof(popupSub), "%s", val);
+    lastHasBar = false;
+    lastBarBipolar = false;
+    encMapOverlayUntilMs = 0;
     popupDirty = true;
     lcdDirty = true;
+  }
+
+  void showParamBar(const char* label, const char* valTxt,
+                    int val, int minV, int maxV, bool bipolar = false) {
+    popupKind = PopupKind::Line3;
+    snprintf(lastLabel, sizeof(lastLabel), "%s", label);
+    snprintf(lastValue, sizeof(lastValue), "%s", valTxt);
+    char bar[12];
+    ui::formatAsciiBar(bar, sizeof(bar), val, minV, maxV, 8, bipolar);
+    snprintf(popupSub, sizeof(popupSub), "%s %s", valTxt, bar);
+    lastHasBar = true;
+    lastBarBipolar = bipolar;
+    lastBarVal = val;
+    lastBarMin = minV;
+    lastBarMax = maxV;
+    encMapOverlayUntilMs = 0;
+    popupDirty = true;
+    lcdDirty = true;
+  }
+
+  void showGridPopup(const char* title, const char* const cells[8], bool atomEncOverlay = false) {
+    popupKind = PopupKind::Grid2x4;
+    snprintf(lastLabel, sizeof(lastLabel), "%s", title);
+    snprintf(lastValue, sizeof(lastValue), "%s", encModeShortName());
+    for (int i = 0; i < 8; ++i) popupGrid[i] = cells[i];
+    lastHasBar = false;
+    if (atomEncOverlay) encMapOverlayUntilMs = millis() + 1800;
+    popupDirty = true;
+    lcdDirty = true;
+  }
+
+  void showEncBankGrid() {
+    const char* cells[8];
+    fillActiveEncLabels(cells);
+    showGridPopup(encBankTitle(), cells, true);
   }
 
   void selectTrack(uint8_t idx) {
@@ -352,7 +524,7 @@ private:
       case lk4::ENC_MODE_TRANSPORT: encMode = EncMode::Transport; break;
       default: return;
     }
-    showPopup(encBankTitle(), encBankHint());
+    showEncBankGrid();
     padsDirty = statDirty = true;
   }
 
@@ -483,7 +655,8 @@ private:
         }
         sceneHeld = true;
         sceneComboUsed = false;
-        showPopup("JUMP: 1-4 WS", "7:CLR 8:WIFI B:T1-8");
+        static const char* const JUMP_CELLS[8] = {"TRK", "SEQ", "EUC", "DRM", "-", "-", "CLR", "WIFI"};
+        showGridPopup("JUMP (Bot: T1-8)", JUMP_CELLS, false);
         padsDirty = true;
       } else {
         if (sceneHeld && !sceneComboUsed) {
@@ -559,7 +732,7 @@ private:
           uint8_t m = static_cast<uint8_t>(encMode);
           encBank[m] = (dir < 0) ? 0 : 1;
         }
-        showPopup(encBankTitle(), encBankHint());
+        showEncBankGrid();
         padsDirty = statDirty = true;
         break;
       }
@@ -769,11 +942,13 @@ private:
         if (mBank == 0) {
           activeTrack = idx;
           snprintf(title, sizeof(title), "T%d:%s STRIP", idx + 1, seq.track(idx).label);
-          showPopup(title, "Cut/Res/Rel/FX");
+          static const char* const TRK_STRIP[8] = {"Cut", "Res", "Rel", "Pan", "Rev", "Cho", "Expr", "Vol"};
+          showGridPopup(title, TRK_STRIP, false);
         } else {
           lastL6Idx = idx;
           snprintf(title, sizeof(title), "L6M CH%d STRIP", idx + 1);
-          showPopup(title, "EQ/Pan/Aux/Lvl");
+          static const char* const L6_STRIP[8] = {"HiEQ", "MdEQ", "LoEQ", "Pan", "Aux1", "Aux2", "Trim", "Lvl"};
+          showGridPopup(title, L6_STRIP, false);
         }
         padsDirty = statDirty = true;
       } else {
@@ -817,10 +992,10 @@ private:
     // Bottom Pads 9-16 (indices 8..15)
     Track& tr = seq.track(activeTrack);
     switch (idx) {
-      case 8:  encMode = EncMode::Plugin;    syncLaunchkeyEncMode(); showPopup(encBankTitle(), encBankHint()); padsDirty = statDirty = true; break;
-      case 9:  encMode = EncMode::Mixer;     syncLaunchkeyEncMode(); showPopup(encBankTitle(), encBankHint()); padsDirty = statDirty = true; break;
-      case 10: encMode = EncMode::Sends;     syncLaunchkeyEncMode(); showPopup(encBankTitle(), encBankHint()); padsDirty = statDirty = true; break;
-      case 11: encMode = EncMode::Transport; syncLaunchkeyEncMode(); showPopup(encBankTitle(), encBankHint()); padsDirty = statDirty = true; break;
+      case 8:  encMode = EncMode::Plugin;    syncLaunchkeyEncMode(); showEncBankGrid(); padsDirty = statDirty = true; break;
+      case 9:  encMode = EncMode::Mixer;     syncLaunchkeyEncMode(); showEncBankGrid(); padsDirty = statDirty = true; break;
+      case 10: encMode = EncMode::Sends;     syncLaunchkeyEncMode(); showEncBankGrid(); padsDirty = statDirty = true; break;
+      case 11: encMode = EncMode::Transport; syncLaunchkeyEncMode(); showEncBankGrid(); padsDirty = statDirty = true; break;
       case 12: { // Pad 13: Next GM Family / Drum Kit
         if (tr.midiCh == 10 && (tr.bus == BusRoute::BusA_Sam || tr.bus == BusRoute::BusA_And_C)) {
           uint8_t nextIdx = (gm::drumKitIndex(tr.program) + 1) % gm::DRUM_KIT_COUNT;
@@ -917,11 +1092,10 @@ private:
 
   void showStepHoldInfo(uint8_t stepIdx) {
     const Step& st = seq.track(activeTrack).steps[stepIdx & 0x1F];
-    char title[24], hint[24];
+    char title[24];
     if (isDrumSeqTrack()) {
       bool hasSel = seq.stepHasNote(activeTrack, stepIdx, selectedDrumNote());
-      snprintf(title, sizeof(title), "S%02d %.11s", stepIdx + 1, selectedDrumName());
-      snprintf(hint, sizeof(hint), "%s P V G Pr FX Rt", hasSel ? "ON " : "---");
+      snprintf(title, sizeof(title), "S%02d %.9s%s", stepIdx + 1, selectedDrumName(), hasSel ? "*" : "");
     } else if (st.active) {
       uint8_t nc = seq.stepNoteCount(activeTrack, stepIdx);
       if (nc > 1) {
@@ -933,12 +1107,11 @@ private:
         else snprintf(nBuf, sizeof(nBuf), "---");
         snprintf(title, sizeof(title), "S%02d [%s %dst]", stepIdx + 1, nBuf, st.tieSteps);
       }
-      snprintf(hint, sizeof(hint), "P V G Pr C R F Rt");
     } else {
       snprintf(title, sizeof(title), "S%02d [REST]", stepIdx + 1);
-      snprintf(hint, sizeof(hint), "Key=Rec Tap=Tie");
     }
-    showPopup(title, hint);
+    static const char* const STEP_CELLS[8] = {"Pit", "Vel", "Gate", "Prob", "Cut", "Res", "FX", "Rat"};
+    showGridPopup(title, STEP_CELLS, false);
   }
 
   // --- Strict Orthogonal Encoder Dispatcher ---
@@ -1035,13 +1208,13 @@ private:
         tr.pan = step(tr.pan);
         router.cc(tr.bus, tr.midiCh, 10, tr.pan);
         formatPan(vBuf, sizeof(vBuf), tr.pan);
-        showPopup("Track Pan", vBuf);
+        showParamBar("Track Pan", vBuf, tr.pan, 0, 127, true);
         break;
       case 7: // Track Volume
         tr.volume = step(tr.volume);
         if (!seq.isTrackEffectivelyMuted(tIdx)) router.cc(tr.bus, tr.midiCh, 7, tr.volume);
         snprintf(vBuf, sizeof(vBuf), "%d", tr.volume);
-        showPopup("Track Volume", vBuf);
+        showParamBar("Track Volume", vBuf, tr.volume, 0, 127);
         break;
     }
   }
@@ -1089,25 +1262,25 @@ private:
           tr.volume = step(tr.volume);
           if (!seq.isTrackEffectivelyMuted(activeTrack)) router.cc(tr.bus, tr.midiCh, 7, tr.volume);
           snprintf(vBuf, sizeof(vBuf), "%d", tr.volume);
-          showPopup("Volume", vBuf);
+          showParamBar("Volume", vBuf, tr.volume, 0, 127);
           break;
         case 3:
           tr.pan = step(tr.pan);
           router.cc(tr.bus, tr.midiCh, 10, tr.pan);
           formatPan(vBuf, sizeof(vBuf), tr.pan);
-          showPopup("Pan", vBuf);
+          showParamBar("Pan", vBuf, tr.pan, 0, 127, true);
           break;
         case 4:
           if (isExt) {
             tr.macro1 = step(tr.macro1);
             router.cc(tr.bus, tr.midiCh, 80, tr.macro1);
             snprintf(vBuf, sizeof(vBuf), "%d", tr.macro1);
-            showPopup("Macro 1 (CC80)", vBuf);
+            showParamBar("Macro 1", vBuf, tr.macro1, 0, 127);
           } else {
             tr.reverb = step(tr.reverb);
             router.cc(tr.bus, tr.midiCh, 91, tr.reverb);
             snprintf(vBuf, sizeof(vBuf), "%d", tr.reverb);
-            showPopup("Reverb Send", vBuf);
+            showParamBar("Reverb", vBuf, tr.reverb, 0, 127);
           }
           break;
         case 5:
@@ -1115,37 +1288,37 @@ private:
             tr.macro2 = step(tr.macro2);
             router.cc(tr.bus, tr.midiCh, 81, tr.macro2);
             snprintf(vBuf, sizeof(vBuf), "%d", tr.macro2);
-            showPopup("Macro 2 (CC81)", vBuf);
+            showParamBar("Macro 2", vBuf, tr.macro2, 0, 127);
           } else {
             tr.chorus = step(tr.chorus);
             router.cc(tr.bus, tr.midiCh, 93, tr.chorus);
             snprintf(vBuf, sizeof(vBuf), "%d", tr.chorus);
-            showPopup("Chorus Send", vBuf);
+            showParamBar("Chorus", vBuf, tr.chorus, 0, 127);
           }
           break;
         case 6:
           tr.cutoff = step(tr.cutoff);
           router.setFilterCutoff(tr.bus, tr.midiCh, tr.cutoff);
           snprintf(vBuf, sizeof(vBuf), "%d", tr.cutoff);
-          showPopup("Cutoff", vBuf);
+          showParamBar("Cutoff", vBuf, tr.cutoff, 0, 127);
           break;
         case 7:
           tr.resonance = step(tr.resonance);
           router.setFilterResonance(tr.bus, tr.midiCh, tr.resonance);
           snprintf(vBuf, sizeof(vBuf), "%d", tr.resonance);
-          showPopup("Resonance", vBuf);
+          showParamBar("Resonance", vBuf, tr.resonance, 0, 127);
           break;
       }
     } else {
       switch (enc) {
-        case 0: tr.attack    = step(tr.attack);    router.setAttack(tr.bus, tr.midiCh, tr.attack);       snprintf(vBuf, sizeof(vBuf), "%d", tr.attack);    showPopup("Attack", vBuf); break;
-        case 1: tr.decay     = step(tr.decay);     router.setDecay(tr.bus, tr.midiCh, tr.decay);         snprintf(vBuf, sizeof(vBuf), "%d", tr.decay);     showPopup("Decay", vBuf); break;
-        case 2: tr.release   = step(tr.release);   router.setRelease(tr.bus, tr.midiCh, tr.release);     snprintf(vBuf, sizeof(vBuf), "%d", tr.release);   showPopup("Release", vBuf); break;
-        case 3: tr.glideTime = step(tr.glideTime); router.cc(tr.bus, tr.midiCh, 5, tr.glideTime);        snprintf(vBuf, sizeof(vBuf), "%d", tr.glideTime); showPopup("Glide Time", vBuf); break;
-        case 4: tr.vibRate   = step(tr.vibRate);   router.setVibRate(tr.bus, tr.midiCh, tr.vibRate);     snprintf(vBuf, sizeof(vBuf), "%d", tr.vibRate);   showPopup("Vib Rate", vBuf); break;
-        case 5: tr.vibDepth  = step(tr.vibDepth);  router.setVibDepth(tr.bus, tr.midiCh, tr.vibDepth);   snprintf(vBuf, sizeof(vBuf), "%d", tr.vibDepth);  showPopup("Vib Depth", vBuf); break;
-        case 6: tr.vibDelay  = step(tr.vibDelay);  router.setVibDelay(tr.bus, tr.midiCh, tr.vibDelay);   snprintf(vBuf, sizeof(vBuf), "%d", tr.vibDelay);  showPopup("Vib Delay", vBuf); break;
-        case 7: tr.expr      = step(tr.expr);      router.cc(tr.bus, tr.midiCh, 11, tr.expr);            snprintf(vBuf, sizeof(vBuf), "%d", tr.expr);      showPopup("Expression", vBuf); break;
+        case 0: tr.attack    = step(tr.attack);    router.setAttack(tr.bus, tr.midiCh, tr.attack);       snprintf(vBuf, sizeof(vBuf), "%d", tr.attack);    showParamBar("Attack", vBuf, tr.attack, 0, 127); break;
+        case 1: tr.decay     = step(tr.decay);     router.setDecay(tr.bus, tr.midiCh, tr.decay);         snprintf(vBuf, sizeof(vBuf), "%d", tr.decay);     showParamBar("Decay", vBuf, tr.decay, 0, 127); break;
+        case 2: tr.release   = step(tr.release);   router.setRelease(tr.bus, tr.midiCh, tr.release);     snprintf(vBuf, sizeof(vBuf), "%d", tr.release);   showParamBar("Release", vBuf, tr.release, 0, 127); break;
+        case 3: tr.glideTime = step(tr.glideTime); router.cc(tr.bus, tr.midiCh, 5, tr.glideTime);        snprintf(vBuf, sizeof(vBuf), "%d", tr.glideTime); showParamBar("Glide Time", vBuf, tr.glideTime, 0, 127); break;
+        case 4: tr.vibRate   = step(tr.vibRate);   router.setVibRate(tr.bus, tr.midiCh, tr.vibRate);     snprintf(vBuf, sizeof(vBuf), "%d", tr.vibRate);   showParamBar("Vib Rate", vBuf, tr.vibRate, 0, 127); break;
+        case 5: tr.vibDepth  = step(tr.vibDepth);  router.setVibDepth(tr.bus, tr.midiCh, tr.vibDepth);   snprintf(vBuf, sizeof(vBuf), "%d", tr.vibDepth);  showParamBar("Vib Depth", vBuf, tr.vibDepth, 0, 127); break;
+        case 6: tr.vibDelay  = step(tr.vibDelay);  router.setVibDelay(tr.bus, tr.midiCh, tr.vibDelay);   snprintf(vBuf, sizeof(vBuf), "%d", tr.vibDelay);  showParamBar("Vib Delay", vBuf, tr.vibDelay, 0, 127); break;
+        case 7: tr.expr      = step(tr.expr);      router.cc(tr.bus, tr.midiCh, 11, tr.expr);            snprintf(vBuf, sizeof(vBuf), "%d", tr.expr);      showParamBar("Expression", vBuf, tr.expr, 0, 127); break;
       }
     }
   }
@@ -1162,14 +1335,14 @@ private:
       if (!seq.isTrackEffectivelyMuted(enc)) router.cc(tr.bus, tr.midiCh, 7, tr.volume);
       snprintf(title, sizeof(title), "T%d:%s VOL", enc + 1, tr.label);
       snprintf(vBuf, sizeof(vBuf), "%d", tr.volume);
-      showPopup(title, vBuf);
+      showParamBar(title, vBuf, tr.volume, 0, 127);
     } else {
       lastL6Idx = enc;
       uint8_t lvl = step(l6.strip(enc).level);
       l6.setLevel(enc, lvl);
       snprintf(title, sizeof(title), "L6M CH%d LVL", enc + 1);
       snprintf(vBuf, sizeof(vBuf), "%d", lvl);
-      showPopup(title, vBuf);
+      showParamBar(title, vBuf, lvl, 0, 127);
     }
     padsDirty = true;
   }
@@ -1183,27 +1356,27 @@ private:
     if (activeMixerBank() == 0) {
       Track& tr = seq.track(chIdx);
       switch (enc) {
-        case 0: tr.cutoff    = step(tr.cutoff);    router.setFilterCutoff(tr.bus, tr.midiCh, tr.cutoff);       snprintf(title, sizeof(title), "T%d CUTOFF", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", tr.cutoff); showPopup(title, vBuf); break;
-        case 1: tr.resonance = step(tr.resonance); router.setFilterResonance(tr.bus, tr.midiCh, tr.resonance); snprintf(title, sizeof(title), "T%d RES", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.resonance); showPopup(title, vBuf); break;
-        case 2: tr.release   = step(tr.release);   router.setRelease(tr.bus, tr.midiCh, tr.release);           snprintf(title, sizeof(title), "T%d REL", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.release); showPopup(title, vBuf); break;
-        case 3: tr.pan       = step(tr.pan);       router.cc(tr.bus, tr.midiCh, 10, tr.pan);                   snprintf(title, sizeof(title), "T%d PAN", chIdx + 1);    formatPan(vBuf, sizeof(vBuf), tr.pan); showPopup(title, vBuf); break;
-        case 4: tr.reverb    = step(tr.reverb);    router.cc(tr.bus, tr.midiCh, 91, tr.reverb);                snprintf(title, sizeof(title), "T%d REV", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.reverb); showPopup(title, vBuf); break;
-        case 5: tr.chorus    = step(tr.chorus);    router.cc(tr.bus, tr.midiCh, 93, tr.chorus);                snprintf(title, sizeof(title), "T%d CHO", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.chorus); showPopup(title, vBuf); break;
-        case 6: tr.expr      = step(tr.expr);      router.cc(tr.bus, tr.midiCh, 11, tr.expr);                  snprintf(title, sizeof(title), "T%d EXPR", chIdx + 1);   snprintf(vBuf, sizeof(vBuf), "%d", tr.expr); showPopup(title, vBuf); break;
-        case 7: tr.volume    = step(tr.volume);    if (!seq.isTrackEffectivelyMuted(chIdx)) router.cc(tr.bus, tr.midiCh, 7, tr.volume); snprintf(title, sizeof(title), "T%d VOL", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", tr.volume); showPopup(title, vBuf); break;
+        case 0: tr.cutoff    = step(tr.cutoff);    router.setFilterCutoff(tr.bus, tr.midiCh, tr.cutoff);       snprintf(title, sizeof(title), "T%d CUTOFF", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", tr.cutoff); showParamBar(title, vBuf, tr.cutoff, 0, 127); break;
+        case 1: tr.resonance = step(tr.resonance); router.setFilterResonance(tr.bus, tr.midiCh, tr.resonance); snprintf(title, sizeof(title), "T%d RES", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.resonance); showParamBar(title, vBuf, tr.resonance, 0, 127); break;
+        case 2: tr.release   = step(tr.release);   router.setRelease(tr.bus, tr.midiCh, tr.release);           snprintf(title, sizeof(title), "T%d REL", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.release); showParamBar(title, vBuf, tr.release, 0, 127); break;
+        case 3: tr.pan       = step(tr.pan);       router.cc(tr.bus, tr.midiCh, 10, tr.pan);                   snprintf(title, sizeof(title), "T%d PAN", chIdx + 1);    formatPan(vBuf, sizeof(vBuf), tr.pan); showParamBar(title, vBuf, tr.pan, 0, 127, true); break;
+        case 4: tr.reverb    = step(tr.reverb);    router.cc(tr.bus, tr.midiCh, 91, tr.reverb);                snprintf(title, sizeof(title), "T%d REV", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.reverb); showParamBar(title, vBuf, tr.reverb, 0, 127); break;
+        case 5: tr.chorus    = step(tr.chorus);    router.cc(tr.bus, tr.midiCh, 93, tr.chorus);                snprintf(title, sizeof(title), "T%d CHO", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.chorus); showParamBar(title, vBuf, tr.chorus, 0, 127); break;
+        case 6: tr.expr      = step(tr.expr);      router.cc(tr.bus, tr.midiCh, 11, tr.expr);                  snprintf(title, sizeof(title), "T%d EXPR", chIdx + 1);   snprintf(vBuf, sizeof(vBuf), "%d", tr.expr); showParamBar(title, vBuf, tr.expr, 0, 127); break;
+        case 7: tr.volume    = step(tr.volume);    if (!seq.isTrackEffectivelyMuted(chIdx)) router.cc(tr.bus, tr.midiCh, 7, tr.volume); snprintf(title, sizeof(title), "T%d VOL", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", tr.volume); showParamBar(title, vBuf, tr.volume, 0, 127); break;
       }
     } else {
       lastL6Idx = chIdx;
       const auto& s = l6.strip(chIdx);
       switch (enc) {
-        case 0: { uint8_t v = step(s.eqHigh); l6.setEqHigh(chIdx, v); snprintf(title, sizeof(title), "L6M CH%d HI EQ", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showPopup(title, vBuf); break; }
-        case 1: { uint8_t v = step(s.eqMid);  l6.setEqMid(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d MID EQ", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showPopup(title, vBuf); break; }
-        case 2: { uint8_t v = step(s.eqLow);  l6.setEqLow(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d LO EQ", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showPopup(title, vBuf); break; }
-        case 3: { uint8_t v = step(s.pan);    l6.setPan(chIdx, v);    snprintf(title, sizeof(title), "L6M CH%d PAN", chIdx + 1); formatPan(vBuf, sizeof(vBuf), v); showPopup(title, vBuf); break; }
-        case 4: { uint8_t v = step(s.aux1);   l6.setAux1(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d AUX1", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d (MS-70CDR)", v); showPopup(title, vBuf); break; }
-        case 5: { uint8_t v = step(s.aux2);   l6.setAux2(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d AUX2", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d (NTS-1)", v); showPopup(title, vBuf); break; }
-        case 6: { uint8_t v = step(s.trim);   l6.setTrim(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d TRIM", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showPopup(title, vBuf); break; }
-        case 7: { uint8_t v = step(s.level);  l6.setLevel(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d LVL", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showPopup(title, vBuf); break; }
+        case 0: { uint8_t v = step(s.eqHigh); l6.setEqHigh(chIdx, v); snprintf(title, sizeof(title), "L6M CH%d HI", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showParamBar(title, vBuf, v, 0, 127, true); break; }
+        case 1: { uint8_t v = step(s.eqMid);  l6.setEqMid(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d MID", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showParamBar(title, vBuf, v, 0, 127, true); break; }
+        case 2: { uint8_t v = step(s.eqLow);  l6.setEqLow(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d LO", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showParamBar(title, vBuf, v, 0, 127, true); break; }
+        case 3: { uint8_t v = step(s.pan);    l6.setPan(chIdx, v);    snprintf(title, sizeof(title), "L6M CH%d PAN", chIdx + 1); formatPan(vBuf, sizeof(vBuf), v); showParamBar(title, vBuf, v, 0, 127, true); break; }
+        case 4: { uint8_t v = step(s.aux1);   l6.setAux1(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d AUX1", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showParamBar(title, vBuf, v, 0, 127); break; }
+        case 5: { uint8_t v = step(s.aux2);   l6.setAux2(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d AUX2", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showParamBar(title, vBuf, v, 0, 127); break; }
+        case 6: { uint8_t v = step(s.trim);   l6.setTrim(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d TRIM", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showParamBar(title, vBuf, v, 0, 127); break; }
+        case 7: { uint8_t v = step(s.level);  l6.setLevel(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d LVL", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showParamBar(title, vBuf, v, 0, 127); break; }
       }
     }
   }
@@ -1226,22 +1399,22 @@ private:
         showPopup("SAM Rev Type", gm::REVERB_TYPES[gl.reverbType]);
         break;
       }
-      case 1: synth.setReverbLevel(step(gl.reverbLevel)); snprintf(vBuf, sizeof(vBuf), "%d", gl.reverbLevel); showPopup("SAM Rev Level", vBuf); break;
-      case 2: synth.setReverbTime(step(gl.reverbTime));   snprintf(vBuf, sizeof(vBuf), "%d", gl.reverbTime);  showPopup("SAM Rev Time", vBuf); break;
+      case 1: synth.setReverbLevel(step(gl.reverbLevel)); snprintf(vBuf, sizeof(vBuf), "%d", gl.reverbLevel); showParamBar("SAM Rev Lvl", vBuf, gl.reverbLevel, 0, 127); break;
+      case 2: synth.setReverbTime(step(gl.reverbTime));   snprintf(vBuf, sizeof(vBuf), "%d", gl.reverbTime);  showParamBar("SAM Rev Time", vBuf, gl.reverbTime, 0, 127); break;
       case 3: {
         uint8_t ct = static_cast<uint8_t>(isRel ? constrain(gl.chorusType + (val > 0 ? 1 : -1), 0, 7) : constrain(val / 16, 0, 7));
         synth.setChorusType(ct);
         showPopup("SAM Cho Type", gm::CHORUS_TYPES[gl.chorusType]);
         break;
       }
-      case 4: synth.setChorusLevel(step(gl.chorusLevel)); snprintf(vBuf, sizeof(vBuf), "%d", gl.chorusLevel); showPopup("SAM Cho Level", vBuf); break;
-      case 5: synth.setChorusDepth(step(gl.chorusDepth)); snprintf(vBuf, sizeof(vBuf), "%d", gl.chorusDepth); showPopup("SAM Cho Depth", vBuf); break;
-      case 6: synth.setMasterVolume(step(gl.masterVol));  snprintf(vBuf, sizeof(vBuf), "%d", gl.masterVol);   showPopup("SAM Master Vol", vBuf); break;
+      case 4: synth.setChorusLevel(step(gl.chorusLevel)); snprintf(vBuf, sizeof(vBuf), "%d", gl.chorusLevel); showParamBar("SAM Cho Lvl", vBuf, gl.chorusLevel, 0, 127); break;
+      case 5: synth.setChorusDepth(step(gl.chorusDepth)); snprintf(vBuf, sizeof(vBuf), "%d", gl.chorusDepth); showParamBar("SAM Cho Dep", vBuf, gl.chorusDepth, 0, 127); break;
+      case 6: synth.setMasterVolume(step(gl.masterVol));  snprintf(vBuf, sizeof(vBuf), "%d", gl.masterVol);   showParamBar("SAM Master", vBuf, gl.masterVol, 0, 127); break;
       case 7: {
         uint8_t mf = step(router.getCircuitMasterFilter());
         router.sendCircuitMasterFilter(mf);
-        snprintf(vBuf, sizeof(vBuf), "%+d (BusC Ch16)", int(mf) - 64);
-        showPopup("Circuit MFilter", vBuf);
+        snprintf(vBuf, sizeof(vBuf), "%+d", int(mf) - 64);
+        showParamBar("Circuit Flt", vBuf, mf, 0, 127, true);
         break;
       }
     }
@@ -1261,21 +1434,22 @@ private:
         int bpm = isRel ? static_cast<int>(seq.bpm()) + val : (40 + (val * 200) / 127);
         seq.setBpm(static_cast<uint16_t>(constrain(bpm, 40, 240)));
         snprintf(vBuf, sizeof(vBuf), "%u BPM", seq.bpm());
-        showPopup("Tempo", vBuf);
+        showParamBar("Tempo", vBuf, seq.bpm(), 40, 240);
+        statDirty = true;
         break;
       }
       case 1: {
         int sw = isRel ? static_cast<int>(seq.globalSwing()) + (val > 0 ? 1 : -1) : (50 + (val * 25) / 127);
         seq.setGlobalSwing(static_cast<uint8_t>(constrain(sw, 50, 75)));
         snprintf(vBuf, sizeof(vBuf), "%d%%", seq.globalSwing());
-        showPopup("Global Swing", vBuf);
+        showParamBar("Global Swing", vBuf, seq.globalSwing(), 50, 75);
         break;
       }
       case 2:
         tr.length = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(tr.length) + (val > 0 ? 1 : -1), 1, 32)
                                                : constrain(1 + val / 4, 1, 32));
-        snprintf(vBuf, sizeof(vBuf), "%d steps", tr.length);
-        showPopup("Track Length", vBuf);
+        snprintf(vBuf, sizeof(vBuf), "%d st", tr.length);
+        showParamBar("Track Length", vBuf, tr.length, 1, 32);
         padsDirty = statDirty = true;
         break;
       case 3:
@@ -1288,7 +1462,7 @@ private:
         tr.swing = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(tr.swing) + (val > 0 ? 1 : -1), 50, 75)
                                               : (50 + (val * 25) / 127));
         snprintf(vBuf, sizeof(vBuf), "%d%%", tr.swing);
-        showPopup("Track Swing", vBuf);
+        showParamBar("Track Swing", vBuf, tr.swing, 50, 75);
         break;
       case 5:
         seq.rotatePattern(activeTrack, val > 0 ? 1 : -1);
@@ -1299,13 +1473,13 @@ private:
         tr.defaultGate = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(tr.defaultGate) + val * 5, 5, 100)
                                                     : constrain(5 + (val * 95) / 127, 5, 100));
         snprintf(vBuf, sizeof(vBuf), "%d%%", tr.defaultGate);
-        showPopup("Default Gate", vBuf);
+        showParamBar("Default Gate", vBuf, tr.defaultGate, 5, 100);
         break;
       case 7:
         tr.probBias = static_cast<int8_t>(isRel ? constrain(static_cast<int>(tr.probBias) + val * 2, -50, 50)
                                                 : constrain(((val - 64) * 50) / 64, -50, 50));
         snprintf(vBuf, sizeof(vBuf), "%+d%%", static_cast<int>(tr.probBias));
-        showPopup("Prob Bias", vBuf);
+        showParamBar("Prob Bias", vBuf, tr.probBias, -50, 50, true);
         break;
     }
   }
@@ -1319,38 +1493,38 @@ private:
         ec.steps = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(ec.steps) + (val > 0 ? 1 : -1), 1, 32)
                                               : constrain(1 + val / 4, 1, 32));
         if (ec.pulses > ec.steps) ec.pulses = ec.steps;
-        snprintf(vBuf, sizeof(vBuf), "%d steps", ec.steps);
-        showPopup("Euclid Steps", vBuf);
+        snprintf(vBuf, sizeof(vBuf), "%d st", ec.steps);
+        showParamBar("Euclid Steps", vBuf, ec.steps, 1, 32);
         break;
       case 1:
         ec.pulses = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(ec.pulses) + (val > 0 ? 1 : -1), 0, ec.steps)
                                                : constrain((val * (ec.steps + 1)) / 128, 0, ec.steps));
-        snprintf(vBuf, sizeof(vBuf), "%d / %d", ec.pulses, ec.steps);
-        showPopup("Euclid Pulses", vBuf);
+        snprintf(vBuf, sizeof(vBuf), "%d/%d", ec.pulses, ec.steps);
+        showParamBar("Euclid Pulses", vBuf, ec.pulses, 0, ec.steps);
         break;
       case 2:
         ec.rotation = static_cast<uint8_t>(isRel ? (ec.rotation + ec.steps + (val > 0 ? 1 : -1)) % ec.steps
                                                  : (val * ec.steps) / 128);
         snprintf(vBuf, sizeof(vBuf), "Rot %d", ec.rotation);
-        showPopup("Euclid Rotate", vBuf);
+        showParamBar("Euclid Rotate", vBuf, ec.rotation, 0, max<int>(1, ec.steps - 1));
         break;
       case 3:
         ec.baseNote = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(ec.baseNote) + (val > 0 ? 1 : -1), 24, 96)
                                                  : constrain(24 + (val * 72) / 127, 24, 96));
         mc::music::formatNote(ec.baseNote, vBuf, sizeof(vBuf));
-        showPopup("Euclid Note", vBuf);
+        showParamBar("Euclid Note", vBuf, ec.baseNote, 24, 96);
         break;
       case 4:
         ec.accentVel = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(ec.accentVel) + val * 2, 20, 127)
                                                   : constrain(val, 20, 127));
-        snprintf(vBuf, sizeof(vBuf), "Vel %d", ec.accentVel);
-        showPopup("Accent Vel", vBuf);
+        snprintf(vBuf, sizeof(vBuf), "%d", ec.accentVel);
+        showParamBar("Accent Vel", vBuf, ec.accentVel, 20, 127);
         break;
       case 5:
         ec.prob = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(ec.prob) + val * 5, 0, 100)
                                              : constrain((val * 100) / 127, 0, 100));
         snprintf(vBuf, sizeof(vBuf), "%d%%", ec.prob);
-        showPopup("Euclid Prob", vBuf);
+        showParamBar("Euclid Prob", vBuf, ec.prob, 0, 100);
         break;
       case 6:
         ec.seed = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(ec.seed) + (val > 0 ? 1 : -1), 1, 127)
@@ -1376,6 +1550,8 @@ private:
   void applyStepPLockEncoder(uint8_t stepIdx, uint8_t enc, int val, bool isRel) {
     char title[24] = "";
     char vBuf[24] = "";
+    bool hasBar = false, bipolar = false;
+    int barVal = 0, barMin = 0, barMax = 127;
     seq.withLock([&]() {
       Track& tr = seq.track(activeTrack);
       Step& st = tr.steps[stepIdx & 0x1F];
@@ -1393,13 +1569,15 @@ private:
         case 0: // Pitch Offset (-24..+24)
           st.pitchOff = static_cast<int8_t>(isRel ? constrain(static_cast<int>(st.pitchOff) + (val > 0 ? 1 : -1), -24, 24)
                                                   : constrain(((val - 64) * 24) / 64, -24, 24));
-          snprintf(title, sizeof(title), "STP %02d PITCH", stepIdx + 1);
+          snprintf(title, sizeof(title), "S%02d PITCH", stepIdx + 1);
           snprintf(vBuf, sizeof(vBuf), "%+d st", static_cast<int>(st.pitchOff));
+          hasBar = true; bipolar = true; barVal = st.pitchOff; barMin = -24; barMax = 24;
           break;
         case 1: // Step Velocity (1..127)
           st.vel = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.vel) + val * 2, 1, 127) : constrain(val, 1, 127));
-          snprintf(title, sizeof(title), "STP %02d VEL", stepIdx + 1);
+          snprintf(title, sizeof(title), "S%02d VEL", stepIdx + 1);
           snprintf(vBuf, sizeof(vBuf), "%d", st.vel);
+          hasBar = true; barVal = st.vel; barMin = 1; barMax = 127;
           break;
         case 2: // Gate Length (5..100% -> 2..16 Steps Tie!)
           if (isRel) {
@@ -1426,53 +1604,65 @@ private:
               st.gatePct = 85;
             }
           }
-          snprintf(title, sizeof(title), "STP %02d GATE", stepIdx + 1);
-          if (st.tieSteps > 1) snprintf(vBuf, sizeof(vBuf), "%d steps [TIE]", st.tieSteps);
-          else if (st.gatePct >= 100) snprintf(vBuf, sizeof(vBuf), "100%% [LEG]");
-          else snprintf(vBuf, sizeof(vBuf), "%d%%", st.gatePct);
+          snprintf(title, sizeof(title), "S%02d GATE", stepIdx + 1);
+          if (st.tieSteps > 1) {
+            snprintf(vBuf, sizeof(vBuf), "%dst TIE", st.tieSteps);
+            hasBar = true; barVal = st.tieSteps; barMin = 1; barMax = 16;
+          } else if (st.gatePct >= 100) {
+            snprintf(vBuf, sizeof(vBuf), "100%% LEG");
+            hasBar = true; barVal = 100; barMin = 5; barMax = 100;
+          } else {
+            snprintf(vBuf, sizeof(vBuf), "%d%%", st.gatePct);
+            hasBar = true; barVal = st.gatePct; barMin = 5; barMax = 100;
+          }
           break;
         case 3: // Probability (0..100%)
           st.prob = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.prob) + val * 5, 0, 100)
                                                : constrain((val * 100) / 127, 0, 100));
-          snprintf(title, sizeof(title), "STP %02d PROB", stepIdx + 1);
+          snprintf(title, sizeof(title), "S%02d PROB", stepIdx + 1);
           snprintf(vBuf, sizeof(vBuf), "%d%%", st.prob);
+          hasBar = true; barVal = st.prob; barMin = 0; barMax = 100;
           break;
         case 4: { // Cutoff Lock (Off, 0..127)
           int cur = (st.cutLock == 0xFF) ? -1 : static_cast<int>(st.cutLock);
           int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
           st.cutLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
-          snprintf(title, sizeof(title), "STP %02d CUTOFF", stepIdx + 1);
+          snprintf(title, sizeof(title), "S%02d CUT", stepIdx + 1);
           if (st.cutLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
-          else snprintf(vBuf, sizeof(vBuf), "%d [LOCKED]", st.cutLock);
+          else { snprintf(vBuf, sizeof(vBuf), "%d LCK", st.cutLock); hasBar = true; barVal = st.cutLock; }
           break;
         }
         case 5: { // Resonance Lock (Off, 0..127)
           int cur = (st.resLock == 0xFF) ? -1 : static_cast<int>(st.resLock);
           int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
           st.resLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
-          snprintf(title, sizeof(title), "STP %02d RES", stepIdx + 1);
+          snprintf(title, sizeof(title), "S%02d RES", stepIdx + 1);
           if (st.resLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
-          else snprintf(vBuf, sizeof(vBuf), "%d [LOCKED]", st.resLock);
+          else { snprintf(vBuf, sizeof(vBuf), "%d LCK", st.resLock); hasBar = true; barVal = st.resLock; }
           break;
         }
         case 6: { // FX Send Lock (Off, 0..127)
           int cur = (st.fxLock == 0xFF) ? -1 : static_cast<int>(st.fxLock);
           int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
           st.fxLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
-          snprintf(title, sizeof(title), "STP %02d FX", stepIdx + 1);
+          snprintf(title, sizeof(title), "S%02d FX", stepIdx + 1);
           if (st.fxLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
-          else snprintf(vBuf, sizeof(vBuf), "%d [LOCKED]", st.fxLock);
+          else { snprintf(vBuf, sizeof(vBuf), "%d LCK", st.fxLock); hasBar = true; barVal = st.fxLock; }
           break;
         }
         case 7: // Ratchet (1x..4x)
           st.ratchet = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.ratchet) + (val > 0 ? 1 : -1), 1, 4)
                                                   : constrain(1 + val / 32, 1, 4));
-          snprintf(title, sizeof(title), "STP %02d RATCH", stepIdx + 1);
+          snprintf(title, sizeof(title), "S%02d RATCH", stepIdx + 1);
           snprintf(vBuf, sizeof(vBuf), "%dx", st.ratchet);
+          hasBar = true; barVal = st.ratchet; barMin = 1; barMax = 4;
           break;
       }
     });
-    if (title[0]) showPopup(title, vBuf);
+    if (title[0]) {
+      if (hasBar) showParamBar(title, vBuf, barVal, barMin, barMax, bipolar);
+      else showPopup(title, vBuf);
+    }
     padsDirty = true;
   }
 
@@ -1701,44 +1891,61 @@ private:
     lk.commitPads();
   }
 
-  // Stationary OLED always shows: Line 0 = Workspace + Track + Active Encoder Bank
-  //                               Line 1 = Context-truth summary (Patch / Step Bank / Drum Lane / Euclid)
+  // Stationary OLED (Native MK4 3-Line Arrangement 0x02):
+  //   Line 0 (Title): Workspace · Active Track · Active Encoder Bank
+  //   Line 1 (Main):  Patch / Drum Lane / Step Bank / Euclid Ratio
+  //   Line 2 (Sub):   BPM · Clock Div · Key/Transpose · Contextual Hint
   void sendStationaryOled() {
-    char line0[22], line1[22], trStr[8];
+    char line0[24], line1[24], line2[24], trStr[8];
     const Track& tr = seq.track(activeTrack);
     transpose.formatShort(trStr, sizeof(trStr));
 
-    snprintf(line0, sizeof(line0), "%s T%d [%s]", workspaceShortName(),
-             activeTrack + 1, encModeShortName());
+    snprintf(line0, sizeof(line0), "%s T%d:%s %s", workspaceShortName(),
+             activeTrack + 1, tr.label, encModeShortName());
 
     if (workspace == Workspace::Sequencer) {
       const char* bk = (stepBank == 0) ? "1-16" : "17-32";
       if (isDrumSeqTrack()) {
-        snprintf(line1, sizeof(line1), "%s %.10s", bk, selectedDrumName());
+        snprintf(line1, sizeof(line1), "DRM: %.13s", selectedDrumName());
+        snprintf(line2, sizeof(line2), "%s  Shift:Pick", bk);
       } else {
-        snprintf(line1, sizeof(line1), "%s L%d %s %s", bk, tr.length,
+        snprintf(line1, sizeof(line1), "Steps %s (L%d)", bk, tr.length);
+        snprintf(line2, sizeof(line2), "%uB %s Key:%s", seq.bpm(),
                  Sequencer::DIV_NAMES[tr.clockDivIdx % 6], trStr);
       }
     } else if (workspace == Workspace::Euclidean) {
       char nBuf[6];
       mc::music::formatNote(tr.euclid.baseNote, nBuf, sizeof(nBuf));
-      snprintf(line1, sizeof(line1), "P%d/%d R%d %s", tr.euclid.pulses,
-               tr.euclid.steps, tr.euclid.rotation, nBuf);
+      snprintf(line1, sizeof(line1), "Euclid %d/%d R%d", tr.euclid.pulses,
+               tr.euclid.steps, tr.euclid.rotation);
+      snprintf(line2, sizeof(line2), "%s %s %u BPM", nBuf,
+               Sequencer::DIV_NAMES[tr.clockDivIdx % 6], seq.bpm());
     } else if (workspace == Workspace::DrumPads) {
-      snprintf(line1, sizeof(line1), "%.8s %.8s", selectedDrumName(),
+      snprintf(line1, sizeof(line1), "%.16s", selectedDrumName());
+      snprintf(line2, sizeof(line2), "%03d %.14s", seq.track(3).program,
                gm::drumKitName(seq.track(3).program));
     } else if (encMode == EncMode::Mixer && activeMixerBank() == 1) {
-      snprintf(line1, sizeof(line1), "L6M CH%d Lv:%d", lastL6Idx + 1,
-               l6.strip(lastL6Idx).level);
+      snprintf(line1, sizeof(line1), "L6max CH%d (Bus B)", lastL6Idx + 1);
+      snprintf(line2, sizeof(line2), "Lvl:%d  %u BPM",
+               l6.strip(lastL6Idx).level, seq.bpm());
     } else {
-      snprintf(line1, sizeof(line1), "%03d %.10s %s", tr.program,
-               trackPatchName(activeTrack), trStr);
+      snprintf(line1, sizeof(line1), "%03d %.14s", tr.program,
+               trackPatchName(activeTrack));
+      snprintf(line2, sizeof(line2), "%uB Key:%s %s", seq.bpm(), trStr,
+               mc::music::SCALE_NAMES[static_cast<uint8_t>(transpose.scale)]);
     }
 
-    lk.showStationaryOled(line0, line1);
+    lk.showStationaryOled3(line0, line1, line2);
   }
 
   void sendPopupOled() {
-    lk.showPopupOled(lastLabel, lastValue);
+    if (popupKind == PopupKind::Grid2x4) {
+      lk.showPopupGrid2x4(lastLabel, popupGrid);
+    } else {
+      char hdr[24];
+      const Track& tr = seq.track(activeTrack);
+      snprintf(hdr, sizeof(hdr), "T%d:%s  %s", activeTrack + 1, tr.label, encModeShortName());
+      lk.showPopupOled3(hdr, lastLabel, popupSub[0] ? popupSub : lastValue);
+    }
   }
 };

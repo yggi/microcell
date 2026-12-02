@@ -51,6 +51,8 @@ constexpr uint8_t DISP_STATIONARY   = 0x20;
 constexpr uint8_t DISP_POPUP        = 0x21;
 constexpr uint8_t DISP_CFG_CANCEL   = 0x00;
 constexpr uint8_t DISP_CFG_2LINE    = 0x01; // 2 lines: Name + Text Value (auto-trigger off)
+constexpr uint8_t DISP_CFG_3LINE    = 0x02; // 3 lines: Title + Main Name + Value/Sub
+constexpr uint8_t DISP_CFG_GRID2X4  = 0x03; // 1 Title + 2x4 (8-cell) label grid
 constexpr uint8_t DISP_CFG_SHOW     = 0x7F; // Trigger/display current text contents
 
 inline size_t buildPadRgb(uint8_t* out, uint8_t padNote, uint8_t r, uint8_t g, uint8_t b) {
@@ -201,11 +203,31 @@ public:
   void commitButtons() { btnCacheValid = true; }
 
   void showStationaryOled(const char* line0, const char* line1) {
-    sendOledTarget(lk4::DISP_STATIONARY, line0, line1);
+    sendOledTarget2(lk4::DISP_STATIONARY, line0, line1);
+  }
+
+  void showStationaryOled3(const char* title, const char* mainLine, const char* subLine) {
+    sendOledTarget3(lk4::DISP_STATIONARY, title, mainLine, subLine);
   }
 
   void showPopupOled(const char* line0, const char* line1) {
-    sendOledTarget(lk4::DISP_POPUP, line0, line1);
+    sendOledTarget2(lk4::DISP_POPUP, line0, line1);
+  }
+
+  void showPopupOled3(const char* title, const char* mainLine, const char* subLine) {
+    sendOledTarget3(lk4::DISP_POPUP, title, mainLine, subLine);
+  }
+
+  // Native Launchkey MK4 Arrangement 0x03: 1 title + 2x4 (8-cell) encoder/pad map popup.
+  void showPopupGrid2x4(const char* title, const char* const cells[8]) {
+    uint8_t buf[44];
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayConfig(buf, lk4::DISP_POPUP, lk4::DISP_CFG_GRID2X4));
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), lk4::DISP_POPUP, 0, title ? title : ""));
+    for (uint8_t i = 0; i < 8; ++i) {
+      usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), lk4::DISP_POPUP, i + 1,
+                                                         (cells && cells[i]) ? cells[i] : "-"));
+    }
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayTrigger(buf, lk4::DISP_POPUP));
   }
 
 private:
@@ -242,11 +264,20 @@ private:
     mc::logPrintf("USB MIDI connected -> DAW mode + RelEnc active");
   }
 
-  void sendOledTarget(uint8_t target, const char* line0, const char* line1) {
+  void sendOledTarget2(uint8_t target, const char* line0, const char* line1) {
     uint8_t buf[44];
     usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayConfig(buf, target, lk4::DISP_CFG_2LINE));
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), target, 0, line0));
-    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), target, 1, line1));
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), target, 0, line0 ? line0 : ""));
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), target, 1, line1 ? line1 : ""));
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayTrigger(buf, target));
+  }
+
+  void sendOledTarget3(uint8_t target, const char* line0, const char* line1, const char* line2) {
+    uint8_t buf[44];
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayConfig(buf, target, lk4::DISP_CFG_3LINE));
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), target, 0, line0 ? line0 : ""));
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), target, 1, line1 ? line1 : ""));
+    usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayText(buf, sizeof(buf), target, 2, line2 ? line2 : ""));
     usb.send(lk4::DAW_PORT, buf, lk4::buildDisplayTrigger(buf, target));
   }
 
