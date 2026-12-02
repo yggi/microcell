@@ -2,6 +2,7 @@
 #include <M5Unified.h>
 #include <microcell/clock.h>
 #include <microcell/log.h>
+#include <microcell/net_http_sync.h>
 #include <microcell/net_shell.h>
 #include <microcell/params.h>
 #include <microcell/scales.h>
@@ -35,6 +36,7 @@ mc::MidiClockOut    midiClockOut;
 mc::TransposeEngine transposeEngine(storage);
 mc::ParamRegistry   params;
 mc::NetShell        net(storage, &params);
+mc::NetHttpSync     netHttp;
 
 // 3. Reusable Hardware Device Cards
 Sam2695Device    samDevice(busA);
@@ -70,7 +72,8 @@ void setup() {
 
   display.begin();
   transposeEngine.load();
-  companionWeb.attachTo(net);
+  netHttp.attachTo(net);
+  companionWeb.attachTo(netHttp);
   net.beginOff();
   if (bootWifi) {
     net.start();

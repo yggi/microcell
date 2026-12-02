@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <WebServer.h>
 #include <microcell/log.h>
+#include <microcell/net_http_sync.h>
 #include <microcell/net_shell.h>
 #include <microcell/params.h>
 #include <microcell/scales.h>
@@ -361,10 +362,10 @@ public:
   CompanionWeb(MidiRouter& routerRef, Sequencer& seqRef, mc::ParamRegistry& paramsRef)
       : router(routerRef), seq(seqRef), params(paramsRef) {}
 
-  void attachTo(mc::NetShell& shell) {
+  void attachTo(mc::NetHttpSync& http) {
     registerParams();
-    shell.setCustomIndexHtml(COMPANION_HTML);
-    shell.setRouteMounter(&CompanionWeb::mountRoutesStatic, this);
+    http.setCustomIndexHtml(COMPANION_HTML);
+    http.setRouteMounter(&CompanionWeb::mountRoutesStatic, this);
   }
 
   void setUsbStatus(bool usbConn, bool dawAct) {

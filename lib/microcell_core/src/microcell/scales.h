@@ -1,8 +1,12 @@
 #pragma once
-#include <Arduino.h>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#ifdef ARDUINO
+  #include <Arduino.h>
+  #include "storage.h"
+#endif
 #include "clock.h"
-#include "storage.h"
 
 namespace mc {
 
@@ -24,6 +28,10 @@ enum class QuantizeMode : uint8_t {
 };
 
 namespace music {
+
+inline constexpr int clampInt(int v, int lo, int hi) {
+  return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
 
 // 12-bit scale pitch-class bitmasks (bit 0 = root, bit 11 = maj7)
 constexpr uint16_t SCALE_MASKS[6] = {
@@ -53,7 +61,7 @@ constexpr const char* ROMAN_NAMES[12] = {
 
 inline void formatNote(uint8_t note, char* out, size_t len) {
   int oct = static_cast<int>(note / 12) - 1;
-  snprintf(out, len, "%s%d", NOTE_NAMES[note % 12], oct);
+  std::snprintf(out, len, "%s%d", NOTE_NAMES[note % 12], oct);
 }
 
 inline const char* romanForSemis(int8_t semis) {
@@ -62,7 +70,7 @@ inline const char* romanForSemis(int8_t semis) {
 }
 
 inline uint8_t quantizeNote(int note, uint8_t rootPc, ScaleType scale) {
-  note = constrain(note, 0, 127);
+  note = clampInt(note, 0, 127);
   uint8_t idx = static_cast<uint8_t>(scale);
   if (idx == 0 || idx >= static_cast<uint8_t>(ScaleType::Count)) {
     return static_cast<uint8_t>(note);
@@ -93,7 +101,11 @@ inline uint8_t quantizeNote(int note, uint8_t rootPc, ScaleType scale) {
 // Subscribe to MasterClock *before* Sequencer so beat/bar boundaries apply before step notes fire.
 class TransposeEngine : public ClockListener {
 public:
-  explicit TransposeEngine(const Storage& storeRef) : store(storeRef) {}
+#ifdef ARDUINO
+  explicit TransposeEngine(const Storage& storeRef) : store(&storeRef) {}
+#else
+  TransposeEngine() = default;
+#endif
 
   uint8_t      rootNote        = 48; // C3
   ScaleType    scale           = ScaleType::Major;
@@ -107,9 +119,11 @@ public:
   bool         hasPending      = false;
   uint8_t      lastKeyNote     = 48;
 
+#ifdef ARDUINO
   void load() {
-    store.readSession([this](Preferences& p) {
-      rootNote = constrain(p.getUChar("tr_root", 48), 24, 72);
+    if (!store) return;
+    store->readSession([this](Preferences& p) {
+      rootNote = static_cast<uint8_t>(music::clampInt(p.getUChar("tr_root", 48), 24, 72));
       uint8_t sc = p.getUChar("tr_scale", static_cast<uint8_t>(ScaleType::Major));
       scale = (sc < static_cast<uint8_t>(ScaleType::Count)) ? static_cast<ScaleType>(sc) : ScaleType::Major;
       scaleLocked = p.getBool("tr_lock", true);
@@ -120,7 +134,8 @@ public:
   }
 
   void save() const {
-    store.writeSession([this](Preferences& p) {
+    if (!store) return;
+    store->writeSession([this](Preferences& p) {
       p.putUChar("tr_root", rootNote);
       p.putUChar("tr_scale", static_cast<uint8_t>(scale));
       p.putBool("tr_lock", scaleLocked);
@@ -128,10 +143,11 @@ public:
       p.putBool("tr_bass", bassFollowSplit);
     });
   }
+#endif
 
   void requestFromKey(uint8_t keyNote, bool clockRunning) {
     lastKeyNote = keyNote & 0x7F;
-    int8_t semi = static_cast<int8_t>(constrain(static_cast<int>(lastKeyNote) - static_cast<int>(rootNote), -24, 24));
+    int8_t semi = static_cast<int8_t>(music::clampInt(static_cast<int>(lastKeyNote) - static_cast<int>(rootNote), -24, 24));
     if (!clockRunning || quantize == QuantizeMode::Immediate) {
       activeSemi = semi;
       pendingSemi = semi;
@@ -170,7 +186,7 @@ public:
 
   uint8_t transform(uint8_t note, bool trackFollows, bool trackScaleLock) const {
     if (!trackFollows || activeSemi == 0) return note;
-    int shifted = constrain(static_cast<int>(note) + static_cast<int>(activeSemi), 0, 127);
+    int shifted = music::clampInt(static_cast<int>(note) + static_cast<int>(activeSemi), 0, 127);
     if (scaleLocked && trackScaleLock) {
       return music::quantizeNote(shifted, rootNote % 12, scale);
     }
@@ -180,25 +196,27 @@ public:
   void formatShort(char* out, size_t len) const {
     int8_t s = hasPending ? pendingSemi : activeSemi;
     if (s == 0 && !hasPending) {
-      snprintf(out, len, "I");
+      std::snprintf(out, len, "I");
       return;
     }
-    snprintf(out, len, "%s%+d%s", hasPending ? ">" : "", static_cast<int>(s), music::romanForSemis(s));
+    std::snprintf(out, len, "%s%+d%s", hasPending ? ">" : "", static_cast<int>(s), music::romanForSemis(s));
   }
 
   void formatBanner(char* out, size_t len) const {
     char rBuf[6], kBuf[6];
     music::formatNote(rootNote, rBuf, sizeof(rBuf));
     int8_t s = hasPending ? pendingSemi : activeSemi;
-    uint8_t target = static_cast<uint8_t>(constrain(static_cast<int>(rootNote) + s, 0, 127));
+    uint8_t target = static_cast<uint8_t>(music::clampInt(static_cast<int>(rootNote) + s, 0, 127));
     music::formatNote(target, kBuf, sizeof(kBuf));
-    snprintf(out, len, "%s->%s [%+d %s]%s",
-             rBuf, kBuf, static_cast<int>(s), music::romanForSemis(s),
-             hasPending ? "*" : "");
+    std::snprintf(out, len, "%s->%s [%+d %s]%s",
+                  rBuf, kBuf, static_cast<int>(s), music::romanForSemis(s),
+                  hasPending ? "*" : "");
   }
 
 private:
-  const Storage& store;
+#ifdef ARDUINO
+  const Storage* store = nullptr;
+#endif
   volatile bool changedFlag = false;
 };
 

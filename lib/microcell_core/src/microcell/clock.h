@@ -1,10 +1,13 @@
 #pragma once
-#include <Arduino.h>
+#include <cstddef>
 #include <cstdint>
-#include <esp_timer.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/semphr.h>
-#include "log.h"
+#ifdef ARDUINO
+  #include <Arduino.h>
+  #include <esp_timer.h>
+  #include <freertos/FreeRTOS.h>
+  #include <freertos/semphr.h>
+  #include "log.h"
+#endif
 #include "midi.h"
 
 namespace mc {
@@ -24,6 +27,7 @@ public:
   static constexpr size_t MAX_LISTENERS = 8;
 
   void begin() {
+#ifdef ARDUINO
     if (!clockMutex) clockMutex = xSemaphoreCreateRecursiveMutex();
     if (!clockTimer) {
       esp_timer_create_args_t args = {};
@@ -33,6 +37,7 @@ public:
       args.name = "mc_clk_24ppqn";
       esp_timer_create(&args, &clockTimer);
     }
+#endif
   }
 
   bool addListener(ClockListener* l) {
@@ -45,12 +50,19 @@ public:
   bool isPlaying() const { return playing; }
   uint32_t tickCount() const { return totalTicks; }
 
+  uint64_t usPerTick() const {
+    return 60000000ULL / (static_cast<uint64_t>(curBpm) * 24ULL);
+  }
+
   void setBpm(uint16_t newBpm) {
-    newBpm = static_cast<uint16_t>(constrain(static_cast<int>(newBpm), 40, 240));
+    if (newBpm < 40) newBpm = 40;
+    if (newBpm > 240) newBpm = 240;
     curBpm = newBpm;
+#ifdef ARDUINO
     if (playing && clockTimer) {
       esp_timer_restart(clockTimer, usPerTick());
     }
+#endif
   }
 
   void togglePlay() {
@@ -59,33 +71,47 @@ public:
   }
 
   void start() {
+#ifdef ARDUINO
     Lock lk(clockMutex);
+#endif
     if (playing) return;
     totalTicks = 0;
     playing = true;
     for (size_t i = 0; i < listenerCount; ++i) {
       listeners[i]->onClockStart();
     }
+#ifdef ARDUINO
     if (clockTimer) {
       esp_timer_start_periodic(clockTimer, usPerTick());
     }
     logPrintf("Clock START (%u BPM)", curBpm);
+#endif
   }
 
   void stop() {
+#ifdef ARDUINO
     Lock lk(clockMutex);
+#endif
     if (!playing) return;
+#ifdef ARDUINO
     if (clockTimer) {
       esp_timer_stop(clockTimer);
     }
+#endif
     playing = false;
     for (size_t i = 0; i < listenerCount; ++i) {
       listeners[i]->onClockStop();
     }
+#ifdef ARDUINO
     logPrintf("Clock STOP");
+#endif
   }
 
+  // Deterministic manual tick trigger (used by hardware timer callback and native host tests).
+  void dispatchTick() { handleTick(); }
+
 private:
+#ifdef ARDUINO
   struct Lock {
     SemaphoreHandle_t m;
     explicit Lock(SemaphoreHandle_t mtx) : m(mtx) {
@@ -98,6 +124,7 @@ private:
 
   SemaphoreHandle_t clockMutex = nullptr;
   esp_timer_handle_t clockTimer = nullptr;
+#endif
   ClockListener* listeners[MAX_LISTENERS] = {};
   size_t listenerCount = 0;
 
@@ -105,18 +132,18 @@ private:
   volatile bool playing = false;
   volatile uint32_t totalTicks = 0;
 
-  uint64_t usPerTick() const {
-    return 60000000ULL / (static_cast<uint64_t>(curBpm) * 24ULL);
-  }
-
+#ifdef ARDUINO
   static void onTimerStatic(void* arg) {
     static_cast<MasterClock*>(arg)->handleTick();
   }
+#endif
 
   void handleTick() {
     if (!playing) return;
+#ifdef ARDUINO
     Lock lk(clockMutex);
     if (!playing) return;
+#endif
     uint32_t tick = totalTicks;
     for (size_t i = 0; i < listenerCount; ++i) {
       listeners[i]->onClockTick(tick);

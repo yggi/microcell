@@ -76,7 +76,7 @@ public:
 
   void begin(const UartMidiInConfig& c) {
     cfg = c;
-    resetParser();
+    parser.reset();
     if (!cfg.uart) return;
     if (cfg.rxBufSize > 0) cfg.uart->setRxBufferSize(cfg.rxBufSize);
     cfg.uart->begin(cfg.baud, SERIAL_8N1, cfg.rxPin, cfg.txPin);
@@ -95,59 +95,11 @@ public:
     if (!cfg.uart) return false;
     while (cfg.uart->available() > 0) {
       uint8_t b = static_cast<uint8_t>(cfg.uart->read());
-
-      // 1. System Real-Time (0xF8..0xFF): may interleave anywhere without disturbing running status
-      if (b >= 0xF8) {
-        out = MidiMsg::realtime(b, cfg.portId);
-        return true;
-      }
-
-      // 2. System Common & SysEx boundaries (0xF0..0xF7)
-      if (b >= 0xF0) {
-        runningStatus = 0;
-        dataIdx = 0;
-        if (b == 0xF0) {
-          inSysEx = true;
-          skipCommonBytes = 0;
-        } else if (b == 0xF7) {
-          inSysEx = false;
-          skipCommonBytes = 0;
-        } else {
-          inSysEx = false;
-          // 0xF1 (MTC) & 0xF3 (Song Select) take 1 data byte; 0xF2 (SPP) takes 2; 0xF6 (Tune) takes 0
-          skipCommonBytes = (b == 0xF2) ? 2 : ((b == 0xF1 || b == 0xF3) ? 1 : 0);
+      if (parser.feed(b, out, cfg.portId)) {
+        if (!out.isRealtime()) {
+          lastRxMs = millis();
+          seenRx = true;
         }
-        continue;
-      }
-
-      // 3. Channel Voice Status (0x80..0xEF)
-      if (b & 0x80) {
-        inSysEx = false;
-        skipCommonBytes = 0;
-        runningStatus = b;
-        dataIdx = 0;
-        uint8_t cmd = b & 0xF0;
-        expectedBytes = (cmd == 0xC0 || cmd == 0xD0) ? 1 : 2;
-        continue;
-      }
-
-      // 4. Data byte (0x00..0x7F)
-      if (inSysEx) continue;
-      if (skipCommonBytes > 0) {
-        --skipCommonBytes;
-        continue;
-      }
-      if (runningStatus == 0) continue;
-
-      dataBuf[dataIdx++] = b;
-      if (dataIdx >= expectedBytes) {
-        out.port   = cfg.portId;
-        out.status = runningStatus;
-        out.data1  = dataBuf[0];
-        out.data2  = (expectedBytes > 1) ? dataBuf[1] : 0;
-        dataIdx = 0;
-        lastRxMs = millis();
-        seenRx = true;
         return true;
       }
     }
@@ -163,22 +115,9 @@ public:
 
 private:
   UartMidiInConfig cfg;
-  uint8_t runningStatus = 0;
-  uint8_t expectedBytes = 2;
-  uint8_t dataBuf[2] = {0, 0};
-  uint8_t dataIdx = 0;
-  uint8_t skipCommonBytes = 0;
-  bool inSysEx = false;
+  MidiStreamParser parser;
   volatile uint32_t lastRxMs = 0;
   volatile bool seenRx = false;
-
-  void resetParser() {
-    runningStatus = 0;
-    expectedBytes = 2;
-    dataIdx = 0;
-    skipCommonBytes = 0;
-    inSysEx = false;
-  }
 };
 
 } // namespace mc

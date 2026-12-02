@@ -1,5 +1,4 @@
 #pragma once
-#include <Arduino.h>
 #include <cstddef>
 #include <cstdint>
 
@@ -148,6 +147,88 @@ public:
     }
     return count;
   }
+};
+
+// Pure, zero-heap MIDI 1.0 byte-stream parser (reusable across UART, BLE, UDP, and native tests).
+// Supports Running Status, interleaved System Realtime (0xF8..0xFF) without disturbing
+// running status or in-progress data bytes, System Common skipping, and safe SysEx skipping.
+class MidiStreamParser {
+public:
+  void reset() {
+    runningStatus = 0;
+    expectedBytes = 2;
+    dataIdx = 0;
+    skipCommonBytes = 0;
+    inSysEx = false;
+  }
+
+  // Feed one raw byte; returns true and populates `out` when a complete message is ready.
+  bool feed(uint8_t b, MidiMsg& out, uint8_t portId = 0) {
+    // 1. System Real-Time (0xF8..0xFF): may interleave anywhere without disturbing running status
+    if (b >= 0xF8) {
+      out = MidiMsg::realtime(b, portId);
+      return true;
+    }
+
+    // 2. System Common & SysEx boundaries (0xF0..0xF7)
+    if (b >= 0xF0) {
+      runningStatus = 0;
+      dataIdx = 0;
+      if (b == 0xF0) {
+        inSysEx = true;
+        skipCommonBytes = 0;
+      } else if (b == 0xF7) {
+        inSysEx = false;
+        skipCommonBytes = 0;
+      } else {
+        inSysEx = false;
+        // 0xF1 (MTC) & 0xF3 (Song Select) take 1 data byte; 0xF2 (SPP) takes 2; 0xF6 (Tune) takes 0
+        skipCommonBytes = (b == 0xF2) ? 2 : ((b == 0xF1 || b == 0xF3) ? 1 : 0);
+      }
+      return false;
+    }
+
+    // 3. Channel Voice Status (0x80..0xEF)
+    if (b & 0x80) {
+      inSysEx = false;
+      skipCommonBytes = 0;
+      runningStatus = b;
+      dataIdx = 0;
+      uint8_t cmd = b & 0xF0;
+      expectedBytes = (cmd == 0xC0 || cmd == 0xD0) ? 1 : 2;
+      return false;
+    }
+
+    // 4. Data byte (0x00..0x7F)
+    if (inSysEx) return false;
+    if (skipCommonBytes > 0) {
+      --skipCommonBytes;
+      return false;
+    }
+    if (runningStatus == 0) return false;
+
+    dataBuf[dataIdx++] = b;
+    if (dataIdx >= expectedBytes) {
+      out.port   = portId;
+      out.status = runningStatus;
+      out.data1  = dataBuf[0];
+      out.data2  = (expectedBytes > 1) ? dataBuf[1] : 0;
+      dataIdx = 0;
+      return true;
+    }
+    return false;
+  }
+
+  bool isInSysEx() const { return inSysEx; }
+  uint8_t currentRunningStatus() const { return runningStatus; }
+
+private:
+  uint8_t runningStatus = 0;
+  uint8_t expectedBytes = 2;
+  uint8_t dataBuf[2] = {0, 0};
+  uint8_t dataIdx = 0;
+  uint8_t skipCommonBytes = 0;
+  bool inSysEx = false;
 };
 
 } // namespace mc

@@ -1,9 +1,12 @@
 #pragma once
-#include <Arduino.h>
+#ifdef ARDUINO
+  #include <Arduino.h>
+  #include "storage.h"
+#endif
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include "midi.h"
-#include "storage.h"
 
 namespace mc {
 
@@ -110,8 +113,9 @@ public:
   }
 
   // --- Optional NVS Persistence (always invoke outside RT critical sections) ---
-  void loadFrom(const Storage& store) const {
-    store.readSession([this](Preferences& prefs) {
+  template <typename StoreT>
+  void loadFrom(const StoreT& store) const {
+    store.readSession([this](auto& prefs) {
       for (size_t i = 0; i < count; ++i) {
         const auto& p = params[i];
         if (!p.nvsKey || !p.nvsKey[0] || !p.setter) continue;
@@ -123,8 +127,9 @@ public:
     });
   }
 
-  void saveTo(const Storage& store) const {
-    store.writeSession([this](Preferences& prefs) {
+  template <typename StoreT>
+  void saveTo(const StoreT& store) const {
+    store.writeSession([this](auto& prefs) {
       for (size_t i = 0; i < count; ++i) {
         const auto& p = params[i];
         if (!p.nvsKey || !p.nvsKey[0] || !p.getter) continue;
@@ -197,28 +202,49 @@ public:
     return matched;
   }
 
-  void appendJsonArray(String& out) const {
+  template <typename Str>
+  static void appendJsonEscaped(Str& out, const char* s) {
+    if (!s) return;
+    for (const char* p = s; *p; ++p) {
+      char c = *p;
+      if (c == '"' || c == '\\') {
+        out += '\\';
+        out += c;
+      } else if (static_cast<uint8_t>(c) >= 0x20) {
+        out += c;
+      }
+    }
+  }
+
+  template <typename Str>
+  void appendJsonArray(Str& out) const {
+    auto appendInt = [&out](int32_t v) {
+      char numBuf[16];
+      std::snprintf(numBuf, sizeof(numBuf), "%ld", static_cast<long>(v));
+      out += numBuf;
+    };
+
     out += '[';
     for (size_t i = 0; i < count; ++i) {
       const auto& p = params[i];
       if (i > 0) out += ',';
       int32_t cur = p.getter ? p.getter(p.ctx) : 0;
-      out += "{\"id\":\""; out += p.id;
-      out += "\",\"lbl\":\""; out += p.label;
-      out += "\",\"grp\":\""; out += p.group;
-      out += "\",\"type\":"; out += String(static_cast<uint8_t>(p.type));
-      out += ",\"min\":"; out += String(p.minVal);
-      out += ",\"max\":"; out += String(p.maxVal);
-      out += ",\"val\":"; out += String(cur);
+      out += "{\"id\":\""; appendJsonEscaped(out, p.id);
+      out += "\",\"lbl\":\""; appendJsonEscaped(out, p.label);
+      out += "\",\"grp\":\""; appendJsonEscaped(out, p.group);
+      out += "\",\"type\":"; appendInt(static_cast<int32_t>(p.type));
+      out += ",\"min\":"; appendInt(p.minVal);
+      out += ",\"max\":"; appendInt(p.maxVal);
+      out += ",\"val\":"; appendInt(cur);
       if (p.midiCc <= 127) {
-        out += ",\"cc\":"; out += String(p.midiCc);
+        out += ",\"cc\":"; appendInt(p.midiCc);
       }
       if (p.type == ParamType::Enum && p.enumLabels && p.enumCount > 0) {
         out += ",\"opts\":[";
         for (uint8_t k = 0; k < p.enumCount; ++k) {
           if (k > 0) out += ',';
           out += '"';
-          out += p.enumLabels[k];
+          appendJsonEscaped(out, p.enumLabels[k]);
           out += '"';
         }
         out += ']';
