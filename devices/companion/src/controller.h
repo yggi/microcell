@@ -3,11 +3,11 @@
 #include <cstring>
 #include <microcell/log.h>
 #include <microcell/midi.h>
+#include <microcell/scales.h>
 #include <microcell/usb_midi_host.h>
 #include "gm_names.h"
 #include "launchkey_mk4.h"
 #include "midi_router.h"
-#include "scales.h"
 #include "sequencer.h"
 
 class SynthController {
@@ -274,7 +274,7 @@ private:
   Sequencer& seq;
   Sam2695Device& synth;
   L6MaxDevice& l6;
-  TransposeEngine& transpose;
+  mc::TransposeEngine& transpose;
   mc::UsbMidiHost& usb;
 
   Workspace workspace = Workspace::TrackMix;
@@ -413,7 +413,7 @@ private:
         heldPadUsedAsMod = true;
         seq.addStepNote(activeTrack, stepIdx, key, vel);
         char nBuf[8], title[20];
-        music::formatNote(key, nBuf, sizeof(nBuf));
+        mc::music::formatNote(key, nBuf, sizeof(nBuf));
         snprintf(title, sizeof(title), "STP %02d REC", stepIdx + 1);
         char val[24];
         snprintf(val, sizeof(val), "%s (%d notes)", nBuf, seq.stepNoteCount(activeTrack, stepIdx));
@@ -1198,12 +1198,12 @@ private:
         padsDirty = true;
         break;
       case 7: { // Transpose Scale
-        int maxS = static_cast<int>(ScaleType::Count) - 1;
+        int maxS = static_cast<int>(mc::ScaleType::Count) - 1;
         int sc = isRel ? constrain(static_cast<int>(transpose.scale) + (val > 0 ? 1 : -1), 0, maxS)
-                       : constrain((val * static_cast<int>(ScaleType::Count)) / 128, 0, maxS);
-        transpose.scale = static_cast<ScaleType>(sc);
+                       : constrain((val * static_cast<int>(mc::ScaleType::Count)) / 128, 0, maxS);
+        transpose.scale = static_cast<mc::ScaleType>(sc);
         transpose.save();
-        showPopup("Scale", music::SCALE_NAMES[sc]);
+        showPopup("Scale", mc::music::SCALE_NAMES[sc]);
         statDirty = true;
         break;
       }
@@ -1373,7 +1373,7 @@ private:
       case 4:
         ec.baseNote = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(ec.baseNote) + (val > 0 ? 1 : -1), 24, 96)
                                                  : constrain(24 + (val * 72) / 127, 24, 96));
-        music::formatNote(ec.baseNote, vBuf, sizeof(vBuf));
+        mc::music::formatNote(ec.baseNote, vBuf, sizeof(vBuf));
         showPopup("Euclid Note", vBuf);
         break;
       case 5:

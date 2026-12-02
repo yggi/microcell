@@ -62,20 +62,6 @@ public:
     return busC.isActive(nowMs, winMs);
   }
 
-  // --- MIDI Realtime Clock (Bus B L6max + Bus C External Gear) ---
-  void sendClockTick() {
-    busB.realtime(0xF8, false);
-    busC.realtime(0xF8, false);
-  }
-  void sendClockStart() {
-    busB.realtime(0xFA, true);
-    busC.realtime(0xFA, true);
-  }
-  void sendClockStop() {
-    busB.realtime(0xFC, true);
-    busC.realtime(0xFC, true);
-  }
-
   // --- Explicit Bus-Routed MIDI Voice & Tone Methods ---
   void noteOn(BusRoute bus, uint8_t ch, uint8_t note, uint8_t vel) {
     sendRouted(bus, mc::MidiMsg::noteOn(ch, note, vel));

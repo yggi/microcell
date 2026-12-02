@@ -6,9 +6,9 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <microcell/log.h>
+#include <microcell/scales.h>
 #include <microcell/storage.h>
 #include "midi_router.h"
-#include "scales.h"
 #include "sequencer.h"
 
 static const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
@@ -671,13 +671,13 @@ private:
       auto& tr = seq.transposer();
       tr.rootNote = constrain(server.arg("root").toInt(), 24, 72);
       int sc = server.arg("scale").toInt();
-      if (sc >= 0 && sc < static_cast<int>(ScaleType::Count)) tr.scale = static_cast<ScaleType>(sc);
+      if (sc >= 0 && sc < static_cast<int>(mc::ScaleType::Count)) tr.scale = static_cast<mc::ScaleType>(sc);
       int q = server.arg("quant").toInt();
-      if (q >= 0 && q < static_cast<int>(QuantizeMode::Count)) tr.quantize = static_cast<QuantizeMode>(q);
+      if (q >= 0 && q < static_cast<int>(mc::QuantizeMode::Count)) tr.quantize = static_cast<mc::QuantizeMode>(q);
       tr.scaleLocked = (server.arg("lock").toInt() != 0);
       tr.bassFollowSplit = (server.arg("bass").toInt() != 0);
       tr.save();
-      mc::logPrintf("Transpose config saved (root:%d scale:%s)", tr.rootNote, music::SCALE_NAMES[static_cast<uint8_t>(tr.scale)]);
+      mc::logPrintf("Transpose config saved (root:%d scale:%s)", tr.rootNote, mc::music::SCALE_NAMES[static_cast<uint8_t>(tr.scale)]);
       configChanged = true;
       server.send(200, "text/plain", "OK");
     });

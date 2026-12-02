@@ -1,6 +1,8 @@
 #include <Arduino.h>
 #include <M5Unified.h>
+#include <microcell/clock.h>
 #include <microcell/log.h>
+#include <microcell/scales.h>
 #include <microcell/storage.h>
 #include <microcell/uart_midi.h>
 #include <microcell/usb_midi_host.h>
@@ -11,7 +13,6 @@
 #include "devices/sam2695_device.h"
 #include "midi_router.h"
 #include "net_manager.h"
-#include "scales.h"
 #include "sequencer.h"
 
 // --- 1. Board Hardware Topology & Core Transports ---
@@ -21,14 +22,18 @@ mc::UartMidiPort busA(board::atoms3r::BUS_A_SAM);
 mc::UartMidiPort busB(board::atoms3r::BUS_B_MIXER);
 mc::UartMidiPort busC(board::atoms3r::BUS_C_EXT);
 
-// --- 2. Hardware Device Cards ---
+// --- 2. Core Clock & Musical Engines ---
+mc::MasterClock     masterClock;
+mc::MidiClockOut    midiClockOut;
+mc::TransposeEngine transposeEngine(storage);
+
+// --- 3. Hardware Device Cards ---
 Sam2695Device samDevice(busA);
 L6MaxDevice   l6Device(busB, storage);
 
-// --- 3. Musical Modules & Companion App Wiring ---
+// --- 4. Companion App Wiring ---
 MidiRouter      midiRouter(samDevice, l6Device, busA, busB, busC);
-TransposeEngine transposeEngine(storage);
-Sequencer       sequencer(midiRouter, transposeEngine, storage);
+Sequencer       sequencer(masterClock, midiRouter, transposeEngine, storage);
 NetManager      net(midiRouter, sequencer, storage);
 SynthController controller(midiRouter, sequencer, usbMidi);
 AtomDisplay     display;
@@ -69,6 +74,15 @@ void setup() {
   l6Device.begin();
   samDevice.begin();
   sequencer.begin();
+
+  // Wire 24 PPQN MasterClock fan-out: Hardware Clock Out -> Transpose -> Sequencer
+  midiClockOut.addOutput(busB);
+  midiClockOut.addOutput(busC);
+  masterClock.addListener(&midiClockOut);
+  masterClock.addListener(&transposeEngine);
+  masterClock.addListener(&sequencer);
+  masterClock.begin();
+
   usbMidi.begin();
   mc::logPrintf("KeyCompanion v2 boot complete (Wi-Fi:%s)", net.isActive() ? "ON" : "OFF");
 }

@@ -1,7 +1,10 @@
 #pragma once
 #include <Arduino.h>
 #include <cstdio>
-#include <microcell/storage.h>
+#include "clock.h"
+#include "storage.h"
+
+namespace mc {
 
 enum class ScaleType : uint8_t {
   Chromatic = 0,
@@ -86,9 +89,11 @@ inline uint8_t quantizeNote(int note, uint8_t rootPc, ScaleType scale) {
 
 } // namespace music
 
-class TransposeEngine {
+// Clock-synchronized live transposition & scale-quantization engine.
+// Subscribe to MasterClock *before* Sequencer so beat/bar boundaries apply before step notes fire.
+class TransposeEngine : public ClockListener {
 public:
-  explicit TransposeEngine(const mc::Storage& storeRef) : store(storeRef) {}
+  explicit TransposeEngine(const Storage& storeRef) : store(storeRef) {}
 
   uint8_t      rootNote        = 48; // C3
   ScaleType    scale           = ScaleType::Major;
@@ -131,6 +136,7 @@ public:
       activeSemi = semi;
       pendingSemi = semi;
       hasPending = false;
+      changedFlag = true;
     } else {
       pendingSemi = semi;
       hasPending = true;
@@ -142,18 +148,24 @@ public:
     pendingSemi = 0;
     hasPending = false;
     lastKeyNote = rootNote;
+    changedFlag = true;
   }
 
-  bool onClockTick(uint32_t tick) {
-    if (!hasPending) return false;
+  void onClockTick(uint32_t tick) override {
+    if (!hasPending) return;
     bool boundary = (quantize == QuantizeMode::Immediate) ||
                     (quantize == QuantizeMode::Beat && (tick % 24U) == 0) ||
                     (quantize == QuantizeMode::Bar  && (tick % 96U) == 0);
-    if (!boundary) return false;
-    bool changed = (activeSemi != pendingSemi);
+    if (!boundary) return;
+    if (activeSemi != pendingSemi) changedFlag = true;
     activeSemi = pendingSemi;
     hasPending = false;
-    return changed;
+  }
+
+  bool consumeChanged() {
+    bool c = changedFlag;
+    changedFlag = false;
+    return c;
   }
 
   uint8_t transform(uint8_t note, bool trackFollows, bool trackScaleLock) const {
@@ -186,5 +198,8 @@ public:
   }
 
 private:
-  const mc::Storage& store;
+  const Storage& store;
+  volatile bool changedFlag = false;
 };
+
+} // namespace mc

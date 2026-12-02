@@ -1,13 +1,13 @@
 #pragma once
 #include <Arduino.h>
 #include <cstring>
-#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <microcell/clock.h>
 #include <microcell/log.h>
+#include <microcell/scales.h>
 #include <microcell/storage.h>
 #include "midi_router.h"
-#include "scales.h"
 
 struct StepNote {
   uint8_t note;
@@ -101,7 +101,7 @@ struct Track {
   Step         steps[32];
 };
 
-class Sequencer {
+class Sequencer : public mc::ClockListener {
 public:
   static constexpr size_t NUM_TRACKS    = 8;
   static constexpr size_t MAX_STEPS     = 32;
@@ -110,8 +110,8 @@ public:
   static constexpr uint8_t DIV_TICKS[6]     = {24, 12, 6, 3, 8, 4};
   static constexpr const char* DIV_NAMES[6] = {"1/4", "1/8", "1/16", "1/32", "1/8T", "1/16T"};
 
-  Sequencer(MidiRouter& r, TransposeEngine& tr, const mc::Storage& storeRef)
-      : router(r), transpose(tr), store(storeRef) {
+  Sequencer(mc::MasterClock& clk, MidiRouter& r, mc::TransposeEngine& tr, const mc::Storage& storeRef)
+      : clock(clk), router(r), transpose(tr), store(storeRef) {
     initPool();
     initDefaultTracks();
   }
@@ -120,71 +120,44 @@ public:
     seqMutex = xSemaphoreCreateRecursiveMutex();
     loadTrackConfigs();
     applyInitialSamVoices();
-
-    esp_timer_create_args_t args = {};
-    args.callback = &Sequencer::onTimerStatic;
-    args.arg = this;
-    args.dispatch_method = ESP_TIMER_TASK;
-    args.name = "midi_clk_24ppqn";
-    esp_timer_create(&args, &clockTimer);
   }
 
   Track& track(uint8_t idx) { return tracks[idx & 0x07]; }
   const Track& track(uint8_t idx) const { return tracks[idx & 0x07]; }
-  TransposeEngine& transposer() { return transpose; }
-  const TransposeEngine& transposer() const { return transpose; }
+  mc::TransposeEngine& transposer() { return transpose; }
+  const mc::TransposeEngine& transposer() const { return transpose; }
+  mc::MasterClock& masterClock() { return clock; }
+  const mc::MasterClock& masterClock() const { return clock; }
 
-  uint16_t bpm() const { return curBpm; }
+  uint16_t bpm() const { return clock.bpm(); }
   uint8_t globalSwing() const { return curGlobalSwing; }
-  bool isPlaying() const { return playing; }
+  bool isPlaying() const { return clock.isPlaying(); }
   bool isRecording() const { return recording; }
-  uint32_t tickCount() const { return totalTicks; }
+  uint32_t tickCount() const { return clock.tickCount(); }
 
-  void setBpm(uint16_t newBpm) {
-    newBpm = static_cast<uint16_t>(constrain(static_cast<int>(newBpm), 40, 240));
-    curBpm = newBpm;
-    if (playing && clockTimer) {
-      esp_timer_restart(clockTimer, usPerTick());
-    }
-  }
+  void setBpm(uint16_t newBpm) { clock.setBpm(newBpm); }
 
   void setGlobalSwing(uint8_t sw) {
     curGlobalSwing = static_cast<uint8_t>(constrain(static_cast<int>(sw), 50, 75));
   }
 
-  void togglePlay() {
-    if (playing) stop();
-    else start();
-  }
+  void togglePlay() { clock.togglePlay(); }
+  void start()      { clock.start(); }
+  void stop()       { clock.stop(); }
 
-  void start() {
+  void onClockStart() override {
     Lock lk(seqMutex);
-    if (playing) return;
-    totalTicks = 0;
     for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
       tracks[i].curStep = 0;
     }
-    playing = true;
-    router.sendClockStart();
-    if (clockTimer) {
-      esp_timer_start_periodic(clockTimer, usPerTick());
-    }
     playheadDirty = true;
-    mc::logPrintf("Clock START (%u BPM)", curBpm);
   }
 
-  void stop() {
+  void onClockStop() override {
     Lock lk(seqMutex);
-    if (!playing) return;
-    if (clockTimer) {
-      esp_timer_stop(clockTimer);
-    }
-    playing = false;
     recording = false;
     flushAllPendingNotes();
-    router.sendClockStop();
     playheadDirty = true;
-    mc::logPrintf("Clock STOP");
   }
 
   void toggleRecord() {
@@ -202,6 +175,7 @@ public:
   bool consumePlayheadDirty() {
     bool d = playheadDirty;
     playheadDirty = false;
+    if (transpose.consumeChanged()) d = true;
     return d;
   }
 
@@ -444,11 +418,11 @@ private:
     bool     active = false;
   };
 
+  mc::MasterClock& clock;
   MidiRouter& router;
-  TransposeEngine& transpose;
+  mc::TransposeEngine& transpose;
   const mc::Storage& store;
   SemaphoreHandle_t seqMutex = nullptr;
-  esp_timer_handle_t clockTimer = nullptr;
 
   Track tracks[NUM_TRACKS];
   StepNote notePool[NOTE_POOL_CAP];
@@ -457,11 +431,8 @@ private:
   PendingNoteOff noteOffs[64];
   PendingRatchet ratchets[16];
 
-  uint16_t curBpm = 120;
   uint8_t  curGlobalSwing = 50;
-  volatile bool playing = false;
   volatile bool recording = false;
-  volatile uint32_t totalTicks = 0;
   volatile bool playheadDirty = false;
   uint32_t prngState = 0x12345678U;
 
@@ -474,10 +445,6 @@ private:
       if (m) xSemaphoreGiveRecursive(m);
     }
   };
-
-  uint64_t usPerTick() const {
-    return 60000000ULL / (static_cast<uint64_t>(curBpm) * 24ULL);
-  }
 
   uint8_t nextRand100() {
     prngState = prngState * 1664525U + 1013904223U;
@@ -631,21 +598,9 @@ private:
     }
   }
 
-  static void onTimerStatic(void* arg) {
-    static_cast<Sequencer*>(arg)->onClockTick();
-  }
-
-  void onClockTick() {
-    if (!playing) return;
+public:
+  void onClockTick(uint32_t tick) override {
     Lock lk(seqMutex);
-    if (!playing) return;
-
-    uint32_t tick = totalTicks;
-    router.sendClockTick();
-
-    if (transpose.onClockTick(tick)) {
-      playheadDirty = true;
-    }
 
     // 1. Process scheduled NoteOffs
     for (auto& p : noteOffs) {
@@ -713,7 +668,5 @@ private:
         }
       }
     }
-
-    totalTicks = tick + 1;
   }
 };

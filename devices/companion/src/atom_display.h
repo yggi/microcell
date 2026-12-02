@@ -280,7 +280,7 @@ private:
                  tr.euclid.rotation, Sequencer::DIV_NAMES[tr.clockDivIdx % 6]);
       } else {
         g.printf("LEN:%2d %s %s", tr.length, Sequencer::DIV_NAMES[tr.clockDivIdx % 6],
-                 music::SCALE_NAMES[static_cast<uint8_t>(seq.transposer().scale)]);
+                 mc::music::SCALE_NAMES[static_cast<uint8_t>(seq.transposer().scale)]);
       }
     } else {
       // Drum Pads View (Track 4 - SAM2695 Ch 10)
