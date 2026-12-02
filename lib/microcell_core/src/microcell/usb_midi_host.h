@@ -2,13 +2,21 @@
 #include <Arduino.h>
 #include <cstring>
 #include "midi.h"
-#include "usb/usb_host.h"
+
+#if !defined(CONFIG_IDF_TARGET_ESP32C3) && (!defined(MC_ENABLE_USB_DEVICE_MIDI) || (MC_ENABLE_USB_DEVICE_MIDI == 0))
+  #define MC_HAS_USB_HOST_MIDI 1
+  #include "usb/usb_host.h"
+#else
+  #define MC_HAS_USB_HOST_MIDI 0
+#endif
 
 namespace mc {
 
+#if MC_HAS_USB_HOST_MIDI
+
 // Zero-dependency ESP-IDF USB Host MIDI driver supporting multi-endpoint & multi-cable devices.
 // Non-blocking RX ring (256 msgs) and per-endpoint TX ring (64 packets).
-class UsbMidiHost {
+class UsbMidiHost : public MidiIn {
 public:
   bool begin() {
     usb_host_config_t hostCfg = {};
@@ -37,9 +45,11 @@ public:
 
   bool isConnected() const { return connected && outCount > 0; }
 
-  bool isActive(uint32_t nowMs, uint32_t winMs = 120) const {
+  bool isActive(uint32_t nowMs, uint32_t winMs = 120) const override {
     return seenRx && (nowMs - lastRxMs < winMs);
   }
+
+  bool poll(MidiMsg& out) override { return popEvent(out); }
 
   bool popEvent(MidiMsg& out) {
     if (qTail == qHead) return false;
@@ -340,5 +350,20 @@ private:
     }
   }
 };
+
+#else
+
+class UsbMidiHost : public MidiIn {
+public:
+  bool begin() { return false; }
+  void task() {}
+  bool isConnected() const { return false; }
+  bool poll(MidiMsg&) override { return false; }
+  bool popEvent(MidiMsg&) { return false; }
+  bool send(uint8_t, const uint8_t*, size_t) { return false; }
+  bool sendMsg(const MidiMsg&) { return false; }
+};
+
+#endif // MC_HAS_USB_HOST_MIDI
 
 } // namespace mc

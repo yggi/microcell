@@ -124,4 +124,30 @@ public:
   }
 };
 
+// Symmetric, non-allocating MIDI input source abstraction (UART RX, USB Host, USB Device, etc.)
+class MidiIn {
+public:
+  virtual ~MidiIn() = default;
+
+  // Pop next complete MIDI message if available; returns false when queue/buffer is empty.
+  virtual bool poll(MidiMsg& out) = 0;
+
+  virtual bool isActive(uint32_t nowMs, uint32_t winMs = 120) const {
+    (void)nowMs;
+    (void)winMs;
+    return false;
+  }
+
+  template <typename Fn>
+  size_t drain(Fn&& fn) {
+    size_t count = 0;
+    MidiMsg msg;
+    while (poll(msg)) {
+      fn(msg);
+      ++count;
+    }
+    return count;
+  }
+};
+
 } // namespace mc

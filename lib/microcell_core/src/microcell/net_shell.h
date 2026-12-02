@@ -3,9 +3,15 @@
 #include <ArduinoOTA.h>
 #include <ESPmDNS.h>
 #include <Update.h>
-#include <WebServer.h>
+#if !defined(MC_NET_SHELL_DISABLE_HTTP) || (MC_NET_SHELL_DISABLE_HTTP == 0)
+  #define MC_NET_SHELL_HAS_HTTP 1
+  #include <WebServer.h>
+#else
+  #define MC_NET_SHELL_HAS_HTTP 0
+#endif
 #include <WiFi.h>
 #include <cstring>
+#include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include "log.h"
@@ -14,6 +20,7 @@
 
 namespace mc {
 
+#if MC_NET_SHELL_HAS_HTTP
 // Minimal built-in fallback Web UI so any microcell device gets Wi-Fi, Params, Logs, and OTA out of the box.
 static const char DEFAULT_SHELL_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -34,15 +41,18 @@ function up(){const f=document.getElementById('fw').files[0];if(!f)return;const 
 x.onload=()=>document.getElementById('m').textContent=x.status===200?'OK Rebooting':'Err';const fd=new FormData();fd.append('update',f,f.name);x.send(fd);}
 loadP();loadL();setInterval(loadL,1500);
 </script></body></html>)HTML";
+#endif
 
 struct NetShellConfig {
-  const char* apSsid       = "AtomCompanion";
-  const char* apPass       = "keycompanion";
-  const char* defaultHost  = "keycompanion";
-  uint32_t    staTimeoutMs = 10000;
-  uint32_t    taskStack    = 8192;
-  UBaseType_t taskPrio     = 1;
-  BaseType_t  taskCore     = 0; // Pin control plane to Core 0 so Core 1 stays dedicated to RT MIDI/UI
+  const char* apSsid               = "AtomCompanion";
+  const char* apPass               = "keycompanion";
+  const char* defaultHost          = "keycompanion";
+  uint32_t    staTimeoutMs         = 10000;
+  uint32_t    taskStack            = 8192;
+  UBaseType_t taskPrio             = 1;
+  BaseType_t  taskCore             = 0; // Pin control plane to Core 0 so Core 1 stays dedicated to RT MIDI/UI
+  bool        enableHttpServer     = true;  // Set false (or MC_NET_SHELL_DISABLE_HTTP=1) when app owns port 80
+  bool        disableWifiPowerSave = false; // Set true for low-latency WebSocket streaming
 };
 
 // Reusable on-demand Wi-Fi / SoftAP / mDNS / OTA / Logs / Params shell.
@@ -51,7 +61,10 @@ class NetShell {
 public:
   enum class State : uint8_t { Off = 0, ConnectingSta, RunningSta, RunningAp };
 
+#if MC_NET_SHELL_HAS_HTTP
   using MountRoutesFn = void (*)(WebServer& server, NetShell& shell, void* ctx);
+#endif
+  using OnNetUpFn     = void (*)(NetShell& shell, void* ctx);
 
   NetShell(const Storage& storeRef, ParamRegistry* paramsPtr = nullptr,
            const NetShellConfig& cfg = NetShellConfig{})
@@ -59,11 +72,26 @@ public:
     copyStr(hostBuf, sizeof(hostBuf), cfg.defaultHost);
   }
 
+#if MC_NET_SHELL_HAS_HTTP
   void setCustomIndexHtml(const char* progmemHtml) { customHtml = progmemHtml; }
 
   void setRouteMounter(MountRoutesFn fn, void* ctx) {
     mountFn = fn;
     mountCtx = ctx;
+  }
+#endif
+
+  void setOnNetUp(OnNetUpFn fn, void* ctx) {
+    netUpFn = fn;
+    netUpCtx = ctx;
+  }
+
+  // Persist STA Wi-Fi credentials to NVS and schedule a clean reconnect (if active).
+  void saveWifiCredentials(const String& newSsid, const String& newPass, const String& newHost = "") {
+    saveWifiConfig(newSsid, newPass, newHost.length() > 0 ? newHost : String(hostBuf));
+    if (isActive()) {
+      pendingReconnectMs = millis() + 400;
+    }
   }
 
   void beginOff() {
@@ -85,6 +113,15 @@ public:
     state = State::ConnectingSta;
     stateDirty = true;
 
+#if CONFIG_FREERTOS_UNICORE
+    BaseType_t ok = xTaskCreate(
+      &NetShell::netTaskEntry,
+      "mc_net_shell",
+      cfg.taskStack,
+      this,
+      cfg.taskPrio,
+      &netTaskHdl);
+#else
     BaseType_t ok = xTaskCreatePinnedToCore(
       &NetShell::netTaskEntry,
       "mc_net_shell",
@@ -93,6 +130,7 @@ public:
       cfg.taskPrio,
       &netTaskHdl,
       cfg.taskCore);
+#endif
     if (ok != pdPASS) {
       taskRunning = false;
       state = State::Off;
@@ -179,11 +217,15 @@ private:
   const Storage& store;
   ParamRegistry* params = nullptr;
   NetShellConfig cfg;
+#if MC_NET_SHELL_HAS_HTTP
   WebServer server{80};
-
   const char* customHtml = nullptr;
   MountRoutesFn mountFn = nullptr;
   void* mountCtx = nullptr;
+  bool routesRegistered = false;
+#endif
+  OnNetUpFn netUpFn = nullptr;
+  void* netUpCtx = nullptr;
 
   TaskHandle_t netTaskHdl = nullptr;
   volatile bool taskRunning = false;
@@ -192,7 +234,6 @@ private:
 
   volatile State state = State::Off;
   bool servicesStarted = false;
-  bool routesRegistered = false;
   volatile bool stateDirty = false;
   volatile bool configChanged = false;
   volatile bool ipPopupPending = false;
@@ -264,6 +305,7 @@ private:
 
     if (staSsid.length() > 0) {
       WiFi.mode(WIFI_STA);
+      if (cfg.disableWifiPowerSave) esp_wifi_set_ps(WIFI_PS_NONE);
       WiFi.setHostname(hostname.c_str());
       WiFi.begin(staSsid.c_str(), staPass.c_str());
       copyStr(activeSsidBuf, sizeof(activeSsidBuf), staSsid.c_str());
@@ -279,7 +321,9 @@ private:
   void teardownRadioOnCore0() {
     log.setNetworkActive(false);
     if (servicesStarted) {
-      server.stop();
+#if MC_NET_SHELL_HAS_HTTP
+      if (cfg.enableHttpServer) server.stop();
+#endif
       MDNS.end();
       servicesStarted = false;
     }
@@ -294,6 +338,7 @@ private:
 
   void startSoftAp() {
     WiFi.mode(WIFI_AP);
+    if (cfg.disableWifiPowerSave) esp_wifi_set_ps(WIFI_PS_NONE);
     WiFi.softAP(cfg.apSsid, cfg.apPass);
     state = State::RunningAp;
     copyStr(activeSsidBuf, sizeof(activeSsidBuf), cfg.apSsid);
@@ -313,9 +358,16 @@ private:
       logPrintf("mDNS start failed");
     }
     setupArduinoOta();
-    setupWebServer();
+#if MC_NET_SHELL_HAS_HTTP
+    if (cfg.enableHttpServer) {
+      setupWebServer();
+    }
+#endif
     log.setNetworkActive(true);
     servicesStarted = true;
+    if (netUpFn) {
+      netUpFn(*this, netUpCtx);
+    }
   }
 
   void setupArduinoOta() {
@@ -346,6 +398,7 @@ private:
     ArduinoOTA.begin();
   }
 
+#if MC_NET_SHELL_HAS_HTTP
   void setupWebServer() {
     if (!routesRegistered) {
       routesRegistered = true;
@@ -458,6 +511,7 @@ private:
 
     server.begin();
   }
+#endif
 
   static void netTaskEntry(void* arg) {
     static_cast<NetShell*>(arg)->runCore0Loop();
@@ -499,7 +553,9 @@ private:
           startSoftAp();
         }
       } else if (servicesStarted) {
-        server.handleClient();
+#if MC_NET_SHELL_HAS_HTTP
+        if (cfg.enableHttpServer) server.handleClient();
+#endif
         ArduinoOTA.handle();
       }
 
