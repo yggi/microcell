@@ -179,8 +179,8 @@ private:
         g.print("HTTP :80  UDP :5555");
       }
     } else if (ctrl.currentWorkspace() == SynthController::Workspace::TrackMix) {
-      // 8 Vertical Channel Level Bars (L6max in Mixer Bank 0, Tracks 1-8 otherwise)
-      bool showL6 = (ctrl.currentEncMode() == SynthController::EncMode::Mixer && ctrl.activeMixerBank() == 0);
+      // 8 Vertical Channel Level Bars (Tracks 1-8 default / Mixer Bank 0, L6max in Mixer Bank 1)
+      bool showL6 = (ctrl.currentEncMode() == SynthController::EncMode::Mixer && ctrl.activeMixerBank() == 1);
       uint8_t l6Idx = ctrl.activeL6StripIdx();
       const int barTop = 18, barH = 38;
       for (uint8_t i = 0; i < 8; ++i) {
@@ -222,7 +222,7 @@ private:
         drawMiniGauge(g, 65, 85, 60, "REV", tr.reverb, TFT_MAGENTA);
       }
 
-      // Status tags (Transpose / Glide / Mute)
+      // Status tags (Transpose / Glide)
       char trStr[18];
       seq.transposer().formatShort(trStr, sizeof(trStr));
       g.setTextColor(seq.transposer().armed ? TFT_MAGENTA : TFT_LIGHTGREY, TFT_BLACK);
@@ -230,15 +230,23 @@ private:
       g.printf("TR:%s %s", trStr, tr.glideOn ? "GLD" : "");
     } else if (ctrl.currentWorkspace() == SynthController::Workspace::Sequencer ||
                ctrl.currentWorkspace() == SynthController::Workspace::Euclidean) {
-      // Sequencer / Euclidean View: Bank badge + 2x8 Step Matrix + Transposition Banner
-      g.setTextColor(TFT_CYAN, TFT_BLACK);
+      bool drumLane = (ctrl.currentWorkspace() == SynthController::Workspace::Sequencer && ctrl.isDrumSeqTrack());
+      uint8_t selDrum = ctrl.selectedDrumNote();
+      int8_t copySrc = ctrl.copySourceStep();
+
+      // Header: Workspace + Track + Step Bank
+      g.setTextColor(drumLane ? TFT_ORANGE : TFT_CYAN, TFT_BLACK);
       g.setCursor(4, 18);
-      g.printf("%s T%d:%s", ctrl.workspaceShortName(), tIdx + 1, tr.label);
+      if (drumLane) {
+        g.printf("DRM:%.9s", ctrl.selectedDrumName());
+      } else {
+        g.printf("%s T%d:%s", ctrl.workspaceShortName(), tIdx + 1, tr.label);
+      }
       g.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-      g.setCursor(86, 18);
+      g.setCursor(92, 18);
       g.print(ctrl.activeStepBank() == 0 ? "1-16" : "17-32");
 
-      // 2x8 Step Matrix (cells 13x18px)
+      // 2x8 Step Matrix (cells 13x18px) with Tie bars, Drum-lane ghosts, and Copy source highlight
       uint16_t tCol = busColor(tr.bus);
       for (uint8_t i = 0; i < 16; ++i) {
         uint8_t sIdx = static_cast<uint8_t>(ctrl.activeStepBank() * 16 + i);
@@ -247,31 +255,58 @@ private:
         int cx = 4 + col * 15;
         int cy = 30 + row * 22;
 
-        bool inLen = (sIdx < tr.length);
-        bool active = inLen && tr.steps[sIdx].active;
-        bool locked = active && tr.steps[sIdx].hasLocks();
-        bool head = seq.isPlaying() && (tr.curStep == sIdx);
+        bool inLen   = (sIdx < tr.length);
+        bool active  = inLen && tr.steps[sIdx].active;
+        bool locked  = active && tr.steps[sIdx].hasLocks();
+        bool head    = seq.isPlaying() && (tr.curStep == sIdx);
+        bool isCopy  = (copySrc == static_cast<int8_t>(sIdx));
+        bool hasSelD = drumLane && inLen && seq.stepHasNote(tIdx, sIdx, selDrum);
+        bool inTie   = !drumLane && inLen && !active && seq.isStepInTieTail(tIdx, sIdx);
 
-        if (active) {
-          g.fillRect(cx + 1, cy + 1, 11, 16, tCol);
-        } else if (inLen) {
-          g.fillRect(cx + 1, cy + 1, 11, 16, 0x10A2);
+        if (drumLane) {
+          if (hasSelD) {
+            g.fillRect(cx + 1, cy + 1, 11, 16, TFT_ORANGE);
+          } else if (active) {
+            g.fillRect(cx + 1, cy + 1, 11, 16, 0x10A2);
+            g.fillRect(cx + 4, cy + 7, 5, 4, TFT_DARKCYAN); // Other drum voice(s) ghost
+          } else if (inLen) {
+            g.fillRect(cx + 1, cy + 1, 11, 16, 0x10A2);
+          }
+        } else {
+          if (active) {
+            g.fillRect(cx + 1, cy + 1, 11, 16, tCol);
+          } else if (inTie) {
+            g.fillRect(cx + 1, cy + 4, 11, 10, TFT_DARKCYAN); // Sustained tie tail
+          } else if (inLen) {
+            g.fillRect(cx + 1, cy + 1, 11, 16, 0x10A2);
+          }
+          // Connect horizontal tie link to next cell in same row
+          if (inLen && col < 7 && ((active && tr.steps[sIdx].tieSteps > 1) || inTie)) {
+            if (seq.isStepInTieTail(tIdx, static_cast<uint8_t>(sIdx + 1))) {
+              g.fillRect(cx + 12, cy + 7, 4, 4, TFT_CYAN);
+            }
+          }
         }
-        g.drawRect(cx, cy, 13, 18, head ? TFT_WHITE : (inLen ? TFT_DARKGREY : 0x2104));
-        if (locked) {
-          // Amber P-lock corner marker
-          g.fillRect(cx + 8, cy + 2, 3, 3, TFT_ORANGE);
+
+        uint16_t borderCol = isCopy ? TFT_YELLOW : (head ? TFT_WHITE : (inLen ? TFT_DARKGREY : 0x2104));
+        g.drawRect(cx, cy, 13, 18, borderCol);
+        if (locked && (!drumLane || hasSelD)) {
+          g.fillRect(cx + 8, cy + 2, 3, 3, TFT_YELLOW);
         }
       }
 
-      // High-Contrast Transposition Banner
-      char banner[24];
-      seq.transposer().formatBanner(banner, sizeof(banner));
-      uint16_t banBg = seq.transposer().armed ? 0x4010 : 0x18E3;
+      // Context Banner (Drum Lane Picker hint OR Transposition Banner)
+      uint16_t banBg = drumLane ? 0x4140 : (seq.transposer().armed ? 0x4010 : 0x18E3);
       g.fillRoundRect(4, 77, 120, 14, 3, banBg);
       g.setTextColor(TFT_WHITE, banBg);
       g.setCursor(8, 80);
-      g.print(banner);
+      if (drumLane) {
+        g.print("Shift+Pad: Pick Drum");
+      } else {
+        char banner[24];
+        seq.transposer().formatBanner(banner, sizeof(banner));
+        g.print(banner);
+      }
 
       g.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
       g.setCursor(4, 94);
@@ -295,12 +330,12 @@ private:
 
       g.setTextColor(TFT_YELLOW, TFT_BLACK);
       g.setCursor(4, 52);
-      g.print("Last Hit:");
+      g.print("Selected / Last:");
 
       g.setTextSize(2);
       g.setTextColor(TFT_GREEN, TFT_BLACK);
       g.setCursor(4, 64);
-      g.printf("%.10s", ctrl.lastDrumName());
+      g.printf("%.10s", ctrl.selectedDrumName());
       g.setTextSize(1);
 
       // Velocity bar
@@ -309,11 +344,12 @@ private:
       if (vw > 0) g.fillRect(5, 87, vw, 8, TFT_ORANGE);
     }
 
-    // --- Bottom Strip (y = 104..127): Active Bus/Ch + Last Parameter ---
+    // --- Bottom Strip (y = 104..127): Workspace + Active Bus/Ch + Enc Bank + Last Param ---
     g.drawFastHLine(2, 104, 124, TFT_DARKGREY);
     g.setTextColor(busColor(tr.bus), TFT_BLACK);
     g.setCursor(3, 107);
-    g.printf("%s C%02d %s", busRouteShortName(tr.bus), tr.midiCh, ctrl.encModeShortName());
+    g.printf("%s %s C%02d [%s]", ctrl.workspaceShortName(), busRouteShortName(tr.bus),
+             tr.midiCh, ctrl.encModeShortName());
 
     g.setTextColor(TFT_YELLOW, TFT_BLACK);
     g.setCursor(3, 118);

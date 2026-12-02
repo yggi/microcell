@@ -184,9 +184,9 @@ public:
 
   void commitPads() { padCacheValid = true; }
 
-  // Delta-cached DAW button LED write (slots 0..3; call commitButtons() after writing).
+  // Delta-cached DAW button LED write (slots 0..7; call commitButtons() after writing).
   void setButtonLed(uint8_t slot, uint8_t status, uint8_t cc, uint8_t paletteColor) {
-    if (slot >= 4) return;
+    if (slot >= 8) return;
     if (btnCacheValid &&
         btnLedCache[slot][0] == status &&
         btnLedCache[slot][1] == paletteColor) {
@@ -215,7 +215,7 @@ private:
   bool triedAltRel   = false;
   uint8_t padRgbCache[16][3] = {};
   bool    padCacheValid      = false;
-  uint8_t btnLedCache[4][2]  = {};
+  uint8_t btnLedCache[8][2]  = {};
   bool    btnCacheValid      = false;
 
   void enterDawMode() {

@@ -46,27 +46,45 @@ Wi-Fi is **completely OFF by default** during performance to minimize power draw
 * **Enable / Toggle Wi-Fi Mode:**
   * Hold the **AtomS3R screen button (`BtnA`) during boot**, OR
   * Long-hold **`BtnA` (>= 2 s)** while running, OR
-  * Hold **`Func`** (Bottom-Right) + tap **Top Pad 1** on the Launchkey.
+  * Hold **`>`** (Top-Right) + tap **Top Pad 8** on the Launchkey.
 * **Connect:** Joins saved STA Wi-Fi credentials; falls back after 10 s to SoftAP **`AtomCompanion`** (password: `keycompanion`).
 * **Web UI:** Open `http://keycompanion.local` (or the IP shown on the AtomS3R screen) for 8-track routing matrix, transposition/scale rules, Zoom L6max CC map, Wi-Fi settings, live log console, and `.bin` HTTP OTA upload.
 * **CLI OTA:** `pio run -e ota -t upload` pushes wirelessly over HTTP to `http://keycompanion.local/update` (firewall-friendly on NixOS).
 * **UDP Logs:** Broadcast on port `5555` while Wi-Fi is active (`nc -u -l 5555`).
 
-## Milestone 2 Navigation & Workspaces
-See [companion_ux_mixer_synth_specification.md](companion_ux_mixer_synth_specification.md) and [suitcase_midi_cc_encoder_reference.md](suitcase_midi_cc_encoder_reference.md) for full details.
+## Launchkey Mini MK4 Controls & Workspaces (Circuit Tracks–Inspired)
+Encoders and Workspaces are **strictly orthogonal**: switching Pad Workspace never hijacks your Encoders. Every Encoder Mode has **2 consistent banks (`1/2` and `2/2`)**, and `Enc ▲/▼` and `Pad ▲/▼` LEDs illuminate strictly in valid directions.
 
+### Navigation, Quick-Jump & Global Controls
 | Control | Gesture | Function |
 | :--- | :--- | :--- |
-| **`>` (Top-Right)** | Tap / `Shift + >` | Cycle Pad Workspace (`Track/Mix` → `Sequencer` → `Euclidean` → `Drum Pads`) / Jump Home |
-| **`Shift + Top Pad 1–4`** | Combo | Switch Encoder Mode (`1: Plug-in`, `2: Mixer`, `3: Sends`, `4: Transport`); `5–8` pass Custom 1–4 to Bus C |
-| **Enc `▲ / ▼`** | Tap | Cycle sub-pages (`Sound ↔ Tone` in Plug-in; `L6max Bus B ↔ SAM/Tracks` in Mixer) |
-| **Pad `▲ / ▼`** | Tap / `Shift + ▲/▼` | Step Bank `1–16 ↔ 17–32` (`Seq`/`Euc`), Drum Kit (`Drum Pads`), or Track Step `1..8` with `Shift` |
-| **`Func` (Bottom-Right)** | Tap / `Shift + Func` | Context Mute/Reseed/Clear Step P-Locks (while holding step) · `Shift + Func` = Global MIDI Panic |
+| **`>` (Top-Right)** | Tap / `Shift + >` | Cycle Pad Workspace (`Track/Mix` → `Sequencer` → `Euclidean` → `Drum Pads`) · `Shift + >` = Home (`Track/Mix`) |
+| **Hold `>` + Pads** | Direct Jump Overlay | **Top 1–4:** Jump directly to Workspace · **Top 7:** Clear Active Pattern · **Top 8:** Toggle Wi-Fi · **Bottom 9–16:** Select Track `T1–T8` |
+| **Enc `▲ / ▼`** | Tap / `Shift + ▲/▼` | Select **Bank 1/2** (`▲`) or **Bank 2/2** (`▼`) inside active Encoder Mode (tap current bank to peek knob hint) · `Shift + ▲/▼` switches Encoder Mode |
+| **Pad `▲ / ▼`** | Tap / `Shift + ▲/▼` | Directional bank/list move: **Steps `1–16` (`▲`) / `17–32` (`▼`)** in Seq/Euc, Track in `Track/Mix`, Kit in `Drum Pads` · `Shift + ▲/▼` = Prev/Next Track globally |
+| **`Func` (Bottom-Right)** | Tap / `Shift + Func` | Tap = **Mute/Unmute active track** (consistent across all workspaces) · `Shift + Func` = **Global MIDI Panic** |
 | **`Play ▶` / `Record ●`** | Tap | Start/Stop 24 PPQN Clock & Sequencer (`▶`) · Toggle real-time recording (`●`) |
-| **Hold Pad + Encoders** | Hold + Turn | Contextual drill-down: **Track Setup** (`Track/Mix`), **Channel Strip** (`Mixer`), **Step P-Locks** (`Sequencer`) |
-| **Hold Step Pad + Keys** | Hold + Play | Record single notes or polyphonic chords directly onto the held step |
-| **Pad 16 (`Track/Mix`)** | Tap / `Shift + Key` | Arm/trigger Live Keyboard Transposition (Scale-Locked, Beat/Bar quantized) |
-| **AtomS3R `BtnA`** | Click / Hold / 2s | Short click: cycle sub-page · Hold >= 600 ms: MIDI Panic · Hold >= 2 s: Toggle Wi-Fi/OTA |
+| **AtomS3R `BtnA`** | Click / Hold / 2s | Short click: toggle Encoder Bank `1/2 ↔ 2/2` · Hold >= 600 ms: MIDI Panic · Hold >= 2 s: Toggle Wi-Fi/OTA |
+
+### Orthogonal Encoder Modes (4 Modes × 2 Banks)
+| Mode | Bank `1/2` (`Enc ▲`) | Bank `2/2` (`Enc ▼`) |
+| :--- | :--- | :--- |
+| **Plug-in (`PLG`)** | **Sound & Filter (`PLG1`):** Program, Family/Kit/Bank, Vol, Pan, Rev/M1, Cho/M2, Cutoff, Resonance | **Tone & Mod (`PLG2`):** Attack, Decay, Release, Glide Time, Vib Rate/Depth/Delay, Expression |
+| **Mixer (`MIX`)** | **Companion Tracks (`TRK1`, default):** Tracks 1–8 Volume (hold Top Pad 1–8 for Track Strip) | **Zoom L6max (`L6M2`):** Bus B Ch 1–8 Level (hold Top Pad 1–8 for EQ/Pan/Aux Strip) |
+| **Sends (`SND`)** | **Master FX (`SND1`):** SAM Reverb Type/Lvl/Time, Chorus Type/Lvl/Depth, SAM Master Vol, Circuit Master Filter | **Track Routing (`CFG2`):** Bus (A/B/C/A+C), MIDI Ch, Program, Bank MSB, Transpose Follow, Scale Lock, Pan, Vol |
+| **Transport (`TRN`)** | **Clock & Pattern (`SEQ1`):** Tempo BPM, Global Swing, Track Length, Clock Div, Track Swing, Rotate, Default Gate, Prob Bias | **Euclidean & Scale (`EUC2`):** Steps, Pulses, Rotate, Base Note, Accent Vel, Prob, Seed, Transpose Scale |
+
+### Step Sequencer Power Gestures
+| Gesture | Function |
+| :--- | :--- |
+| **Tap Step Pad** | Toggle step on/off (on Ch 10 Drum track, toggles **only the selected Drum Voice** without erasing other drum hits; auto-expands track length on Bank 2) |
+| **Hold `Shift` + Pad (Drum Track)** | Temporarily turns the 16 pads into the **16-Voice Drum Picker** (tap any drum to audition & select its lane; release `Shift` to program steps) |
+| **Hold Step A + Tap Step B (`B > A`)** | **Multi-Step Tie:** sustains Step A continuously across `A..B` (tie tail glows teal; tap earlier step to untie) |
+| **Hold Step + Enc 3 (Gate)** | Sweeps `5%..95%` → `100% [LEG]` → `2..16 steps [TIE]` |
+| **Hold Step + Enc 1–8 / Keys** | Edit Step **P-Locks** (Pitch, Vel, Gate/Tie, Prob, Cutoff, Res, FX, Ratchet) or record single notes / polyphonic chords |
+| **Hold Step + Tap `Func`** | Clear Step P-Locks & Tie (tap a second time to clear step completely) |
+| **Hold `Func` + Tap Src → Tap Dst** | **Copy & Paste Steps** (notes, ties, velocity & P-locks); press `Pad ▲/▼` while holding `Func` to paste across banks `1–16 ↔ 17–32` |
+| **Hold `Func` + Tap `Pad ▼`** | **Duplicate Page `1–16 → 17–32`** and expand Track Length to 32 steps |
 
 ## Architecture (`microcell` Core vs. Companion App)
 The firmware is structured around a reusable, hard-real-time **`microcell_core`** local PlatformIO library (`lib/microcell_core/`) and explicit declarative wiring in `src/main.cpp`:

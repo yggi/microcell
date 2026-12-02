@@ -21,7 +21,8 @@ struct Step {
   bool    active   = false;
   int8_t  pitchOff = 0;      // -24..+24 st
   uint8_t vel      = 100;    // 1..127 (step velocity override/scale)
-  uint8_t gatePct  = 75;     // 5..100 (100 = tie)
+  uint8_t gatePct  = 75;     // 5..100 (100 = legato overlap)
+  uint8_t tieSteps = 1;      // 1..32 steps sustained as a single tied note
   uint8_t prob     = 100;    // 0..100%
   uint8_t cutLock  = 0xFF;   // 0xFF = Off, 0..127 = locked cutoff
   uint8_t resLock  = 0xFF;   // 0xFF = Off, 0..127 = locked resonance
@@ -30,19 +31,38 @@ struct Step {
 
   bool hasLocks() const {
     return pitchOff != 0 || cutLock != 0xFF || resLock != 0xFF ||
-           fxLock != 0xFF || ratchet > 1 || prob < 100;
+           fxLock != 0xFF || ratchet > 1 || prob < 100 || tieSteps > 1;
   }
 
   void clearLocks() {
     pitchOff = 0;
     vel = 100;
     gatePct = 75;
+    tieSteps = 1;
     prob = 100;
     cutLock = 0xFF;
     resLock = 0xFF;
     fxLock = 0xFF;
     ratchet = 1;
   }
+};
+
+struct StepClipboard {
+  static constexpr size_t MAX_NOTES = 16;
+  bool    valid     = false;
+  bool    active    = false;
+  int8_t  pitchOff  = 0;
+  uint8_t vel       = 100;
+  uint8_t gatePct   = 75;
+  uint8_t tieSteps  = 1;
+  uint8_t prob      = 100;
+  uint8_t cutLock   = 0xFF;
+  uint8_t resLock   = 0xFF;
+  uint8_t fxLock    = 0xFF;
+  uint8_t ratchet   = 1;
+  uint8_t noteCount = 0;
+  uint8_t notes[MAX_NOTES] = {};
+  uint8_t vels[MAX_NOTES]  = {};
 };
 
 struct EuclidConfig {
@@ -244,15 +264,180 @@ public:
     return n;
   }
 
+  int16_t stepFirstNote(uint8_t tIdx, uint8_t sIdx) const {
+    int16_t cur = tracks[tIdx & 0x07].steps[sIdx & 0x1F].headNote;
+    return (cur >= 0) ? static_cast<int16_t>(notePool[cur].note) : -1;
+  }
+
+  bool stepHasNote(uint8_t tIdx, uint8_t sIdx, uint8_t note) const {
+    const Step& st = tracks[tIdx & 0x07].steps[sIdx & 0x1F];
+    if (!st.active) return false;
+    uint8_t target = note & 0x7F;
+    for (int16_t cur = st.headNote; cur >= 0; cur = notePool[cur].next) {
+      if (notePool[cur].note == target) return true;
+    }
+    return false;
+  }
+
+  bool trackHasNote(uint8_t tIdx, uint8_t note) const {
+    const Track& tr = tracks[tIdx & 0x07];
+    uint8_t len = constrain(tr.length, 1, 32);
+    for (uint8_t s = 0; s < len; ++s) {
+      if (stepHasNote(tIdx, s, note)) return true;
+    }
+    return false;
+  }
+
+  // Toggle a single note (e.g. Kick / Snare / HH) on a step without disturbing other notes on that step.
+  bool toggleStepNote(uint8_t tIdx, uint8_t sIdx, uint8_t note, uint8_t vel = 100) {
+    Lock lk(seqMutex);
+    Track& tr = tracks[tIdx & 0x07];
+    sIdx &= 0x1F;
+    Step& st = tr.steps[sIdx];
+    uint8_t target = note & 0x7F;
+
+    // If note already exists on this step, remove ONLY that note
+    int16_t prev = -1;
+    for (int16_t cur = st.headNote; cur >= 0; cur = notePool[cur].next) {
+      if (notePool[cur].note == target) {
+        if (prev < 0) st.headNote = notePool[cur].next;
+        else notePool[prev].next = notePool[cur].next;
+        freeNode(cur);
+        st.active = (st.headNote >= 0);
+        return false;
+      }
+      prev = cur;
+    }
+
+    // Otherwise add the note and auto-expand track length if editing Bank 2 (17..32)
+    if (sIdx >= tr.length) {
+      tr.length = (sIdx >= 16) ? 32 : static_cast<uint8_t>(sIdx + 1);
+    }
+    addStepNote(tIdx, sIdx, target, vel);
+    return true;
+  }
+
   bool toggleStep(uint8_t tIdx, uint8_t sIdx) {
     Lock lk(seqMutex);
     Track& tr = tracks[tIdx & 0x07];
-    Step& st = tr.steps[sIdx & 0x1F];
+    sIdx &= 0x1F;
+    Step& st = tr.steps[sIdx];
     st.active = !st.active;
-    if (st.active && st.headNote < 0) {
-      addStepNote(tIdx, sIdx, tr.defaultNote, st.vel);
+    if (st.active) {
+      if (sIdx >= tr.length) {
+        tr.length = (sIdx >= 16) ? 32 : static_cast<uint8_t>(sIdx + 1);
+      }
+      if (st.headNote < 0) {
+        addStepNote(tIdx, sIdx, tr.defaultNote, st.vel);
+      }
+    } else {
+      st.tieSteps = 1;
     }
     return st.active;
+  }
+
+  // Tie a step across [startStep..endStep] as a single held note; clears colliding intermediate triggers.
+  uint8_t setStepTie(uint8_t tIdx, uint8_t startStep, uint8_t endStep) {
+    Lock lk(seqMutex);
+    Track& tr = tracks[tIdx & 0x07];
+    startStep &= 0x1F;
+    endStep &= 0x1F;
+    if (endStep < startStep) endStep = startStep;
+    uint8_t span = static_cast<uint8_t>(endStep - startStep + 1);
+    if (endStep >= tr.length) {
+      tr.length = (endStep >= 16) ? 32 : static_cast<uint8_t>(endStep + 1);
+    }
+    Step& head = tr.steps[startStep];
+    if (!head.active) {
+      head.active = true;
+      if (head.headNote < 0) {
+        addStepNote(tIdx, startStep, tr.defaultNote, head.vel);
+      }
+    }
+    head.tieSteps = span;
+    if (span > 1 && head.gatePct < 75) head.gatePct = 75;
+    for (uint8_t s = startStep + 1; s <= endStep; ++s) {
+      tr.steps[s].active = false;
+      tr.steps[s].tieSteps = 1;
+    }
+    return span;
+  }
+
+  // Returns true if sIdx falls inside a preceding active step's multi-step tie tail.
+  bool isStepInTieTail(uint8_t tIdx, uint8_t sIdx) const {
+    const Track& tr = tracks[tIdx & 0x07];
+    uint8_t len = constrain(tr.length, 1, 32);
+    if (sIdx >= len || tr.steps[sIdx].active) return false;
+    for (int s = static_cast<int>(sIdx) - 1; s >= 0; --s) {
+      const Step& prev = tr.steps[s];
+      if (prev.active) {
+        uint8_t endS = static_cast<uint8_t>(s + constrain(prev.tieSteps, 1, 32) - 1);
+        return (sIdx <= endS);
+      }
+    }
+    return false;
+  }
+
+  bool copyStep(uint8_t tIdx, uint8_t sIdx, StepClipboard& out) const {
+    Lock lk(seqMutex);
+    const Step& st = tracks[tIdx & 0x07].steps[sIdx & 0x1F];
+    out.valid    = true;
+    out.active   = st.active;
+    out.pitchOff = st.pitchOff;
+    out.vel      = st.vel;
+    out.gatePct  = st.gatePct;
+    out.tieSteps = st.tieSteps;
+    out.prob     = st.prob;
+    out.cutLock  = st.cutLock;
+    out.resLock  = st.resLock;
+    out.fxLock   = st.fxLock;
+    out.ratchet  = st.ratchet;
+    out.noteCount = 0;
+    for (int16_t cur = st.headNote; cur >= 0 && out.noteCount < StepClipboard::MAX_NOTES; cur = notePool[cur].next) {
+      out.notes[out.noteCount] = notePool[cur].note;
+      out.vels[out.noteCount]  = notePool[cur].vel;
+      ++out.noteCount;
+    }
+    return true;
+  }
+
+  bool pasteStep(uint8_t tIdx, uint8_t sIdx, const StepClipboard& clip) {
+    if (!clip.valid) return false;
+    Lock lk(seqMutex);
+    Track& tr = tracks[tIdx & 0x07];
+    sIdx &= 0x1F;
+    if (clip.active && sIdx >= tr.length) {
+      tr.length = (sIdx >= 16) ? 32 : static_cast<uint8_t>(sIdx + 1);
+    }
+    clearStepNotes(tIdx, sIdx);
+    Step& dst = tr.steps[sIdx];
+    dst.pitchOff = clip.pitchOff;
+    dst.vel      = clip.vel;
+    dst.gatePct  = clip.gatePct;
+    dst.tieSteps = clip.tieSteps;
+    dst.prob     = clip.prob;
+    dst.cutLock  = clip.cutLock;
+    dst.resLock  = clip.resLock;
+    dst.fxLock   = clip.fxLock;
+    dst.ratchet  = clip.ratchet;
+    for (uint8_t i = 0; i < clip.noteCount; ++i) {
+      addStepNote(tIdx, sIdx, clip.notes[i], clip.vels[i]);
+    }
+    dst.active = clip.active;
+    return true;
+  }
+
+  // Circuit Tracks-style page expansion: duplicate Steps 1..16 -> 17..32 and set length = 32.
+  void duplicatePage1To2(uint8_t tIdx) {
+    Lock lk(seqMutex);
+    Track& tr = tracks[tIdx & 0x07];
+    StepClipboard tmp;
+    for (uint8_t s = 0; s < 16; ++s) {
+      copyStep(tIdx, s, tmp);
+      pasteStep(tIdx, static_cast<uint8_t>(s + 16), tmp);
+    }
+    tr.length = 32;
+    playheadDirty = true;
   }
 
   void rotatePattern(uint8_t tIdx, int dir) {
@@ -340,6 +525,7 @@ public:
       bool hit = pat[i] ^ manualXor;
       Step& st = tr.steps[i];
       st.active = hit;
+      st.tieSteps = 1;
       st.prob = ec.prob;
       if (hit) {
         rng = rng * 1664525U + 1013904223U;
@@ -547,7 +733,7 @@ private:
     }
   }
 
-  void fireStepNotes(uint8_t tIdx, uint8_t sIdx, uint32_t nowTick, uint8_t gateTicks) {
+  void fireStepNotes(uint8_t tIdx, uint8_t sIdx, uint32_t nowTick, uint16_t gateTicks) {
     Track& tr = tracks[tIdx];
     const Step& st = tr.steps[sIdx];
 
@@ -593,7 +779,7 @@ private:
         }
       }
       router.noteOn(tr.bus, tr.midiCh, finalNote, vel);
-      scheduleNoteOff(tr.bus, tr.midiCh, finalNote, nowTick + max<uint8_t>(1, gateTicks));
+      scheduleNoteOff(tr.bus, tr.midiCh, finalNote, nowTick + max<uint16_t>(1, gateTicks));
       cur = sn.next;
     }
   }
@@ -652,17 +838,25 @@ public:
       if (effProb < 100 && nextRand100() >= static_cast<uint8_t>(effProb)) continue;
 
       uint8_t rat = constrain(st.ratchet, 1, 4);
+      uint8_t tie = constrain(st.tieSteps, 1, 32);
       uint8_t gatePct = st.gatePct ? st.gatePct : tr.defaultGate;
       uint8_t subTicks = max<uint8_t>(1, stepTicks / rat);
-      uint8_t gateTicks = max<uint8_t>(1, static_cast<uint8_t>((subTicks * gatePct) / 100));
-      if (gatePct >= 100 && rat == 1) gateTicks = stepTicks + 1; // 1-tick overlap for legato glide
+      uint8_t subGateTicks = max<uint8_t>(1, static_cast<uint8_t>((subTicks * gatePct) / 100));
+      uint16_t totalGateTicks = subGateTicks;
+      if (rat == 1) {
+        if (gatePct >= 100) {
+          totalGateTicks = static_cast<uint16_t>(static_cast<uint16_t>(tie) * stepTicks + 1U);
+        } else if (tie > 1) {
+          totalGateTicks = static_cast<uint16_t>(static_cast<uint16_t>(tie - 1U) * stepTicks + subGateTicks);
+        }
+      }
 
-      fireStepNotes(tIdx, sIdx, tick, gateTicks);
+      fireStepNotes(tIdx, sIdx, tick, totalGateTicks);
 
       if (rat > 1) {
         for (auto& r : ratchets) {
           if (!r.active) {
-            r = {tIdx, sIdx, tick + subTicks, uint8_t(rat - 1), subTicks, gateTicks, true};
+            r = {tIdx, sIdx, tick + subTicks, uint8_t(rat - 1), subTicks, subGateTicks, true};
             break;
           }
         }
