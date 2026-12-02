@@ -2,17 +2,19 @@
 #include <M5Unified.h>
 #include <microcell/clock.h>
 #include <microcell/log.h>
+#include <microcell/net_shell.h>
+#include <microcell/params.h>
 #include <microcell/scales.h>
 #include <microcell/storage.h>
 #include <microcell/uart_midi.h>
 #include <microcell/usb_midi_host.h>
 #include "atom_display.h"
 #include "board_atoms3r.h"
+#include "companion_web.h"
 #include "controller.h"
 #include "devices/l6max_device.h"
 #include "devices/sam2695_device.h"
 #include "midi_router.h"
-#include "net_manager.h"
 #include "sequencer.h"
 
 // --- 1. Board Hardware Topology & Core Transports ---
@@ -22,10 +24,12 @@ mc::UartMidiPort busA(board::atoms3r::BUS_A_SAM);
 mc::UartMidiPort busB(board::atoms3r::BUS_B_MIXER);
 mc::UartMidiPort busC(board::atoms3r::BUS_C_EXT);
 
-// --- 2. Core Clock & Musical Engines ---
+// --- 2. Core Clock, Musical Engines & Control Plane (Core 0 on-demand) ---
 mc::MasterClock     masterClock;
 mc::MidiClockOut    midiClockOut;
 mc::TransposeEngine transposeEngine(storage);
+mc::ParamRegistry   params;
+mc::NetShell        net(storage, &params);
 
 // --- 3. Hardware Device Cards ---
 Sam2695Device samDevice(busA);
@@ -34,7 +38,7 @@ L6MaxDevice   l6Device(busB, storage);
 // --- 4. Companion App Wiring ---
 MidiRouter      midiRouter(samDevice, l6Device, busA, busB, busC);
 Sequencer       sequencer(masterClock, midiRouter, transposeEngine, storage);
-NetManager      net(midiRouter, sequencer, storage);
+CompanionWeb    companionWeb(midiRouter, sequencer, params);
 SynthController controller(midiRouter, sequencer, usbMidi);
 AtomDisplay     display;
 
@@ -43,9 +47,9 @@ bool btnWifiToggled = false;
 bool suppressBootHold = false;
 
 void handleWifiToggle() {
-  net.toggle();
-  controller.notifyWifiState(net.isActive(),
-                             net.isActive() ? net.mdnsHost() : "Perf Mode");
+  bool turningOn = net.toggle();
+  controller.notifyWifiState(turningOn,
+                             turningOn ? net.mdnsHost() : "Perf Mode");
 }
 
 void setup() {
@@ -61,6 +65,7 @@ void setup() {
 
   display.begin();
   transposeEngine.load();
+  companionWeb.attachTo(net);
   net.beginOff();
   if (bootWifi) {
     net.start();
@@ -134,10 +139,9 @@ void loop() {
     handleWifiToggle();
   }
 
-  // On-demand Wi-Fi / WebServer / ArduinoOTA (no-op when Wi-Fi is off)
+  // Control plane runs on Core 0 when Wi-Fi is active; Core 1 only syncs flags
   uint32_t now = millis();
-  net.setUsbStatus(nowConnected, controller.isDawActive());
-  net.task(now);
+  companionWeb.setUsbStatus(nowConnected, controller.isDawActive());
   if (net.consumeIpPopup()) {
     controller.notifyWifiState(true, net.currentIp());
   }

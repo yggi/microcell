@@ -1,9 +1,9 @@
 #pragma once
 #include <Arduino.h>
 #include <M5Unified.h>
+#include <microcell/net_shell.h>
 #include "controller.h"
 #include "midi_router.h"
-#include "net_manager.h"
 #include "sequencer.h"
 
 class AtomDisplay {
@@ -22,7 +22,7 @@ public:
   }
 
   void render(SynthController& ctrl, const MidiRouter& router, const Sequencer& seq,
-              NetManager& net, uint32_t nowMs, bool force = false) {
+              mc::NetShell& net, uint32_t nowMs, bool force = false) {
     uint8_t dotMask = computeDotMask(router, nowMs);
     bool dotsChanged = (dotMask != prevDotMask);
     bool netDirty = net.consumeDirty();
@@ -51,7 +51,7 @@ public:
   }
 
   void flushPending(SynthController& ctrl, const MidiRouter& router, const Sequencer& seq,
-                    NetManager& net, uint32_t nowMs) {
+                    mc::NetShell& net, uint32_t nowMs) {
     if (pendingRedraw && (nowMs - lastDrawMs >= 55)) {
       render(ctrl, router, seq, net, nowMs, true);
     }
@@ -98,7 +98,7 @@ private:
 
   template <typename Gfx>
   static void drawTo(Gfx& g, const SynthController& ctrl, const MidiRouter& router,
-                     const Sequencer& seq, const NetManager& net, uint8_t dotMask) {
+                     const Sequencer& seq, const mc::NetShell& net, uint8_t dotMask) {
     const uint8_t tIdx = ctrl.activeTrackIdx();
     const Track& tr = seq.track(tIdx);
 
@@ -137,9 +137,9 @@ private:
     // DAW & Wi-Fi status dots on far right
     g.fillCircle(114, 6, 3, ctrl.isDawActive() ? TFT_GREEN : TFT_YELLOW);
     uint16_t wCol = TFT_DARKGREY;
-    if (net.currentState() == NetManager::State::RunningSta) wCol = TFT_CYAN;
-    else if (net.currentState() == NetManager::State::RunningAp) wCol = TFT_ORANGE;
-    else if (net.currentState() == NetManager::State::ConnectingSta) wCol = TFT_YELLOW;
+    if (net.currentState() == mc::NetShell::State::RunningSta) wCol = TFT_CYAN;
+    else if (net.currentState() == mc::NetShell::State::RunningAp) wCol = TFT_ORANGE;
+    else if (net.currentState() == mc::NetShell::State::ConnectingSta) wCol = TFT_YELLOW;
     g.fillCircle(123, 6, 3, wCol);
 
     g.drawFastHLine(2, 14, 124, TFT_DARKGREY);
@@ -147,9 +147,9 @@ private:
     // --- Center Canvas (y = 17..103): Context-Aware ---
     if (net.isActive()) {
       // Network / OTA Mode
-      uint16_t mCol = (net.currentState() == NetManager::State::RunningSta) ? TFT_GREEN
-                    : (net.currentState() == NetManager::State::RunningAp)  ? TFT_ORANGE
-                                                                            : TFT_YELLOW;
+      uint16_t mCol = (net.currentState() == mc::NetShell::State::RunningSta) ? TFT_GREEN
+                    : (net.currentState() == mc::NetShell::State::RunningAp)  ? TFT_ORANGE
+                                                                              : TFT_YELLOW;
       g.setTextColor(mCol, TFT_BLACK);
       g.setCursor(4, 20);
       g.printf("WIFI: %s", net.modeLabel());
