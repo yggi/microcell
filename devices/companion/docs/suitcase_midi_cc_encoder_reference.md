@@ -152,57 +152,23 @@ Not driven yet: EQ Mid freq (11–18), Sub mix send (41–48), Mono x2 (109/110)
 ---
 
 ### G. Novation Launchkey Mini 25 MK4 (USB Host — Dual Port)
+*(Values as used by the firmware, `src/devices/launchkey_mk4_card.h`; MK4 Programmer's Reference v2.)*
 * **SysEx Header:** `F0 00 20 29 02 13` (`13h` = Mini MK4 SKU).
 * **DAW Mode Handshake (Port 1):** `9F 0C 7F` (Enter) / `9F 0C 00` (Exit).
-* **Relative Encoders Enable (Port 1):** `BF 45 7F` (`64 + delta` CW, `64 - delta` CCW).
-* **Encoder Mode Switch (Port 1):** `BF 1E <0..7>` (`0` Plug-in, `1` Mixer, `2` Sends, `3` Transport, `4–7` Custom 1–4).
-* **Encoders `1–8`:** `CC 21..28` (`Ch 16` on Port 1 in DAW modes; user-defined on Port 0 in Custom 1–4).
-* **Encoder `▲` / `▼` Buttons:** `CC 106` (Up) / `CC 107` (Down) on `Ch 16`, Port 1.
-* **Pad `▲` / `▼` Buttons:** `CC 104` (Up) / `CC 105` (Down) on `Ch 16`, Port 1.
-* **`>` Button / `Func` Button:** `CC 108` (`>`) / `CC 109` (`Func`) on `Ch 16`, Port 1.
+* **Feature controls & reports (Port 1, Ch 7 = `B6`):**
+  * `B6 45 7F` — relative encoder output (re-sent after every encoder-mode change).
+  * `CC 30` encoder mode: `1` Mixer · `2` Plugin · `4` Sends · `5` Transport · `6–9` Custom 1–4 (reported on `Shift + Pad 1–8`, also writable).
+  * `CC 29` pad mode: `1` Drum · `2` DAW.  `CC 63` Shift held/released.
+* **Encoders `1–8` (Port 1, Ch 16 = `BF`):** relative `CC 85..92` (`64 ± delta`); absolute fallback `CC 21..28`.
+* **DAW buttons (Port 1, Ch 1 = `B0`):** `Enc ▲/▼` `CC 51/52` · `>` `CC 104` · `Func` `CC 105` · `Pad ▲/▼` `CC 106/107` · `Play` `CC 115` · `Rec` `CC 117`.
 * **Top Pads `1–8` / Bottom Pads `9–16`:** Notes `96..103` / `112..119` (`Ch 1`, Port 1).
-* **OLED Display Targets:** `0x20` (Stationary context) and `0x21` (Temporary popup).
+* **OLED Display Targets:** `0x20` stationary · `0x21` popup · `0x15..0x1C` per-encoder (auto-popup disabled).
 
 ---
 
-## 3. Recommended Encoder Mappings (`1×8` Row)
+## 3. Encoder & Pad Mappings
 
-Because the 8 encoders sit directly above Columns `1–8` of the pad grid, every mapping follows a **left-to-right signal/channel flow** and supports **Hold-Pad Deep Editing**:
-
-### 1. `Shift + Top Pad 1` (`Plug-in` — Track Sound & Tone)
-* **Page 1 (`Sound` — Default for SAM Tracks 1–3):**
-  1. `Enc 1`: **Program** (`0–127` with GM name)
-  2. `Enc 2`: **GM Family** (`0–15`, jumps by `+8`)
-  3. `Enc 3`: **Track Volume** (`CC 7`)
-  4. `Enc 4`: **Pan** (`CC 10`)
-  5. `Enc 5`: **Reverb Send** (`CC 91`)
-  6. `Enc 6`: **Chorus Send** (`CC 93`)
-  7. `Enc 7`: **Filter Cutoff** (`CC 74`)
-  8. `Enc 8`: **Filter Resonance** (`CC 71`)
-* **Page 2 (`Tone / Envelope` — via `Enc ▲/▼`):**
-  1. `Enc 1`: **Attack** (`CC 73`)
-  2. `Enc 2`: **Decay** (`CC 75`)
-  3. `Enc 3`: **Release** (`CC 72`)
-  4. `Enc 4`: **Glide Time** (`CC 5`)
-  5. `Enc 5`: **Vibrato Rate** (`CC 76`)
-  6. `Enc 6`: **Vibrato Depth** (`CC 77`)
-  7. `Enc 7`: **Vibrato Delay** (`CC 78`)
-  8. `Enc 8`: **Expression** (`CC 11`)
-* **Page 1 on External Tracks (`Tracks 5–8`, Bus C):**
-  * Automatically maps `Enc 1–8` to **Program**, **Bank**, **Volume (`CC 7`)**, **Pan (`CC 10`)**, **Macro 1 (`CC 80`)**, **Macro 2 (`CC 81`)**, **Cutoff (`CC 74`)**, **Resonance (`CC 71`)** (or device-specific NTS-1/Circuit macros).
-
-### 2. `Shift + Top Pad 2` (`Mixer` — Console & Channel Strip)
-* **Unheld Encoders (`Enc ▲/▼` toggles Bank 1: `L6max Bus B` ↔ Bank 2: `SAM Bus A`):**
-  * `Enc 1..8`: **Channel Levels `1–8`** aligned 1-to-1 above Columns `1–8`.
-* **Holding Top Pad `N` (`1–8`) — Channel `N` Strip:**
-  * *Bank 1 (L6max):* `1` High EQ · `2` Mid EQ · `3` Low EQ · `4` Pan · `5` AUX 1 (MS-70CDR) · `6` AUX 2 (NTS-1) · `7` Trim/Comp · `8` Channel Level
-  * *Bank 2 (SAM2695):* `1` Filter Cutoff · `2` Resonance · `3` Release · `4` Pan · `5` Reverb Send · `6` Chorus Send · `7` Expression · `8` Channel Volume
-
-### 3. `Shift + Top Pad 3` (`Sends` — Global DSP & Step P-Locks)
-* **In Track / Mix View:**
-  * `1` SAM Reverb Type · `2` SAM Reverb Level · `3` SAM Reverb Time · `4` SAM Chorus Type · `5` SAM Chorus Level · `6` SAM Chorus Depth · `7` SAM Master Vol · `8` Circuit Master Filter (`Ch 16 CC 74`)
-* **In Step Sequencer View (when holding Step Pad `1–16`):**
-  * `1` Step Note/Transpose · `2` Step Velocity · `3` Gate Length (`10–100%`) · `4` Probability (`0–100%`) · `5` Cutoff Lock · `6` Resonance Lock · `7` FX Send Lock · `8` Ratchet (`1–4×`)
-
-### 4. `Shift + Top Pad 4` (`Transport` — Clock, Euclidean & Transpose)
-* `1` **Tempo BPM** (`40–240`) · `2` **Global Swing** (`50–75%`) · `3` **Track Length** (`1–32` steps) · `4` **Clock Division** (`1/4`..`1/32T`) · `5` **Euclidean Steps** (`1–32`) · `6` **Euclidean Pulses** (`0..Steps`) · `7` **Euclidean Rotation** · `8` **Transpose Root / Scale**
+The live Launchkey mapping (modes, banks, encoders, pad layouts, gestures) is defined in one table,
+[`src/ux/surface_map.h`](src/ux/surface_map.h), and documented in the README section
+**"Launchkey Mini MK4 Controls (Modes × Banks)"**. The earlier per-mode tables that stood here
+(Plug-in / Mixer / Sends / Transport pages) described the v2.0 layout and have been retired.

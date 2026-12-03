@@ -2,6 +2,14 @@
 
 Turns an **M5Stack AtomS3R** and **M5Stack Unit MIDI (SAM2695)** into a USB-Host companion module for the **Novation Launchkey Mini MK4**, using the Launchkey's **DAW Mode** for RGB pad feedback and OLED screen control.
 
+## Status — Milestone 3.0 (hardware-verified rig)
+Verified on the full suitcase rig: Launchkey Mini MK4 over USB host (DAW pads, encoders, OLED), SAM2695 on Bus A, **Zoom LiveTrak L6max** on Bus B (factory CC map, Ch 1), **Circuit Tracks / EP-133** and other synths on Bus C, wireless OTA.
+
+* **Surface:** one table-driven grammar for 5 modes × banks (`src/ux/surface_map.h`); tap = latch / hold = momentary; guarded routing.
+* **Sequencing:** 8-track step sequencer (p-locks, ties, ratchets, copy) + independent **polymetric Euclid lanes** (16 drum / 8 melodic, per-lane rate, mutate, ratchet/tie gates, arps) + **Cells** loop player with bar cue/loop.
+* **Performance:** mixer with tap/hold mute & solo, FX throws, beat-repeat and kill, track copy.
+* **Saved across reboots:** track routes/programs, transpose & scale rules, L6max CC map, Wi-Fi state + credentials, Cells piece (LittleFS). **RAM only (lost on power-off):** step patterns, Euclid lanes, mixer levels.
+
 ## Hardware Setup
 
 ### 1. Required Components
@@ -132,6 +140,9 @@ The firmware is structured around a reusable, hard-real-time **`microcell_core`*
 * **`src/ux/` (Pure, natively tested UX core):** `surface_map.h` (mode/bank/pad grammar table), `gestures.h` (tap/hold latch, activity decay, pad colors), `euclid.h` (Euclidean lanes: pattern, accents, probability, arpeggios).
 * **`src/` (Companion App):** `midi_router.h`, `sequencer.h`, `controller.h`, `companion_web.h`, `atom_display.h`, `main.cpp`.
 
-## First-Boot Troubleshooting
+## Troubleshooting
 * **Screen says `Waiting USB...`:** Check 5V VBUS voltage (>= 4.75V under load), verify `D+`/`D-` aren't swapped, and confirm Easy Start is disabled.
 * **Keys play SAM2695, but pads/OLED don't react:** The Launchkey exposes two USB-MIDI interfaces (Interface 0 = MIDI, Interface 1 = DAW). This means the USB host driver bound only to Interface 0 and needs to target Interface 1 / Virtual Cable 1 for DAW SysEx and handshake messages.
+* **TRS MIDI out clicks on an audio input but no device sees MIDI:** Tip and Ring are reversed for that device (or the jack's lugs are not where they seem). Swap the Tip and Ring wires — the opto in the receiver only conducts one way, so the reversed loop is silent but harmless. This rig needed the swap on its jacks.
+* **L6max ignores Bus B:** set **Menu > Mixer > Mixer Control via MIDI = On** on the L6max and check its MIDI channel (L6 Editor > MIDI Channel) matches the Web UI (default Ch 1). Bus B sends the L6max factory CC map; "Reset to L6max Defaults" in the Web UI restores it.
+* **Mode switching flickers back and forth / encoders jump:** fixed in 3.0 (encoder-mode echo suppression, relative encoders re-requested after mode changes). If it reappears, check the UDP log for `Abs encoder CC seen`.
