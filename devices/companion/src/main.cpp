@@ -11,6 +11,7 @@
 #include <microcell/usb_midi_host.h>
 #include "atom_display.h"
 #include "board_atoms3r.h"
+#include "cells_bridge.h"
 #include "companion_web.h"
 #include "controller.h"
 #include "devices/l6max_device.h"
@@ -46,7 +47,8 @@ LaunchkeyMk4Card launchkey(usbMidi);
 // 4. Companion Application Modules
 MidiRouter      midiRouter(samDevice, l6Device, busA, busB, busC);
 Sequencer       sequencer(masterClock, midiRouter, transposeEngine, storage);
-CompanionWeb    companionWeb(midiRouter, sequencer, params);
+CellsBridge     cellsBridge(masterClock, midiRouter, transposeEngine, params);
+CompanionWeb    companionWeb(midiRouter, sequencer, cellsBridge, params);
 SynthController controller(midiRouter, sequencer, launchkey);
 AtomDisplay     display;
 
@@ -72,6 +74,7 @@ void setup() {
 
   display.begin();
   transposeEngine.load();
+  controller.attachCells(&cellsBridge.loopPlayer(), &params);
   netHttp.attachTo(net);
   companionWeb.attachTo(netHttp);
   net.beginOff();
@@ -87,13 +90,15 @@ void setup() {
   l6Device.begin();
   samDevice.begin();
   sequencer.begin();
+  cellsBridge.begin();
 
-  // 24 PPQN MasterClock fan-out: Hardware Clock Out -> Transpose -> Sequencer
+  // 24 PPQN MasterClock fan-out: Hardware Clock Out -> Transpose -> Sequencer -> Cells Loop Player
   midiClockOut.addOutput(busB);
   midiClockOut.addOutput(busC);
   masterClock.addListener(&midiClockOut);
   masterClock.addListener(&transposeEngine);
   masterClock.addListener(&sequencer);
+  masterClock.addListener(&cellsBridge.loopPlayer());
   masterClock.begin();
 
   usbMidi.begin();
@@ -132,6 +137,10 @@ void loop() {
   companionWeb.setUsbStatus(launchkey.isConnected(), launchkey.isDawActive());
   if (net.consumeIpPopup()) {
     controller.notifyWifiState(true, net.currentIp());
+  }
+  char pushedName[mc::EventLoopPlayer::NAME_CAP];
+  if (cellsBridge.consumePushPopup(pushedName, sizeof(pushedName))) {
+    controller.notifyCellsPushed(pushedName);
   }
   if (net.consumeConfigChanged()) {
     controller.notifyExternalConfigChanged();

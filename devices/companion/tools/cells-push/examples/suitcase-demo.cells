@@ -1,0 +1,30 @@
+# Suitcase Electro-Groove Demo (Bus A SAM2695 + Bus C External)
+# Push with:
+#   npm run push -- examples/suitcase-demo.cells --host 192.168.1.239 \
+#     --prog "1:33,2:4,3:81,10:0" \
+#     --param "lead.lpf=circuit.mfilter,pad.lpf=sam.rev_lvl"
+
+&bar meter("4/4") step=free(118bpm, 60..200) swing=8n:free(0.58, 0.5..0.72)
+&key scale(dorian, D)
+
+&bassline over=&key step=8n 0 ~ 0 3 4 ~ 6 5
+&bass loop=D2
+
+&chords over=&key step=2n [0,2,4,6] ~ [3,5,7,9] ~
+&epiano loop=D3
+
+&melody over=&key step=16n 7 ~ 9 7 4 ~ 2 0 4 ~ 7 ~ 9 7 4 ~
+&lead s=saw loop=D4 lpf=free(1200, 200..5000)
+
+&bd note=36 s=sine loop=A1
+&sd note=38 s=white
+&hh note=42 s=white hpf=8000
+&oh note=46 s=white hpf=6000
+&kit &bd &sd &hh &oh
+&drums over=&kit step=16n 0 ~ 2 2 1 ~ 2 0 0 2 2 3 1 ~ 2 2
+
+# Slot 1 -> Bus A (SAM2695): Ch 1 Bass, Ch 2 E.Piano, Ch 10 Drums
+&sam map=midi [&bassline * &bass] [&chords * &epiano] ~!7 &drums
+
+# Slot 2 -> Bus C (External Synth): Ch 1 Lead
+&ext map=midi(1, 2) [&melody * &lead]

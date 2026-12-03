@@ -1,8 +1,10 @@
 #pragma once
 #include <Arduino.h>
 #include <cstring>
+#include <microcell/event_loop.h>
 #include <microcell/log.h>
 #include <microcell/midi.h>
+#include <microcell/params.h>
 #include <microcell/scales.h>
 #include "devices/launchkey_mk4_card.h"
 #include "gm_names.h"
@@ -17,6 +19,15 @@ public:
 
   SynthController(MidiRouter& r, Sequencer& s, LaunchkeyMk4Card& lkCard)
       : router(r), seq(s), synth(r.sam()), l6(r.l6()), transpose(s.transposer()), lk(lkCard) {}
+
+  void attachCells(mc::EventLoopPlayer* playerPtr, mc::ParamRegistry* paramsPtr) {
+    cellsPlayer = playerPtr;
+    paramReg = paramsPtr;
+  }
+
+  bool cellsLoaded() const { return cellsPlayer && cellsPlayer->isLoaded(); }
+  bool cellsMuted() const { return cellsPlayer && cellsPlayer->isMuted(); }
+  const char* cellsPieceName() const { return cellsPlayer ? cellsPlayer->pieceName() : ""; }
 
   // --- Lk4Handler Semantic Callbacks ---
   void onLk4Connected() override {
@@ -92,6 +103,7 @@ public:
 
   void triggerPanic() {
     releaseAllLiveNotes();
+    if (cellsPlayer) cellsPlayer->flushActiveNotes();
     seq.panic();
     showPopup("MIDI Panic", "All Notes Off");
     padsDirty = true;
@@ -101,6 +113,11 @@ public:
   void notifyWifiState(bool enabled, const char* info) {
     showPopup(enabled ? "Wi-Fi ON" : "Wi-Fi OFF", info);
     statDirty = true;
+  }
+
+  void notifyCellsPushed(const char* name) {
+    showPopup("Cells Loop", (name && name[0]) ? name : "Loaded");
+    padsDirty = statDirty = lcdDirty = true;
   }
 
   void notifyExternalConfigChanged() {
@@ -117,6 +134,10 @@ public:
     if (encMapOverlayUntilMs != 0 && static_cast<int32_t>(nowMs - encMapOverlayUntilMs) >= 0) {
       encMapOverlayUntilMs = 0;
       lcdDirty = true;
+    }
+
+    if (cellsPlayer && cellsPlayer->consumeDirty()) {
+      padsDirty = statDirty = lcdDirty = true;
     }
 
     if (seq.consumePlayheadDirty()) {
@@ -349,6 +370,8 @@ private:
   L6MaxDevice& l6;
   mc::TransposeEngine& transpose;
   LaunchkeyMk4Card& lk;
+  mc::EventLoopPlayer* cellsPlayer = nullptr;
+  mc::ParamRegistry*   paramReg    = nullptr;
 
   Workspace workspace  = Workspace::TrackMix;
   EncMode   encMode    = EncMode::Plugin;
@@ -605,6 +628,10 @@ private:
 
     if (type == 0xB0) {
       if (inCustomEncMode && ev.data1 != 1 && ev.data1 != 64) {
+        if (paramReg && paramReg->handleMidiCc(ev)) {
+          lcdDirty = true;
+          return;
+        }
         uint8_t nativeCh = (ev.status & 0x0F) + 1;
         router.cc(BusRoute::BusC_Ext, nativeCh, ev.data1, ev.data2);
         return;
@@ -818,6 +845,14 @@ private:
         heldPadUsedAsMod = false;
         showPopup("Workspace", workspaceLongName());
         padsDirty = statDirty = true;
+      } else if (idx == 4 && cellsPlayer && cellsPlayer->isLoaded()) {
+        bool m = cellsPlayer->toggleMuted();
+        showPopup("Cells Loop", m ? "MUTED" : cellsPlayer->pieceName());
+        padsDirty = statDirty = lcdDirty = true;
+      } else if (idx == 5 && cellsPlayer && cellsPlayer->isLoaded()) {
+        bool tf = cellsPlayer->toggleTransposeFollow();
+        showPopup("Cells Transp", tf ? "Follow ON" : "Follow OFF");
+        padsDirty = statDirty = lcdDirty = true;
       } else if (idx == 6) {
         seq.clearTrackPattern(activeTrack);
         char msg[24];
@@ -1750,8 +1785,15 @@ private:
         bool cur = (static_cast<uint8_t>(workspace) == i);
         lk.setPadRgb(i, cur ? 0x7F : wsRgb[i][0], cur ? 0x7F : wsRgb[i][1], cur ? 0x7F : wsRgb[i][2]);
       }
-      lk.setPadRgb(4, 0, 0, 0);
-      lk.setPadRgb(5, 0, 0, 0);
+      if (cellsPlayer && cellsPlayer->isLoaded()) {
+        if (cellsPlayer->isMuted()) lk.setPadRgb(4, 0x35, 0x00, 0x00); // Cells Muted (Dim Red)
+        else                        lk.setPadRgb(4, 0x45, 0x00, 0x75); // Cells Active (Violet)
+        if (cellsPlayer->isTransposeFollow()) lk.setPadRgb(5, 0x65, 0x00, 0x55); // Cells Transp ON (Magenta)
+        else                                  lk.setPadRgb(5, 0x18, 0x18, 0x20); // Cells Transp OFF (Dim)
+      } else {
+        lk.setPadRgb(4, 0, 0, 0);
+        lk.setPadRgb(5, 0, 0, 0);
+      }
       lk.setPadRgb(6, 0x68, 0x00, 0x00); // Clear Pattern (Red)
       lk.setPadRgb(7, 0x00, 0x25, 0x78); // Wi-Fi Toggle (Blue)
       for (uint8_t i = 0; i < 8; ++i) {

@@ -1,0 +1,19 @@
+{
+  "name": "cells-push",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Realize yggi/cells pieces and hot-push them to atom-companion over Wi-Fi",
+  "bin": {
+    "cells-push": "./src/cli.ts"
+  },
+  "scripts": {
+    "push": "node --experimental-strip-types --no-warnings src/cli.ts"
+  },
+  "dependencies": {
+    "@yggi/cells": "github:yggi/cells#v0.31.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

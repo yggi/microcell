@@ -6,6 +6,8 @@
 #include <microcell/net_shell.h>
 #include <microcell/params.h>
 #include <microcell/scales.h>
+#include <esp_heap_caps.h>
+#include "cells_bridge.h"
 #include "gm_names.h"
 #include "midi_router.h"
 #include "sequencer.h"
@@ -72,7 +74,26 @@ static const char COMPANION_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 </div>
 
 <div class="card">
-  <h2>2. Live Controls (microcell / cells Params)</h2>
+  <h2 style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <span>2. Cells Realized Loop Player</span>
+    <span id="cellsBadge" class="pill" style="color:var(--mut)">Empty</span>
+  </h2>
+  <div id="cellsMeta" style="font-size:.85rem;color:var(--mut);margin-bottom:8px">No .cells piece loaded. Push via <code>cells-push</code> or upload a loop JSON below.</div>
+  <div style="display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-bottom:8px">
+    <button id="cellsMuteBtn" class="sec" onclick="cellsCtrl({mute:'toggle'})">Mute</button>
+    <button id="cellsTrBtn" class="sec" onclick="cellsCtrl({transpose:'toggle'})">Transpose: ON</button>
+    <button class="sec" onclick="cellsCtrl({action:'save'})">Save to Flash</button>
+    <button class="danger" onclick="cellsClear()">Clear</button>
+    <span id="cellsMsg" class="msg"></span>
+  </div>
+  <div class="row" style="margin-bottom:0">
+    <div><input id="cellsFile" type="file" accept=".json,application/json"></div>
+    <div style="flex:0"><button class="sec" onclick="uploadCellsJson()">Upload Loop JSON</button></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>3. Live Controls (microcell / cells Params)</h2>
   <div id="params" class="pgrid"></div>
 </div>
 
@@ -216,6 +237,49 @@ async function loadParams(){
   }catch(e){}
 }
 
+function renderCells(c){
+  if(!c) return;
+  const b = document.getElementById('cellsBadge');
+  const m = document.getElementById('cellsMeta');
+  const mb = document.getElementById('cellsMuteBtn');
+  const tb = document.getElementById('cellsTrBtn');
+  if(!c.loaded){
+    b.textContent = 'Empty'; b.style.color = 'var(--mut)';
+    m.innerHTML = 'No .cells piece loaded. Push via <code>cells-push</code> or upload a loop JSON below.';
+    mb.textContent = 'Mute'; tb.textContent = 'Transpose: ' + (c.transpose ? 'ON' : 'OFF');
+    return;
+  }
+  b.textContent = c.muted ? 'MUTED' : (c.swapPending ? 'SWAP...' : 'ACTIVE');
+  b.style.color = c.muted ? 'var(--err)' : 'var(--ok)';
+  m.textContent = `${c.name} | Bar ${c.bar+1}/${Math.max(1,c.bars)} (${c.loopTicks}t) | ${c.events}/${c.cap} ev | ${c.bpm} BPM | Flash: ${c.saved?'SAVED':'RAM'}`;
+  mb.textContent = c.muted ? 'Unmute' : 'Mute';
+  tb.textContent = 'Transpose: ' + (c.transpose ? 'ON' : 'OFF');
+}
+
+async function cellsCtrl(obj){
+  const res = await fetch('/api/cells/control', {method:'POST', body:new URLSearchParams(obj)});
+  document.getElementById('cellsMsg').textContent = res.ok ? await res.text() : 'Error';
+  loadStatus(); loadParams();
+}
+
+async function cellsClear(){
+  const res = await fetch('/api/cells/loop', {method:'DELETE'});
+  document.getElementById('cellsMsg').textContent = res.ok ? 'Cleared' : 'Error';
+  loadStatus(); loadParams();
+}
+
+async function uploadCellsJson(){
+  const f = document.getElementById('cellsFile').files[0];
+  if(!f){ document.getElementById('cellsMsg').textContent = 'Pick a .json file first.'; return; }
+  const fd = new FormData();
+  fd.append('loop', f, f.name);
+  document.getElementById('cellsMsg').textContent = 'Uploading...';
+  const res = await fetch('/api/cells/loop', {method:'POST', body:fd});
+  const txt = await res.text();
+  document.getElementById('cellsMsg').textContent = res.ok ? 'Loaded!' : ('Error: ' + txt);
+  loadStatus(); loadParams();
+}
+
 async function loadStatus(){
   try{
     const r = await fetch('/api/status');
@@ -226,6 +290,7 @@ async function loadStatus(){
     document.getElementById('ssid').value = s.ssid || '';
     document.getElementById('host').value = s.host || 'keycompanion';
     buildTracks(s.tracks || []);
+    if(s.cells) renderCells(s.cells);
     if(s.tr){
       document.getElementById('trRoot').value = s.tr.root;
       document.getElementById('trScale').value = s.tr.scale;
@@ -359,8 +424,11 @@ setInterval(refreshLogs, 1500);
 // Companion-specific Web UI & runtime parameter registration mounted onto reusable mc::NetShell.
 class CompanionWeb {
 public:
-  CompanionWeb(MidiRouter& routerRef, Sequencer& seqRef, mc::ParamRegistry& paramsRef)
-      : router(routerRef), seq(seqRef), params(paramsRef) {}
+  static constexpr size_t MAX_CELLS_UPLOAD = 160 * 1024; // 160 KB in PSRAM (>4096 events JSON)
+
+  CompanionWeb(MidiRouter& routerRef, Sequencer& seqRef,
+               CellsBridge& cellsRef, mc::ParamRegistry& paramsRef)
+      : router(routerRef), seq(seqRef), cells(cellsRef), params(paramsRef) {}
 
   void attachTo(mc::NetHttpSync& http) {
     registerParams();
@@ -376,9 +444,24 @@ public:
 private:
   MidiRouter& router;
   Sequencer& seq;
+  CellsBridge& cells;
   mc::ParamRegistry& params;
   volatile bool usbConnected = false;
   volatile bool dawActive = false;
+
+  // Temporary PSRAM scratch buffer used only during multipart POST /api/cells/loop
+  char*  uploadBuf      = nullptr;
+  size_t uploadLen      = 0;
+  bool   uploadUsed     = false;
+  bool   uploadOverflow = false;
+
+  void freeUploadBuf() {
+    if (uploadBuf) {
+      heap_caps_free(uploadBuf);
+      uploadBuf = nullptr;
+    }
+    uploadLen = 0;
+  }
 
   void registerParams() {
     params.addInt("clock.bpm", "Tempo BPM", "Clock", 40, 240, this,
@@ -427,6 +510,8 @@ private:
     params.addInt("circuit.mfilter", "Circuit Master Filter", "External", 0, 127, this,
       [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->router.getCircuitMasterFilter(); },
       [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->router.sendCircuitMasterFilter(static_cast<uint8_t>(v)); });
+
+    cells.registerParams();
   }
 
   static void mountRoutesStatic(WebServer& server, mc::NetShell& shell, void* ctx) {
@@ -436,7 +521,7 @@ private:
   void mountRoutes(WebServer& server, mc::NetShell& shell) {
     server.on("/api/status", HTTP_GET, [this, &server, &shell]() {
       String j;
-      j.reserve(820);
+      j.reserve(1024);
       j += "{\"mode\":\""; j += shell.modeLabel();
       j += "\",\"ssid\":\""; j += mc::NetShell::jsonEscape(String(shell.configuredSsid()));
       j += "\",\"ip\":\""; j += shell.currentIp();
@@ -445,6 +530,7 @@ private:
       j += ",\"play\":"; j += seq.isPlaying() ? "true" : "false";
       j += ",\"usb\":"; j += usbConnected ? "true" : "false";
       j += ",\"daw\":"; j += dawActive ? "true" : "false";
+      j += ",\"cells\":"; cells.appendStatusJson(j);
       j += ",\"tracks\":[";
       for (uint8_t i = 0; i < 8; ++i) {
         const Track& t = seq.track(i);
@@ -472,6 +558,115 @@ private:
            String(m.trimBase);
       j += "]}";
       server.send(200, "application/json", j);
+    });
+
+    // --- Cells Realized Loop API ---
+    server.on("/api/cells/status", HTTP_GET, [this, &server]() {
+      String j;
+      j.reserve(256);
+      cells.appendStatusJson(j);
+      server.send(200, "application/json", j);
+    });
+
+    server.on(
+      "/api/cells/loop", HTTP_POST,
+      [this, &server, &shell]() {
+        CellsParseResult res;
+        bool ok = false;
+        if (uploadUsed) {
+          if (uploadOverflow) {
+            std::strncpy(res.error, "Payload exceeds 160KB limit", sizeof(res.error) - 1);
+          } else if (uploadBuf && uploadLen > 0) {
+            ok = cells.ingestLoopJson(uploadBuf, uploadLen, res);
+          } else {
+            std::strncpy(res.error, "Empty upload", sizeof(res.error) - 1);
+          }
+          freeUploadBuf();
+          uploadUsed = false;
+          uploadOverflow = false;
+        } else {
+          String body = server.arg("plain");
+          ok = cells.ingestLoopJson(body.c_str(), body.length(), res);
+        }
+
+        if (ok) {
+          shell.notifyConfigChanged();
+          String resp;
+          resp.reserve(280);
+          resp += "{\"ok\":true,\"dropped\":"; resp += String(res.droppedEvents);
+          resp += ",\"frees\":"; resp += String(static_cast<unsigned>(res.freeCount));
+          resp += ",\"status\":"; cells.appendStatusJson(resp);
+          resp += '}';
+          server.send(200, "application/json", resp);
+        } else {
+          String err = "{\"ok\":false,\"err\":\"";
+          mc::ParamRegistry::appendJsonEscaped(err, res.error);
+          err += "\"}";
+          server.send(400, "application/json", err);
+        }
+      },
+      [this, &server]() {
+        HTTPUpload& up = server.upload();
+        if (up.status == UPLOAD_FILE_START) {
+          freeUploadBuf();
+          uploadUsed = true;
+          uploadOverflow = false;
+          uploadBuf = static_cast<char*>(heap_caps_malloc(MAX_CELLS_UPLOAD, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+          if (!uploadBuf) {
+            uploadBuf = static_cast<char*>(heap_caps_malloc(64 * 1024, MALLOC_CAP_8BIT));
+          }
+        } else if (up.status == UPLOAD_FILE_WRITE) {
+          if (!uploadBuf || uploadLen + up.currentSize > MAX_CELLS_UPLOAD) {
+            uploadOverflow = true;
+          } else {
+            std::memcpy(uploadBuf + uploadLen, up.buf, up.currentSize);
+            uploadLen += up.currentSize;
+          }
+        } else if (up.status == UPLOAD_FILE_ABORTED) {
+          freeUploadBuf();
+          uploadUsed = false;
+          uploadOverflow = false;
+        }
+      });
+
+    server.on("/api/cells/loop", HTTP_DELETE, [this, &server, &shell]() {
+      cells.clearLoop();
+      shell.notifyConfigChanged();
+      server.send(200, "text/plain", "Cleared");
+    });
+
+    server.on("/api/cells/control", HTTP_POST, [this, &server, &shell]() {
+      String msg = "OK";
+      if (server.hasArg("mute")) {
+        String m = server.arg("mute");
+        if (m == "toggle") cells.loopPlayer().toggleMuted();
+        else               cells.loopPlayer().setMuted(m == "1" || m == "true");
+        msg = cells.loopPlayer().isMuted() ? "Muted" : "Active";
+      }
+      if (server.hasArg("transpose")) {
+        String t = server.arg("transpose");
+        if (t == "toggle") cells.loopPlayer().toggleTransposeFollow();
+        else               cells.loopPlayer().setTransposeFollow(t == "1" || t == "true");
+        msg = cells.loopPlayer().isTransposeFollow() ? "Transpose ON" : "Transpose OFF";
+      }
+      if (server.hasArg("action")) {
+        String a = server.arg("action");
+        if (a == "save") {
+          bool ok = cells.saveToFlash();
+          msg = ok ? "Saved to Flash" : "Save Failed";
+        } else if (a == "load") {
+          bool ok = cells.loadFromFlash();
+          msg = ok ? "Loaded from Flash" : "No Saved Loop";
+        } else if (a == "clear") {
+          cells.clearLoop();
+          msg = "Cleared";
+        } else if (a == "delete_flash") {
+          cells.deleteFlashSlot();
+          msg = "Flash Slot Deleted";
+        }
+      }
+      shell.notifyConfigChanged();
+      server.send(200, "text/plain", msg);
     });
 
     server.on("/api/tracks", HTTP_POST, [this, &server, &shell]() {

@@ -134,7 +134,7 @@ private:
     const char* actLbl[4] = {"U", "A", "B", "C"};
     const uint16_t actCol[4] = {ui::pal::GREEN, ui::pal::CYAN, ui::pal::MAGENTA, ui::pal::AMBER};
     for (int i = 0; i < 4; ++i) {
-      int x = 45 + i * 14;
+      int x = 44 + i * 13;
       bool on = (dotMask & (1 << i)) != 0;
       g.setTextColor(on ? actCol[i] : ui::pal::DIM, ui::pal::BG);
       g.setCursor(x, 3);
@@ -142,8 +142,17 @@ private:
       g.fillRect(x, 11, 5, 2, on ? actCol[i] : ui::pal::SURFACE);
     }
 
+    // Subtle Cells Loop status badge (only visible when a realized .cells piece is loaded)
+    if (ctrl.cellsLoaded()) {
+      uint16_t cCol = ctrl.cellsMuted() ? ui::pal::RED : ui::pal::VIOLET;
+      g.fillRoundRect(96, 2, 9, 10, 2, cCol);
+      g.setTextColor(ui::pal::BG, cCol);
+      g.setCursor(98, 3);
+      g.print("C");
+    }
+
     // DAW & Wi-Fi status LEDs
-    ui::ledDot(g, 111, 6, 3, ctrl.isDawActive(), ui::pal::GREEN, ui::pal::AMBER);
+    ui::ledDot(g, 112, 6, 3, ctrl.isDawActive(), ui::pal::GREEN, ui::pal::AMBER);
     uint16_t wCol = ui::pal::DIM;
     bool wOn = false;
     if (net.currentState() == mc::NetShell::State::RunningSta)      { wCol = ui::pal::CYAN;   wOn = true; }
@@ -189,7 +198,7 @@ private:
   }
 
   template <typename Gfx>
-  static void drawWifiView(Gfx& g, const mc::NetShell& net) {
+  static void drawWifiView(Gfx& g, const SynthController& ctrl, const mc::NetShell& net) {
     uint16_t mCol = (net.currentState() == mc::NetShell::State::RunningSta) ? ui::pal::GREEN
                   : (net.currentState() == mc::NetShell::State::RunningAp)  ? ui::pal::ORANGE
                                                                             : ui::pal::YELLOW;
@@ -218,11 +227,17 @@ private:
       int w = (static_cast<int>(net.otaProgress()) * 112) / 100;
       if (w > 0) g.fillRoundRect(8, 89, w, 6, 1, ui::pal::GREEN);
     } else {
-      g.setTextColor(ui::pal::MUTED, ui::pal::SURFACE);
-      g.setCursor(7, 78);
-      g.print("WEB :80   LOG :5555");
+      if (ctrl.cellsLoaded()) {
+        g.setTextColor(ctrl.cellsMuted() ? ui::pal::RED : ui::pal::VIOLET, ui::pal::SURFACE);
+        g.setCursor(7, 76);
+        g.printf("CELLS: %.12s", ctrl.cellsPieceName());
+      } else {
+        g.setTextColor(ui::pal::MUTED, ui::pal::SURFACE);
+        g.setCursor(7, 76);
+        g.print("WEB :80   LOG :5555");
+      }
       g.setTextColor(ui::pal::DIM, ui::pal::SURFACE);
-      g.setCursor(7, 90);
+      g.setCursor(7, 89);
       g.print("Hold >+Pad8: WiFi Off");
     }
   }
@@ -406,7 +421,7 @@ private:
     drawContextStrip(g, ctrl, seq);
 
     if (net.isActive()) {
-      drawWifiView(g, net);
+      drawWifiView(g, ctrl, net);
     } else if (ctrl.isEncMapOverlayActive(nowMs)) {
       const char* lbls[8];
       char valBufs[8][6];

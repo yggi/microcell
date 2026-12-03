@@ -9,6 +9,7 @@
     python3Packages.virtualenv
     git
     curl
+    nodejs_22
     esptool
     picocom
     usbutils

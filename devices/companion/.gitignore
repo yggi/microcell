@@ -15,3 +15,7 @@ compile_commands.json
 # Nix
 result
 result-*
+
+# Host CLI tools
+tools/cells-push/node_modules/
+

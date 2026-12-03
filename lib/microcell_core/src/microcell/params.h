@@ -225,9 +225,12 @@ public:
     };
 
     out += '[';
+    bool first = true;
     for (size_t i = 0; i < count; ++i) {
       const auto& p = params[i];
-      if (i > 0) out += ',';
+      if (!p.label || !p.label[0]) continue;
+      if (!first) out += ',';
+      first = false;
       int32_t cur = p.getter ? p.getter(p.ctx) : 0;
       out += "{\"id\":\""; appendJsonEscaped(out, p.id);
       out += "\",\"lbl\":\""; appendJsonEscaped(out, p.label);
