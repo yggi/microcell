@@ -911,7 +911,7 @@ private:
         if (isL6) {
           lastL6Idx = idx;
           snprintf(title, sizeof(title), "L6M CH%d STRIP", idx + 1);
-          static const char* const L6_STRIP[8] = {"HiEQ", "MdEQ", "LoEQ", "Pan", "Aux1", "Aux2", "Trim", "Lvl"};
+          static const char* const L6_STRIP[8] = {"HiEQ", "MdEQ", "LoEQ", "Pan", "Aux1", "Aux2", "EFX", "Lvl"};
           showGridPopup(title, L6_STRIP);
         } else {
           activeTrack = idx;
@@ -1713,7 +1713,7 @@ private:
       case 3: { uint8_t v = turn7(s.pan, val, isRel);    l6.setPan(chIdx, v); formatPan(vBuf, sizeof(vBuf), v); showParamBar(title, vBuf, v, 0, 127, true); break; }
       case 4: { uint8_t v = turn7(s.aux1, val, isRel);   l6.setAux1(chIdx, v);  showParam7(title, v); break; }
       case 5: { uint8_t v = turn7(s.aux2, val, isRel);   l6.setAux2(chIdx, v);  showParam7(title, v); break; }
-      case 6: { uint8_t v = turn7(s.trim, val, isRel);   l6.setTrim(chIdx, v);  showParam7(title, v); break; }
+      case 6: { uint8_t v = turn7(s.efx, val, isRel);    l6.setEfx(chIdx, v);  showParam7(title, v); break; }
       case 7: { uint8_t v = turn7(s.level, val, isRel);  l6.setLevel(chIdx, v); showParam7(title, v); break; }
     }
     padsDirty = true;

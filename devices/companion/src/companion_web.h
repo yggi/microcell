@@ -120,19 +120,11 @@ static const char COMPANION_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 
 <div class="card">
   <h2>4. Zoom LiveTrak L6max CC Map (Bus B)</h2>
-  <div class="row">
-    <div><label>MIDI Ch</label><input id="l6Ch" type="number" min="1" max="16"></div>
-    <div><label>Level Base</label><input id="l6Lvl" type="number" min="0" max="119"></div>
-    <div><label>Mute Base</label><input id="l6Mut" type="number" min="0" max="119"></div>
-    <div><label>Pan Base</label><input id="l6Pan" type="number" min="0" max="119"></div>
-    <div><label>Hi EQ</label><input id="l6Hi" type="number" min="0" max="119"></div>
-    <div><label>Mid EQ</label><input id="l6Mid" type="number" min="0" max="119"></div>
-    <div><label>Lo EQ</label><input id="l6Lo" type="number" min="0" max="119"></div>
-    <div><label>AUX 1</label><input id="l6A1" type="number" min="0" max="119"></div>
-    <div><label>AUX 2</label><input id="l6A2" type="number" min="0" max="119"></div>
-    <div><label>Trim/Comp</label><input id="l6Trm" type="number" min="0" max="119"></div>
-  </div>
+  <p class="msg">On the L6max: Menu &gt; Mixer &gt; <b>Mixer Control via MIDI = On</b>. Channel must match L6 Editor &gt; MIDI Channel. CCs per channel 1-8 (L6max factory map by default).</p>
+  <div class="row"><div><label>MIDI Ch</label><input id="l6Ch" type="number" min="1" max="16"></div></div>
+  <div id="l6Rows"></div>
   <button onclick="saveL6()">Save L6max Map</button>
+  <button class="sec" onclick="resetL6()">Reset to L6max Defaults</button>
   <span id="l6Msg" class="msg"></span>
 </div>
 
@@ -299,12 +291,9 @@ async function loadStatus(){
       document.getElementById('trBass').checked = s.tr.bass;
     }
     if(s.l6){
-      const m = s.l6;
-      document.getElementById('l6Ch').value = m[0]; document.getElementById('l6Lvl').value = m[1];
-      document.getElementById('l6Mut').value = m[2]; document.getElementById('l6Pan').value = m[3];
-      document.getElementById('l6Hi').value = m[4]; document.getElementById('l6Mid').value = m[5];
-      document.getElementById('l6Lo').value = m[6]; document.getElementById('l6A1').value = m[7];
-      document.getElementById('l6A2').value = m[8]; document.getElementById('l6Trm').value = m[9];
+      document.getElementById('l6Ch').value = s.l6.ch;
+      document.getElementById('l6Rows').innerHTML = s.l6.rows.map((r,i)=>
+        `<div><label>${r.name}</label><input id="l6R${i}" value="${r.cc.join(',')}"></div>`).join('');
     }
   }catch(e){}
 }
@@ -351,10 +340,15 @@ async function saveTranspose(){
 }
 
 async function saveL6(){
-  const ids = ['l6Ch','l6Lvl','l6Mut','l6Pan','l6Hi','l6Mid','l6Lo','l6A1','l6A2','l6Trm'];
-  const vals = ids.map(id=>document.getElementById(id).value).join(',');
-  const res = await fetch('/api/l6map', {method:'POST', body:new URLSearchParams({m:vals})});
+  const rows = [...document.querySelectorAll('[id^=l6R]')].map(e=>e.value.trim());
+  const body = new URLSearchParams({ch: document.getElementById('l6Ch').value, m: rows.join(';')});
+  const res = await fetch('/api/l6map', {method:'POST', body});
   document.getElementById('l6Msg').textContent = res.ok ? 'Saved!' : 'Error';
+}
+
+async function resetL6(){
+  const res = await fetch('/api/l6map', {method:'POST', body:new URLSearchParams({reset:'1'})});
+  document.getElementById('l6Msg').textContent = res.ok ? 'Defaults restored - reload' : 'Error';
 }
 
 async function saveWifi(){
@@ -551,12 +545,14 @@ private:
       j += ",\"lock\":"; j += tr.scaleLocked ? "true" : "false";
       j += ",\"bass\":"; j += tr.bassFollowSplit ? "true" : "false";
       const auto& m = router.l6().ccMap();
-      j += "},\"l6\":[";
-      j += String(m.midiCh) + "," + String(m.levelBase) + "," + String(m.muteBase) + "," +
-           String(m.panBase) + "," + String(m.hiEqBase) + "," + String(m.midEqBase) + "," +
-           String(m.loEqBase) + "," + String(m.aux1Base) + "," + String(m.aux2Base) + "," +
-           String(m.trimBase);
-      j += "]}";
+      j += "},\"l6\":{\"ch\":"; j += String(m.midiCh); j += ",\"rows\":[";
+      for (uint8_t p = 0; p < L6_PARAM_COUNT; ++p) {
+        if (p) j += ',';
+        j += "{\"name\":\""; j += L6_PARAM_NAMES[p]; j += "\",\"cc\":[";
+        for (uint8_t c = 0; c < 8; ++c) { if (c) j += ','; j += String(m.cc[p][c]); }
+        j += "]}";
+      }
+      j += "]}}";
       server.send(200, "application/json", j);
     });
 
@@ -741,29 +737,34 @@ private:
       server.send(200, "text/plain", "OK");
     });
 
+    // ch = MIDI channel, m = one row per L6Param ("81,82,...;93,94,...;..."), reset=1 = factory map
     server.on("/api/l6map", HTTP_POST, [this, &server]() {
-      String s = server.arg("m");
-      int vals[10] = {};
-      int pos = 0;
-      for (int i = 0; i < 10; ++i) {
-        int comma = s.indexOf(',', pos);
-        String tok = (comma < 0) ? s.substring(pos) : s.substring(pos, comma);
-        vals[i] = tok.toInt();
-        if (comma < 0) break;
-        pos = comma + 1;
+      auto& l6 = router.l6();
+      if (server.arg("reset") == "1") {
+        l6.resetMap();
+        server.send(200, "text/plain", "OK");
+        return;
       }
-      auto& m = router.l6().ccMap();
-      m.midiCh    = constrain(vals[0], 1, 16);
-      m.levelBase = constrain(vals[1], 0, 119);
-      m.muteBase  = constrain(vals[2], 0, 119);
-      m.panBase   = constrain(vals[3], 0, 119);
-      m.hiEqBase  = constrain(vals[4], 0, 119);
-      m.midEqBase = constrain(vals[5], 0, 119);
-      m.loEqBase  = constrain(vals[6], 0, 119);
-      m.aux1Base  = constrain(vals[7], 0, 119);
-      m.aux2Base  = constrain(vals[8], 0, 119);
-      m.trimBase  = constrain(vals[9], 0, 119);
-      router.l6().saveMap();
+      auto& m = l6.ccMap();
+      m.midiCh = static_cast<uint8_t>(constrain(server.arg("ch").toInt(), 1, 16));
+      String s = server.arg("m");
+      int pos = 0;
+      for (uint8_t p = 0; p < L6_PARAM_COUNT && pos <= static_cast<int>(s.length()); ++p) {
+        int semi = s.indexOf(';', pos);
+        String row = (semi < 0) ? s.substring(pos) : s.substring(pos, semi);
+        int rp = 0;
+        for (uint8_t c = 0; c < 8; ++c) {
+          int comma = row.indexOf(',', rp);
+          String tok = (comma < 0) ? row.substring(rp) : row.substring(rp, comma);
+          tok.trim();
+          if (tok.length()) m.cc[p][c] = static_cast<uint8_t>(constrain(tok.toInt(), 0, 119));
+          if (comma < 0) break;
+          rp = comma + 1;
+        }
+        if (semi < 0) break;
+        pos = semi + 1;
+      }
+      l6.saveMap();
       server.send(200, "text/plain", "OK");
     });
   }

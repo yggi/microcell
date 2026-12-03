@@ -17,7 +17,7 @@ Disable **Easy Start** so the Launchkey does not mount as a USB Mass Storage dev
 
 ### 3. Multi-Bus UART MIDI Wiring
 * **Bus A — SAM2695 (`UART2`):** Grove port (`RX = GPIO 1`, `TX = GPIO 2`, 31250 baud). Set Unit MIDI switch to **Bypass** so SAM2695 traffic does not leak to DIN Out.
-* **Bus B — Mixer Control (`UART1`):** TRS Type-A MIDI Out (`TX = GPIO 5`, 31250 baud) for **Zoom LiveTrak L6max** (isolated from synth CCs/PCs).
+* **Bus B — Mixer Control (`UART1`):** TRS Type-A MIDI Out (`TX = GPIO 5`, 31250 baud) for **Zoom LiveTrak L6max** (isolated from synth CCs/PCs). Uses the L6max factory CC map on **Ch 1** (levels CC 81–88, mutes 93–95/102–106, …; see `suitcase_midi_cc_encoder_reference.md`). On the L6max set **Menu > Mixer > Mixer Control via MIDI = On**, otherwise its TRS MIDI IN ignores mixer CCs.
 * **Bus C — External Gear (`UART0`):** TRS Type-A MIDI Out (`TX = GPIO 6`, 31250 baud) for external synths/grooveboxes.
 * **`GPIO 38` & `GPIO 39`:** Reserved for future I2C (Wii Nunchuck).
 

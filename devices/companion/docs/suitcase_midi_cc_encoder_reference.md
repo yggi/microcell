@@ -67,21 +67,23 @@ This reference consolidates the MIDI channel plan, hardware bus assignments, CC 
 ---
 
 ### B. Zoom LiveTrak L6max (Bus B — Mixer Control)
-The LiveTrak L6max features **MIDI Learn** across its channel faders, 3-band EQ, pan, AUX sends, mutes, and scene recall, plus standard Mackie/CC control. Because Bus B is physically isolated on `UART1`, assign L6max MIDI control to **MIDI Channel 16** (or per-channel `Ch 1–8` on Bus B) using this clean non-overlapping CC template:
+The L6max has no MIDI Learn: it listens to its own **"MIDI CC# Mapping"** (editable in the ZOOM L6 Editor app) on one MIDI channel. Its TRS MIDI IN (Type A) only controls the mixer when **Menu > Mixer > "Mixer Control via MIDI" = On**; the channel is set in L6 Editor > MIDI Channel (factory: Ch 1). The firmware ships the L6max factory mapping on **Ch 1**:
 
-| Strip / Target | Level CC | Mute CC | Pan CC | High EQ CC | Mid EQ CC | Low EQ CC | AUX 1 (MS-70CDR) | AUX 2 (NTS-1) |
+| Parameter | Ch 1 | Ch 2 | Ch 3 | Ch 4 | Ch 5 | Ch 6 | Ch 7 | Ch 8 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **L6max Ch 1** (Circuit Tracks L/R) | `CC 10` | `CC 20` | `CC 30` | `CC 40` | `CC 50` | `CC 60` | `CC 70` | `CC 80` |
-| **L6max Ch 2** (EP-133 L/R) | `CC 11` | `CC 21` | `CC 31` | `CC 41` | `CC 51` | `CC 61` | `CC 71` | `CC 81` |
-| **L6max Ch 3** (SAM2695 L/R) | `CC 12` | `CC 22` | `CC 32` | `CC 42` | `CC 52` | `CC 62` | `CC 72` | `CC 82` |
-| **L6max Ch 4** (M-VAVE FM-1) | `CC 13` | `CC 23` | `CC 33` | `CC 43` | `CC 53` | `CC 63` | `CC 73` | `CC 83` |
-| **L6max Ch 5** (NTS-1 mk2 / Return) | `CC 14` | `CC 24` | `CC 34` | `CC 44` | `CC 54` | `CC 64` | `CC 74` | `CC 84` |
-| **L6max Ch 6** (MS-70CDR Return) | `CC 15` | `CC 25` | `CC 35` | `CC 45` | `CC 55` | `CC 65` | `CC 75` | `CC 85` |
-| **L6max Ch 7** (Tablet / Spare 1) | `CC 16` | `CC 26` | `CC 36` | `CC 46` | `CC 56` | `CC 66` | `CC 76` | `CC 86` |
-| **L6max Ch 8** (Spare 2) | `CC 17` | `CC 27` | `CC 37` | `CC 47` | `CC 57` | `CC 67` | `CC 77` | `CC 87` |
-| **Master / Compressor** | `CC 7` (Master) | — | — | `CC 90` (Comp) | `CC 91` (FX Return) | — | — | — |
+| **Level (fader)** | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 |
+| **Mute** (127 = muted) | 93 | 94 | 95 | 102 | 103 | 104 | 105 | 106 |
+| **Pan** | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 |
+| **EQ Hi level** | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| **EQ Mid level** | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 |
+| **EQ Lo level** | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 |
+| **AUX 1 send** (MS-70CDR) | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 |
+| **AUX 2 send** (NTS-1) | 57 | 58 | 59 | 60 | 61 | 62 | 63 | 64 |
+| **EFX send** | 65 | 66 | 67 | 68 | 69 | 70 | 71 | 72 |
 
-*(All L6max CC mappings in the AtomS3R firmware are stored in an editable table and exposed in the Web Config UI so they can be matched to any L6max MIDI Learn profile.)*
+Not driven yet: EQ Mid freq (11–18), Sub mix send (41–48), Mono x2 (109/110), USB 1/2 & 3/4 (113/114), EFX type (117), Compressor (119), scenes (Program Change). The L6max does not receive CC 0, 32, 96–101 or 120–127.
+
+*(Channel and every CC are editable in the Web Config UI, with a "Reset to L6max Defaults" button. Source: L6max Operation Manual + [midi.guide L6max CC list](https://midi.guide/d/zoom/livetrak-l6max/).)*
 
 ---
 

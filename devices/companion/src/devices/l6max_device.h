@@ -14,20 +14,40 @@ struct L6MaxStrip {
   uint8_t eqLow  = 64;
   uint8_t aux1   = 0;  // MS-70CDR
   uint8_t aux2   = 0;  // NTS-1
-  uint8_t trim   = 64; // Input Trim / Comp
+  uint8_t efx    = 0;  // internal EFX send
+};
+
+// Mixer parameters the companion drives, one CC per L6max channel strip.
+enum class L6Param : uint8_t { Level, Mute, Pan, EqHigh, EqMid, EqLow, Aux1, Aux2, Efx, COUNT };
+constexpr uint8_t L6_PARAM_COUNT = static_cast<uint8_t>(L6Param::COUNT);
+constexpr const char* L6_PARAM_NAMES[L6_PARAM_COUNT] = {"Level", "Mute", "Pan", "EQ Hi", "EQ Mid",
+                                                        "EQ Lo", "AUX 1", "AUX 2", "EFX Send"};
+
+// The L6max factory "MIDI CC# Mapping" (L6 Editor > Default settings). The mixer only listens on
+// its TRS MIDI IN when Menu > Mixer > "Mixer Control via MIDI" is On; channel is set in L6 Editor.
+constexpr uint8_t L6_FACTORY_CC[L6_PARAM_COUNT][8] = {
+  {81, 82, 83, 84, 85, 86, 87, 88},        // Level (fader)
+  {93, 94, 95, 102, 103, 104, 105, 106},   // Mute (CC 96..101 are not received)
+  {73, 74, 75, 76, 77, 78, 79, 80},        // Pan
+  {1, 2, 3, 4, 5, 6, 7, 8},                // EQ Hi level
+  {21, 22, 23, 24, 25, 26, 27, 28},        // EQ Mid level
+  {33, 34, 35, 36, 37, 38, 39, 40},        // EQ Lo level
+  {49, 50, 51, 52, 53, 54, 55, 56},        // AUX 1 send
+  {57, 58, 59, 60, 61, 62, 63, 64},        // AUX 2 send
+  {65, 66, 67, 68, 69, 70, 71, 72},        // EFX send
 };
 
 struct L6MaxCcMap {
-  uint8_t midiCh    = 16; // Dedicated MIDI channel for L6max MIDI Learn template
-  uint8_t levelBase = 10; // Ch 1..8 -> CC 10..17
-  uint8_t muteBase  = 20; // Ch 1..8 -> CC 20..27
-  uint8_t panBase   = 30; // Ch 1..8 -> CC 30..37
-  uint8_t hiEqBase  = 40; // Ch 1..8 -> CC 40..47
-  uint8_t midEqBase = 50; // Ch 1..8 -> CC 50..57
-  uint8_t loEqBase  = 60; // Ch 1..8 -> CC 60..67
-  uint8_t aux1Base  = 70; // Ch 1..8 -> CC 70..77
-  uint8_t aux2Base  = 80; // Ch 1..8 -> CC 80..87
-  uint8_t trimBase  = 90; // Ch 1..8 -> CC 90..97
+  uint8_t midiCh = 1; // L6max factory MIDI channel
+  uint8_t cc[L6_PARAM_COUNT][8];
+
+  L6MaxCcMap() { resetToFactory(); }
+  void resetToFactory() {
+    midiCh = 1;
+    for (uint8_t p = 0; p < L6_PARAM_COUNT; ++p)
+      for (uint8_t c = 0; c < 8; ++c) cc[p][c] = L6_FACTORY_CC[p][c];
+  }
+  uint8_t of(L6Param p, uint8_t ch) const { return cc[static_cast<uint8_t>(p)][ch & 0x07] & 0x7F; }
 };
 
 // Reusable microcell device card for the Zoom LiveTrak L6max digital mixer.
@@ -41,19 +61,24 @@ public:
     loadMap();
   }
 
+  void resetMap() {
+    map.resetToFactory();
+    saveMap();
+  }
+
   L6MaxStrip& strip(uint8_t idx) { return strips[idx & 0x07]; }
   const L6MaxStrip& strip(uint8_t idx) const { return strips[idx & 0x07]; }
   L6MaxCcMap& ccMap() { return map; }
   const L6MaxCcMap& ccMap() const { return map; }
 
   void loadMap() {
-    if (store.getBytes("l6map", &map, sizeof(map))) {
+    if (store.getBytes(MAP_KEY, &map, sizeof(map))) {
       map.midiCh = constrain(map.midiCh, 1, 16);
     }
   }
 
   void saveMap() const {
-    store.putBytes("l6map", &map, sizeof(map));
+    store.putBytes(MAP_KEY, &map, sizeof(map));
     mc::logPrintf("Saved L6max CC map (Ch %d)", map.midiCh);
   }
 
@@ -73,17 +98,14 @@ public:
   void syncMutes() {
     for (uint8_t i = 0; i < 8; ++i) {
       bool m = effectiveMuted(i);
-      out.cc(map.midiCh, static_cast<uint8_t>((map.muteBase + i) & 0x7F), m ? 127 : 0);
-      out.cc(map.midiCh, static_cast<uint8_t>((map.levelBase + i) & 0x7F), m ? 0 : strips[i].level);
+      send(L6Param::Mute, i, m ? 127 : 0);
     }
   }
 
   void setLevel(uint8_t idx, uint8_t val) {
     idx &= 0x07;
     strips[idx].level = val & 0x7F;
-    if (!effectiveMuted(idx)) {
-      out.cc(map.midiCh, static_cast<uint8_t>((map.levelBase + idx) & 0x7F), strips[idx].level);
-    }
+    send(L6Param::Level, idx, strips[idx].level); // mute is its own CC on the L6max
   }
 
   void toggleMute(uint8_t idx) {
@@ -101,46 +123,50 @@ public:
   void setPan(uint8_t idx, uint8_t val) {
     idx &= 0x07;
     strips[idx].pan = val & 0x7F;
-    out.cc(map.midiCh, static_cast<uint8_t>((map.panBase + idx) & 0x7F), strips[idx].pan);
+    send(L6Param::Pan, idx, strips[idx].pan);
   }
 
   void setEqHigh(uint8_t idx, uint8_t val) {
     idx &= 0x07;
     strips[idx].eqHigh = val & 0x7F;
-    out.cc(map.midiCh, static_cast<uint8_t>((map.hiEqBase + idx) & 0x7F), strips[idx].eqHigh);
+    send(L6Param::EqHigh, idx, strips[idx].eqHigh);
   }
 
   void setEqMid(uint8_t idx, uint8_t val) {
     idx &= 0x07;
     strips[idx].eqMid = val & 0x7F;
-    out.cc(map.midiCh, static_cast<uint8_t>((map.midEqBase + idx) & 0x7F), strips[idx].eqMid);
+    send(L6Param::EqMid, idx, strips[idx].eqMid);
   }
 
   void setEqLow(uint8_t idx, uint8_t val) {
     idx &= 0x07;
     strips[idx].eqLow = val & 0x7F;
-    out.cc(map.midiCh, static_cast<uint8_t>((map.loEqBase + idx) & 0x7F), strips[idx].eqLow);
+    send(L6Param::EqLow, idx, strips[idx].eqLow);
   }
 
   void setAux1(uint8_t idx, uint8_t val) {
     idx &= 0x07;
     strips[idx].aux1 = val & 0x7F;
-    out.cc(map.midiCh, static_cast<uint8_t>((map.aux1Base + idx) & 0x7F), strips[idx].aux1);
+    send(L6Param::Aux1, idx, strips[idx].aux1);
   }
 
   void setAux2(uint8_t idx, uint8_t val) {
     idx &= 0x07;
     strips[idx].aux2 = val & 0x7F;
-    out.cc(map.midiCh, static_cast<uint8_t>((map.aux2Base + idx) & 0x7F), strips[idx].aux2);
+    send(L6Param::Aux2, idx, strips[idx].aux2);
   }
 
-  void setTrim(uint8_t idx, uint8_t val) {
+  void setEfx(uint8_t idx, uint8_t val) {
     idx &= 0x07;
-    strips[idx].trim = val & 0x7F;
-    out.cc(map.midiCh, static_cast<uint8_t>((map.trimBase + idx) & 0x7F), strips[idx].trim);
+    strips[idx].efx = val & 0x7F;
+    send(L6Param::Efx, idx, strips[idx].efx);
   }
 
 private:
+  static constexpr const char* MAP_KEY = "l6map2"; // v2: per-channel CCs (v1 used invented bases)
+
+  void send(L6Param p, uint8_t idx, uint8_t val) { out.cc(map.midiCh, map.of(p, idx), val & 0x7F); }
+
   mc::MidiOut& out;
   const mc::Storage& store;
   L6MaxStrip strips[8];
