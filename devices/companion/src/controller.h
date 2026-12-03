@@ -78,10 +78,10 @@ public:
     // or an actual change may (re-)enter a mode, otherwise the bank grid buries every value popup.
     if (!shiftHeld && hwMode == hwEncModeFor(mode == Mode::Global ? modeBeforeGlobal : mode)) return;
     switch (hwMode) {
-      case lk4::ENC_MODE_PLUGIN:    enterMode(Mode::Tracks); break;
-      case lk4::ENC_MODE_MIXER:     enterMode(Mode::Mixer); break;
-      case lk4::ENC_MODE_SENDS:     enterMode(Mode::Fx); break;
-      case lk4::ENC_MODE_TRANSPORT: enterMode(Mode::Sequence); break;
+      case lk4::ENC_MODE_PLUGIN:    enterMode(Mode::Tracks, false); break;
+      case lk4::ENC_MODE_MIXER:     enterMode(Mode::Mixer, false); break;
+      case lk4::ENC_MODE_SENDS:     enterMode(Mode::Fx, false); break;
+      case lk4::ENC_MODE_TRANSPORT: enterMode(Mode::Sequence, false); break;
       default: break;
     }
   }
@@ -92,7 +92,7 @@ public:
     lk.invalidateLeds();
     padsDirty = statDirty = true;
     if (padMode == lk4::PAD_MODE_DAW && lastPadMode == lk4::PAD_MODE_DAW && shiftHeld) {
-      enterMode(mode == Mode::Global ? modeBeforeGlobal : Mode::Global);
+      enterMode(mode == Mode::Global ? modeBeforeGlobal : Mode::Global, false);
     }
     lastPadMode = padMode;
   }
@@ -574,11 +574,13 @@ private:
     contextHeld = false;
   }
 
-  void enterMode(Mode m) {
+  // syncHardware = false when the Launchkey itself reported the switch: writing the mode back
+  // would be echoed as another report, and two echoes in flight ping-pong between modes forever.
+  void enterMode(Mode m, bool syncHardware = true) {
     if (m == Mode::Global && mode != Mode::Global) modeBeforeGlobal = mode;
     mode = m;
     settleLayout();
-    syncLaunchkeyEncMode();
+    if (syncHardware) syncLaunchkeyEncMode();
     showEncBankGrid();
     padsDirty = statDirty = true;
   }

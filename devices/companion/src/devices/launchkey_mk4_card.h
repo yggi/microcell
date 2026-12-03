@@ -168,9 +168,13 @@ public:
     }
   }
 
+  // Our own mode writes come back as CC 30 reports; those echoes are swallowed (see dispatchRaw).
   void setEncoderMode(uint8_t hwMode) {
     const uint8_t msg[3] = {lk4::FEATURE_CC_STATUS, lk4::FEATURE_ENC_MODE_CC, hwMode};
     usb.send(lk4::DAW_PORT, msg, sizeof(msg));
+    sentEncMode   = hwMode;
+    sentEncModeMs = millis();
+    onEncoderModeChanged();
   }
 
   // Delta-cached 2x8 RGB pad write (call commitPads() after writing all 16 pads).
@@ -246,6 +250,20 @@ private:
   bool wasConnected  = false;
   bool dawActive     = false;
   bool triedAltRel   = false;
+  static constexpr uint8_t  ABS_UNKNOWN    = 0xFF;
+  static constexpr uint32_t ECHO_WINDOW_MS = 400;
+  uint8_t  absPos[8]     = {ABS_UNKNOWN, ABS_UNKNOWN, ABS_UNKNOWN, ABS_UNKNOWN,
+                            ABS_UNKNOWN, ABS_UNKNOWN, ABS_UNKNOWN, ABS_UNKNOWN};
+  uint8_t  sentEncMode   = 0;
+  uint32_t sentEncModeMs = 0;
+
+  // An encoder-mode switch can drop the Launchkey back to absolute output: re-request relative
+  // encoders and forget absolute positions (they belong to the previous mode).
+  void onEncoderModeChanged() {
+    const uint8_t relEnc[3] = {lk4::FEATURE_CC_STATUS, lk4::FEATURE_ENC_REL_CC, 0x7F};
+    usb.send(lk4::DAW_PORT, relEnc, sizeof(relEnc));
+    for (auto& p : absPos) p = ABS_UNKNOWN;
+  }
   uint8_t padRgbCache[16][3] = {};
   bool    padCacheValid      = false;
   uint8_t btnLedCache[8][2]  = {};
@@ -306,7 +324,10 @@ private:
       if (ev.data1 == lk4::FEATURE_SHIFT_CC) {
         handler.onLk4Shift(ev.data2 > 0);
       } else if (ev.data1 == lk4::FEATURE_ENC_MODE_CC) {
-        handler.onLk4EncModeReport(ev.data2);
+        bool echo = (ev.data2 == sentEncMode) && (millis() - sentEncModeMs < ECHO_WINDOW_MS);
+        sentEncMode = 0;
+        onEncoderModeChanged();
+        if (!echo) handler.onLk4EncModeReport(ev.data2);
       } else if (ev.data1 == lk4::FEATURE_PAD_MODE_CC) {
         mc::logPrintf("LK4 pad mode report: 0x%02X", ev.data2);
         handler.onLk4PadModeReport(ev.data2);
@@ -341,8 +362,13 @@ private:
           usb.send(lk4::DAW_PORT, relEncAlt, sizeof(relEncAlt));
           mc::logPrintf("Abs encoder CC seen; retried B6 45 01");
         }
+        // Absolute fallback: turn positions into deltas per encoder, so values never jump to the
+        // hardware position and each parameter stays decoupled. The first message only syncs.
         uint8_t encIdx = ev.data1 - lk4::ENCODER_ABS_CC_START;
-        handler.onLk4Encoder(encIdx, ev.data2, false);
+        uint8_t last = absPos[encIdx];
+        absPos[encIdx] = ev.data2;
+        int delta = static_cast<int>(ev.data2) - static_cast<int>(last);
+        if (last != ABS_UNKNOWN && delta != 0) handler.onLk4Encoder(encIdx, delta, true);
         return;
       }
     }
