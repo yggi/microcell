@@ -25,6 +25,10 @@ constexpr uint8_t ENC_MODE_SENDS       = 0x04;
 constexpr uint8_t ENC_MODE_TRANSPORT   = 0x05;
 constexpr uint8_t ENC_MODE_CUSTOM1     = 0x06; // 6..9 = Custom 1..4 (pass through on Port 0)
 
+// Pad Mode values on Ch 7 CC 29 (0x1D), MK4 Programmer's Reference v2
+constexpr uint8_t PAD_MODE_DRUM        = 0x01;
+constexpr uint8_t PAD_MODE_DAW         = 0x02;
+
 // Encoders 1..8 on Channel 16 (0xBF), Port 1
 constexpr uint8_t ENCODER_ABS_CC_START = 21;   // 0x15..0x1C (Absolute mode)
 constexpr uint8_t ENCODER_ABS_CC_END   = 28;
@@ -34,7 +38,7 @@ constexpr uint8_t ENCODER_REL_CC_END   = 92;
 // Official MK4 DAW Control Button CCs (Port 1, Ch 1 0xB0)
 constexpr uint8_t BTN_ENC_UP           = 51;   // Encoder ▲
 constexpr uint8_t BTN_ENC_DOWN         = 52;   // Encoder ▼
-constexpr uint8_t BTN_SCENE_GT         = 104;  // Top-Right '>' (Workspace cycle)
+constexpr uint8_t BTN_SCENE_GT         = 104;  // Top-Right '>' (hold = context layer)
 constexpr uint8_t BTN_FUNC             = 105;  // Bottom-Right 'Func'
 constexpr uint8_t BTN_PAD_UP           = 106;  // Pad ▲
 constexpr uint8_t BTN_PAD_DOWN         = 107;  // Pad ▼
@@ -122,6 +126,7 @@ public:
   virtual void onLk4KeybedMsg(const mc::MidiMsg& ev) { (void)ev; }
   virtual void onLk4Shift(bool held) { (void)held; }
   virtual void onLk4EncModeReport(uint8_t hwMode) { (void)hwMode; }
+  virtual void onLk4PadModeReport(uint8_t padMode) { (void)padMode; }
   virtual void onLk4PadPress(uint8_t padIdx, uint8_t vel) { (void)padIdx; (void)vel; }
   virtual void onLk4PadRelease(uint8_t padIdx) { (void)padIdx; }
   virtual void onLk4Encoder(uint8_t encIdx, int val, bool isRel) { (void)encIdx; (void)val; (void)isRel; }
@@ -185,6 +190,12 @@ public:
   }
 
   void commitPads() { padCacheValid = true; }
+
+  // Force a full LED repaint (e.g. after the device drew its own pad mode over our DAW pads).
+  void invalidateLeds() {
+    padCacheValid = false;
+    btnCacheValid = false;
+  }
 
   // Delta-cached DAW button LED write (slots 0..7; call commitButtons() after writing).
   void setButtonLed(uint8_t slot, uint8_t status, uint8_t cc, uint8_t paletteColor) {
@@ -296,6 +307,9 @@ private:
         handler.onLk4Shift(ev.data2 > 0);
       } else if (ev.data1 == lk4::FEATURE_ENC_MODE_CC) {
         handler.onLk4EncModeReport(ev.data2);
+      } else if (ev.data1 == lk4::FEATURE_PAD_MODE_CC) {
+        mc::logPrintf("LK4 pad mode report: 0x%02X", ev.data2);
+        handler.onLk4PadModeReport(ev.data2);
       }
       return;
     }

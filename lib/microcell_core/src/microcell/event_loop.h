@@ -249,6 +249,7 @@ public:
       if (!clockPlaying || activeEmpty || swapMode == LoopSwapMode::Immediate) {
         flushActiveNotesLocked();
         activeIdx = sIdx;
+        clearCueLocked();
         pendingSwap = false;
         emitInitLocked(slots[activeIdx]);
         if (clockPlaying && slots[activeIdx].loopTicks > 0) {
@@ -298,6 +299,7 @@ public:
     flushActiveNotesLocked();
     pendingSwap = false;
     slots[activeIdx].resetMeta();
+    clearCueLocked();
     playCursor = 0;
     lastLoopTick = 0;
     stateDirty = true;
@@ -338,6 +340,57 @@ public:
   void flushActiveNotes() {
     PlayerLock lk(playerMutex);
     flushActiveNotesLocked();
+  }
+
+  // --- Performance cueing (bar-grid aligned, keeps the in-bar phase) ---
+  // Jump the playhead to `bar` (0-based); takes effect on the next clock tick.
+  void cueToBar(uint32_t bar) {
+    PlayerLock lk(playerMutex);
+    const LoopBuffer& b = slots[activeIdx];
+    if (b.loopTicks == 0) return;
+    uint32_t barT  = b.barTicks ? b.barTicks : 96U;
+    uint32_t bars  = (b.loopTicks + barT - 1U) / barT;
+    uint32_t cur   = (lastLoopTick / barT) % bars;
+    uint32_t shift = (((bar % bars) + bars - cur) % bars) * barT;
+    cueOffset = (cueOffset + shift) % b.loopTicks;
+    flushActiveNotesLocked();
+    stateDirty = true;
+  }
+
+  // Loop `bars` bars from `startBar` while set. bars == 0 releases the window and the piece
+  // continues where it would have been without the loop (slip mode).
+  void setLoopWindow(uint32_t startBar, uint32_t bars) {
+    PlayerLock lk(playerMutex);
+    const LoopBuffer& b = slots[activeIdx];
+    uint32_t barT = b.barTicks ? b.barTicks : 96U;
+    if (b.loopTicks == 0 || bars == 0) {
+      if (windowLen != 0) flushActiveNotesLocked();
+      windowStart = 0;
+      windowLen = 0;
+    } else {
+      uint32_t start = (startBar * barT) % b.loopTicks;
+      uint32_t len = bars * barT;
+      if (start + len > b.loopTicks) len = b.loopTicks - start;
+      windowStart = start;
+      windowLen = len;
+      flushActiveNotesLocked();
+    }
+    stateDirty = true;
+  }
+
+  void resetCue() {
+    PlayerLock lk(playerMutex);
+    if (cueOffset != 0 || windowLen != 0) flushActiveNotesLocked();
+    cueOffset = 0;
+    windowStart = 0;
+    windowLen = 0;
+    stateDirty = true;
+  }
+
+  bool isLoopWindowActive() const { return windowLen != 0; }
+  uint32_t loopWindowStartBar() const {
+    uint32_t barT = slots[activeIdx].barTicks ? slots[activeIdx].barTicks : 96U;
+    return windowStart / barT;
   }
 
   bool isLoaded() const { return initialized && slots[activeIdx].loopTicks > 0; }
@@ -421,6 +474,7 @@ public:
       if (atBoundary) {
         flushActiveNotesLocked();
         activeIdx = static_cast<uint8_t>(1U - activeIdx);
+        clearCueLocked();
         pendingSwap = false;
         if (!muted) emitInitLocked(slots[activeIdx]);
         realignCursorLocked(tick);
@@ -432,8 +486,10 @@ public:
     const LoopBuffer& buf = slots[activeIdx];
     if (buf.loopTicks == 0 || buf.eventCount == 0 || !buf.events) return;
 
-    uint32_t loopTick = tick % buf.loopTicks;
+    uint32_t loopTick = positionForTick(tick, buf);
     if (!justSwapped && tick > 0 && loopTick <= lastLoopTick) {
+      // Wrapping a performance loop window cuts notes whose note-offs lie beyond the window
+      if (windowLen != 0) flushActiveNotesLocked();
       playCursor = 0;
     }
     lastLoopTick = loopTick;
@@ -496,6 +552,9 @@ private:
   volatile bool         stateDirty      = false;
 
   uint32_t playCursor    = 0;
+  uint32_t cueOffset     = 0; // Bar-aligned playhead offset on top of the master clock
+  uint32_t windowStart   = 0; // Performance loop window in ticks (windowLen == 0 = off)
+  uint32_t windowLen     = 0;
   uint32_t lastClockTick = 0;
   uint32_t lastLoopTick  = 0;
 
@@ -535,6 +594,20 @@ private:
     return (noteBitmap[b][c][n >> 5] & (1UL << (n & 31))) != 0;
   }
 
+  void clearCueLocked() {
+    cueOffset = 0;
+    windowStart = 0;
+    windowLen = 0;
+  }
+
+  uint32_t positionForTick(uint32_t tick, const LoopBuffer& buf) const {
+    uint32_t t = tick + cueOffset;
+    if (windowLen != 0 && windowStart + windowLen <= buf.loopTicks) {
+      return windowStart + (t % windowLen);
+    }
+    return t % buf.loopTicks;
+  }
+
   void realignCursorLocked(uint32_t tick) {
     const LoopBuffer& buf = slots[activeIdx];
     if (buf.loopTicks == 0 || buf.eventCount == 0 || !buf.events) {
@@ -542,7 +615,7 @@ private:
       lastLoopTick = 0;
       return;
     }
-    uint32_t target = tick % buf.loopTicks;
+    uint32_t target = positionForTick(tick, buf);
     lastLoopTick = target;
     // Binary search first event with tick >= target
     uint32_t lo = 0, hi = buf.eventCount;

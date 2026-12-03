@@ -8,6 +8,7 @@
 #include <microcell/scales.h>
 #include <microcell/storage.h>
 #include "midi_router.h"
+#include "ux/euclid.h"
 
 struct StepNote {
   uint8_t note;
@@ -209,6 +210,7 @@ public:
 
   bool isTrackEffectivelyMuted(uint8_t idx) const {
     const auto& t = tracks[idx & 0x07];
+    if ((killMask >> (idx & 0x07)) & 1U) return true;
     if (anyTrackSolo()) return !t.solo;
     return t.muted;
   }
@@ -302,18 +304,7 @@ public:
     }
 
     // If note already exists on this step, remove ONLY that note
-    int16_t prev = -1;
-    for (int16_t cur = st.headNote; cur >= 0; cur = notePool[cur].next) {
-      if (notePool[cur].note == target) {
-        if (prev < 0) st.headNote = notePool[cur].next;
-        else notePool[prev].next = notePool[cur].next;
-        freeNode(cur);
-        st.active = (st.headNote >= 0);
-        if (!st.active) st.tieSteps = 1;
-        return false;
-      }
-      prev = cur;
-    }
+    if (removeStepNote(tIdx, sIdx, target)) return false;
 
     // Otherwise add the note and auto-expand track length if editing Bank 2 (17..32)
     if (sIdx >= tr.length) {
@@ -524,58 +515,83 @@ public:
     }
   }
 
-  // --- Bjorklund Euclidean Pattern Generator (Downbeat-first + XOR override) ---
-  void applyEuclidean(uint8_t tIdx) {
+  // --- Euclidean generator: paints ONE note lane (drum voice or melodic base note) ---
+  // Hits get the lane note, non-hits lose it; other notes on the same steps are kept, so several
+  // drum lanes can be generated independently and hand-programmed notes survive.
+  void applyEuclidean(uint8_t tIdx, uint8_t laneNote) {
     Lock lk(seqMutex);
-    Track& tr = tracks[tIdx & 0x07];
+    tIdx &= 0x07;
+    Track& tr = tracks[tIdx];
     EuclidConfig& ec = tr.euclid;
     uint8_t n = constrain(ec.steps, 1, 32);
-    uint8_t k = constrain(ec.pulses, 0, n);
-    uint8_t rot = (n > 0) ? (ec.rotation % n) : 0;
+    if (ec.pulses > n) ec.pulses = n;
+    ec.rotation %= n;
     tr.length = n;
 
-    bool pat[32] = {};
-    if (k > 0) {
-      // Downbeat-first Bresenham/Bjorklund pulse distribution (E(4,16) -> steps 1,5,9,13)
-      int bucket = n - k;
-      for (uint8_t i = 0; i < n; ++i) {
-        bucket += k;
-        if (bucket >= n) {
-          bucket -= n;
-          pat[(i + rot) % n] = true;
-        }
-      }
-    }
-
-    uint32_t rng = static_cast<uint32_t>(ec.seed) * 2654435761U + 17U;
+    uint32_t lenMask = (n >= 32) ? 0xFFFFFFFFUL : ((1UL << n) - 1UL);
+    uint32_t hits = ux::euclidMask(n, ec.pulses, ec.rotation) ^ (ec.xorMask & lenMask);
+    uint32_t rng = ux::euclidSeed(ec.seed);
+    uint8_t ordinal = 0;
     for (uint8_t i = 0; i < n; ++i) {
-      bool manualXor = ((ec.xorMask >> i) & 1U) != 0;
-      bool hit = pat[i] ^ manualXor;
       Step& st = tr.steps[i];
-      st.active = hit;
-      st.tieSteps = 1;
-      st.prob = ec.prob;
-      if (hit) {
-        rng = rng * 1664525U + 1013904223U;
-        uint8_t vel = (i == 0 || ((rng >> 24) & 3) == 0)
-                          ? ec.accentVel
-                          : static_cast<uint8_t>(max<int>(35, static_cast<int>(ec.accentVel) - 25));
-        st.vel = vel;
-        clearStepNotes(tIdx, i);
-        addStepNote(tIdx, i, ec.baseNote, vel);
+      if (!st.active && st.headNote >= 0) clearStepNotes(tIdx, i); // never resurrect hidden notes
+      if ((hits >> i) & 1U) {
+        addStepNote(tIdx, i, laneNote, ux::euclidVelocity(ordinal++, ec.accentVel, rng));
+        st.tieSteps = 1;
+        st.prob = ec.prob;
+      } else {
+        removeStepNote(tIdx, i, laneNote);
       }
-    }
-    for (uint8_t i = n; i < MAX_STEPS; ++i) {
-      tr.steps[i].active = false;
     }
   }
 
-  void toggleEuclideanXor(uint8_t tIdx, uint8_t stepIdx) {
+  // Remove a note lane from every step (used when the melodic Euclid base note moves).
+  void eraseNoteLane(uint8_t tIdx, uint8_t note) {
+    Lock lk(seqMutex);
+    for (uint8_t s = 0; s < MAX_STEPS; ++s) removeStepNote(tIdx, s, note);
+  }
+
+  void toggleEuclideanXor(uint8_t tIdx, uint8_t stepIdx, uint8_t laneNote) {
     Lock lk(seqMutex);
     Track& tr = tracks[tIdx & 0x07];
     tr.euclid.xorMask ^= (1UL << (stepIdx & 0x1F));
-    applyEuclidean(tIdx);
+    applyEuclidean(tIdx, laneNote);
   }
+
+  // Remove a single note from a step; the step deactivates when its last note is gone.
+  bool removeStepNote(uint8_t tIdx, uint8_t sIdx, uint8_t note) {
+    Lock lk(seqMutex);
+    Step& st = tracks[tIdx & 0x07].steps[sIdx & 0x1F];
+    uint8_t target = note & 0x7F;
+    int16_t prev = -1;
+    for (int16_t cur = st.headNote; cur >= 0; cur = notePool[cur].next) {
+      if (notePool[cur].note == target) {
+        if (prev < 0) st.headNote = notePool[cur].next;
+        else notePool[prev].next = notePool[cur].next;
+        freeNode(cur);
+        st.active = (st.headNote >= 0);
+        if (!st.active) st.tieSteps = 1;
+        return true;
+      }
+      prev = cur;
+    }
+    return false;
+  }
+
+  // --- Performance FX: beat-repeat roll & kill (gap) ---
+  // Roll: the tracks in `trackMask` loop `steps` steps starting at the next step that fires.
+  void setRoll(uint8_t steps, uint8_t trackMask) {
+    Lock lk(seqMutex);
+    rollSteps = steps;
+    rollMask = steps ? trackMask : 0;
+    for (auto& a : rollAnchor) a = ROLL_UNANCHORED;
+  }
+
+  void setKillMask(uint8_t mask) {
+    killMask = mask;
+    syncTrackMutes();
+  }
+  uint8_t currentKillMask() const { return killMask; }
 
   // --- NVS Persistence for 8-Track Suitcase Config ---
   struct TrackPersist {
@@ -646,6 +662,12 @@ private:
   PendingRatchet ratchets[16];
 
   uint8_t  curGlobalSwing = 50;
+  static constexpr uint32_t ROLL_UNANCHORED = 0xFFFFFFFFUL;
+  uint8_t  rollSteps = 0;      // Beat-repeat length in steps (0 = off)
+  uint8_t  rollMask  = 0;      // Tracks affected by the roll
+  uint32_t rollAnchor[NUM_TRACKS] = {};
+  uint8_t  rollBase[NUM_TRACKS]   = {};
+  volatile uint8_t killMask = 0; // Performance 'Kill': momentarily silenced tracks
   volatile bool recording = false;
   volatile bool playheadDirty = false;
   uint32_t prngState = 0x12345678U;
@@ -862,6 +884,13 @@ public:
       uint32_t stepNum = (tick / pairTicks) * 2U + (fireOdd ? 1U : 0U);
       uint8_t len = constrain(tr.length, 1, 32);
       uint8_t sIdx = static_cast<uint8_t>(stepNum % len);
+      if (rollSteps && ((rollMask >> tIdx) & 1U)) {
+        if (rollAnchor[tIdx] == ROLL_UNANCHORED) {
+          rollAnchor[tIdx] = stepNum;
+          rollBase[tIdx] = sIdx;
+        }
+        sIdx = static_cast<uint8_t>((rollBase[tIdx] + (stepNum - rollAnchor[tIdx]) % rollSteps) % len);
+      }
       tr.curStep = sIdx;
       playheadDirty = true;
 

@@ -11,11 +11,17 @@
 #include "midi_router.h"
 #include "sequencer.h"
 #include "ui/tft_widgets.h"
+#include "ux/gestures.h"
+#include "ux/surface_map.h"
 
+// Launchkey Mini MK4 surface controller.
+// The grammar (modes, banks, pad layouts, context layers, guards) is declared in ux/surface_map.h;
+// this class routes every input through that table:  input -> current BankDef -> handler.
 class SynthController : public Lk4Handler {
 public:
-  enum class Workspace : uint8_t { TrackMix = 0, Sequencer = 1, Euclidean = 2, DrumPads = 3 };
-  enum class EncMode   : uint8_t { Plugin = 0, Mixer = 1, Sends = 2, Transport = 3 };
+  using Mode = ux::Mode;
+  using Bank = ux::Bank;
+  using Pads = ux::Pads;
 
   SynthController(MidiRouter& r, Sequencer& s, LaunchkeyMk4Card& lkCard)
       : router(r), seq(s), synth(r.sam()), l6(r.l6()), transpose(s.transposer()), lk(lkCard) {}
@@ -29,30 +35,20 @@ public:
   bool cellsMuted() const { return cellsPlayer && cellsPlayer->isMuted(); }
   const char* cellsPieceName() const { return cellsPlayer ? cellsPlayer->pieceName() : ""; }
 
-  // --- Lk4Handler Semantic Callbacks ---
+  // ===========================================================================================
+  // Lk4Handler: raw surface events
+  // ===========================================================================================
   void onLk4Connected() override {
-    shiftHeld = false;
-    funcHeld = false;
-    funcComboUsed = false;
-    funcCopySourceStep = -1;
-    sceneHeld = false;
-    sceneComboUsed = false;
-    heldPad = -1;
-    heldPadUsedAsMod = false;
+    resetGestures();
+    lastPadMode = lk4::PAD_MODE_DAW;
     inCustomEncMode = false;
-    encMapOverlayUntilMs = 0;
+    syncLaunchkeyEncMode();
     showPopup("DAW Connected", seq.track(activeTrack).label);
     padsDirty = statDirty = popupDirty = lcdDirty = true;
   }
 
   void onLk4Disconnected() override {
-    shiftHeld = false;
-    funcHeld = false;
-    funcCopySourceStep = -1;
-    sceneHeld = false;
-    heldPad = -1;
-    heldPadUsedAsMod = false;
-    encMapOverlayUntilMs = 0;
+    resetGestures();
     releaseAllLiveNotes();
     snprintf(lastLabel, sizeof(lastLabel), "Waiting USB...");
     snprintf(lastValue, sizeof(lastValue), "Plug Launchkey");
@@ -61,44 +57,55 @@ public:
   }
 
   void onLk4Activity(uint32_t nowMs) override { router.markUsbActivity(nowMs); }
-
   void onLk4KeybedMsg(const mc::MidiMsg& ev) override { handleKeybedPort(ev, ev.type()); }
 
   void onLk4Shift(bool held) override {
     if (held != shiftHeld) {
       shiftHeld = held;
-      if (held && workspace == Workspace::Sequencer && isDrumSeqTrack()) {
-        showPopup("PICK DRUM LANE", gm::DRUM_PAD_NAMES[selectedDrumPad]);
-      }
       padsDirty = true;
     }
   }
 
-  void onLk4EncModeReport(uint8_t hwMode) override { handleLaunchkeyEncModeReport(hwMode); }
-
-  void onLk4PadPress(uint8_t padIdx, uint8_t vel) override { handleDawPadPress(padIdx, vel); }
-
-  void onLk4PadRelease(uint8_t padIdx) override { handleDawPadRelease(padIdx); }
-
-  void onLk4Encoder(uint8_t encIdx, int val, bool isRel) override { dispatchEncoder(encIdx, val, isRel); }
-
-  void onLk4DawButton(uint8_t cc, bool pressed) override { handleDawButton(cc, pressed); }
-
-  void cycleWorkspace() {
-    workspace = static_cast<Workspace>((static_cast<uint8_t>(workspace) + 1) % 4);
-    heldPad = -1;
-    heldPadUsedAsMod = false;
-    encMapOverlayUntilMs = 0;
-    showPopup("Workspace", workspaceLongName());
-    padsDirty = statDirty = lcdDirty = true;
+  // Shift + Pad 1..4 (hardware encoder modes) -> companion modes
+  void onLk4EncModeReport(uint8_t hwMode) override {
+    if (hwMode >= lk4::ENC_MODE_CUSTOM1) {
+      inCustomEncMode = true;
+      showPopup("Enc Mode", "Custom -> Bus C");
+      return;
+    }
+    inCustomEncMode = false;
+    switch (hwMode) {
+      case lk4::ENC_MODE_PLUGIN:    enterMode(Mode::Tracks); break;
+      case lk4::ENC_MODE_MIXER:     enterMode(Mode::Mixer); break;
+      case lk4::ENC_MODE_SENDS:     enterMode(Mode::Fx); break;
+      case lk4::ENC_MODE_TRANSPORT: enterMode(Mode::Sequence); break;
+      default: break;
+    }
   }
 
-  // AtomS3R BtnA click: cleanly toggles Bank 1/2 <-> 2/2 within the active Encoder Mode
+  // Shift + Pad 9 re-selects the DAW pad mode -> toggles Global. Returning to DAW pads from the
+  // device's own Drum/Chord/Custom pad modes only repaints (it must not jump into Global).
+  void onLk4PadModeReport(uint8_t padMode) override {
+    lk.invalidateLeds();
+    padsDirty = statDirty = true;
+    if (padMode == lk4::PAD_MODE_DAW && lastPadMode == lk4::PAD_MODE_DAW && shiftHeld) {
+      enterMode(mode == Mode::Global ? modeBeforeGlobal : Mode::Global);
+    }
+    lastPadMode = padMode;
+  }
+
+  void onLk4PadPress(uint8_t padIdx, uint8_t vel) override { handlePadPress(padIdx, vel); }
+  void onLk4PadRelease(uint8_t padIdx) override { handlePadRelease(padIdx); }
+  void onLk4Encoder(uint8_t encIdx, int val, bool isRel) override { dispatchEncoder(encIdx, val, isRel); }
+  void onLk4DawButton(uint8_t cc, bool pressed) override { handleButton(cc, pressed); }
+
+  // ===========================================================================================
+  // App hooks (main.cpp)
+  // ===========================================================================================
+  // AtomS3R BtnA click: next bank of the current mode (wraps)
   void cyclePage() {
-    uint8_t m = static_cast<uint8_t>(encMode);
-    encBank[m] = (encBank[m] + 1) & 1;
-    showEncBankGrid();
-    padsDirty = statDirty = lcdDirty = true;
+    uint8_t n = ux::bankCount(mode);
+    selectBank(static_cast<uint8_t>((bankIdx[static_cast<uint8_t>(mode)] + 1) % n));
   }
 
   void triggerPanic() {
@@ -120,9 +127,7 @@ public:
     padsDirty = statDirty = lcdDirty = true;
   }
 
-  void notifyExternalConfigChanged() {
-    padsDirty = statDirty = lcdDirty = true;
-  }
+  void notifyExternalConfigChanged() { padsDirty = statDirty = lcdDirty = true; }
 
   bool consumeWifiToggleRequest() {
     bool req = wifiToggleReq;
@@ -135,24 +140,20 @@ public:
       encMapOverlayUntilMs = 0;
       lcdDirty = true;
     }
-
-    if (cellsPlayer && cellsPlayer->consumeDirty()) {
-      padsDirty = statDirty = lcdDirty = true;
-    }
-
+    if (cellsPlayer && cellsPlayer->consumeDirty()) padsDirty = statDirty = lcdDirty = true;
     if (seq.consumePlayheadDirty()) {
-      if (workspace == Workspace::Sequencer || workspace == Workspace::Euclidean) {
-        padsDirty = true;
-      }
+      Pads p = def().pads;
+      if (p == Pads::Steps || p == Pads::Euclid) padsDirty = true;
       lcdDirty = true;
     }
+    pollLiveFeedback(nowMs);
 
     if (!lk.isDawActive()) return;
     if (!padsDirty && !statDirty && !popupDirty) return;
     if (nowMs - lastOledMs < 35) return;
 
     if (padsDirty) {
-      sendPads();
+      sendSurfaceLeds(nowMs);
       padsDirty = false;
     }
     if (statDirty) {
@@ -166,21 +167,36 @@ public:
     lastOledMs = nowMs;
   }
 
-  // --- Accessors for AtomDisplay ---
+  // ===========================================================================================
+  // Read-only state for AtomDisplay
+  // ===========================================================================================
   bool isDawActive() const { return lk.isDawActive(); }
-  Workspace currentWorkspace() const { return workspace; }
-  EncMode currentEncMode() const { return encMode; }
-  uint8_t activeEncBank() const { return encBank[static_cast<uint8_t>(encMode)]; }
+  Mode currentMode() const { return mode; }
+  Bank currentBank() const { return ux::bankAt(mode, bankIdx[static_cast<uint8_t>(mode)]); }
+  const ux::BankDef& def() const { return ux::bankDef(currentBank()); }
+  uint8_t activeBankIndex() const { return bankIdx[static_cast<uint8_t>(mode)]; }
+  const char* bankTag() const { return def().tag; }
+  const char* bankTitle() const { return def().title; }
+  const char* modeShortName() const {
+    static const char* const S[ux::MODE_COUNT] = {"TRK", "MIX", "FX", "SEQ", "GLB"};
+    return S[static_cast<uint8_t>(mode)];
+  }
   uint8_t activeTrackIdx() const { return activeTrack; }
-  uint8_t activeStepBank() const { return stepBank; }
-  uint8_t activeMixerBank() const { return encBank[static_cast<uint8_t>(EncMode::Mixer)]; }
+  uint8_t activeStepBank() const { return stepPage; }
   uint8_t activeL6StripIdx() const { return lastL6Idx; }
-  bool isDrumSeqTrack() const { return seq.track(activeTrack).midiCh == 10; }
+  bool showsL6() const { return currentBank() == Bank::MixL6; }
+  bool showsEuclid() const { return currentBank() == Bank::Euclid; }
+  bool isDrumSeqTrack() const { return isDrumTrack(activeTrack); }
   uint8_t selectedDrumPadIdx() const { return selectedDrumPad; }
   uint8_t selectedDrumNote() const { return gm::DRUM_PAD_NOTES[selectedDrumPad]; }
   const char* selectedDrumName() const { return gm::DRUM_PAD_NAMES[selectedDrumPad]; }
+  // Note lane the step grid highlights: selected drum voice, or the Euclid base note.
+  bool showsNoteLane() const { return isDrumSeqTrack() || showsEuclid(); }
+  uint8_t laneNote() const {
+    return isDrumSeqTrack() ? selectedDrumNote() : seq.track(activeTrack).euclid.baseNote;
+  }
   int8_t copySourceStep() const { return funcHeld ? funcCopySourceStep : -1; }
-  uint8_t lastDrumVel() const { return lastDrumHitVel; }
+  bool isTransposeHeld() const { return transpose.armed; }
   const char* lastParamLabel() const { return lastLabel; }
   const char* lastParamValue() const { return lastValue; }
   bool lastParamHasBar() const { return lastHasBar; }
@@ -191,121 +207,64 @@ public:
   bool isEncMapOverlayActive(uint32_t nowMs) const {
     return encMapOverlayUntilMs != 0 && static_cast<int32_t>(encMapOverlayUntilMs - nowMs) > 0;
   }
-
-  const char* workspaceShortName() const {
-    switch (workspace) {
-      case Workspace::TrackMix:  return "TRK";
-      case Workspace::Sequencer: return "SEQ";
-      case Workspace::Euclidean: return "EUC";
-      case Workspace::DrumPads:  return "DRM";
-    }
-    return "TRK";
+  mc::EventLoopPlayer::StatusSnapshot cellsStatus() const {
+    return cellsPlayer ? cellsPlayer->snapshot() : mc::EventLoopPlayer::StatusSnapshot{};
   }
-
-  const char* workspaceLongName() const {
-    switch (workspace) {
-      case Workspace::TrackMix:  return "Track / Mix";
-      case Workspace::Sequencer: return "Step Sequencer";
-      case Workspace::Euclidean: return "Euclidean Gen";
-      case Workspace::DrumPads:  return "Drum Pads";
-    }
-    return "Track / Mix";
-  }
-
-  const char* encModeShortName() const {
-    uint8_t b = activeEncBank();
-    switch (encMode) {
-      case EncMode::Plugin:    return b == 0 ? "PLG1" : "PLG2";
-      case EncMode::Mixer:     return b == 0 ? "TRK1" : "L6M2";
-      case EncMode::Sends:     return b == 0 ? "SND1" : "CFG2";
-      case EncMode::Transport: return b == 0 ? "SEQ1" : "EUC2";
-    }
-    return "PLG1";
-  }
-
-  const char* encBankTitle() const {
-    uint8_t b = activeEncBank();
-    switch (encMode) {
-      case EncMode::Plugin:    return b == 0 ? "Plug-in 1/2"   : "Plug-in 2/2";
-      case EncMode::Mixer:     return b == 0 ? "Mixer 1/2 Trk" : "Mixer 2/2 L6M";
-      case EncMode::Sends:     return b == 0 ? "Sends 1/2 FX"  : "Sends 2/2 Cfg";
-      case EncMode::Transport: return b == 0 ? "Transp 1/2 Seq": "Transp 2/2 Euc";
-    }
-    return "Plug-in 1/2";
-  }
+  uint8_t cellsBarPage() const { return barPage; }
 
   void fillActiveEncLabels(const char* out[8]) const {
-    uint8_t b = activeEncBank();
+    const ux::BankDef& d = def();
+    for (int i = 0; i < 8; ++i) out[i] = d.knobs[i];
     const Track& tr = seq.track(activeTrack);
-    bool isExt = (tr.bus == BusRoute::BusC_Ext);
-    if (encMode == EncMode::Plugin) {
-      if (b == 0) {
-        out[0] = "Pgm";
-        out[1] = isExt ? "Bank" : (tr.midiCh == 10 ? "Kit" : "Fam");
-        out[2] = "Vol"; out[3] = "Pan";
-        out[4] = isExt ? "Mac1" : "Rev";
-        out[5] = isExt ? "Mac2" : "Cho";
-        out[6] = "Cut"; out[7] = "Res";
-      } else {
-        static const char* const L[8] = {"Atk", "Dec", "Rel", "Gld", "VRat", "VDep", "VDly", "Expr"};
-        for (int i = 0; i < 8; ++i) out[i] = L[i];
-      }
-    } else if (encMode == EncMode::Mixer) {
-      static const char* const L0[8] = {"T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"};
-      static const char* const L1[8] = {"CH1", "CH2", "CH3", "CH4", "CH5", "CH6", "CH7", "CH8"};
-      for (int i = 0; i < 8; ++i) out[i] = (b == 0) ? L0[i] : L1[i];
-    } else if (encMode == EncMode::Sends) {
-      static const char* const L0[8] = {"RevT", "RevL", "RevD", "ChoT", "ChoL", "ChoD", "MVol", "CMF"};
-      static const char* const L1[8] = {"Bus", "Ch", "Pgm", "Bank", "TrFl", "ScLk", "Pan", "Vol"};
-      for (int i = 0; i < 8; ++i) out[i] = (b == 0) ? L0[i] : L1[i];
-    } else {
-      static const char* const L0[8] = {"BPM", "GSwg", "Len", "Div", "TSwg", "Rot", "Gate", "Prob"};
-      static const char* const L1[8] = {"Stp", "Pls", "Rot", "Note", "Vel", "Prob", "Seed", "Scl"};
-      for (int i = 0; i < 8; ++i) out[i] = (b == 0) ? L0[i] : L1[i];
+    bool ext = (tr.bus == BusRoute::BusC_Ext);
+    if (d.bank == Bank::Sound) {
+      out[1] = ext ? "Bank" : (tr.midiCh == 10 ? "Kit" : "Fam");
+      if (ext) { out[4] = "Mac1"; out[5] = "Mac2"; }
+    } else if (d.bank == Bank::Euclid && isDrumSeqTrack()) {
+      out[3] = "Lane";
     }
   }
 
   void fillActiveEncValues(char out[8][6]) const {
-    uint8_t b = activeEncBank();
     const Track& tr = seq.track(activeTrack);
-    bool isExt = (tr.bus == BusRoute::BusC_Ext);
+    bool ext = (tr.bus == BusRoute::BusC_Ext);
+    for (int i = 0; i < 8; ++i) snprintf(out[i], 6, "-");
     auto panShort = [](char* dst, uint8_t p) {
       int c = static_cast<int>(p) - 64;
       if (c == 0) snprintf(dst, 6, "C");
       else if (c < 0) snprintf(dst, 6, "L%d", -c);
       else snprintf(dst, 6, "R%d", c);
     };
-    if (encMode == EncMode::Plugin) {
-      if (b == 0) {
+    switch (currentBank()) {
+      case Bank::Sound:
         snprintf(out[0], 6, "%d", tr.program);
-        if (isExt) snprintf(out[1], 6, "%d", tr.bank);
+        if (ext) snprintf(out[1], 6, "%d", tr.bank);
         else if (tr.midiCh == 10) snprintf(out[1], 6, "K%d", gm::drumKitIndex(tr.program));
         else snprintf(out[1], 6, "%.4s", gm::FAMILY_NAMES[tr.program / 8]);
         snprintf(out[2], 6, "%d", tr.volume);
         panShort(out[3], tr.pan);
-        snprintf(out[4], 6, "%d", isExt ? tr.macro1 : tr.reverb);
-        snprintf(out[5], 6, "%d", isExt ? tr.macro2 : tr.chorus);
+        snprintf(out[4], 6, "%d", ext ? tr.macro1 : tr.reverb);
+        snprintf(out[5], 6, "%d", ext ? tr.macro2 : tr.chorus);
         snprintf(out[6], 6, "%d", tr.cutoff);
         snprintf(out[7], 6, "%d", tr.resonance);
-      } else {
-        snprintf(out[0], 6, "%d", tr.attack);
-        snprintf(out[1], 6, "%d", tr.decay);
-        snprintf(out[2], 6, "%d", tr.release);
-        snprintf(out[3], 6, "%d", tr.glideTime);
-        snprintf(out[4], 6, "%d", tr.vibRate);
-        snprintf(out[5], 6, "%d", tr.vibDepth);
-        snprintf(out[6], 6, "%d", tr.vibDelay);
-        snprintf(out[7], 6, "%d", tr.expr);
+        break;
+      case Bank::Tone: {
+        const uint8_t v[8] = {tr.attack, tr.decay, tr.release, tr.glideTime,
+                              tr.vibRate, tr.vibDepth, tr.vibDelay, tr.expr};
+        for (int i = 0; i < 8; ++i) snprintf(out[i], 6, "%d", v[i]);
+        if (tr.glideTime == 0) snprintf(out[3], 6, "OFF");
+        break;
       }
-    } else if (encMode == EncMode::Mixer) {
-      for (int i = 0; i < 8; ++i) {
-        uint8_t v = (b == 0) ? seq.track(i).volume : l6.strip(i).level;
-        bool m = (b == 0) ? seq.isTrackEffectivelyMuted(i) : l6.effectiveMuted(i);
-        if (m) snprintf(out[i], 6, "MUTE");
-        else snprintf(out[i], 6, "%d", v);
-      }
-    } else if (encMode == EncMode::Sends) {
-      if (b == 0) {
+      case Bank::MixTracks:
+      case Bank::MixL6:
+        for (int i = 0; i < 8; ++i) {
+          bool isL6 = showsL6();
+          bool m = isL6 ? l6.effectiveMuted(i) : seq.isTrackEffectivelyMuted(i);
+          if (m) snprintf(out[i], 6, "MUTE");
+          else snprintf(out[i], 6, "%d", isL6 ? l6.strip(i).level : seq.track(i).volume);
+        }
+        break;
+      case Bank::FxMaster: {
         const auto& gl = synth.globals();
         snprintf(out[0], 6, "%.4s", gm::REVERB_TYPES[gl.reverbType]);
         snprintf(out[1], 6, "%d", gl.reverbLevel);
@@ -315,18 +274,20 @@ public:
         snprintf(out[5], 6, "%d", gl.chorusDepth);
         snprintf(out[6], 6, "%d", gl.masterVol);
         snprintf(out[7], 6, "%+d", static_cast<int>(router.getCircuitMasterFilter()) - 64);
-      } else {
-        snprintf(out[0], 6, "%.4s", busRouteShortName(tr.bus));
-        snprintf(out[1], 6, "C%d", tr.midiCh);
-        snprintf(out[2], 6, "%d", tr.program);
-        snprintf(out[3], 6, "%d", tr.bank);
-        snprintf(out[4], 6, "%s", tr.transposeFollow ? "ON" : "OFF");
-        snprintf(out[5], 6, "%s", tr.scaleLock ? "ON" : "OFF");
-        panShort(out[6], tr.pan);
-        snprintf(out[7], 6, "%d", tr.volume);
+        break;
       }
-    } else {
-      if (b == 0) {
+      case Bank::TrackConfig: {
+        const Track& ct = seq.track(configTarget());
+        snprintf(out[0], 6, "%.4s", busRouteShortName(ct.bus));
+        snprintf(out[1], 6, "C%d", ct.midiCh);
+        snprintf(out[2], 6, "%d", ct.program);
+        snprintf(out[3], 6, "%d", ct.bank);
+        snprintf(out[4], 6, "%s", ct.transposeFollow ? "ON" : "OFF");
+        snprintf(out[5], 6, "%s", ct.scaleLock ? "ON" : "OFF");
+        mc::music::formatNote(ct.defaultNote, out[6], 6);
+        break;
+      }
+      case Bank::Steps:
         snprintf(out[0], 6, "%u", seq.bpm());
         snprintf(out[1], 6, "%d%%", seq.globalSwing());
         snprintf(out[2], 6, "%d", tr.length);
@@ -335,25 +296,38 @@ public:
         snprintf(out[5], 6, "<->");
         snprintf(out[6], 6, "%d%%", tr.defaultGate);
         snprintf(out[7], 6, "%+d", static_cast<int>(tr.probBias));
-      } else {
+        break;
+      case Bank::Euclid: {
         const auto& ec = tr.euclid;
         snprintf(out[0], 6, "%d", ec.steps);
         snprintf(out[1], 6, "%d", ec.pulses);
-        snprintf(out[2], 6, "%d", ec.rotation);
-        mc::music::formatNote(ec.baseNote, out[3], 6);
+        snprintf(out[2], 6, "%d", ec.rotation % max<int>(1, ec.steps));
+        if (isDrumSeqTrack()) snprintf(out[3], 6, "%.5s", selectedDrumName());
+        else mc::music::formatNote(ec.baseNote, out[3], 6);
         snprintf(out[4], 6, "%d", ec.accentVel);
         snprintf(out[5], 6, "%d%%", ec.prob);
         snprintf(out[6], 6, "%d", ec.seed);
-        snprintf(out[7], 6, "%.4s", mc::music::SCALE_NAMES[static_cast<uint8_t>(transpose.scale)]);
+        break;
       }
+      case Bank::Cells: {
+        auto s = cellsStatus();
+        if (s.loaded) snprintf(out[0], 6, "%lu/%lu", static_cast<unsigned long>(s.currentBar + 1),
+                               static_cast<unsigned long>(s.totalBars));
+        if (cellsLoopBars) snprintf(out[1], 6, "%u", cellsLoopBars);
+        else snprintf(out[1], 6, "OFF");
+        break;
+      }
+      case Bank::Global:
+        snprintf(out[0], 6, "%.5s", mc::music::SCALE_NAMES[static_cast<uint8_t>(transpose.scale)]);
+        mc::music::formatNote(transpose.rootNote, out[1], 6);
+        snprintf(out[2], 6, "%.5s", mc::music::QUANT_NAMES[static_cast<uint8_t>(transpose.quantize)]);
+        break;
     }
   }
 
   const char* trackPatchName(uint8_t tIdx) const {
     const Track& t = seq.track(tIdx);
-    if (t.bus == BusRoute::BusA_Sam || t.bus == BusRoute::BusA_And_C) {
-      return (t.midiCh == 10) ? gm::drumKitName(t.program) : gm::PATCH_NAMES[t.program];
-    }
+    if (isSamBus(t.bus)) return (t.midiCh == 10) ? gm::drumKitName(t.program) : gm::PATCH_NAMES[t.program];
     return t.label;
   }
 
@@ -373,28 +347,40 @@ private:
   mc::EventLoopPlayer* cellsPlayer = nullptr;
   mc::ParamRegistry*   paramReg    = nullptr;
 
-  Workspace workspace  = Workspace::TrackMix;
-  EncMode   encMode    = EncMode::Plugin;
-  uint8_t   encBank[4] = {0, 0, 0, 0}; // Remembered 0 (1/2) or 1 (2/2) per Encoder Mode
-  uint8_t   activeTrack     = 0;       // 0..7 (Tracks 1..8)
-  uint8_t   stepBank        = 0;       // 0: Steps 1-16, 1: Steps 17-32
-  uint8_t   lastL6Idx       = 0;       // 0..7 last touched L6max strip
-  uint8_t   selectedDrumPad = 8;       // 0..15 (default 8 = Kick 1, note 36)
+  // --- Navigation state ---
+  Mode    mode             = Mode::Tracks;
+  Mode    modeBeforeGlobal = Mode::Tracks;
+  uint8_t bankIdx[ux::MODE_COUNT] = {};  // remembered bank per mode
+  uint8_t activeTrack      = 0;          // 0..7
+  uint8_t stepPage         = 0;          // Pad ▲/▼ in Steps/Euclid: 0 = 1-16, 1 = 17-32
+  uint8_t barPage          = 0;          // Pad ▲/▼ in Cells: bars 1-8, 9-16, ...
+  uint8_t lanePage         = 0;          // Pad ▲/▼ in a drum lane picker: 0 = core kit, 1 = aux perc
+  uint8_t lastL6Idx        = 0;
+  uint8_t selectedDrumPad  = 8;          // 0..15 (8 = Kick 1)
+  uint8_t lastPadMode      = lk4::PAD_MODE_DAW;
 
+  // --- Modifiers & gestures ---
   bool   shiftHeld          = false;
   bool   funcHeld           = false;
   bool   funcComboUsed      = false;
-  int8_t funcCopySourceStep = -1;      // 0..31 while Func-copying in Sequencer
-  bool   sceneHeld          = false;
-  bool   sceneComboUsed     = false;
+  int8_t funcCopySourceStep = -1;
+  bool   contextHeld        = false;
   bool   inCustomEncMode    = false;
   bool   wifiToggleReq      = false;
-
-  int8_t heldPad           = -1;       // 0..15 or -1
-  bool   heldPadUsedAsMod  = false;
-  bool   stepRecCleared    = false;
-
+  int8_t heldPad            = -1;   // target pad held for encoder edits (steps, strips, config)
+  bool   heldPadUsedAsMod   = false;
+  bool   stepRecCleared     = false;
+  ux::TapHold latch;                // tap = latch / hold = momentary pads
   StepClipboard stepClip;
+
+  // --- Performance FX (FX bank pads) ---
+  uint8_t fxOn      = 0;     // bit per ux::pad::Fx
+  uint8_t fxTargets = 0xFF;  // tracks receiving the performance FX
+  uint8_t appliedRoll = 0, appliedRollMask = 0;
+  uint8_t cellsLoopBars = 0; // Cells encoder 2 loop window (0 = off)
+
+  // Pad-tag for TapHold actions
+  enum Tag : uint8_t { TAG_MUTE = 1, TAG_SOLO, TAG_FX, TAG_CELLS_MUTE };
 
   // Stuck-note & sustain tracking for live keybed playing
   struct LiveVoice {
@@ -404,31 +390,67 @@ private:
   };
   LiveVoice heldKeys[128];
   LiveVoice sustainVoice;
-  LiveVoice auditionVoice;
+  LiveVoice padSustainVoice;
 
+  // --- Feedback state ---
   bool     padsDirty  = false;
   bool     statDirty  = false;
   bool     popupDirty = false;
   bool     lcdDirty   = true;
   uint32_t lastOledMs = 0;
   uint32_t encMapOverlayUntilMs = 0;
+  uint32_t activitySig = 0;
+  uint32_t cellsBarSig = 0xFFFFFFFF;
 
   enum class PopupKind : uint8_t { Line3 = 0, Grid2x4 = 1 };
   PopupKind popupKind = PopupKind::Line3;
 
-  char    lastLabel[24]       = "Waiting USB...";
-  char    lastValue[24]       = "Plug Launchkey";
-  char    popupSub[24]        = "";
-  const char* popupGrid[8]    = {};
-  bool    lastHasBar          = false;
-  bool    lastBarBipolar      = false;
-  int     lastBarVal          = 0;
-  int     lastBarMin          = 0;
-  int     lastBarMax          = 127;
+  char        lastLabel[24]  = "Waiting USB...";
+  char        lastValue[24]  = "Plug Launchkey";
+  char        popupSub[24]   = "";
+  const char* popupGrid[8]   = {};
+  bool        lastHasBar     = false;
+  bool        lastBarBipolar = false;
+  int         lastBarVal     = 0;
+  int         lastBarMin     = 0;
+  int         lastBarMax     = 127;
 
-  uint8_t lastDrumHitVel      = 0;
-
+  // ===========================================================================================
+  // Small helpers
+  // ===========================================================================================
   static uint8_t clamp7(int v) { return static_cast<uint8_t>(constrain(v, 0, 127)); }
+  static bool isSamBus(BusRoute b) { return b == BusRoute::BusA_Sam || b == BusRoute::BusA_And_C; }
+  bool isDrumTrack(uint8_t t) const { return seq.track(t).midiCh == 10; }
+  uint8_t stepIndex(uint8_t pad) const { return static_cast<uint8_t>(stepPage * 16 + pad); }
+  uint8_t lanePadToDrum(uint8_t col) const { return static_cast<uint8_t>((lanePage == 0 ? 8 : 0) + col); }
+  uint8_t configTarget() const { return (heldPad >= 0 && heldPad < 8) ? static_cast<uint8_t>(heldPad) : activeTrack; }
+
+  // Relative (+delta) or absolute (0..127) encoder value applied to a 7-bit parameter
+  static uint8_t turn7(uint8_t cur, int val, bool isRel) {
+    return isRel ? clamp7(static_cast<int>(cur) + val) : clamp7(val);
+  }
+  // One detent = one item for enumerations
+  static int turnIdx(int cur, int val, bool isRel, int lo, int hi) {
+    return isRel ? constrain(cur + (val > 0 ? 1 : -1), lo, hi)
+                 : constrain(lo + (val * (hi - lo + 1)) / 128, lo, hi);
+  }
+
+  int8_t firstDrumTrack() const {
+    for (uint8_t i = 0; i < 8; ++i) {
+      if (isDrumTrack(i) && isSamBus(seq.track(i).bus)) return static_cast<int8_t>(i);
+    }
+    return -1;
+  }
+
+  ux::Rgb trackColor(uint8_t t) const {
+    const Track& tr = seq.track(t);
+    return ux::instrumentColor(tr.midiCh == 10, tr.bus == BusRoute::BusC_Ext, tr.program);
+  }
+
+  uint8_t trackActivity(uint8_t t, uint32_t nowMs) const {
+    const Track& tr = seq.track(t);
+    return router.noteActivity(tr.bus, tr.midiCh, nowMs);
+  }
 
   static int8_t drumPadIndexForNote(uint8_t note) {
     for (uint8_t i = 0; i < 16; ++i) {
@@ -456,8 +478,7 @@ private:
     lcdDirty = true;
   }
 
-  void showParamBar(const char* label, const char* valTxt,
-                    int val, int minV, int maxV, bool bipolar = false) {
+  void showParamBar(const char* label, const char* valTxt, int val, int minV, int maxV, bool bipolar = false) {
     popupKind = PopupKind::Line3;
     snprintf(lastLabel, sizeof(lastLabel), "%s", label);
     snprintf(lastValue, sizeof(lastValue), "%s", valTxt);
@@ -474,10 +495,17 @@ private:
     lcdDirty = true;
   }
 
+  // Byte-sized shorthand for the many 0..127 parameter popups
+  void showParam7(const char* label, uint8_t v) {
+    char b[8];
+    snprintf(b, sizeof(b), "%d", v);
+    showParamBar(label, b, v, 0, 127);
+  }
+
   void showGridPopup(const char* title, const char* const cells[8], bool atomEncOverlay = false) {
     popupKind = PopupKind::Grid2x4;
     snprintf(lastLabel, sizeof(lastLabel), "%s", title);
-    snprintf(lastValue, sizeof(lastValue), "%s", encModeShortName());
+    snprintf(lastValue, sizeof(lastValue), "%s", def().tag);
     for (int i = 0; i < 8; ++i) popupGrid[i] = cells[i];
     lastHasBar = false;
     if (atomEncOverlay) encMapOverlayUntilMs = millis() + 1800;
@@ -488,15 +516,14 @@ private:
   void showEncBankGrid() {
     const char* cells[8];
     fillActiveEncLabels(cells);
-    showGridPopup(encBankTitle(), cells, true);
+    showGridPopup(def().title, cells, true);
   }
 
   void selectTrack(uint8_t idx) {
     activeTrack = idx & 0x07;
     char title[24];
     const Track& tr = seq.track(activeTrack);
-    snprintf(title, sizeof(title), "T%d:%s [%s]", activeTrack + 1, tr.label,
-             busRouteShortName(tr.bus));
+    snprintf(title, sizeof(title), "T%d:%s [%s]", activeTrack + 1, tr.label, busRouteShortName(tr.bus));
     showPopup(title, trackPatchName(activeTrack));
     padsDirty = statDirty = true;
   }
@@ -512,53 +539,719 @@ private:
       router.cc(sustainVoice.bus, sustainVoice.ch, 64, 0);
       sustainVoice.ch = 0;
     }
-    if (auditionVoice.ch != 0) {
-      router.noteOff(auditionVoice.bus, auditionVoice.ch, auditionVoice.note, 0);
-      auditionVoice.ch = 0;
-    }
+    setPadSustain(false);
   }
 
-  void syncLaunchkeyEncMode() {
-    uint8_t hwMode = lk4::ENC_MODE_PLUGIN;
-    switch (encMode) {
-      case EncMode::Mixer:     hwMode = lk4::ENC_MODE_MIXER; break;
-      case EncMode::Plugin:    hwMode = lk4::ENC_MODE_PLUGIN; break;
-      case EncMode::Sends:     hwMode = lk4::ENC_MODE_SENDS; break;
-      case EncMode::Transport: hwMode = lk4::ENC_MODE_TRANSPORT; break;
-    }
-    lk.setEncoderMode(hwMode);
-    inCustomEncMode = false;
+  // ===========================================================================================
+  // Navigation: mode -> bank -> (pad page, context)
+  // ===========================================================================================
+  // Momentary pads/layers belong to the layout they were pressed in: settle them on any switch.
+  void resetGestures() {
+    shiftHeld = funcHeld = funcComboUsed = contextHeld = false;
+    funcCopySourceStep = -1;
+    heldPad = -1;
+    heldPadUsedAsMod = false;
+    latch.reset();
+    transpose.armed = false;
+    setPadSustain(false);
+    encMapOverlayUntilMs = 0;
   }
 
-  void handleLaunchkeyEncModeReport(uint8_t modeVal) {
-    if (modeVal >= lk4::ENC_MODE_CUSTOM1) {
-      inCustomEncMode = true;
-      showPopup("Enc Mode", "Custom -> Bus C");
-      return;
-    }
-    inCustomEncMode = false;
-    switch (modeVal) {
-      case lk4::ENC_MODE_MIXER:     encMode = EncMode::Mixer; break;
-      case lk4::ENC_MODE_PLUGIN:    encMode = EncMode::Plugin; break;
-      case lk4::ENC_MODE_SENDS:     encMode = EncMode::Sends; break;
-      case lk4::ENC_MODE_TRANSPORT: encMode = EncMode::Transport; break;
-      default: return;
-    }
+  void settleLayout() {
+    heldPad = -1;
+    heldPadUsedAsMod = false;
+    latch.reset(); // held pads keep their state as if they were tapped
+    transpose.armed = false;
+    setPadSustain(false);
+    contextHeld = false;
+  }
+
+  void enterMode(Mode m) {
+    if (m == Mode::Global && mode != Mode::Global) modeBeforeGlobal = mode;
+    mode = m;
+    settleLayout();
+    syncLaunchkeyEncMode();
     showEncBankGrid();
     padsDirty = statDirty = true;
   }
 
-  // --- USB Port 0: Keys, Pitch, Mod, Sustain, Custom 1-4 Pass-Through ---
-  void handleKeybedPort(const mc::MidiMsg& ev, uint8_t type) {
-    const Track& tr = seq.track(activeTrack);
+  void selectBank(uint8_t idx) {
+    uint8_t n = ux::bankCount(mode);
+    bankIdx[static_cast<uint8_t>(mode)] = static_cast<uint8_t>(idx < n ? idx : n - 1);
+    settleLayout();
+    showEncBankGrid();
+    padsDirty = statDirty = true;
+  }
 
+  void syncLaunchkeyEncMode() {
+    uint8_t hw;
+    switch (mode) {
+      case Mode::Tracks:   hw = lk4::ENC_MODE_PLUGIN; break;
+      case Mode::Mixer:    hw = lk4::ENC_MODE_MIXER; break;
+      case Mode::Fx:       hw = lk4::ENC_MODE_SENDS; break;
+      case Mode::Sequence: hw = lk4::ENC_MODE_TRANSPORT; break;
+      default: return; // Global has no hardware encoder mode; encoders route by our bank anyway
+    }
+    lk.setEncoderMode(hw);
+    inCustomEncMode = false;
+  }
+
+  // ===========================================================================================
+  // Buttons
+  // ===========================================================================================
+  void handleButton(uint8_t cc, bool pressed) {
+    switch (cc) {
+      case lk4::BTN_SCENE_GT: onContextButton(pressed); return;
+      case lk4::BTN_FUNC:     onFuncButton(pressed); return;
+      default: break;
+    }
+    if (!pressed) return;
+    switch (cc) {
+      case lk4::BTN_ENC_UP:
+      case lk4::BTN_ENC_DOWN:  onEncNav(cc == lk4::BTN_ENC_UP ? -1 : 1); break;
+      case lk4::BTN_PAD_UP:
+      case lk4::BTN_PAD_DOWN:  onPadNav(cc == lk4::BTN_PAD_UP ? -1 : 1); break;
+      case lk4::BTN_PLAY:
+        seq.togglePlay();
+        showPopup("Transport", seq.isPlaying() ? "PLAY" : "STOP");
+        padsDirty = statDirty = true;
+        break;
+      case lk4::BTN_RECORD:
+        seq.toggleRecord();
+        showPopup("Record", seq.isRecording() ? "ARMED" : "OFF");
+        padsDirty = statDirty = true;
+        break;
+    }
+  }
+
+  // '>' : hold = context layer of the current bank; release = back. No tap action, no cycling.
+  void onContextButton(bool pressed) {
+    if (def().context == ux::Context::None) {
+      if (pressed) showPopup(def().title, "No context layer");
+      contextHeld = false;
+      return;
+    }
+    contextHeld = pressed;
+    heldPad = -1;
+    if (pressed) showContextGrid();
+    padsDirty = statDirty = true;
+  }
+
+  // Func: Shift+Func = panic · hold step + Func = clear locks/step · hold = ALT modifier · tap = mute
+  void onFuncButton(bool pressed) {
+    if (pressed) {
+      if (shiftHeld) {
+        triggerPanic();
+        funcHeld = false;
+        funcComboUsed = true;
+        return;
+      }
+      if (def().pads == Pads::Steps && heldPad >= 0 && !contextHeld) {
+        clearHeldStep();
+        return;
+      }
+      funcHeld = true;
+      funcComboUsed = false;
+      funcCopySourceStep = -1;
+      if (def().pads == Pads::Steps && !contextHeld) showPopup("COPY: Tap Src", "PadDn=Dup 16->32");
+      padsDirty = true;
+    } else {
+      if (funcHeld && !funcComboUsed) toggleActiveTrackMute();
+      funcHeld = false;
+      funcComboUsed = false;
+      funcCopySourceStep = -1;
+      padsDirty = true;
+    }
+  }
+
+  void toggleActiveTrackMute() {
+    Track& tr = seq.track(activeTrack);
+    tr.muted = !tr.muted;
+    seq.syncTrackMutes();
+    showPopup(tr.muted ? "Track Muted" : "Track Active", tr.label);
+    padsDirty = statDirty = true;
+  }
+
+  // Enc ▲/▼: bank within mode · Shift = prev/next mode (incl. Global)
+  void onEncNav(int dir) {
+    if (shiftHeld) {
+      int m = constrain(static_cast<int>(mode) + dir, 0, ux::MODE_COUNT - 1);
+      enterMode(static_cast<Mode>(m));
+      return;
+    }
+    int b = static_cast<int>(activeBankIndex()) + dir;
+    if (b < 0 || b >= ux::bankCount(mode)) {
+      showEncBankGrid(); // edge: peek the current bank
+      return;
+    }
+    selectBank(static_cast<uint8_t>(b));
+  }
+
+  // Pad ▲/▼: pages the pads of the current bank · Shift = prev/next track
+  void onPadNav(int dir) {
+    if (shiftHeld) {
+      selectTrack(static_cast<uint8_t>(constrain(static_cast<int>(activeTrack) + dir, 0, 7)));
+      return;
+    }
+    if (contextHeld && contextShowsLanes()) {
+      lanePage = (dir < 0) ? 1 : 0;
+      showPopup("Drum Lanes", lanePage ? "Aux Percussion" : "Core Kit");
+      padsDirty = true;
+      return;
+    }
+    if (funcHeld && def().pads == Pads::Steps) {
+      funcComboUsed = true;
+      if (funcCopySourceStep >= 0 && stepClip.valid) {
+        stepPage = (dir < 0) ? 0 : 1;
+        showPopup("Copy Bank", stepPage == 0 ? "Paste in 1-16" : "Paste in 17-32");
+      } else if (dir > 0) {
+        seq.duplicatePage1To2(activeTrack);
+        stepPage = 1;
+        showPopup("Page Duplicate", "1-16 -> 17-32");
+      }
+      padsDirty = statDirty = true;
+      return;
+    }
+    switch (def().padPage) {
+      case ux::PadPage::Preset:   stepPreset(activeTrack, dir); break;
+      case ux::PadPage::StepPage:
+        stepPage = (dir < 0) ? 0 : 1;
+        showPopup("Steps", stepPage == 0 ? "1-16" : "17-32");
+        break;
+      case ux::PadPage::BarPage: {
+        int maxPage = max<int>(0, (static_cast<int>(cellsStatus().totalBars) - 1) / 8);
+        barPage = static_cast<uint8_t>(constrain(static_cast<int>(barPage) + dir, 0, maxPage));
+        char b[16];
+        snprintf(b, sizeof(b), "Bars %d-%d", barPage * 8 + 1, barPage * 8 + 8);
+        showPopup("Cells", b);
+        break;
+      }
+      case ux::PadPage::None: break;
+    }
+    padsDirty = statDirty = true;
+  }
+
+  // Program ±1 (drum tracks: valid SAM2695 kits)
+  void stepPreset(uint8_t t, int dir) {
+    Track& tr = seq.track(t);
+    if (isSamBus(tr.bus) && tr.midiCh == 10) {
+      int k = constrain(static_cast<int>(gm::drumKitIndex(tr.program)) + dir, 0, static_cast<int>(gm::DRUM_KIT_COUNT) - 1);
+      tr.program = gm::DRUM_KITS[k];
+      router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+      showPopup("Drum Kit", gm::drumKitName(tr.program));
+    } else {
+      tr.program = clamp7(static_cast<int>(tr.program) + dir);
+      router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+      char v[24];
+      snprintf(v, sizeof(v), "%03d %s", tr.program, trackPatchName(t));
+      showPopup("Program", v);
+    }
+  }
+
+  // ===========================================================================================
+  // Pads: context layer first, then the bank's layout
+  // ===========================================================================================
+  void handlePadPress(uint8_t idx, uint8_t vel) {
+    if (idx >= 16) return;
+    if (contextHeld) {
+      onContextPad(idx);
+      return;
+    }
+    switch (def().pads) {
+      case Pads::TrackPlay:   onTrackPlayPad(idx, true); break;
+      case Pads::MixerStrip:  onMixerPad(idx, true); break;
+      case Pads::FxPerform:   onFxPad(idx, true); break;
+      case Pads::TrackPick:   onTrackPickPad(idx, true); break;
+      case Pads::Steps:       onStepPadPress(idx, vel); break;
+      case Pads::Euclid:      onEuclidPad(idx); break;
+      case Pads::CellsCue:    onCellsPad(idx, true); break;
+      case Pads::GlobalTools: onGlobalPad(idx); break;
+    }
+  }
+
+  void handlePadRelease(uint8_t idx) {
+    if (idx >= 16) return;
+    if (contextHeld) {
+      if (contextShowsLanes() && idx >= 8) {
+        const Track& tr = seq.track(activeTrack);
+        router.noteOff(tr.bus, tr.midiCh, gm::DRUM_PAD_NOTES[lanePadToDrum(idx - 8)], 0);
+      }
+      return;
+    }
+    switch (def().pads) {
+      case Pads::TrackPlay:   onTrackPlayPad(idx, false); break;
+      case Pads::MixerStrip:  onMixerPad(idx, false); break;
+      case Pads::FxPerform:   onFxPad(idx, false); break;
+      case Pads::TrackPick:   onTrackPickPad(idx, false); break;
+      case Pads::Steps:       onStepPadRelease(idx); break;
+      case Pads::CellsCue:    onCellsPad(idx, false); break;
+      default: break;
+    }
+  }
+
+  // --- TrackPlay: top = select track · bottom = hold-to-play performance keys ---
+  void onTrackPlayPad(uint8_t idx, bool down) {
+    if (idx < 8) {
+      if (down) selectTrack(idx);
+      return;
+    }
+    if (idx == ux::pad::SUSTAIN) {
+      setPadSustain(down);
+      showPopup("Sustain", down ? "HOLD" : "OFF");
+    } else if (idx == ux::pad::TRANSPOSE) {
+      transpose.armed = down; // keys transpose only while the pad is held
+      if (down) showPopup("Transpose", "Play a key");
+      statDirty = true;
+    }
+    padsDirty = true;
+  }
+
+  void setPadSustain(bool on) {
+    if (on) {
+      const Track& tr = seq.track(activeTrack);
+      padSustainVoice = {tr.bus, tr.midiCh, 0};
+      router.cc(tr.bus, tr.midiCh, 64, 127);
+    } else if (padSustainVoice.ch != 0) {
+      router.cc(padSustainVoice.bus, padSustainVoice.ch, 64, 0);
+      padSustainVoice.ch = 0;
+    }
+  }
+
+  // --- MixerStrip: top = hold for channel strip · bottom = mute (Func: solo), tap/hold ---
+  void onMixerPad(uint8_t idx, bool down) {
+    bool isL6 = showsL6();
+    if (idx < 8) {
+      if (down) {
+        heldPad = static_cast<int8_t>(idx);
+        heldPadUsedAsMod = true;
+        char title[20];
+        if (isL6) {
+          lastL6Idx = idx;
+          snprintf(title, sizeof(title), "L6M CH%d STRIP", idx + 1);
+          static const char* const L6_STRIP[8] = {"HiEQ", "MdEQ", "LoEQ", "Pan", "Aux1", "Aux2", "Trim", "Lvl"};
+          showGridPopup(title, L6_STRIP);
+        } else {
+          activeTrack = idx;
+          snprintf(title, sizeof(title), "T%d:%s STRIP", idx + 1, seq.track(idx).label);
+          static const char* const TRK_STRIP[8] = {"Cut", "Res", "Rel", "Pan", "Rev", "Cho", "Expr", "Vol"};
+          showGridPopup(title, TRK_STRIP);
+        }
+      } else if (heldPad == idx) {
+        heldPad = -1;
+      }
+      padsDirty = statDirty = true;
+      return;
+    }
+    uint8_t ch = static_cast<uint8_t>(idx - 8);
+    if (down) {
+      uint8_t tag = funcHeld ? TAG_SOLO : TAG_MUTE;
+      if (funcHeld) funcComboUsed = true;
+      latch.press(idx, millis(), tag);
+      toggleChannel(ch, tag == TAG_SOLO, isL6);
+    } else {
+      uint8_t tag = 0;
+      if (latch.release(idx, millis(), tag)) toggleChannel(ch, tag == TAG_SOLO, isL6); // hold = temporary
+    }
+    padsDirty = true;
+  }
+
+  void toggleChannel(uint8_t ch, bool solo, bool isL6) {
+    char t[20];
+    if (isL6) {
+      lastL6Idx = ch;
+      snprintf(t, sizeof(t), "L6M CH%d", ch + 1);
+      if (solo) l6.toggleSolo(ch); else l6.toggleMute(ch);
+      showPopup(t, solo ? (l6.strip(ch).solo ? "SOLO" : "SOLO OFF") : (l6.strip(ch).muted ? "MUTED" : "ACTIVE"));
+    } else {
+      Track& tr = seq.track(ch);
+      if (solo) tr.solo = !tr.solo; else tr.muted = !tr.muted;
+      seq.syncTrackMutes();
+      showPopup(tr.label, solo ? (tr.solo ? "SOLO" : "SOLO OFF") : (tr.muted ? "MUTED" : "ACTIVE"));
+    }
+    statDirty = true;
+  }
+
+  // --- FxPerform: top = toggle FX target tracks · bottom = performance FX, tap = latch / hold ---
+  void onFxPad(uint8_t idx, bool down) {
+    if (idx < 8) {
+      if (!down) return;
+      fxTargets ^= static_cast<uint8_t>(1U << idx);
+      bool on = (fxTargets >> idx) & 1U;
+      for (uint8_t fx = 0; fx < ux::pad::FX_COUNT; ++fx) {
+        if ((fxOn >> fx) & 1U) applyFxToTrack(fx, idx, on);
+      }
+      refreshFxMasks();
+      char t[20];
+      snprintf(t, sizeof(t), "FX Target T%d", idx + 1);
+      showPopup(t, on ? "ON" : "OFF");
+      padsDirty = true;
+      return;
+    }
+    uint8_t fx = static_cast<uint8_t>(idx - 8);
+    uint8_t tag = 0;
+    if (down) {
+      latch.press(idx, millis(), TAG_FX);
+      setFx(fx, !((fxOn >> fx) & 1U));
+    } else if (latch.release(idx, millis(), tag)) {
+      setFx(fx, !((fxOn >> fx) & 1U)); // hold = momentary
+    }
+    padsDirty = true;
+  }
+
+  bool isRollFx(uint8_t fx) const { return fx >= ux::pad::FX_ROLL4 && fx <= ux::pad::FX_ROLL1; }
+
+  void setFx(uint8_t fx, bool on) {
+    if (((fxOn >> fx) & 1U) == (on ? 1U : 0U)) return;
+    if (on && isRollFx(fx)) {
+      fxOn &= static_cast<uint8_t>(~((1U << ux::pad::FX_ROLL4) | (1U << ux::pad::FX_ROLL2) | (1U << ux::pad::FX_ROLL1)));
+    }
+    if (on) fxOn |= static_cast<uint8_t>(1U << fx);
+    else fxOn &= static_cast<uint8_t>(~(1U << fx));
+    if (!isRollFx(fx) && fx != ux::pad::FX_KILL) {
+      for (uint8_t t = 0; t < 8; ++t) {
+        if ((fxTargets >> t) & 1U) applyFxToTrack(fx, t, on);
+      }
+    }
+    refreshFxMasks();
+    showPopup(ux::pad::FX_NAMES[fx], on ? "ON" : "OFF");
+  }
+
+  // Roll and Kill are sequencer-side masks; recompute them from fxOn + targets.
+  void refreshFxMasks() {
+    uint8_t roll = 0;
+    for (uint8_t i = 0; i < 3; ++i) {
+      if ((fxOn >> (ux::pad::FX_ROLL4 + i)) & 1U) roll = ux::pad::ROLL_STEPS[i];
+    }
+    uint8_t rollMask = roll ? fxTargets : 0;
+    if (roll != appliedRoll || rollMask != appliedRollMask) { // re-anchoring restarts the repeat
+      seq.setRoll(roll, rollMask);
+      appliedRoll = roll;
+      appliedRollMask = rollMask;
+    }
+    uint8_t kill = ((fxOn >> ux::pad::FX_KILL) & 1U) ? fxTargets : 0;
+    if (kill != seq.currentKillMask()) seq.setKillMask(kill);
+  }
+
+  // Throw FX override a track's stored value while on and restore it when off.
+  void applyFxToTrack(uint8_t fx, uint8_t t, bool on) {
+    const Track& tr = seq.track(t);
+    switch (fx) {
+      case ux::pad::FX_REVERB:  router.cc(tr.bus, tr.midiCh, 91, on ? 127 : tr.reverb); break;
+      case ux::pad::FX_CHORUS:  router.cc(tr.bus, tr.midiCh, 93, on ? 127 : tr.chorus); break;
+      case ux::pad::FX_DARK:    router.setFilterCutoff(tr.bus, tr.midiCh, on ? 12 : tr.cutoff); break;
+      case ux::pad::FX_VIBRATO: router.setVibDepth(tr.bus, tr.midiCh, on ? 127 : tr.vibDepth); break;
+      default: break;
+    }
+  }
+
+  // --- TrackPick: hold a track pad to unlock the guarded encoders for that track ---
+  void onTrackPickPad(uint8_t idx, bool down) {
+    if (idx >= 8) return;
+    if (down) {
+      heldPad = static_cast<int8_t>(idx);
+      char t[24];
+      snprintf(t, sizeof(t), "T%d:%s CONFIG", idx + 1, seq.track(idx).label);
+      const char* cells[8];
+      fillActiveEncLabels(cells);
+      showGridPopup(t, cells);
+    } else if (heldPad == idx) {
+      heldPad = -1;
+    }
+    padsDirty = statDirty = true;
+  }
+
+  // --- Steps: tap toggle · hold = p-locks / chord rec · hold A + tap B = tie · Func = copy ---
+  void onStepPadPress(uint8_t idx, uint8_t vel) {
+    (void)vel;
+    uint8_t stepIdx = stepIndex(idx);
+    if (funcHeld) {
+      funcComboUsed = true;
+      char title[22];
+      if (funcCopySourceStep < 0) {
+        seq.copyStep(activeTrack, stepIdx, stepClip);
+        funcCopySourceStep = static_cast<int8_t>(stepIdx);
+        snprintf(title, sizeof(title), "COPY STP %02d", stepIdx + 1);
+        showPopup(title, "Tap dst (+Pad^v)");
+      } else {
+        seq.pasteStep(activeTrack, stepIdx, stepClip);
+        snprintf(title, sizeof(title), "PASTE -> %02d", stepIdx + 1);
+        showPopup(title, stepClip.active ? "Step Copied" : "Rest Copied");
+      }
+      padsDirty = statDirty = true;
+      return;
+    }
+    if (heldPad >= 0 && heldPad != idx) {
+      uint8_t startStep = stepIndex(static_cast<uint8_t>(heldPad));
+      heldPadUsedAsMod = true;
+      char title[22], val[22];
+      if (stepIdx > startStep) {
+        uint8_t span = seq.setStepTie(activeTrack, startStep, stepIdx);
+        snprintf(title, sizeof(title), "STP %02d -> %02d", startStep + 1, stepIdx + 1);
+        snprintf(val, sizeof(val), "TIE (%d steps)", span);
+      } else {
+        seq.setStepTie(activeTrack, startStep, startStep);
+        snprintf(title, sizeof(title), "STP %02d", startStep + 1);
+        snprintf(val, sizeof(val), "TIE OFF (1 st)");
+      }
+      showPopup(title, val);
+      padsDirty = statDirty = true;
+      return;
+    }
+    heldPad = static_cast<int8_t>(idx);
+    heldPadUsedAsMod = false;
+    stepRecCleared = false;
+    showStepHoldInfo(stepIdx);
+    padsDirty = true;
+  }
+
+  void onStepPadRelease(uint8_t idx) {
+    if (heldPad != idx) return;
+    if (!heldPadUsedAsMod) {
+      uint8_t stepIdx = stepIndex(idx);
+      char title[22];
+      if (isDrumSeqTrack()) {
+        bool on = seq.toggleStepNote(activeTrack, stepIdx, selectedDrumNote(), 105);
+        snprintf(title, sizeof(title), "S%02d %s", stepIdx + 1, selectedDrumName());
+        showPopup(title, on ? "ON" : "OFF");
+      } else {
+        bool on = seq.toggleStep(activeTrack, stepIdx);
+        snprintf(title, sizeof(title), "Step %d", stepIdx + 1);
+        showPopup(title, on ? "Active" : "Off");
+      }
+    }
+    heldPad = -1;
+    heldPadUsedAsMod = false;
+    stepRecCleared = false;
+    padsDirty = statDirty = true;
+  }
+
+  void clearHeldStep() {
+    uint8_t stepIdx = stepIndex(static_cast<uint8_t>(heldPad));
+    heldPadUsedAsMod = true;
+    char title[20];
+    snprintf(title, sizeof(title), "STP %02d", stepIdx + 1);
+    if (seq.track(activeTrack).steps[stepIdx].hasLocks()) {
+      seq.clearStepLocks(activeTrack, stepIdx);
+      showPopup(title, "Locks Cleared");
+    } else {
+      seq.clearStepNotes(activeTrack, stepIdx);
+      seq.withLock([&]() {
+        seq.track(activeTrack).steps[stepIdx].active = false;
+        seq.track(activeTrack).steps[stepIdx].tieSteps = 1;
+      });
+      showPopup(title, "Step Cleared");
+    }
+    padsDirty = true;
+  }
+
+  void showStepHoldInfo(uint8_t stepIdx) {
+    const Step& st = seq.track(activeTrack).steps[stepIdx & 0x1F];
+    char title[24];
+    if (isDrumSeqTrack()) {
+      bool hasSel = seq.stepHasNote(activeTrack, stepIdx, selectedDrumNote());
+      snprintf(title, sizeof(title), "S%02d %.9s%s", stepIdx + 1, selectedDrumName(), hasSel ? "*" : "");
+    } else if (st.active) {
+      uint8_t nc = seq.stepNoteCount(activeTrack, stepIdx);
+      if (nc > 1) {
+        snprintf(title, sizeof(title), "S%02d [%dN %dst]", stepIdx + 1, nc, st.tieSteps);
+      } else {
+        char nBuf[8];
+        int16_t fn = seq.stepFirstNote(activeTrack, stepIdx);
+        if (fn >= 0) mc::music::formatNote(static_cast<uint8_t>(fn), nBuf, sizeof(nBuf));
+        else snprintf(nBuf, sizeof(nBuf), "---");
+        snprintf(title, sizeof(title), "S%02d [%s %dst]", stepIdx + 1, nBuf, st.tieSteps);
+      }
+    } else {
+      snprintf(title, sizeof(title), "S%02d [REST]", stepIdx + 1);
+    }
+    static const char* const STEP_CELLS[8] = {"Pit", "Vel", "Gate", "Prob", "Cut", "Res", "FX", "Rat"};
+    showGridPopup(title, STEP_CELLS);
+  }
+
+  // --- Euclid: tap = flip one step of the generated lane ---
+  void onEuclidPad(uint8_t idx) {
+    uint8_t stepIdx = stepIndex(idx);
+    const Track& tr = seq.track(activeTrack);
+    if (stepIdx >= tr.euclid.steps) return;
+    seq.toggleEuclideanXor(activeTrack, stepIdx, laneNote());
+    char title[20];
+    snprintf(title, sizeof(title), "EUC Step %d", stepIdx + 1);
+    showPopup(title, seq.stepHasNote(activeTrack, stepIdx, laneNote()) ? "Hit" : "Rest");
+    padsDirty = true;
+  }
+
+  // --- CellsCue: top 1 = mute (tap/hold), 2 = transpose follow · bottom = bars ---
+  // Bar pads: press jumps to the bar and loops it while held; release plays on from there.
+  void onCellsPad(uint8_t idx, bool down) {
+    if (!cellsLoaded()) {
+      if (down) showPopup("Cells", "No piece loaded");
+      return;
+    }
+    if (idx == ux::pad::CELLS_MUTE) {
+      uint8_t tag = 0;
+      if (down) latch.press(idx, millis(), TAG_CELLS_MUTE);
+      if (down || latch.release(idx, millis(), tag)) {
+        bool m = cellsPlayer->toggleMuted();
+        showPopup("Cells Loop", m ? "MUTED" : cellsPlayer->pieceName());
+      }
+    } else if (idx == ux::pad::CELLS_FOLLOW && down) {
+      bool tf = cellsPlayer->toggleTransposeFollow();
+      showPopup("Cells Transp", tf ? "Follow ON" : "Follow OFF");
+    } else if (idx >= 8) {
+      uint32_t bar = static_cast<uint32_t>(barPage) * 8U + (idx - 8);
+      if (bar >= cellsStatus().totalBars) return;
+      if (down) {
+        cellsPlayer->cueToBar(bar);
+        cellsPlayer->setLoopWindow(bar, 1);
+        char b[16];
+        snprintf(b, sizeof(b), "Bar %lu", static_cast<unsigned long>(bar + 1));
+        showPopup("Cells Cue", b);
+      } else {
+        cellsPlayer->setLoopWindow(0, 0);
+        cellsLoopBars = 0;
+      }
+    }
+    padsDirty = statDirty = lcdDirty = true;
+  }
+
+  // --- GlobalTools ---
+  void onGlobalPad(uint8_t idx) {
+    switch (idx) {
+      case ux::pad::GLOBAL_WIFI:  wifiToggleReq = true; break;
+      case ux::pad::GLOBAL_PANIC: triggerPanic(); break;
+      case ux::pad::GLOBAL_BASS_SPLIT:
+        transpose.bassFollowSplit = !transpose.bassFollowSplit;
+        transpose.save();
+        showPopup("Bass Split", transpose.bassFollowSplit ? "T1 plays on transpose" : "OFF");
+        break;
+      default: break;
+    }
+    padsDirty = statDirty = true;
+  }
+
+  // ===========================================================================================
+  // '>' context layers
+  // ===========================================================================================
+  bool contextShowsLanes() const {
+    ux::Context c = def().context;
+    return (c == ux::Context::StepTools || c == ux::Context::EuclidTools) && isDrumSeqTrack();
+  }
+
+  void showContextGrid() {
+    switch (def().context) {
+      case ux::Context::MixerTools:  showPopup("Mixer Tools", "1:Unmute 2:Unsolo"); break;
+      case ux::Context::StepTools:   showPopup(contextShowsLanes() ? "Tracks | Lanes" : "Tracks | Dup Rot< Rot>", "Func+Pad = Clear"); break;
+      case ux::Context::EuclidTools: showPopup(contextShowsLanes() ? "Tracks | Lanes" : "Tracks | Reset Flips", "Func+Pad = Clear"); break;
+      case ux::Context::CellsTools:  showPopup("Cells Tools", "1:Reset Cue"); break;
+      case ux::Context::None: break;
+    }
+  }
+
+  void onContextPad(uint8_t idx) {
+    switch (def().context) {
+      case ux::Context::MixerTools:  onMixerTool(idx); break;
+      case ux::Context::StepTools:
+      case ux::Context::EuclidTools: onSequenceContextPad(idx); break;
+      case ux::Context::CellsTools:
+        if (idx == ux::pad::TOOL_CUE_RESET && cellsPlayer) {
+          cellsPlayer->resetCue();
+          cellsLoopBars = 0;
+          showPopup("Cells", "Cue Reset");
+        }
+        break;
+      case ux::Context::None: break;
+    }
+    padsDirty = statDirty = true;
+  }
+
+  void onMixerTool(uint8_t idx) {
+    bool isL6 = showsL6();
+    if (idx != ux::pad::TOOL_UNMUTE_ALL && idx != ux::pad::TOOL_UNSOLO_ALL) return;
+    bool solo = (idx == ux::pad::TOOL_UNSOLO_ALL);
+    for (uint8_t i = 0; i < 8; ++i) {
+      if (isL6) {
+        if (solo ? l6.strip(i).solo : l6.strip(i).muted) solo ? l6.toggleSolo(i) : l6.toggleMute(i);
+      } else {
+        if (solo) seq.track(i).solo = false; else seq.track(i).muted = false;
+      }
+    }
+    if (!isL6) seq.syncTrackMutes();
+    showPopup(isL6 ? "L6max" : "Tracks", solo ? "All Solos Off" : "All Unmuted");
+  }
+
+  // Sequence context: top = tracks (Func + track = clear its pattern)
+  //                   bottom = drum lanes (Func + lane = clear lane) or melodic tools
+  void onSequenceContextPad(uint8_t idx) {
+    if (idx < 8) {
+      if (funcHeld) {
+        funcComboUsed = true;
+        seq.clearTrackPattern(idx);
+        char msg[24];
+        snprintf(msg, sizeof(msg), "T%d %s", idx + 1, seq.track(idx).label);
+        showPopup("Pattern Cleared", msg);
+      } else {
+        selectTrack(idx);
+      }
+      return;
+    }
+    uint8_t col = static_cast<uint8_t>(idx - 8);
+    if (contextShowsLanes()) {
+      uint8_t lane = lanePadToDrum(col);
+      uint8_t note = gm::DRUM_PAD_NOTES[lane];
+      if (funcHeld) {
+        funcComboUsed = true;
+        seq.eraseNoteLane(activeTrack, note);
+        showPopup("Lane Cleared", gm::DRUM_PAD_NAMES[lane]);
+        return;
+      }
+      selectDrumLane(lane);
+      const Track& tr = seq.track(activeTrack);
+      router.noteOn(tr.bus, tr.midiCh, note, 100);
+      return;
+    }
+    // Melodic tools
+    if (def().context == ux::Context::EuclidTools) {
+      if (col == 0) {
+        seq.track(activeTrack).euclid.xorMask = 0;
+        seq.applyEuclidean(activeTrack, laneNote());
+        showPopup("Euclid", "Flips Reset");
+      }
+      return;
+    }
+    switch (col) {
+      case 0: seq.duplicatePage1To2(activeTrack); stepPage = 1; showPopup("Page Duplicate", "1-16 -> 17-32"); break;
+      case 1: seq.rotatePattern(activeTrack, -1); showPopup("Pattern Rotate", "<< Left"); break;
+      case 2: seq.rotatePattern(activeTrack, 1);  showPopup("Pattern Rotate", "Right >>"); break;
+      default: break;
+    }
+  }
+
+  void selectDrumLane(uint8_t lane) {
+    if (lane != selectedDrumPad) seq.track(activeTrack).euclid.xorMask = 0; // flips belong to a lane
+    selectedDrumPad = lane & 0x0F;
+    showPopup("Drum Lane", gm::DRUM_PAD_NAMES[selectedDrumPad]);
+    padsDirty = statDirty = true;
+  }
+
+  // ===========================================================================================
+  // Keybed (USB port 0): keys, pitch, mod, sustain, Custom 1-4 pass-through, native Drum pads
+  // ===========================================================================================
+  void handleKeybedPort(const mc::MidiMsg& ev, uint8_t type) {
+    bool isNote = (type == 0x90 || type == 0x80);
+    // The Launchkey's own Drum pad mode (Shift + Pad 10) plays on Ch 10 -> the drum track
+    if (isNote && (ev.status & 0x0F) == 9) {
+      handleNativeDrumPad(ev, type);
+      return;
+    }
+
+    const Track& tr = seq.track(activeTrack);
     if (type == 0x90 && ev.data2 > 0) {
       uint8_t key = ev.data1 & 0x7F;
       uint8_t vel = ev.data2 & 0x7F;
 
-      // A. Step-Sequencer Hold-Pad Polyphonic Chord Recording
-      if (workspace == Workspace::Sequencer && heldPad >= 0) {
-        uint8_t stepIdx = static_cast<uint8_t>(stepBank * 16 + heldPad);
+      // A. Hold step pad + keys = (poly) step recording
+      if (def().pads == Pads::Steps && heldPad >= 0 && !contextHeld) {
+        uint8_t stepIdx = stepIndex(static_cast<uint8_t>(heldPad));
         if (!stepRecCleared && !isDrumSeqTrack()) {
           seq.clearStepNotes(activeTrack, stepIdx);
           stepRecCleared = true;
@@ -576,7 +1269,7 @@ private:
         return;
       }
 
-      // B. Live Keyboard Transposition (Armed via Pad 16 OR Shift + Key)
+      // B. Transposition while the Transpose pad (or Shift) is held
       if (transpose.armed || shiftHeld) {
         transpose.requestFromKey(key, seq.isPlaying());
         char banner[24];
@@ -591,27 +1284,20 @@ private:
         return;
       }
 
-      // C. Drum Sequencer: playing a GM drum key selects that drum lane too
-      if (workspace == Workspace::Sequencer && isDrumSeqTrack()) {
+      // C. Drum track in a step view: playing a GM drum key selects that lane
+      if ((def().pads == Pads::Steps || def().pads == Pads::Euclid) && isDrumSeqTrack()) {
         int8_t dIdx = drumPadIndexForNote(key);
-        if (dIdx >= 0) {
-          selectedDrumPad = static_cast<uint8_t>(dIdx);
-          lastDrumHitVel = vel;
-          showPopup("Drum Lane", gm::DRUM_PAD_NAMES[dIdx]);
-          padsDirty = statDirty = true;
-        }
+        if (dIdx >= 0) selectDrumLane(static_cast<uint8_t>(dIdx));
       }
 
-      // D. Real-time Sequencer Live Recording when Record is armed & playing
+      // D. Live recording
       if (seq.isRecording() && seq.isPlaying()) {
         seq.addStepNote(activeTrack, tr.curStep, key, vel);
         padsDirty = true;
       }
 
-      // E. Normal real-time voice play
-      if (heldKeys[key].ch != 0) {
-        router.noteOff(heldKeys[key].bus, heldKeys[key].ch, heldKeys[key].note, 0);
-      }
+      // E. Play the active track
+      if (heldKeys[key].ch != 0) router.noteOff(heldKeys[key].bus, heldKeys[key].ch, heldKeys[key].note, 0);
       heldKeys[key] = {tr.bus, tr.midiCh, key};
       router.noteOn(tr.bus, tr.midiCh, key, vel);
       return;
@@ -655,816 +1341,224 @@ private:
       return;
     }
 
-    if (type == 0xE0) {
-      router.pitchBend(tr.bus, tr.midiCh, ev.data1, ev.data2);
-    } else if (type == 0xD0) {
-      router.channelPressure(tr.bus, tr.midiCh, ev.data1);
-    }
+    if (type == 0xE0) router.pitchBend(tr.bus, tr.midiCh, ev.data1, ev.data2);
+    else if (type == 0xD0) router.channelPressure(tr.bus, tr.midiCh, ev.data1);
   }
 
-  // --- DAW Control Buttons (Port 1) ---
-  void handleDawButton(uint8_t cc, bool pressed) {
-    // 1. '>' Scene Button: Tap to Cycle Workspace, Hold for Direct Jump + Track Select + Utility
-    if (cc == lk4::BTN_SCENE_GT) {
-      if (pressed) {
-        if (shiftHeld) {
-          workspace = Workspace::TrackMix;
-          heldPad = -1;
-          sceneHeld = false;
-          sceneComboUsed = true;
-          showPopup("Workspace", "Track / Mix");
-          padsDirty = statDirty = true;
-          return;
-        }
-        sceneHeld = true;
-        sceneComboUsed = false;
-        static const char* const JUMP_CELLS[8] = {"TRK", "SEQ", "EUC", "DRM", "-", "-", "CLR", "WIFI"};
-        showGridPopup("JUMP (Bot: T1-8)", JUMP_CELLS, false);
-        padsDirty = true;
-      } else {
-        if (sceneHeld && !sceneComboUsed) {
-          cycleWorkspace();
-        }
-        sceneHeld = false;
-        sceneComboUsed = false;
-        padsDirty = statDirty = true;
-      }
-      return;
-    }
-
-    // 2. 'Func' Button: Shift=Panic, HoldStep+Func=Clear Locks/Step, HoldFunc=Copy/Dup, Tap=Mute
-    if (cc == lk4::BTN_FUNC) {
-      if (pressed) {
-        if (shiftHeld) {
-          triggerPanic();
-          funcComboUsed = true;
-          funcHeld = false;
-          return;
-        }
-        // Hold Step Pad + tap Func -> Clear P-locks (or clear step if no locks!)
-        if (workspace == Workspace::Sequencer && heldPad >= 0) {
-          uint8_t stepIdx = static_cast<uint8_t>(stepBank * 16 + heldPad);
-          heldPadUsedAsMod = true;
-          char title[20];
-          snprintf(title, sizeof(title), "STP %02d", stepIdx + 1);
-          if (seq.track(activeTrack).steps[stepIdx].hasLocks()) {
-            seq.clearStepLocks(activeTrack, stepIdx);
-            showPopup(title, "Locks Cleared");
-          } else {
-            seq.clearStepNotes(activeTrack, stepIdx);
-            seq.withLock([&]() {
-              seq.track(activeTrack).steps[stepIdx].active = false;
-              seq.track(activeTrack).steps[stepIdx].tieSteps = 1;
-            });
-            showPopup(title, "Step Cleared");
-          }
-          padsDirty = true;
-          return;
-        }
-        funcHeld = true;
-        funcComboUsed = false;
-        funcCopySourceStep = -1;
-        if (workspace == Workspace::Sequencer) {
-          showPopup("COPY: Tap Src", "PadDn=Dup 16->32");
-        }
-        padsDirty = true;
-      } else {
-        if (funcHeld && !funcComboUsed) {
-          handleFuncContextTap();
-        }
-        funcHeld = false;
-        funcComboUsed = false;
-        funcCopySourceStep = -1;
-        padsDirty = true;
-      }
-      return;
-    }
-
-    if (!pressed) return;
-
-    switch (cc) {
-      // 3. Enc ▲ / ▼: Strictly directional! Plain = Bank 1/2 <-> 2/2; Shift = Prev/Next Mode
-      case lk4::BTN_ENC_UP:
-      case lk4::BTN_ENC_DOWN: {
-        int dir = (cc == lk4::BTN_ENC_UP) ? -1 : 1;
-        if (shiftHeld) {
-          int nxt = constrain(static_cast<int>(encMode) + dir, 0, 3);
-          encMode = static_cast<EncMode>(nxt);
-          syncLaunchkeyEncMode();
-        } else {
-          uint8_t m = static_cast<uint8_t>(encMode);
-          encBank[m] = (dir < 0) ? 0 : 1;
-        }
-        showEncBankGrid();
-        padsDirty = statDirty = true;
-        break;
-      }
-
-      // 4. Pad ▲ / ▼: Strictly directional!
-      //    Shift = Prev/Next Track globally
-      //    Func + Pad in Sequencer = cross-bank copy OR Duplicate 1-16 -> 17-32
-      //    Sequencer/Euclidean = Bank 1 (1-16) vs Bank 2 (17-32)
-      //    TrackMix = Prev/Next Track; DrumPads = Prev/Next Drum Kit
-      case lk4::BTN_PAD_UP:
-      case lk4::BTN_PAD_DOWN: {
-        int dir = (cc == lk4::BTN_PAD_UP) ? -1 : 1;
-
-        if (funcHeld && workspace == Workspace::Sequencer) {
-          funcComboUsed = true;
-          if (funcCopySourceStep >= 0 && stepClip.valid) {
-            // Switch step bank mid-copy so user can paste across pages 1-16 <-> 17-32
-            stepBank = (dir < 0) ? 0 : 1;
-            showPopup("Copy Bank", stepBank == 0 ? "Paste in 1-16" : "Paste in 17-32");
-            padsDirty = statDirty = true;
-          } else if (dir > 0) {
-            // Func + Pad ▼ (with no source step) -> Circuit Tracks Page Duplicate 1-16 -> 17-32!
-            seq.duplicatePage1To2(activeTrack);
-            stepBank = 1;
-            showPopup("Page Duplicate", "1-16 -> 17-32");
-            padsDirty = statDirty = true;
-          }
-          break;
-        }
-
-        if (shiftHeld) {
-          int nxt = constrain(static_cast<int>(activeTrack) + dir, 0, 7);
-          selectTrack(static_cast<uint8_t>(nxt));
-        } else if (workspace == Workspace::Sequencer || workspace == Workspace::Euclidean) {
-          stepBank = (dir < 0) ? 0 : 1;
-          showPopup("Step Bank", stepBank == 0 ? "Steps 1-16" : "Steps 17-32");
-          padsDirty = statDirty = true;
-        } else if (workspace == Workspace::DrumPads) {
-          Track& drm = seq.track(3);
-          int curIdx = static_cast<int>(gm::drumKitIndex(drm.program));
-          int nxtIdx = constrain(curIdx + dir, 0, static_cast<int>(gm::DRUM_KIT_COUNT) - 1);
-          drm.program = gm::DRUM_KITS[nxtIdx];
-          router.setProgram(drm.bus, drm.midiCh, drm.bank, drm.program);
-          showPopup("Drum Kit", gm::drumKitName(drm.program));
-          padsDirty = statDirty = true;
-        } else {
-          int nxt = constrain(static_cast<int>(activeTrack) + dir, 0, 7);
-          selectTrack(static_cast<uint8_t>(nxt));
-        }
-        break;
-      }
-
-      case lk4::BTN_PLAY:
-        seq.togglePlay();
-        showPopup("Transport", seq.isPlaying() ? "PLAY" : "STOP");
-        padsDirty = statDirty = true;
-        break;
-
-      case lk4::BTN_RECORD:
-        seq.toggleRecord();
-        showPopup("Record", seq.isRecording() ? "ARMED" : "OFF");
-        padsDirty = statDirty = true;
-        break;
-    }
-  }
-
-  // Consistent across ALL 4 workspaces: tapping Func alone toggles Mute on the active track!
-  void handleFuncContextTap() {
-    uint8_t tIdx = (workspace == Workspace::DrumPads) ? 3 : activeTrack;
-    Track& tr = seq.track(tIdx);
-    tr.muted = !tr.muted;
-    seq.syncTrackMutes();
-    showPopup(tr.muted ? "Track Muted" : "Track Active", tr.label);
-    padsDirty = statDirty = true;
-  }
-
-  // --- DAW Pad Press & Release (Port 1, 2x8 RGB Grid) ---
-  void handleDawPadPress(uint8_t idx, uint8_t vel) {
-    if (idx >= 16) return;
-
-    // 0. Hold '>' Direct Jump & Utility Overlay (works from ANY workspace!)
-    if (sceneHeld) {
-      sceneComboUsed = true;
-      if (idx < 4) {
-        workspace = static_cast<Workspace>(idx);
-        heldPad = -1;
-        heldPadUsedAsMod = false;
-        showPopup("Workspace", workspaceLongName());
-        padsDirty = statDirty = true;
-      } else if (idx == 4 && cellsPlayer && cellsPlayer->isLoaded()) {
-        bool m = cellsPlayer->toggleMuted();
-        showPopup("Cells Loop", m ? "MUTED" : cellsPlayer->pieceName());
-        padsDirty = statDirty = lcdDirty = true;
-      } else if (idx == 5 && cellsPlayer && cellsPlayer->isLoaded()) {
-        bool tf = cellsPlayer->toggleTransposeFollow();
-        showPopup("Cells Transp", tf ? "Follow ON" : "Follow OFF");
-        padsDirty = statDirty = lcdDirty = true;
-      } else if (idx == 6) {
-        seq.clearTrackPattern(activeTrack);
-        char msg[24];
-        snprintf(msg, sizeof(msg), "T%d %s Cleared", activeTrack + 1, seq.track(activeTrack).label);
-        showPopup("Pattern Clear", msg);
-        padsDirty = statDirty = true;
-      } else if (idx == 7) {
-        wifiToggleReq = true;
-      } else if (idx >= 8) {
-        selectTrack(static_cast<uint8_t>(idx - 8));
-      }
-      return;
-    }
-
-    // --- Workspace 4: Drum Pads (Track 4 SAM Ch 10) ---
-    if (workspace == Workspace::DrumPads) {
-      Track& drm = seq.track(3);
-      selectedDrumPad = idx;
-      uint8_t drumNote = gm::DRUM_PAD_NOTES[idx];
-      router.noteOn(drm.bus, drm.midiCh, drumNote, vel);
-      if (seq.isRecording() && seq.isPlaying()) {
-        seq.addStepNote(3, drm.curStep, drumNote, vel);
-      }
-      lastDrumHitVel = vel;
-      char vStr[16];
-      snprintf(vStr, sizeof(vStr), "Vel %d", vel);
-      showPopup(gm::DRUM_PAD_NAMES[idx], vStr);
-      heldPad = idx;
-      padsDirty = statDirty = true;
-      return;
-    }
-
-    // --- Workspace 3: Euclidean Generator ---
-    if (workspace == Workspace::Euclidean) {
-      uint8_t stepIdx = static_cast<uint8_t>(stepBank * 16 + idx);
-      if (stepIdx < seq.track(activeTrack).euclid.steps) {
-        seq.toggleEuclideanXor(activeTrack, stepIdx);
-        char title[20];
-        snprintf(title, sizeof(title), "EUC Step %d", stepIdx + 1);
-        showPopup(title, seq.track(activeTrack).steps[stepIdx].active ? "Pulse ON" : "Rest");
-        padsDirty = true;
-      }
-      return;
-    }
-
-    // --- Workspace 2: Step Sequencer ---
-    if (workspace == Workspace::Sequencer) {
-      // A. Hold Shift on Drum Track -> 16-Voice Drum Picker!
-      if (shiftHeld && isDrumSeqTrack()) {
-        Track& drm = seq.track(activeTrack);
-        selectedDrumPad = idx;
-        uint8_t drumNote = gm::DRUM_PAD_NOTES[idx];
-        router.noteOn(drm.bus, drm.midiCh, drumNote, vel ? vel : 110);
-        lastDrumHitVel = vel;
-        showPopup("Drum Lane", gm::DRUM_PAD_NAMES[idx]);
-        padsDirty = statDirty = true;
-        return;
-      }
-
-      // B. Hold Func -> Circuit Tracks Copy / Paste Step!
-      if (funcHeld) {
-        funcComboUsed = true;
-        uint8_t stepIdx = static_cast<uint8_t>(stepBank * 16 + idx);
-        char title[22];
-        if (funcCopySourceStep < 0) {
-          seq.copyStep(activeTrack, stepIdx, stepClip);
-          funcCopySourceStep = static_cast<int8_t>(stepIdx);
-          snprintf(title, sizeof(title), "COPY STP %02d", stepIdx + 1);
-          showPopup(title, "Tap dst (+Pad▲▼)");
-        } else {
-          seq.pasteStep(activeTrack, stepIdx, stepClip);
-          snprintf(title, sizeof(title), "PASTE -> %02d", stepIdx + 1);
-          showPopup(title, stepClip.active ? "Step Copied" : "Rest Copied");
-        }
-        padsDirty = statDirty = true;
-        return;
-      }
-
-      // C. Hold Step A + Tap Step B -> Circuit Tracks Multi-Step Tie!
-      if (heldPad >= 0 && heldPad != idx) {
-        uint8_t startStep = static_cast<uint8_t>(stepBank * 16 + heldPad);
-        uint8_t endStep   = static_cast<uint8_t>(stepBank * 16 + idx);
-        heldPadUsedAsMod = true;
-        char title[22], val[22];
-        if (endStep > startStep) {
-          uint8_t span = seq.setStepTie(activeTrack, startStep, endStep);
-          snprintf(title, sizeof(title), "STP %02d -> %02d", startStep + 1, endStep + 1);
-          snprintf(val, sizeof(val), "TIE (%d steps)", span);
-        } else {
-          seq.setStepTie(activeTrack, startStep, startStep);
-          snprintf(title, sizeof(title), "STP %02d", startStep + 1);
-          snprintf(val, sizeof(val), "TIE OFF (1 st)");
-        }
-        showPopup(title, val);
-        padsDirty = statDirty = true;
-        return;
-      }
-
-      // D. Press Step Pad (begins tap-toggle OR hold-for-P-locks/chord-rec/tie)
-      heldPad = idx;
-      heldPadUsedAsMod = false;
-      stepRecCleared = false;
-      showStepHoldInfo(static_cast<uint8_t>(stepBank * 16 + idx));
-      padsDirty = true;
-      return;
-    }
-
-    // --- Workspace 1: Track / Mix ---
-    // If Encoder Mode is Mixer: Top Pads = Hold for Channel Strip; Bottom Pads = Mute (Shift = Solo)
-    if (encMode == EncMode::Mixer) {
-      uint8_t mBank = activeMixerBank(); // 0 = Tracks 1-8, 1 = L6max Bus B
-      if (idx < 8) {
-        heldPad = idx;
-        heldPadUsedAsMod = true;
-        char title[20];
-        if (mBank == 0) {
-          activeTrack = idx;
-          snprintf(title, sizeof(title), "T%d:%s STRIP", idx + 1, seq.track(idx).label);
-          static const char* const TRK_STRIP[8] = {"Cut", "Res", "Rel", "Pan", "Rev", "Cho", "Expr", "Vol"};
-          showGridPopup(title, TRK_STRIP, false);
-        } else {
-          lastL6Idx = idx;
-          snprintf(title, sizeof(title), "L6M CH%d STRIP", idx + 1);
-          static const char* const L6_STRIP[8] = {"HiEQ", "MdEQ", "LoEQ", "Pan", "Aux1", "Aux2", "Trim", "Lvl"};
-          showGridPopup(title, L6_STRIP, false);
-        }
-        padsDirty = statDirty = true;
-      } else {
-        uint8_t chIdx = static_cast<uint8_t>(idx - 8);
-        if (mBank == 0) {
-          Track& tr = seq.track(chIdx);
-          if (shiftHeld) {
-            tr.solo = !tr.solo;
-            seq.syncTrackMutes();
-            showPopup(tr.label, tr.solo ? "SOLO ON" : "SOLO OFF");
-          } else {
-            tr.muted = !tr.muted;
-            seq.syncTrackMutes();
-            showPopup(tr.label, tr.muted ? "MUTED" : "ACTIVE");
-          }
-        } else {
-          lastL6Idx = chIdx;
-          char t[20];
-          snprintf(t, sizeof(t), "L6M CH%d", chIdx + 1);
-          if (shiftHeld) {
-            l6.toggleSolo(chIdx);
-            showPopup(t, l6.strip(chIdx).solo ? "SOLO ON" : "SOLO OFF");
-          } else {
-            l6.toggleMute(chIdx);
-            showPopup(t, l6.strip(chIdx).muted ? "MUTED" : "ACTIVE");
-          }
-        }
-        padsDirty = true;
-      }
-      return;
-    }
-
-    // Track/Mix Home Base (non-Mixer Encoder Modes)
-    if (idx < 8) {
-      heldPad = idx;
-      heldPadUsedAsMod = false;
-      selectTrack(idx);
-      return;
-    }
-
-    // Bottom Pads 9-16 (indices 8..15)
-    Track& tr = seq.track(activeTrack);
-    switch (idx) {
-      case 8:  encMode = EncMode::Plugin;    syncLaunchkeyEncMode(); showEncBankGrid(); padsDirty = statDirty = true; break;
-      case 9:  encMode = EncMode::Mixer;     syncLaunchkeyEncMode(); showEncBankGrid(); padsDirty = statDirty = true; break;
-      case 10: encMode = EncMode::Sends;     syncLaunchkeyEncMode(); showEncBankGrid(); padsDirty = statDirty = true; break;
-      case 11: encMode = EncMode::Transport; syncLaunchkeyEncMode(); showEncBankGrid(); padsDirty = statDirty = true; break;
-      case 12: { // Pad 13: Next GM Family / Drum Kit
-        if (tr.midiCh == 10 && (tr.bus == BusRoute::BusA_Sam || tr.bus == BusRoute::BusA_And_C)) {
-          uint8_t nextIdx = (gm::drumKitIndex(tr.program) + 1) % gm::DRUM_KIT_COUNT;
-          tr.program = gm::DRUM_KITS[nextIdx];
-          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-          showPopup("Drum Kit", gm::drumKitName(tr.program));
-        } else {
-          uint8_t nextFam = ((tr.program / 8) + 1) % 16;
-          tr.program = static_cast<uint8_t>(nextFam * 8);
-          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-          showPopup(gm::FAMILY_NAMES[nextFam], trackPatchName(activeTrack));
-        }
-        statDirty = true;
-        break;
-      }
-      case 13: { // Pad 14: Momentary Audition
-        if (auditionVoice.ch != 0) {
-          router.noteOff(auditionVoice.bus, auditionVoice.ch, auditionVoice.note, 0);
-        }
-        uint8_t n = (tr.midiCh == 10) ? selectedDrumNote() : tr.defaultNote;
-        auditionVoice = {tr.bus, tr.midiCh, n};
-        router.noteOn(tr.bus, tr.midiCh, n, 110);
-        showPopup("Audition", (tr.midiCh == 10) ? selectedDrumName() : trackPatchName(activeTrack));
-        padsDirty = true;
-        break;
-      }
-      case 14: // Pad 15: Glide / Portamento toggle
-        tr.glideOn = !tr.glideOn;
-        router.setGlide(tr.bus, tr.midiCh, tr.glideOn, tr.glideTime);
-        showPopup("Glide", tr.glideOn ? "ON" : "OFF");
-        padsDirty = true;
-        break;
-      case 15: // Pad 16: Keyboard Transpose Arm toggle
-        transpose.armed = !transpose.armed;
-        showPopup("Transpose Arm", transpose.armed ? "ARMED" : "OFF");
-        padsDirty = statDirty = true;
-        break;
-    }
-  }
-
-  void handleDawPadRelease(uint8_t idx) {
-    if (idx >= 16) return;
-
-    if (workspace == Workspace::DrumPads) {
-      Track& drm = seq.track(3);
-      router.noteOff(drm.bus, drm.midiCh, gm::DRUM_PAD_NOTES[idx], 0);
-      if (heldPad == idx) {
-        heldPad = -1;
-        padsDirty = true;
-      }
-      return;
-    }
-
-    if (workspace == Workspace::Sequencer && shiftHeld && isDrumSeqTrack()) {
-      Track& drm = seq.track(activeTrack);
-      router.noteOff(drm.bus, drm.midiCh, gm::DRUM_PAD_NOTES[idx], 0);
-      return;
-    }
-
-    if (workspace == Workspace::Sequencer && heldPad == idx) {
-      if (!heldPadUsedAsMod) {
-        uint8_t stepIdx = static_cast<uint8_t>(stepBank * 16 + idx);
-        char title[22];
-        if (isDrumSeqTrack()) {
-          bool on = seq.toggleStepNote(activeTrack, stepIdx, selectedDrumNote(), 105);
-          snprintf(title, sizeof(title), "S%02d %s", stepIdx + 1, selectedDrumName());
-          showPopup(title, on ? "ON" : "OFF");
-        } else {
-          bool on = seq.toggleStep(activeTrack, stepIdx);
-          snprintf(title, sizeof(title), "Step %d", stepIdx + 1);
-          showPopup(title, on ? "Active" : "Off");
-        }
-      }
-      heldPad = -1;
-      heldPadUsedAsMod = false;
-      stepRecCleared = false;
-      padsDirty = statDirty = true;
-      return;
-    }
-
-    if (workspace == Workspace::TrackMix && encMode != EncMode::Mixer && idx == 13 && auditionVoice.ch != 0) {
-      router.noteOff(auditionVoice.bus, auditionVoice.ch, auditionVoice.note, 0);
-      auditionVoice.ch = 0;
-      padsDirty = true;
-      return;
-    }
-
-    if (heldPad == idx) {
-      heldPad = -1;
-      heldPadUsedAsMod = false;
-      padsDirty = statDirty = true;
-    }
-  }
-
-  void showStepHoldInfo(uint8_t stepIdx) {
-    const Step& st = seq.track(activeTrack).steps[stepIdx & 0x1F];
-    char title[24];
-    if (isDrumSeqTrack()) {
-      bool hasSel = seq.stepHasNote(activeTrack, stepIdx, selectedDrumNote());
-      snprintf(title, sizeof(title), "S%02d %.9s%s", stepIdx + 1, selectedDrumName(), hasSel ? "*" : "");
-    } else if (st.active) {
-      uint8_t nc = seq.stepNoteCount(activeTrack, stepIdx);
-      if (nc > 1) {
-        snprintf(title, sizeof(title), "S%02d [%dN %dst]", stepIdx + 1, nc, st.tieSteps);
-      } else {
-        char nBuf[8];
-        int16_t fn = seq.stepFirstNote(activeTrack, stepIdx);
-        if (fn >= 0) mc::music::formatNote(static_cast<uint8_t>(fn), nBuf, sizeof(nBuf));
-        else snprintf(nBuf, sizeof(nBuf), "---");
-        snprintf(title, sizeof(title), "S%02d [%s %dst]", stepIdx + 1, nBuf, st.tieSteps);
-      }
+  void handleNativeDrumPad(const mc::MidiMsg& ev, uint8_t type) {
+    int8_t dt = isDrumSeqTrack() ? static_cast<int8_t>(activeTrack) : firstDrumTrack();
+    if (dt < 0) return;
+    const Track& drm = seq.track(static_cast<uint8_t>(dt));
+    uint8_t note = ev.data1 & 0x7F;
+    if (type == 0x90 && ev.data2 > 0) {
+      router.noteOn(drm.bus, drm.midiCh, note, ev.data2);
+      if (seq.isRecording() && seq.isPlaying()) seq.addStepNote(static_cast<uint8_t>(dt), drm.curStep, note, ev.data2);
+      int8_t lane = drumPadIndexForNote(note);
+      if (lane >= 0 && dt == activeTrack) selectDrumLane(static_cast<uint8_t>(lane));
     } else {
-      snprintf(title, sizeof(title), "S%02d [REST]", stepIdx + 1);
+      router.noteOff(drm.bus, drm.midiCh, note, 0);
     }
-    static const char* const STEP_CELLS[8] = {"Pit", "Vel", "Gate", "Prob", "Cut", "Res", "FX", "Rat"};
-    showGridPopup(title, STEP_CELLS, false);
   }
 
-  // --- Strict Orthogonal Encoder Dispatcher ---
-  // Priority 1: Explicit momentary Hold-Pad drill-downs.
-  // Priority 2: Active Encoder Mode x Active Bank (NEVER silently hijacked by Workspace!).
+  // ===========================================================================================
+  // Encoders: held target -> guard -> bank
+  // ===========================================================================================
   void dispatchEncoder(uint8_t enc, int val, bool isRel) {
-    if (workspace == Workspace::Sequencer && heldPad >= 0) {
+    const ux::BankDef& d = def();
+    if (d.pads == Pads::Steps && heldPad >= 0 && !contextHeld) {
       heldPadUsedAsMod = true;
-      applyStepPLockEncoder(static_cast<uint8_t>(stepBank * 16 + heldPad), enc, val, isRel);
+      applyStepPLockEncoder(stepIndex(static_cast<uint8_t>(heldPad)), enc, val, isRel);
       return;
     }
-    if (workspace == Workspace::TrackMix && encMode == EncMode::Mixer && heldPad >= 0 && heldPad < 8) {
+    if (d.pads == Pads::MixerStrip && heldPad >= 0 && heldPad < 8) {
       applyMixerStripEncoder(static_cast<uint8_t>(heldPad), enc, val, isRel);
       return;
     }
-    if (workspace == Workspace::TrackMix && encMode != EncMode::Mixer && heldPad >= 0 && heldPad < 8) {
-      heldPadUsedAsMod = true;
-      applyTrackSetupEncoder(static_cast<uint8_t>(heldPad), enc, val, isRel);
+    if (d.guard == ux::Guard::HoldTrackPad && !(heldPad >= 0 && heldPad < 8)) {
+      previewEncoder(enc, "Hold track pad");
       return;
     }
 
-    switch (encMode) {
-      case EncMode::Plugin:    applyPluginEncoder(enc, val, isRel); break;
-      case EncMode::Mixer:     applyMixerBankEncoder(enc, val, isRel); break;
-      case EncMode::Sends:     applySendsEncoder(enc, val, isRel); break;
-      case EncMode::Transport: applyTransportEncoder(enc, val, isRel); break;
+    switch (d.bank) {
+      case Bank::Sound:       applySoundEncoder(enc, val, isRel); break;
+      case Bank::Tone:        applyToneEncoder(enc, val, isRel); break;
+      case Bank::MixTracks:
+      case Bank::MixL6:       applyMixerBankEncoder(enc, val, isRel); break;
+      case Bank::FxMaster:    applyFxMasterEncoder(enc, val, isRel); break;
+      case Bank::TrackConfig: applyTrackConfigEncoder(static_cast<uint8_t>(heldPad), enc, val, isRel); break;
+      case Bank::Steps:       applyStepsEncoder(enc, val, isRel); break;
+      case Bank::Euclid:      applyEuclidEncoder(enc, val, isRel); break;
+      case Bank::Cells:       applyCellsEncoder(enc, val, isRel); break;
+      case Bank::Global:      applyGlobalEncoder(enc, val, isRel); break;
     }
   }
 
-  void applyTrackSetupEncoder(uint8_t tIdx, uint8_t enc, int val, bool isRel) {
-    Track& tr = seq.track(tIdx);
-    auto step = [isRel, val](uint8_t cur) -> uint8_t {
-      return isRel ? clamp7(static_cast<int>(cur) + val) : clamp7(val);
-    };
-    char title[24], vBuf[24];
-    snprintf(title, sizeof(title), "T%d Setup", tIdx + 1);
+  // Show the encoder's current value without changing it (guarded banks).
+  void previewEncoder(uint8_t enc, const char* hint) {
+    const char* labels[8];
+    char vals[8][6];
+    fillActiveEncLabels(labels);
+    fillActiveEncValues(vals);
+    char title[24], v[24];
+    snprintf(title, sizeof(title), "T%d %s: %s", activeTrack + 1, labels[enc & 7], vals[enc & 7]);
+    snprintf(v, sizeof(v), "%s", hint);
+    showPopup(title, v);
+  }
 
+  void applySoundEncoder(uint8_t enc, int val, bool isRel) {
+    Track& tr = seq.track(activeTrack);
+    bool ext = (tr.bus == BusRoute::BusC_Ext);
+    bool kit = !ext && tr.midiCh == 10;
+    char vBuf[24];
     switch (enc) {
-      case 0: { // Target Bus A/B/C/A+C
-        int nxt = isRel ? constrain(static_cast<int>(tr.bus) + (val > 0 ? 1 : -1), 0, 3)
-                        : constrain(val / 32, 0, 3);
-        BusRoute newBus = static_cast<BusRoute>(nxt);
-        if (newBus != tr.bus) {
-          seq.withLock([&]() {
-            seq.flushTrackNotes(tIdx);
-            tr.bus = newBus;
-          });
-          seq.saveTrackConfigs();
-        }
-        showPopup(title, busRouteLongName(tr.bus));
-        padsDirty = statDirty = true;
-        break;
-      }
-      case 1: { // MIDI Channel 1..16
-        int nxt = isRel ? constrain(static_cast<int>(tr.midiCh) + (val > 0 ? 1 : -1), 1, 16)
-                        : constrain(1 + val / 8, 1, 16);
-        uint8_t newCh = static_cast<uint8_t>(nxt);
-        if (newCh != tr.midiCh) {
-          seq.withLock([&]() {
-            seq.flushTrackNotes(tIdx);
-            tr.midiCh = newCh;
-          });
-          seq.saveTrackConfigs();
-        }
-        snprintf(vBuf, sizeof(vBuf), "MIDI Ch %d", tr.midiCh);
-        showPopup(title, vBuf);
-        statDirty = true;
-        break;
-      }
-      case 2: // Program (snaps to valid SAM2695 drum kits on Bus A Ch 10)
-        if ((tr.bus == BusRoute::BusA_Sam || tr.bus == BusRoute::BusA_And_C) && tr.midiCh == 10) {
-          int maxI = static_cast<int>(gm::DRUM_KIT_COUNT) - 1;
-          int idx = isRel ? constrain(static_cast<int>(gm::drumKitIndex(tr.program)) + (val > 0 ? 1 : -1), 0, maxI)
-                          : constrain((val * static_cast<int>(gm::DRUM_KIT_COUNT)) / 128, 0, maxI);
-          tr.program = gm::DRUM_KITS[idx];
+      case 0:
+        if (kit) setDrumKit(tr, val, isRel);
+        else {
+          tr.program = turn7(tr.program, val, isRel);
           router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-          showPopup(title, gm::drumKitName(tr.program));
-        } else {
-          tr.program = step(tr.program);
-          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-          snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, trackPatchName(tIdx));
-          showPopup(title, vBuf);
+          snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, trackPatchName(activeTrack));
+          showPopup("Program", vBuf);
         }
-        statDirty = true;
+        statDirty = padsDirty = true; // family color may change
         break;
-      case 3: // Bank MSB
-        if (tr.bus == BusRoute::BusA_Sam && tr.midiCh == 10) {
-          tr.bank = 0;
-          showPopup(title, "Drum Bank Fixed");
-        } else {
-          tr.bank = isRel ? clamp7(static_cast<int>(tr.bank) + (val > 0 ? 1 : -1)) : clamp7(val);
+      case 1:
+        if (ext) {
+          tr.bank = static_cast<uint8_t>(turnIdx(tr.bank, val, isRel, 0, 127));
           router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
           snprintf(vBuf, sizeof(vBuf), "Bank %d", tr.bank);
-          showPopup(title, vBuf);
+          showPopup("Bank MSB", vBuf);
+        } else if (kit) {
+          setDrumKit(tr, val, isRel);
+        } else {
+          int fam = turnIdx(tr.program / 8, val, isRel, 0, 15);
+          tr.program = static_cast<uint8_t>(fam * 8);
+          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+          showPopup(gm::FAMILY_NAMES[fam], trackPatchName(activeTrack));
         }
+        statDirty = padsDirty = true;
         break;
-      case 4: // Transpose Follow On/Off
-        tr.transposeFollow = isRel ? (val > 0) : (val >= 64);
-        seq.saveTrackConfigs();
-        showPopup("Transpose Flw", tr.transposeFollow ? "ON" : "OFF");
+      case 2:
+        tr.volume = turn7(tr.volume, val, isRel);
+        if (!seq.isTrackEffectivelyMuted(activeTrack)) router.cc(tr.bus, tr.midiCh, 7, tr.volume);
+        showParam7("Volume", tr.volume);
         break;
-      case 5: // Scale Lock On/Off
-        tr.scaleLock = isRel ? (val > 0) : (val >= 64);
-        seq.saveTrackConfigs();
-        showPopup("Scale Lock", tr.scaleLock ? "ON" : "OFF");
-        break;
-      case 6: // Track Pan
-        tr.pan = step(tr.pan);
+      case 3:
+        tr.pan = turn7(tr.pan, val, isRel);
         router.cc(tr.bus, tr.midiCh, 10, tr.pan);
         formatPan(vBuf, sizeof(vBuf), tr.pan);
-        showParamBar("Track Pan", vBuf, tr.pan, 0, 127, true);
+        showParamBar("Pan", vBuf, tr.pan, 0, 127, true);
         break;
-      case 7: // Track Volume
-        tr.volume = step(tr.volume);
-        if (!seq.isTrackEffectivelyMuted(tIdx)) router.cc(tr.bus, tr.midiCh, 7, tr.volume);
-        snprintf(vBuf, sizeof(vBuf), "%d", tr.volume);
-        showParamBar("Track Volume", vBuf, tr.volume, 0, 127);
+      case 4:
+        if (ext) { tr.macro1 = turn7(tr.macro1, val, isRel); router.cc(tr.bus, tr.midiCh, 80, tr.macro1); showParam7("Macro 1", tr.macro1); }
+        else     { tr.reverb = turn7(tr.reverb, val, isRel); router.cc(tr.bus, tr.midiCh, 91, tr.reverb); showParam7("Reverb", tr.reverb); }
         break;
+      case 5:
+        if (ext) { tr.macro2 = turn7(tr.macro2, val, isRel); router.cc(tr.bus, tr.midiCh, 81, tr.macro2); showParam7("Macro 2", tr.macro2); }
+        else     { tr.chorus = turn7(tr.chorus, val, isRel); router.cc(tr.bus, tr.midiCh, 93, tr.chorus); showParam7("Chorus", tr.chorus); }
+        break;
+      case 6: tr.cutoff = turn7(tr.cutoff, val, isRel); router.setFilterCutoff(tr.bus, tr.midiCh, tr.cutoff); showParam7("Cutoff", tr.cutoff); break;
+      case 7: tr.resonance = turn7(tr.resonance, val, isRel); router.setFilterResonance(tr.bus, tr.midiCh, tr.resonance); showParam7("Resonance", tr.resonance); break;
     }
   }
 
-  void applyPluginEncoder(uint8_t enc, int val, bool isRel) {
+  void setDrumKit(Track& tr, int val, bool isRel) {
+    int k = turnIdx(gm::drumKitIndex(tr.program), val, isRel, 0, static_cast<int>(gm::DRUM_KIT_COUNT) - 1);
+    tr.program = gm::DRUM_KITS[k];
+    router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+    showPopup("Drum Kit", gm::drumKitName(tr.program));
+  }
+
+  void applyToneEncoder(uint8_t enc, int val, bool isRel) {
     Track& tr = seq.track(activeTrack);
-    auto step = [isRel, val](uint8_t cur) -> uint8_t {
-      return isRel ? clamp7(static_cast<int>(cur) + val) : clamp7(val);
-    };
-    bool isExt = (tr.bus == BusRoute::BusC_Ext);
-    char vBuf[24];
-
-    if (activeEncBank() == 0) {
-      switch (enc) {
-        case 0:
-          if (!isExt && tr.midiCh == 10) {
-            int maxI = static_cast<int>(gm::DRUM_KIT_COUNT) - 1;
-            int idx = isRel ? constrain(static_cast<int>(gm::drumKitIndex(tr.program)) + (val > 0 ? 1 : -1), 0, maxI)
-                            : constrain((val * static_cast<int>(gm::DRUM_KIT_COUNT)) / 128, 0, maxI);
-            tr.program = gm::DRUM_KITS[idx];
-            router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-            showPopup("Drum Kit", gm::drumKitName(tr.program));
-          } else {
-            tr.program = step(tr.program);
-            router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-            snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, trackPatchName(activeTrack));
-            showPopup("Program", vBuf);
-          }
-          statDirty = true;
-          break;
-        case 1:
-          if (isExt) {
-            tr.bank = isRel ? clamp7(static_cast<int>(tr.bank) + (val > 0 ? 1 : -1)) : clamp7(val);
-            router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-            snprintf(vBuf, sizeof(vBuf), "Bank %d", tr.bank);
-            showPopup("Bank MSB", vBuf);
-          } else if (tr.midiCh == 10) {
-            int maxI = static_cast<int>(gm::DRUM_KIT_COUNT) - 1;
-            int idx = isRel ? constrain(static_cast<int>(gm::drumKitIndex(tr.program)) + (val > 0 ? 1 : -1), 0, maxI)
-                            : constrain((val * static_cast<int>(gm::DRUM_KIT_COUNT)) / 128, 0, maxI);
-            tr.program = gm::DRUM_KITS[idx];
-            router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-            showPopup("Drum Kit", gm::drumKitName(tr.program));
-          } else {
-            int fam = isRel ? constrain((tr.program / 8) + (val > 0 ? 1 : -1), 0, 15)
-                            : constrain(val / 8, 0, 15);
-            tr.program = static_cast<uint8_t>(fam * 8);
-            router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-            showPopup(gm::FAMILY_NAMES[fam], trackPatchName(activeTrack));
-          }
-          statDirty = true;
-          break;
-        case 2:
-          tr.volume = step(tr.volume);
-          if (!seq.isTrackEffectivelyMuted(activeTrack)) router.cc(tr.bus, tr.midiCh, 7, tr.volume);
-          snprintf(vBuf, sizeof(vBuf), "%d", tr.volume);
-          showParamBar("Volume", vBuf, tr.volume, 0, 127);
-          break;
-        case 3:
-          tr.pan = step(tr.pan);
-          router.cc(tr.bus, tr.midiCh, 10, tr.pan);
-          formatPan(vBuf, sizeof(vBuf), tr.pan);
-          showParamBar("Pan", vBuf, tr.pan, 0, 127, true);
-          break;
-        case 4:
-          if (isExt) {
-            tr.macro1 = step(tr.macro1);
-            router.cc(tr.bus, tr.midiCh, 80, tr.macro1);
-            snprintf(vBuf, sizeof(vBuf), "%d", tr.macro1);
-            showParamBar("Macro 1", vBuf, tr.macro1, 0, 127);
-          } else {
-            tr.reverb = step(tr.reverb);
-            router.cc(tr.bus, tr.midiCh, 91, tr.reverb);
-            snprintf(vBuf, sizeof(vBuf), "%d", tr.reverb);
-            showParamBar("Reverb", vBuf, tr.reverb, 0, 127);
-          }
-          break;
-        case 5:
-          if (isExt) {
-            tr.macro2 = step(tr.macro2);
-            router.cc(tr.bus, tr.midiCh, 81, tr.macro2);
-            snprintf(vBuf, sizeof(vBuf), "%d", tr.macro2);
-            showParamBar("Macro 2", vBuf, tr.macro2, 0, 127);
-          } else {
-            tr.chorus = step(tr.chorus);
-            router.cc(tr.bus, tr.midiCh, 93, tr.chorus);
-            snprintf(vBuf, sizeof(vBuf), "%d", tr.chorus);
-            showParamBar("Chorus", vBuf, tr.chorus, 0, 127);
-          }
-          break;
-        case 6:
-          tr.cutoff = step(tr.cutoff);
-          router.setFilterCutoff(tr.bus, tr.midiCh, tr.cutoff);
-          snprintf(vBuf, sizeof(vBuf), "%d", tr.cutoff);
-          showParamBar("Cutoff", vBuf, tr.cutoff, 0, 127);
-          break;
-        case 7:
-          tr.resonance = step(tr.resonance);
-          router.setFilterResonance(tr.bus, tr.midiCh, tr.resonance);
-          snprintf(vBuf, sizeof(vBuf), "%d", tr.resonance);
-          showParamBar("Resonance", vBuf, tr.resonance, 0, 127);
-          break;
+    switch (enc) {
+      case 0: tr.attack   = turn7(tr.attack, val, isRel);   router.setAttack(tr.bus, tr.midiCh, tr.attack);     showParam7("Attack", tr.attack); break;
+      case 1: tr.decay    = turn7(tr.decay, val, isRel);    router.setDecay(tr.bus, tr.midiCh, tr.decay);       showParam7("Decay", tr.decay); break;
+      case 2: tr.release  = turn7(tr.release, val, isRel);  router.setRelease(tr.bus, tr.midiCh, tr.release);   showParam7("Release", tr.release); break;
+      case 3: { // Glide time; 0 = portamento off (one control, no separate on/off toggle)
+        tr.glideTime = turn7(tr.glideTime, val, isRel);
+        tr.glideOn = tr.glideTime > 0;
+        router.setGlide(tr.bus, tr.midiCh, tr.glideOn, tr.glideTime);
+        if (tr.glideOn) showParam7("Glide", tr.glideTime);
+        else showParamBar("Glide", "OFF", 0, 0, 127);
+        break;
       }
-    } else {
-      switch (enc) {
-        case 0: tr.attack    = step(tr.attack);    router.setAttack(tr.bus, tr.midiCh, tr.attack);       snprintf(vBuf, sizeof(vBuf), "%d", tr.attack);    showParamBar("Attack", vBuf, tr.attack, 0, 127); break;
-        case 1: tr.decay     = step(tr.decay);     router.setDecay(tr.bus, tr.midiCh, tr.decay);         snprintf(vBuf, sizeof(vBuf), "%d", tr.decay);     showParamBar("Decay", vBuf, tr.decay, 0, 127); break;
-        case 2: tr.release   = step(tr.release);   router.setRelease(tr.bus, tr.midiCh, tr.release);     snprintf(vBuf, sizeof(vBuf), "%d", tr.release);   showParamBar("Release", vBuf, tr.release, 0, 127); break;
-        case 3: tr.glideTime = step(tr.glideTime); router.cc(tr.bus, tr.midiCh, 5, tr.glideTime);        snprintf(vBuf, sizeof(vBuf), "%d", tr.glideTime); showParamBar("Glide Time", vBuf, tr.glideTime, 0, 127); break;
-        case 4: tr.vibRate   = step(tr.vibRate);   router.setVibRate(tr.bus, tr.midiCh, tr.vibRate);     snprintf(vBuf, sizeof(vBuf), "%d", tr.vibRate);   showParamBar("Vib Rate", vBuf, tr.vibRate, 0, 127); break;
-        case 5: tr.vibDepth  = step(tr.vibDepth);  router.setVibDepth(tr.bus, tr.midiCh, tr.vibDepth);   snprintf(vBuf, sizeof(vBuf), "%d", tr.vibDepth);  showParamBar("Vib Depth", vBuf, tr.vibDepth, 0, 127); break;
-        case 6: tr.vibDelay  = step(tr.vibDelay);  router.setVibDelay(tr.bus, tr.midiCh, tr.vibDelay);   snprintf(vBuf, sizeof(vBuf), "%d", tr.vibDelay);  showParamBar("Vib Delay", vBuf, tr.vibDelay, 0, 127); break;
-        case 7: tr.expr      = step(tr.expr);      router.cc(tr.bus, tr.midiCh, 11, tr.expr);            snprintf(vBuf, sizeof(vBuf), "%d", tr.expr);      showParamBar("Expression", vBuf, tr.expr, 0, 127); break;
-      }
+      case 4: tr.vibRate  = turn7(tr.vibRate, val, isRel);  router.setVibRate(tr.bus, tr.midiCh, tr.vibRate);   showParam7("Vib Rate", tr.vibRate); break;
+      case 5: tr.vibDepth = turn7(tr.vibDepth, val, isRel); router.setVibDepth(tr.bus, tr.midiCh, tr.vibDepth); showParam7("Vib Depth", tr.vibDepth); break;
+      case 6: tr.vibDelay = turn7(tr.vibDelay, val, isRel); router.setVibDelay(tr.bus, tr.midiCh, tr.vibDelay); showParam7("Vib Delay", tr.vibDelay); break;
+      case 7: tr.expr     = turn7(tr.expr, val, isRel);     router.cc(tr.bus, tr.midiCh, 11, tr.expr);          showParam7("Expression", tr.expr); break;
     }
   }
 
-  // Mixer Bank 0 = Companion Tracks 1-8; Bank 1 = Zoom L6max Bus B
+  // Mixer: encoder N = channel N level
   void applyMixerBankEncoder(uint8_t enc, int val, bool isRel) {
-    auto step = [isRel, val](uint8_t cur) -> uint8_t {
-      return isRel ? clamp7(static_cast<int>(cur) + val) : clamp7(val);
-    };
-    char title[24], vBuf[16];
-    if (activeEncBank() == 0) {
+    char title[24];
+    if (!showsL6()) {
       Track& tr = seq.track(enc);
-      tr.volume = step(tr.volume);
+      tr.volume = turn7(tr.volume, val, isRel);
       if (!seq.isTrackEffectivelyMuted(enc)) router.cc(tr.bus, tr.midiCh, 7, tr.volume);
       snprintf(title, sizeof(title), "T%d:%s VOL", enc + 1, tr.label);
-      snprintf(vBuf, sizeof(vBuf), "%d", tr.volume);
-      showParamBar(title, vBuf, tr.volume, 0, 127);
+      showParam7(title, tr.volume);
     } else {
       lastL6Idx = enc;
-      uint8_t lvl = step(l6.strip(enc).level);
+      uint8_t lvl = turn7(l6.strip(enc).level, val, isRel);
       l6.setLevel(enc, lvl);
       snprintf(title, sizeof(title), "L6M CH%d LVL", enc + 1);
-      snprintf(vBuf, sizeof(vBuf), "%d", lvl);
-      showParamBar(title, vBuf, lvl, 0, 127);
+      showParam7(title, lvl);
     }
     padsDirty = true;
   }
 
   void applyMixerStripEncoder(uint8_t chIdx, uint8_t enc, int val, bool isRel) {
-    auto step = [isRel, val](uint8_t cur) -> uint8_t {
-      return isRel ? clamp7(static_cast<int>(cur) + val) : clamp7(val);
-    };
     char title[24], vBuf[24];
-
-    if (activeMixerBank() == 0) {
+    if (!showsL6()) {
       Track& tr = seq.track(chIdx);
+      static const char* const N[8] = {"CUTOFF", "RES", "REL", "PAN", "REV", "CHO", "EXPR", "VOL"};
+      snprintf(title, sizeof(title), "T%d %s", chIdx + 1, N[enc & 7]);
       switch (enc) {
-        case 0: tr.cutoff    = step(tr.cutoff);    router.setFilterCutoff(tr.bus, tr.midiCh, tr.cutoff);       snprintf(title, sizeof(title), "T%d CUTOFF", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", tr.cutoff); showParamBar(title, vBuf, tr.cutoff, 0, 127); break;
-        case 1: tr.resonance = step(tr.resonance); router.setFilterResonance(tr.bus, tr.midiCh, tr.resonance); snprintf(title, sizeof(title), "T%d RES", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.resonance); showParamBar(title, vBuf, tr.resonance, 0, 127); break;
-        case 2: tr.release   = step(tr.release);   router.setRelease(tr.bus, tr.midiCh, tr.release);           snprintf(title, sizeof(title), "T%d REL", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.release); showParamBar(title, vBuf, tr.release, 0, 127); break;
-        case 3: tr.pan       = step(tr.pan);       router.cc(tr.bus, tr.midiCh, 10, tr.pan);                   snprintf(title, sizeof(title), "T%d PAN", chIdx + 1);    formatPan(vBuf, sizeof(vBuf), tr.pan); showParamBar(title, vBuf, tr.pan, 0, 127, true); break;
-        case 4: tr.reverb    = step(tr.reverb);    router.cc(tr.bus, tr.midiCh, 91, tr.reverb);                snprintf(title, sizeof(title), "T%d REV", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.reverb); showParamBar(title, vBuf, tr.reverb, 0, 127); break;
-        case 5: tr.chorus    = step(tr.chorus);    router.cc(tr.bus, tr.midiCh, 93, tr.chorus);                snprintf(title, sizeof(title), "T%d CHO", chIdx + 1);    snprintf(vBuf, sizeof(vBuf), "%d", tr.chorus); showParamBar(title, vBuf, tr.chorus, 0, 127); break;
-        case 6: tr.expr      = step(tr.expr);      router.cc(tr.bus, tr.midiCh, 11, tr.expr);                  snprintf(title, sizeof(title), "T%d EXPR", chIdx + 1);   snprintf(vBuf, sizeof(vBuf), "%d", tr.expr); showParamBar(title, vBuf, tr.expr, 0, 127); break;
-        case 7: tr.volume    = step(tr.volume);    if (!seq.isTrackEffectivelyMuted(chIdx)) router.cc(tr.bus, tr.midiCh, 7, tr.volume); snprintf(title, sizeof(title), "T%d VOL", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", tr.volume); showParamBar(title, vBuf, tr.volume, 0, 127); break;
+        case 0: tr.cutoff    = turn7(tr.cutoff, val, isRel);    router.setFilterCutoff(tr.bus, tr.midiCh, tr.cutoff);       showParam7(title, tr.cutoff); break;
+        case 1: tr.resonance = turn7(tr.resonance, val, isRel); router.setFilterResonance(tr.bus, tr.midiCh, tr.resonance); showParam7(title, tr.resonance); break;
+        case 2: tr.release   = turn7(tr.release, val, isRel);   router.setRelease(tr.bus, tr.midiCh, tr.release);           showParam7(title, tr.release); break;
+        case 3: tr.pan       = turn7(tr.pan, val, isRel);       router.cc(tr.bus, tr.midiCh, 10, tr.pan); formatPan(vBuf, sizeof(vBuf), tr.pan); showParamBar(title, vBuf, tr.pan, 0, 127, true); break;
+        case 4: tr.reverb    = turn7(tr.reverb, val, isRel);    router.cc(tr.bus, tr.midiCh, 91, tr.reverb);                showParam7(title, tr.reverb); break;
+        case 5: tr.chorus    = turn7(tr.chorus, val, isRel);    router.cc(tr.bus, tr.midiCh, 93, tr.chorus);                showParam7(title, tr.chorus); break;
+        case 6: tr.expr      = turn7(tr.expr, val, isRel);      router.cc(tr.bus, tr.midiCh, 11, tr.expr);                  showParam7(title, tr.expr); break;
+        case 7: tr.volume    = turn7(tr.volume, val, isRel);    if (!seq.isTrackEffectivelyMuted(chIdx)) router.cc(tr.bus, tr.midiCh, 7, tr.volume); showParam7(title, tr.volume); break;
       }
-    } else {
-      lastL6Idx = chIdx;
-      const auto& s = l6.strip(chIdx);
-      switch (enc) {
-        case 0: { uint8_t v = step(s.eqHigh); l6.setEqHigh(chIdx, v); snprintf(title, sizeof(title), "L6M CH%d HI", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showParamBar(title, vBuf, v, 0, 127, true); break; }
-        case 1: { uint8_t v = step(s.eqMid);  l6.setEqMid(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d MID", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showParamBar(title, vBuf, v, 0, 127, true); break; }
-        case 2: { uint8_t v = step(s.eqLow);  l6.setEqLow(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d LO", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showParamBar(title, vBuf, v, 0, 127, true); break; }
-        case 3: { uint8_t v = step(s.pan);    l6.setPan(chIdx, v);    snprintf(title, sizeof(title), "L6M CH%d PAN", chIdx + 1); formatPan(vBuf, sizeof(vBuf), v); showParamBar(title, vBuf, v, 0, 127, true); break; }
-        case 4: { uint8_t v = step(s.aux1);   l6.setAux1(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d AUX1", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showParamBar(title, vBuf, v, 0, 127); break; }
-        case 5: { uint8_t v = step(s.aux2);   l6.setAux2(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d AUX2", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showParamBar(title, vBuf, v, 0, 127); break; }
-        case 6: { uint8_t v = step(s.trim);   l6.setTrim(chIdx, v);   snprintf(title, sizeof(title), "L6M CH%d TRIM", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showParamBar(title, vBuf, v, 0, 127); break; }
-        case 7: { uint8_t v = step(s.level);  l6.setLevel(chIdx, v);  snprintf(title, sizeof(title), "L6M CH%d LVL", chIdx + 1); snprintf(vBuf, sizeof(vBuf), "%d", v); showParamBar(title, vBuf, v, 0, 127); break; }
-      }
-    }
-  }
-
-  // Sends Bank 0 = SAM Global FX & Circuit MFilter; Bank 1 = Active Track Routing/Setup
-  void applySendsEncoder(uint8_t enc, int val, bool isRel) {
-    if (activeEncBank() == 1) {
-      applyTrackSetupEncoder(activeTrack, enc, val, isRel);
+      padsDirty = true;
       return;
     }
-    auto& gl = synth.globals();
-    auto step = [isRel, val](uint8_t cur) -> uint8_t {
-      return isRel ? clamp7(static_cast<int>(cur) + val) : clamp7(val);
-    };
-    char vBuf[24];
+    lastL6Idx = chIdx;
+    const auto& s = l6.strip(chIdx);
+    static const char* const N[8] = {"HI", "MID", "LO", "PAN", "AUX1", "AUX2", "TRIM", "LVL"};
+    snprintf(title, sizeof(title), "L6M CH%d %s", chIdx + 1, N[enc & 7]);
+    auto eq = [&](uint8_t v) { snprintf(vBuf, sizeof(vBuf), "%+d", int(v) - 64); showParamBar(title, vBuf, v, 0, 127, true); };
     switch (enc) {
-      case 0: {
-        uint8_t rt = static_cast<uint8_t>(isRel ? constrain(gl.reverbType + (val > 0 ? 1 : -1), 0, 7) : constrain(val / 16, 0, 7));
-        synth.setReverbType(rt);
-        showPopup("SAM Rev Type", gm::REVERB_TYPES[gl.reverbType]);
-        break;
-      }
-      case 1: synth.setReverbLevel(step(gl.reverbLevel)); snprintf(vBuf, sizeof(vBuf), "%d", gl.reverbLevel); showParamBar("SAM Rev Lvl", vBuf, gl.reverbLevel, 0, 127); break;
-      case 2: synth.setReverbTime(step(gl.reverbTime));   snprintf(vBuf, sizeof(vBuf), "%d", gl.reverbTime);  showParamBar("SAM Rev Time", vBuf, gl.reverbTime, 0, 127); break;
-      case 3: {
-        uint8_t ct = static_cast<uint8_t>(isRel ? constrain(gl.chorusType + (val > 0 ? 1 : -1), 0, 7) : constrain(val / 16, 0, 7));
-        synth.setChorusType(ct);
-        showPopup("SAM Cho Type", gm::CHORUS_TYPES[gl.chorusType]);
-        break;
-      }
-      case 4: synth.setChorusLevel(step(gl.chorusLevel)); snprintf(vBuf, sizeof(vBuf), "%d", gl.chorusLevel); showParamBar("SAM Cho Lvl", vBuf, gl.chorusLevel, 0, 127); break;
-      case 5: synth.setChorusDepth(step(gl.chorusDepth)); snprintf(vBuf, sizeof(vBuf), "%d", gl.chorusDepth); showParamBar("SAM Cho Dep", vBuf, gl.chorusDepth, 0, 127); break;
-      case 6: synth.setMasterVolume(step(gl.masterVol));  snprintf(vBuf, sizeof(vBuf), "%d", gl.masterVol);   showParamBar("SAM Master", vBuf, gl.masterVol, 0, 127); break;
+      case 0: { uint8_t v = turn7(s.eqHigh, val, isRel); l6.setEqHigh(chIdx, v); eq(v); break; }
+      case 1: { uint8_t v = turn7(s.eqMid, val, isRel);  l6.setEqMid(chIdx, v);  eq(v); break; }
+      case 2: { uint8_t v = turn7(s.eqLow, val, isRel);  l6.setEqLow(chIdx, v);  eq(v); break; }
+      case 3: { uint8_t v = turn7(s.pan, val, isRel);    l6.setPan(chIdx, v); formatPan(vBuf, sizeof(vBuf), v); showParamBar(title, vBuf, v, 0, 127, true); break; }
+      case 4: { uint8_t v = turn7(s.aux1, val, isRel);   l6.setAux1(chIdx, v);  showParam7(title, v); break; }
+      case 5: { uint8_t v = turn7(s.aux2, val, isRel);   l6.setAux2(chIdx, v);  showParam7(title, v); break; }
+      case 6: { uint8_t v = turn7(s.trim, val, isRel);   l6.setTrim(chIdx, v);  showParam7(title, v); break; }
+      case 7: { uint8_t v = turn7(s.level, val, isRel);  l6.setLevel(chIdx, v); showParam7(title, v); break; }
+    }
+    padsDirty = true;
+  }
+
+  void applyFxMasterEncoder(uint8_t enc, int val, bool isRel) {
+    auto& gl = synth.globals();
+    switch (enc) {
+      case 0: synth.setReverbType(static_cast<uint8_t>(turnIdx(gl.reverbType, val, isRel, 0, 7))); showPopup("SAM Rev Type", gm::REVERB_TYPES[gl.reverbType]); break;
+      case 1: synth.setReverbLevel(turn7(gl.reverbLevel, val, isRel)); showParam7("SAM Rev Lvl", gl.reverbLevel); break;
+      case 2: synth.setReverbTime(turn7(gl.reverbTime, val, isRel));   showParam7("SAM Rev Time", gl.reverbTime); break;
+      case 3: synth.setChorusType(static_cast<uint8_t>(turnIdx(gl.chorusType, val, isRel, 0, 7))); showPopup("SAM Cho Type", gm::CHORUS_TYPES[gl.chorusType]); break;
+      case 4: synth.setChorusLevel(turn7(gl.chorusLevel, val, isRel)); showParam7("SAM Cho Lvl", gl.chorusLevel); break;
+      case 5: synth.setChorusDepth(turn7(gl.chorusDepth, val, isRel)); showParam7("SAM Cho Dep", gl.chorusDepth); break;
+      case 6: synth.setMasterVolume(turn7(gl.masterVol, val, isRel));  showParam7("SAM Master", gl.masterVol); break;
       case 7: {
-        uint8_t mf = step(router.getCircuitMasterFilter());
+        uint8_t mf = turn7(router.getCircuitMasterFilter(), val, isRel);
         router.sendCircuitMasterFilter(mf);
+        char vBuf[8];
         snprintf(vBuf, sizeof(vBuf), "%+d", int(mf) - 64);
         showParamBar("Circuit Flt", vBuf, mf, 0, 127, true);
         break;
@@ -1472,13 +1566,78 @@ private:
     }
   }
 
-  // Transport Bank 0 = Clock & Pattern (BPM, GSwing, Len, Div, TSwing, Rotate, Gate, ProbBias)
-  // Transport Bank 1 = Euclidean & Scale (Steps, Pulses, Rot, Note, AccVel, Prob, Seed, Scale)
-  void applyTransportEncoder(uint8_t enc, int val, bool isRel) {
-    if (activeEncBank() == 1) {
-      applyEuclideanEncoder(enc, val, isRel);
-      return;
+  // Guarded: only reached while track pad `tIdx` is held.
+  void applyTrackConfigEncoder(uint8_t tIdx, uint8_t enc, int val, bool isRel) {
+    Track& tr = seq.track(tIdx);
+    char title[24], vBuf[24];
+    snprintf(title, sizeof(title), "T%d Config", tIdx + 1);
+    switch (enc) {
+      case 0: { // Target bus A/B/C/A+C
+        BusRoute nb = static_cast<BusRoute>(turnIdx(static_cast<int>(tr.bus), val, isRel, 0, 3));
+        if (nb != tr.bus) {
+          seq.withLock([&]() { seq.flushTrackNotes(tIdx); tr.bus = nb; });
+          seq.saveTrackConfigs();
+        }
+        showPopup(title, busRouteLongName(tr.bus));
+        padsDirty = true;
+        break;
+      }
+      case 1: { // MIDI channel 1..16
+        uint8_t nc = static_cast<uint8_t>(turnIdx(tr.midiCh, val, isRel, 1, 16));
+        if (nc != tr.midiCh) {
+          seq.withLock([&]() { seq.flushTrackNotes(tIdx); tr.midiCh = nc; });
+          seq.saveTrackConfigs();
+        }
+        snprintf(vBuf, sizeof(vBuf), "MIDI Ch %d", tr.midiCh);
+        showPopup(title, vBuf);
+        padsDirty = true;
+        break;
+      }
+      case 2:
+        if (isSamBus(tr.bus) && tr.midiCh == 10) {
+          setDrumKit(tr, val, isRel);
+        } else {
+          tr.program = turn7(tr.program, val, isRel);
+          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+          snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, trackPatchName(tIdx));
+          showPopup(title, vBuf);
+        }
+        seq.saveTrackConfigs();
+        padsDirty = true;
+        break;
+      case 3:
+        if (isSamBus(tr.bus) && tr.midiCh == 10) {
+          tr.bank = 0;
+          showPopup(title, "Drum Bank Fixed");
+        } else {
+          tr.bank = static_cast<uint8_t>(turnIdx(tr.bank, val, isRel, 0, 127));
+          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+          snprintf(vBuf, sizeof(vBuf), "Bank %d", tr.bank);
+          showPopup(title, vBuf);
+          seq.saveTrackConfigs();
+        }
+        break;
+      case 4:
+        tr.transposeFollow = isRel ? (val > 0) : (val >= 64);
+        seq.saveTrackConfigs();
+        showPopup("Transpose Flw", tr.transposeFollow ? "ON" : "OFF");
+        break;
+      case 5:
+        tr.scaleLock = isRel ? (val > 0) : (val >= 64);
+        seq.saveTrackConfigs();
+        showPopup("Scale Lock", tr.scaleLock ? "ON" : "OFF");
+        break;
+      case 6: // Default note for new steps
+        tr.defaultNote = static_cast<uint8_t>(turnIdx(tr.defaultNote, val, isRel, 24, 96));
+        mc::music::formatNote(tr.defaultNote, vBuf, sizeof(vBuf));
+        showParamBar("Default Note", vBuf, tr.defaultNote, 24, 96);
+        break;
+      default: break;
     }
+    statDirty = true;
+  }
+
+  void applyStepsEncoder(uint8_t enc, int val, bool isRel) {
     Track& tr = seq.track(activeTrack);
     char vBuf[24];
     switch (enc) {
@@ -1490,29 +1649,24 @@ private:
         statDirty = true;
         break;
       }
-      case 1: {
-        int sw = isRel ? static_cast<int>(seq.globalSwing()) + (val > 0 ? 1 : -1) : (50 + (val * 25) / 127);
-        seq.setGlobalSwing(static_cast<uint8_t>(constrain(sw, 50, 75)));
+      case 1:
+        seq.setGlobalSwing(static_cast<uint8_t>(turnIdx(seq.globalSwing(), val, isRel, 50, 75)));
         snprintf(vBuf, sizeof(vBuf), "%d%%", seq.globalSwing());
         showParamBar("Global Swing", vBuf, seq.globalSwing(), 50, 75);
         break;
-      }
       case 2:
-        tr.length = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(tr.length) + (val > 0 ? 1 : -1), 1, 32)
-                                               : constrain(1 + val / 4, 1, 32));
+        tr.length = static_cast<uint8_t>(turnIdx(tr.length, val, isRel, 1, 32));
         snprintf(vBuf, sizeof(vBuf), "%d st", tr.length);
         showParamBar("Track Length", vBuf, tr.length, 1, 32);
         padsDirty = statDirty = true;
         break;
       case 3:
-        tr.clockDivIdx = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(tr.clockDivIdx) + (val > 0 ? 1 : -1), 0, 5)
-                                                    : constrain((val * 6) / 128, 0, 5));
+        tr.clockDivIdx = static_cast<uint8_t>(turnIdx(tr.clockDivIdx, val, isRel, 0, 5));
         showPopup("Clock Div", Sequencer::DIV_NAMES[tr.clockDivIdx]);
         statDirty = true;
         break;
       case 4:
-        tr.swing = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(tr.swing) + (val > 0 ? 1 : -1), 50, 75)
-                                              : (50 + (val * 25) / 127));
+        tr.swing = static_cast<uint8_t>(turnIdx(tr.swing, val, isRel, 50, 75));
         snprintf(vBuf, sizeof(vBuf), "%d%%", tr.swing);
         showParamBar("Track Swing", vBuf, tr.swing, 50, 75);
         break;
@@ -1536,21 +1690,21 @@ private:
     }
   }
 
-  void applyEuclideanEncoder(uint8_t enc, int val, bool isRel) {
-    Track& tr = seq.track(activeTrack);
-    EuclidConfig& ec = tr.euclid;
+  // Euclid paints one note lane: the selected drum voice (drums) or the base note (melodic).
+  void applyEuclidEncoder(uint8_t enc, int val, bool isRel) {
+    EuclidConfig& ec = seq.track(activeTrack).euclid;
     char vBuf[24];
     switch (enc) {
       case 0:
-        ec.steps = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(ec.steps) + (val > 0 ? 1 : -1), 1, 32)
-                                              : constrain(1 + val / 4, 1, 32));
+        ec.steps = static_cast<uint8_t>(turnIdx(ec.steps, val, isRel, 1, 32));
         if (ec.pulses > ec.steps) ec.pulses = ec.steps;
+        ec.rotation %= ec.steps;
+        if (ec.steps <= 16) stepPage = 0;
         snprintf(vBuf, sizeof(vBuf), "%d st", ec.steps);
         showParamBar("Euclid Steps", vBuf, ec.steps, 1, 32);
         break;
       case 1:
-        ec.pulses = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(ec.pulses) + (val > 0 ? 1 : -1), 0, ec.steps)
-                                               : constrain((val * (ec.steps + 1)) / 128, 0, ec.steps));
+        ec.pulses = static_cast<uint8_t>(turnIdx(ec.pulses, val, isRel, 0, ec.steps));
         snprintf(vBuf, sizeof(vBuf), "%d/%d", ec.pulses, ec.steps);
         showParamBar("Euclid Pulses", vBuf, ec.pulses, 0, ec.steps);
         break;
@@ -1561,8 +1715,12 @@ private:
         showParamBar("Euclid Rotate", vBuf, ec.rotation, 0, max<int>(1, ec.steps - 1));
         break;
       case 3:
-        ec.baseNote = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(ec.baseNote) + (val > 0 ? 1 : -1), 24, 96)
-                                                 : constrain(24 + (val * 72) / 127, 24, 96));
+        if (isDrumSeqTrack()) { // pick the lane; existing lanes keep their hits
+          selectDrumLane(static_cast<uint8_t>(turnIdx(selectedDrumPad, val, isRel, 0, 15)));
+          return;
+        }
+        seq.eraseNoteLane(activeTrack, ec.baseNote); // the melodic lane moves with its note
+        ec.baseNote = static_cast<uint8_t>(turnIdx(ec.baseNote, val, isRel, 24, 96));
         mc::music::formatNote(ec.baseNote, vBuf, sizeof(vBuf));
         showParamBar("Euclid Note", vBuf, ec.baseNote, 24, 96);
         break;
@@ -1579,24 +1737,69 @@ private:
         showParamBar("Euclid Prob", vBuf, ec.prob, 0, 100);
         break;
       case 6:
-        ec.seed = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(ec.seed) + (val > 0 ? 1 : -1), 1, 127)
-                                             : constrain(1 + val, 1, 127));
+        ec.seed = static_cast<uint8_t>(turnIdx(ec.seed, val, isRel, 1, 127));
         snprintf(vBuf, sizeof(vBuf), "Seed %d", ec.seed);
         showPopup("Euclid Seed", vBuf);
         break;
-      case 7: {
-        int maxS = static_cast<int>(mc::ScaleType::Count) - 1;
-        int sc = isRel ? constrain(static_cast<int>(transpose.scale) + (val > 0 ? 1 : -1), 0, maxS)
-                       : constrain((val * static_cast<int>(mc::ScaleType::Count)) / 128, 0, maxS);
-        transpose.scale = static_cast<mc::ScaleType>(sc);
-        transpose.save();
-        showPopup("Scale", mc::music::SCALE_NAMES[sc]);
-        statDirty = true;
-        return;
-      }
+      default: return;
     }
-    seq.applyEuclidean(activeTrack);
+    seq.applyEuclidean(activeTrack, laneNote());
     padsDirty = statDirty = true;
+  }
+
+  void applyCellsEncoder(uint8_t enc, int val, bool isRel) {
+    if (!cellsLoaded()) {
+      showPopup("Cells", "No piece loaded");
+      return;
+    }
+    auto s = cellsStatus();
+    char vBuf[24];
+    if (enc == 0) { // Bar: scrub the playhead bar by bar (phase-aligned)
+      int bars = max<int>(1, static_cast<int>(s.totalBars));
+      int dst = isRel ? (static_cast<int>(s.currentBar) + (val > 0 ? 1 : -1) + bars) % bars : (val * bars) / 128;
+      cellsPlayer->cueToBar(static_cast<uint32_t>(dst));
+      if (cellsLoopBars) cellsPlayer->setLoopWindow(static_cast<uint32_t>(dst), cellsLoopBars);
+      barPage = static_cast<uint8_t>(dst / 8);
+      snprintf(vBuf, sizeof(vBuf), "%d / %d", dst + 1, bars);
+      showParamBar("Cells Bar", vBuf, dst, 0, bars - 1);
+    } else if (enc == 1) { // Loop window from the current bar: Off, 1, 2, 4, 8 bars
+      static const uint8_t LENS[5] = {0, 1, 2, 4, 8};
+      int i = 0;
+      while (i < 4 && LENS[i] != cellsLoopBars) ++i;
+      i = turnIdx(i, val, isRel, 0, 4);
+      cellsLoopBars = LENS[i];
+      cellsPlayer->setLoopWindow(s.currentBar, cellsLoopBars);
+      if (cellsLoopBars) snprintf(vBuf, sizeof(vBuf), "%u bars", cellsLoopBars);
+      else snprintf(vBuf, sizeof(vBuf), "OFF");
+      showPopup("Cells Loop", vBuf);
+    }
+    padsDirty = statDirty = lcdDirty = true;
+  }
+
+  void applyGlobalEncoder(uint8_t enc, int val, bool isRel) {
+    char vBuf[16];
+    switch (enc) {
+      case 0: {
+        int sc = turnIdx(static_cast<int>(transpose.scale), val, isRel, 0, static_cast<int>(mc::ScaleType::Count) - 1);
+        transpose.scale = static_cast<mc::ScaleType>(sc);
+        showPopup("Scale", mc::music::SCALE_NAMES[sc]);
+        break;
+      }
+      case 1:
+        transpose.rootNote = static_cast<uint8_t>(turnIdx(transpose.rootNote, val, isRel, 24, 72));
+        mc::music::formatNote(transpose.rootNote, vBuf, sizeof(vBuf));
+        showParamBar("Transpose Root", vBuf, transpose.rootNote, 24, 72);
+        break;
+      case 2: {
+        int q = turnIdx(static_cast<int>(transpose.quantize), val, isRel, 0, static_cast<int>(mc::QuantizeMode::Count) - 1);
+        transpose.quantize = static_cast<mc::QuantizeMode>(q);
+        showPopup("Transpose Quant", mc::music::QUANT_NAMES[q]);
+        break;
+      }
+      default: return;
+    }
+    transpose.save();
+    statDirty = true;
   }
 
   void applyStepPLockEncoder(uint8_t stepIdx, uint8_t enc, int val, bool isRel) {
@@ -1609,100 +1812,69 @@ private:
       Step& st = tr.steps[stepIdx & 0x1F];
       if (!st.active) {
         st.active = true;
-        if (stepIdx >= tr.length) {
-          tr.length = (stepIdx >= 16) ? 32 : static_cast<uint8_t>(stepIdx + 1);
-        }
+        if (stepIdx >= tr.length) tr.length = (stepIdx >= 16) ? 32 : static_cast<uint8_t>(stepIdx + 1);
         if (st.headNote < 0) {
           uint8_t defN = isDrumSeqTrack() ? selectedDrumNote() : tr.defaultNote;
           seq.addStepNote(activeTrack, stepIdx, defN, st.vel);
         }
       }
+      auto lock7 = [&](uint8_t& field, const char* name) {
+        int cur = (field == 0xFF) ? -1 : static_cast<int>(field);
+        int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
+        field = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
+        snprintf(title, sizeof(title), "S%02d %s", stepIdx + 1, name);
+        if (field == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
+        else { snprintf(vBuf, sizeof(vBuf), "%d LCK", field); hasBar = true; barVal = field; }
+      };
       switch (enc) {
-        case 0: // Pitch Offset (-24..+24)
+        case 0: // Pitch offset (-24..+24)
           st.pitchOff = static_cast<int8_t>(isRel ? constrain(static_cast<int>(st.pitchOff) + (val > 0 ? 1 : -1), -24, 24)
                                                   : constrain(((val - 64) * 24) / 64, -24, 24));
           snprintf(title, sizeof(title), "S%02d PITCH", stepIdx + 1);
           snprintf(vBuf, sizeof(vBuf), "%+d st", static_cast<int>(st.pitchOff));
           hasBar = true; bipolar = true; barVal = st.pitchOff; barMin = -24; barMax = 24;
           break;
-        case 1: // Step Velocity (1..127)
+        case 1: // Step velocity (1..127)
           st.vel = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.vel) + val * 2, 1, 127) : constrain(val, 1, 127));
           snprintf(title, sizeof(title), "S%02d VEL", stepIdx + 1);
           snprintf(vBuf, sizeof(vBuf), "%d", st.vel);
           hasBar = true; barVal = st.vel; barMin = 1; barMax = 127;
           break;
-        case 2: // Gate Length (5..100% -> 2..16 Steps Tie!)
+        case 2: // Gate 5..100% -> legato -> 2..16 step tie
           if (isRel) {
             if (st.tieSteps > 1) {
               int nxt = static_cast<int>(st.tieSteps) + (val > 0 ? 1 : -1);
-              if (nxt <= 1) {
-                st.tieSteps = 1;
-                st.gatePct = 100;
-              } else {
-                st.tieSteps = static_cast<uint8_t>(constrain(nxt, 2, 16));
-              }
+              if (nxt <= 1) { st.tieSteps = 1; st.gatePct = 100; }
+              else st.tieSteps = static_cast<uint8_t>(constrain(nxt, 2, 16));
             } else if (st.gatePct >= 100 && val > 0) {
               st.tieSteps = 2;
               st.gatePct = 85;
             } else {
               st.gatePct = static_cast<uint8_t>(constrain(static_cast<int>(st.gatePct) + val * 5, 5, 100));
             }
+          } else if (val <= 80) {
+            st.tieSteps = 1;
+            st.gatePct = static_cast<uint8_t>(constrain(5 + (val * 95) / 80, 5, 100));
           } else {
-            if (val <= 80) {
-              st.tieSteps = 1;
-              st.gatePct = static_cast<uint8_t>(constrain(5 + (val * 95) / 80, 5, 100));
-            } else {
-              st.tieSteps = static_cast<uint8_t>(constrain(2 + ((val - 81) * 14) / 46, 2, 16));
-              st.gatePct = 85;
-            }
+            st.tieSteps = static_cast<uint8_t>(constrain(2 + ((val - 81) * 14) / 46, 2, 16));
+            st.gatePct = 85;
           }
           snprintf(title, sizeof(title), "S%02d GATE", stepIdx + 1);
-          if (st.tieSteps > 1) {
-            snprintf(vBuf, sizeof(vBuf), "%dst TIE", st.tieSteps);
-            hasBar = true; barVal = st.tieSteps; barMin = 1; barMax = 16;
-          } else if (st.gatePct >= 100) {
-            snprintf(vBuf, sizeof(vBuf), "100%% LEG");
-            hasBar = true; barVal = 100; barMin = 5; barMax = 100;
-          } else {
-            snprintf(vBuf, sizeof(vBuf), "%d%%", st.gatePct);
-            hasBar = true; barVal = st.gatePct; barMin = 5; barMax = 100;
-          }
+          if (st.tieSteps > 1) { snprintf(vBuf, sizeof(vBuf), "%dst TIE", st.tieSteps); hasBar = true; barVal = st.tieSteps; barMin = 1; barMax = 16; }
+          else if (st.gatePct >= 100) { snprintf(vBuf, sizeof(vBuf), "100%% LEG"); hasBar = true; barVal = 100; barMin = 5; barMax = 100; }
+          else { snprintf(vBuf, sizeof(vBuf), "%d%%", st.gatePct); hasBar = true; barVal = st.gatePct; barMin = 5; barMax = 100; }
           break;
-        case 3: // Probability (0..100%)
+        case 3: // Probability
           st.prob = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.prob) + val * 5, 0, 100)
                                                : constrain((val * 100) / 127, 0, 100));
           snprintf(title, sizeof(title), "S%02d PROB", stepIdx + 1);
           snprintf(vBuf, sizeof(vBuf), "%d%%", st.prob);
           hasBar = true; barVal = st.prob; barMin = 0; barMax = 100;
           break;
-        case 4: { // Cutoff Lock (Off, 0..127)
-          int cur = (st.cutLock == 0xFF) ? -1 : static_cast<int>(st.cutLock);
-          int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
-          st.cutLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
-          snprintf(title, sizeof(title), "S%02d CUT", stepIdx + 1);
-          if (st.cutLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
-          else { snprintf(vBuf, sizeof(vBuf), "%d LCK", st.cutLock); hasBar = true; barVal = st.cutLock; }
-          break;
-        }
-        case 5: { // Resonance Lock (Off, 0..127)
-          int cur = (st.resLock == 0xFF) ? -1 : static_cast<int>(st.resLock);
-          int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
-          st.resLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
-          snprintf(title, sizeof(title), "S%02d RES", stepIdx + 1);
-          if (st.resLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
-          else { snprintf(vBuf, sizeof(vBuf), "%d LCK", st.resLock); hasBar = true; barVal = st.resLock; }
-          break;
-        }
-        case 6: { // FX Send Lock (Off, 0..127)
-          int cur = (st.fxLock == 0xFF) ? -1 : static_cast<int>(st.fxLock);
-          int nxt = isRel ? constrain(cur + val * 2, -1, 127) : (val == 0 ? -1 : val);
-          st.fxLock = (nxt < 0) ? 0xFF : static_cast<uint8_t>(nxt);
-          snprintf(title, sizeof(title), "S%02d FX", stepIdx + 1);
-          if (st.fxLock == 0xFF) snprintf(vBuf, sizeof(vBuf), "OFF");
-          else { snprintf(vBuf, sizeof(vBuf), "%d LCK", st.fxLock); hasBar = true; barVal = st.fxLock; }
-          break;
-        }
-        case 7: // Ratchet (1x..4x)
+        case 4: lock7(st.cutLock, "CUT"); break;
+        case 5: lock7(st.resLock, "RES"); break;
+        case 6: lock7(st.fxLock, "FX"); break;
+        case 7: // Ratchet 1x..4x
           st.ratchet = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(st.ratchet) + (val > 0 ? 1 : -1), 1, 4)
                                                   : constrain(1 + val / 32, 1, 4));
           snprintf(title, sizeof(title), "S%02d RATCH", stepIdx + 1);
@@ -1718,282 +1890,254 @@ private:
     padsDirty = true;
   }
 
-  // --- Launchkey Mini MK4 Surface Feedback (8 DAW Buttons + 16 RGB Pads + OLED) ---
-  void sendDawButtonLeds() {
-    // 0: Play LED
-    lk.setButtonLed(0, 0xB0, lk4::BTN_PLAY, seq.isPlaying() ? 21 : 23);
-    // 1: Record LED (pulsing red when armed)
-    lk.setButtonLed(1, seq.isRecording() ? 0xB2 : 0xB0, lk4::BTN_RECORD,
-                    seq.isRecording() ? 5 : 7);
-    // 2: '>' Workspace LED (White when held; Cyan=TRK, Green=SEQ, Purple=EUC, Orange=DRM)
-    uint8_t wsCol = 37;
-    if (sceneHeld) wsCol = 3;
-    else if (workspace == Workspace::Sequencer) wsCol = 21;
-    else if (workspace == Workspace::Euclidean) wsCol = 49;
-    else if (workspace == Workspace::DrumPads) wsCol = 9;
-    lk.setButtonLed(2, 0xB0, lk4::BTN_SCENE_GT, wsCol);
+  // ===========================================================================================
+  // Feedback: pad LEDs, button LEDs, OLED
+  // ===========================================================================================
+  // Repaint pads when channel activity (flashes / meters) or the Cells bar changes.
+  void pollLiveFeedback(uint32_t nowMs) {
+    Pads p = def().pads;
+    if (!contextHeld && (p == Pads::TrackPlay || p == Pads::MixerStrip || p == Pads::FxPerform)) {
+      uint32_t sig = 0;
+      for (uint8_t t = 0; t < 8; ++t) sig |= static_cast<uint32_t>(trackActivity(t, nowMs) >> 4) << (t * 3);
+      if (sig != activitySig) {
+        activitySig = sig;
+        padsDirty = true;
+      }
+    }
+    if (p == Pads::CellsCue && cellsLoaded()) {
+      uint32_t bar = cellsStatus().currentBar;
+      if (bar != cellsBarSig) {
+        cellsBarSig = bar;
+        padsDirty = lcdDirty = true;
+      }
+    }
+  }
 
-    // 3: Func LED (Red=Shift Panic, Yellow=Func held, Dim White=idle)
-    uint8_t funcCol = shiftHeld ? 5 : (funcHeld ? 13 : 1);
-    lk.setButtonLed(3, 0xB0, lk4::BTN_FUNC, funcCol);
-
-    // 4 & 5: Enc ▲ / ▼ directional availability LEDs
-    bool encCanUp = shiftHeld ? (static_cast<uint8_t>(encMode) > 0) : (activeEncBank() > 0);
-    bool encCanDn = shiftHeld ? (static_cast<uint8_t>(encMode) < 3) : (activeEncBank() < 1);
-    lk.setButtonLed(4, 0xB0, lk4::BTN_ENC_UP,   encCanUp ? 3 : 0);
-    lk.setButtonLed(5, 0xB0, lk4::BTN_ENC_DOWN, encCanDn ? 3 : 0);
-
-    // 6 & 7: Pad ▲ / ▼ directional availability LEDs
-    bool padCanUp = false, padCanDn = false;
-    if (shiftHeld) {
-      padCanUp = (activeTrack > 0);
-      padCanDn = (activeTrack < 7);
-    } else if (workspace == Workspace::Sequencer || workspace == Workspace::Euclidean) {
-      padCanUp = (stepBank > 0);
-      padCanDn = (stepBank < 1);
-    } else if (workspace == Workspace::DrumPads) {
-      uint8_t ki = gm::drumKitIndex(seq.track(3).program);
-      padCanUp = (ki > 0);
-      padCanDn = (ki + 1 < gm::DRUM_KIT_COUNT);
+  void sendSurfaceLeds(uint32_t nowMs) {
+    sendButtonLeds();
+    ux::Rgb px[16];
+    for (auto& c : px) c = ux::OFF;
+    if (contextHeld) {
+      renderContext(px, nowMs);
     } else {
-      padCanUp = (activeTrack > 0);
-      padCanDn = (activeTrack < 7);
-    }
-    lk.setButtonLed(6, 0xB0, lk4::BTN_PAD_UP,   padCanUp ? 3 : 0);
-    lk.setButtonLed(7, 0xB0, lk4::BTN_PAD_DOWN, padCanDn ? 3 : 0);
-    lk.commitButtons();
-  }
-
-  static void trackBaseColor(uint8_t tIdx, uint8_t& r, uint8_t& g, uint8_t& b) {
-    if (tIdx < 3) { r = 0x00; g = 0x18; b = 0x55; }       // SAM 1-3: Blue
-    else if (tIdx == 3) { r = 0x55; g = 0x28; b = 0x00; } // SAM Drums: Amber
-    else { r = 0x00; g = 0x40; b = 0x48; }                // Ext 1-4: Cyan
-  }
-
-  void sendPads() {
-    sendDawButtonLeds();
-
-    // 0. Hold '>' Direct Jump & Track Select Overlay
-    if (sceneHeld) {
-      const uint8_t wsRgb[4][3] = {
-        {0x00, 0x55, 0x65}, // TrackMix: Cyan
-        {0x00, 0x65, 0x18}, // Sequencer: Green
-        {0x55, 0x00, 0x70}, // Euclidean: Purple
-        {0x70, 0x28, 0x00}  // DrumPads: Orange
-      };
-      for (uint8_t i = 0; i < 4; ++i) {
-        bool cur = (static_cast<uint8_t>(workspace) == i);
-        lk.setPadRgb(i, cur ? 0x7F : wsRgb[i][0], cur ? 0x7F : wsRgb[i][1], cur ? 0x7F : wsRgb[i][2]);
+      switch (def().pads) {
+        case Pads::TrackPlay:   renderTrackPlay(px, nowMs); break;
+        case Pads::MixerStrip:  renderMixer(px, nowMs); break;
+        case Pads::FxPerform:   renderFx(px, nowMs); break;
+        case Pads::TrackPick:   renderTrackPick(px, nowMs); break;
+        case Pads::Steps:       renderSteps(px, false); break;
+        case Pads::Euclid:      renderSteps(px, true); break;
+        case Pads::CellsCue:    renderCells(px); break;
+        case Pads::GlobalTools: renderGlobal(px); break;
       }
-      if (cellsPlayer && cellsPlayer->isLoaded()) {
-        if (cellsPlayer->isMuted()) lk.setPadRgb(4, 0x35, 0x00, 0x00); // Cells Muted (Dim Red)
-        else                        lk.setPadRgb(4, 0x45, 0x00, 0x75); // Cells Active (Violet)
-        if (cellsPlayer->isTransposeFollow()) lk.setPadRgb(5, 0x65, 0x00, 0x55); // Cells Transp ON (Magenta)
-        else                                  lk.setPadRgb(5, 0x18, 0x18, 0x20); // Cells Transp OFF (Dim)
-      } else {
-        lk.setPadRgb(4, 0, 0, 0);
-        lk.setPadRgb(5, 0, 0, 0);
-      }
-      lk.setPadRgb(6, 0x68, 0x00, 0x00); // Clear Pattern (Red)
-      lk.setPadRgb(7, 0x00, 0x25, 0x78); // Wi-Fi Toggle (Blue)
-      for (uint8_t i = 0; i < 8; ++i) {
-        if (i == activeTrack) {
-          lk.setPadRgb(8 + i, 0x7F, 0x7F, 0x7F);
-        } else {
-          uint8_t r, g, b;
-          trackBaseColor(i, r, g, b);
-          lk.setPadRgb(8 + i, r, g, b);
-        }
-      }
-      lk.commitPads();
-      return;
     }
-
-    // 1. Drum Pads Workspace OR Shift-Held Drum Lane Picker inside Drum Sequencer
-    if (workspace == Workspace::DrumPads ||
-        (workspace == Workspace::Sequencer && isDrumSeqTrack() && shiftHeld)) {
-      uint8_t drmTrk = (workspace == Workspace::DrumPads) ? 3 : activeTrack;
-      for (uint8_t i = 0; i < 16; ++i) {
-        bool sel = (i == selectedDrumPad);
-        bool hit = (workspace == Workspace::DrumPads && heldPad == i);
-        bool used = seq.trackHasNote(drmTrk, gm::DRUM_PAD_NOTES[i]);
-        uint8_t r, g, b;
-        if (hit || sel) {
-          r = 0x7F; g = 0x7F; b = 0x7F;
-        } else if (used) {
-          r = 0x68; g = 0x28; b = 0x00; // Used in pattern: warm orange
-        } else if (i >= 8) {
-          r = 0x28; g = 0x10; b = 0x00; // Core kit row: dim amber
-        } else {
-          r = 0x0C; g = 0x18; b = 0x28; // Aux perc row: dim slate-blue
-        }
-        lk.setPadRgb(i, r, g, b);
-      }
-      lk.commitPads();
-      return;
-    }
-
-    // 2. Step Sequencer / Euclidean Grid
-    if (workspace == Workspace::Sequencer || workspace == Workspace::Euclidean) {
-      const Track& tr = seq.track(activeTrack);
-      bool drumLane = (workspace == Workspace::Sequencer && isDrumSeqTrack());
-      uint8_t selDrum = selectedDrumNote();
-      uint8_t br, bg, bb;
-      trackBaseColor(activeTrack, br, bg, bb);
-
-      for (uint8_t i = 0; i < 16; ++i) {
-        uint8_t sIdx = static_cast<uint8_t>(stepBank * 16 + i);
-        bool inLen    = (sIdx < tr.length);
-        bool playhead = seq.isPlaying() && (tr.curStep == sIdx);
-        bool isCopySrc = (funcHeld && funcCopySourceStep == static_cast<int8_t>(sIdx));
-        bool active   = inLen && tr.steps[sIdx].active;
-        bool locked   = active && tr.steps[sIdx].hasLocks();
-
-        uint8_t r = 0, g = 0, b = 0;
-        if (heldPad == i) {
-          r = 0x7F; g = 0x7F; b = 0x7F;
-        } else if (isCopySrc) {
-          r = 0x7F; g = 0x70; b = 0x00; // Copy source: bright yellow
-        } else if (playhead) {
-          r = 0x70; g = 0x70; b = 0x70;
-        } else if (drumLane) {
-          bool hasSel = inLen && seq.stepHasNote(activeTrack, sIdx, selDrum);
-          if (hasSel && locked) {
-            r = 0x7F; g = 0x48; b = 0x00; // Selected drum + P-lock
-          } else if (hasSel) {
-            r = 0x7F; g = 0x28; b = 0x00; // Selected drum active
-          } else if (active) {
-            r = 0x00; g = 0x22; b = 0x2C; // Other drum voice(s) active (groove ghost)
-          } else if (inLen) {
-            r = 0x05; g = 0x05; b = 0x08;
-          }
-        } else {
-          bool inTie = inLen && !active && seq.isStepInTieTail(activeTrack, sIdx);
-          if (locked) {
-            r = 0x70; g = 0x40; b = 0x00; // Amber P-lock / tie-head highlight
-          } else if (active) {
-            r = min<int>(0x7F, br + 0x20);
-            g = min<int>(0x7F, bg + 0x28);
-            b = min<int>(0x7F, bb + 0x20);
-          } else if (inTie) {
-            r = 0x00; g = 0x38; b = 0x44; // Multi-step tie tail: soft cyan/teal
-          } else if (inLen) {
-            r = 0x05; g = 0x05; b = 0x08;
-          }
-        }
-        lk.setPadRgb(i, r, g, b);
-      }
-      lk.commitPads();
-      return;
-    }
-
-    // 3. Workspace 1: Track / Mix (Mixer Encoder Mode)
-    if (encMode == EncMode::Mixer) {
-      uint8_t mBank = activeMixerBank(); // 0 = Tracks 1-8, 1 = L6max
-      for (uint8_t i = 0; i < 8; ++i) {
-        bool isHeld = (heldPad == i);
-        uint8_t lvl = (mBank == 0) ? seq.track(i).volume : l6.strip(i).level;
-        uint8_t bright = static_cast<uint8_t>(0x08 + (lvl * 0x6F) / 127);
-        if (isHeld) {
-          lk.setPadRgb(i, 0x7F, 0x7F, 0x7F);
-        } else if (mBank == 0) {
-          lk.setPadRgb(i, 0x00, bright, bright / 2); // Track Green/Cyan meters
-        } else {
-          lk.setPadRgb(i, bright, 0x00, bright);     // L6max Magenta meters
-        }
-
-        bool muted = (mBank == 0) ? seq.isTrackEffectivelyMuted(i) : l6.effectiveMuted(i);
-        bool solo  = (mBank == 0) ? seq.track(i).solo              : l6.strip(i).solo;
-        if (solo) {
-          lk.setPadRgb(8 + i, 0x7F, 0x65, 0x00); // Solo yellow
-        } else if (muted) {
-          lk.setPadRgb(8 + i, 0x60, 0x00, 0x00); // Muted red
-        } else {
-          lk.setPadRgb(8 + i, 0x08, 0x28, 0x08); // Active green
-        }
-      }
-      lk.commitPads();
-      return;
-    }
-
-    // 4. Workspace 1: Track / Mix Home Base (non-Mixer Encoder Modes)
-    for (uint8_t i = 0; i < 8; ++i) {
-      bool sel = (i == activeTrack);
-      bool muted = seq.isTrackEffectivelyMuted(i);
-      uint8_t r, g, b;
-      if (heldPad == i && heldPadUsedAsMod) {
-        r = 0x7F; g = 0x7F; b = 0x7F;
-      } else if (sel) {
-        r = 0x20; g = 0x7F; b = 0x40;
-      } else if (muted) {
-        r = 0x30; g = 0x00; b = 0x00;
-      } else {
-        trackBaseColor(i, r, g, b);
-      }
-      lk.setPadRgb(i, r, g, b);
-    }
-
-    const Track& tr = seq.track(activeTrack);
-    for (uint8_t i = 0; i < 4; ++i) {
-      bool sel = (static_cast<uint8_t>(encMode) == i);
-      lk.setPadRgb(8 + i,
-                   sel ? 0x50 : 0x10,
-                   sel ? 0x20 : 0x05,
-                   sel ? 0x7F : 0x20);
-    }
-    lk.setPadRgb(12, 0x00, 0x30, 0x40); // Next GM Family / Drum Kit
-    uint8_t aud = (auditionVoice.ch != 0) ? 0x7F : 0x25;
-    lk.setPadRgb(13, aud, aud, aud);    // Audition
-    lk.setPadRgb(14, tr.glideOn ? 0x60 : 0x10, 0x00, tr.glideOn ? 0x7F : 0x15); // Glide
-    lk.setPadRgb(15, transpose.armed ? 0x65 : 0x14, 0x00, transpose.armed ? 0x7F : 0x20); // Transpose Arm
-
+    for (uint8_t i = 0; i < 16; ++i) lk.setPadRgb(i, px[i].r, px[i].g, px[i].b);
     lk.commitPads();
   }
 
-  // Stationary OLED (Native MK4 3-Line Arrangement 0x02):
-  //   Line 0 (Title): Workspace · Active Track · Active Encoder Bank
-  //   Line 1 (Main):  Patch / Drum Lane / Step Bank / Euclid Ratio
-  //   Line 2 (Sub):   BPM · Clock Div · Key/Transpose · Contextual Hint
+  // Top row "channel" pads: group color, bright when selected, flashing on note activity.
+  void renderTrackRow(ux::Rgb* row, uint32_t nowMs, uint8_t selectedMask) {
+    for (uint8_t t = 0; t < 8; ++t) {
+      bool sel = (selectedMask >> t) & 1U;
+      row[t] = ux::channelPad(trackColor(t), sel, trackActivity(t, nowMs));
+      if (seq.isTrackEffectivelyMuted(t) && !sel) row[t] = ux::scaled(ux::RED, 30);
+    }
+  }
+
+  void renderTrackPlay(ux::Rgb* px, uint32_t nowMs) {
+    renderTrackRow(px, nowMs, static_cast<uint8_t>(1U << activeTrack));
+    px[ux::pad::SUSTAIN]   = padSustainVoice.ch ? ux::Rgb{0x30, 0x60, 0x7F} : ux::Rgb{0x06, 0x0C, 0x14};
+    px[ux::pad::TRANSPOSE] = transpose.armed ? ux::Rgb{0x7F, 0x00, 0x7F} : ux::Rgb{0x14, 0x00, 0x18};
+  }
+
+  void renderMixer(ux::Rgb* px, uint32_t nowMs) {
+    bool isL6 = showsL6();
+    for (uint8_t i = 0; i < 8; ++i) {
+      uint8_t lvl = isL6 ? l6.strip(i).level : seq.track(i).volume;
+      ux::Rgb base = isL6 ? ux::Rgb{0x7F, 0x00, 0x7F} : trackColor(i);
+      px[i] = (heldPad == i) ? ux::WHITE : ux::scaled(base, static_cast<uint8_t>(10 + (lvl * 117) / 127));
+
+      bool muted = isL6 ? l6.effectiveMuted(i) : seq.isTrackEffectivelyMuted(i);
+      bool solo  = isL6 ? l6.strip(i).solo : seq.track(i).solo;
+      if (solo) px[8 + i] = ux::YELLOW;
+      else if (muted) px[8 + i] = ux::scaled(ux::RED, 90);
+      else px[8 + i] = isL6 ? ux::Rgb{0x08, 0x28, 0x08} : ux::channelPad(trackColor(i), false, trackActivity(i, nowMs));
+    }
+  }
+
+  void renderFx(ux::Rgb* px, uint32_t nowMs) {
+    for (uint8_t t = 0; t < 8; ++t) {
+      bool target = (fxTargets >> t) & 1U;
+      px[t] = target ? ux::channelPad(trackColor(t), true, trackActivity(t, nowMs)) : ux::scaled(trackColor(t), 8);
+    }
+    static constexpr ux::Rgb FX_COL[ux::pad::FX_COUNT] = {
+      {0x30, 0x00, 0x7F}, {0x00, 0x50, 0x7F}, {0x7F, 0x30, 0x00}, {0x60, 0x7F, 0x00},
+      {0x00, 0x7F, 0x30}, {0x00, 0x7F, 0x60}, {0x30, 0x7F, 0x7F}, {0x7F, 0x00, 0x00},
+    };
+    for (uint8_t fx = 0; fx < ux::pad::FX_COUNT; ++fx) {
+      px[8 + fx] = ((fxOn >> fx) & 1U) ? FX_COL[fx] : ux::scaled(FX_COL[fx], 18);
+    }
+  }
+
+  void renderTrackPick(ux::Rgb* px, uint32_t nowMs) {
+    renderTrackRow(px, nowMs, static_cast<uint8_t>(1U << activeTrack));
+    if (heldPad >= 0 && heldPad < 8) px[heldPad] = ux::WHITE;
+  }
+
+  // Steps & Euclid: lane-aware grid (drum voice / Euclid note), ties, locks, playhead, copy source
+  void renderSteps(ux::Rgb* px, bool euclid) {
+    const Track& tr = seq.track(activeTrack);
+    bool lane = showsNoteLane();
+    uint8_t ln = laneNote();
+    uint8_t len = euclid ? tr.euclid.steps : tr.length;
+    ux::Rgb base = trackColor(activeTrack);
+    for (uint8_t i = 0; i < 16; ++i) {
+      uint8_t s = stepIndex(i);
+      bool inLen = (s < len);
+      bool active = inLen && tr.steps[s].active;
+      bool locked = active && tr.steps[s].hasLocks();
+      ux::Rgb c = inLen ? ux::FAINT : ux::OFF;
+      if (heldPad == i) c = ux::WHITE;
+      else if (funcHeld && funcCopySourceStep == static_cast<int8_t>(s)) c = {0x7F, 0x70, 0x00};
+      else if (seq.isPlaying() && tr.curStep == s) c = {0x70, 0x70, 0x70};
+      else if (lane) {
+        bool hit = inLen && seq.stepHasNote(activeTrack, s, ln);
+        if (hit) c = locked ? ux::Rgb{0x7F, 0x48, 0x00} : base;
+        else if (active) c = ux::scaled(base, 20); // other notes on this step (groove ghost)
+      } else if (locked) c = ux::AMBER;
+      else if (active) c = base;
+      else if (inLen && seq.isStepInTieTail(activeTrack, s)) c = ux::TEAL;
+      px[i] = c;
+    }
+  }
+
+  void renderCells(ux::Rgb* px) {
+    if (!cellsLoaded()) return;
+    auto s = cellsStatus();
+    px[ux::pad::CELLS_MUTE]   = s.muted ? ux::scaled(ux::RED, 100) : ux::Rgb{0x45, 0x00, 0x75};
+    px[ux::pad::CELLS_FOLLOW] = s.transposeFollow ? ux::Rgb{0x65, 0x00, 0x55} : ux::Rgb{0x18, 0x18, 0x20};
+    bool win = cellsPlayer->isLoopWindowActive();
+    uint32_t winBar = cellsPlayer->loopWindowStartBar();
+    for (uint8_t i = 0; i < 8; ++i) {
+      uint32_t bar = static_cast<uint32_t>(barPage) * 8U + i;
+      if (bar >= s.totalBars) continue;
+      if (bar == s.currentBar) px[8 + i] = ux::WHITE;
+      else if (win && bar >= winBar && bar < winBar + max<uint32_t>(1, cellsLoopBars)) px[8 + i] = ux::YELLOW;
+      else px[8 + i] = {0x18, 0x00, 0x30};
+    }
+  }
+
+  void renderGlobal(ux::Rgb* px) {
+    px[ux::pad::GLOBAL_WIFI]       = {0x00, 0x25, 0x78};
+    px[ux::pad::GLOBAL_PANIC]      = {0x68, 0x00, 0x00};
+    px[ux::pad::GLOBAL_BASS_SPLIT] = transpose.bassFollowSplit ? ux::Rgb{0x7F, 0x00, 0x20} : ux::Rgb{0x18, 0x00, 0x06};
+  }
+
+  void renderContext(ux::Rgb* px, uint32_t nowMs) {
+    switch (def().context) {
+      case ux::Context::MixerTools:
+        px[ux::pad::TOOL_UNMUTE_ALL] = {0x00, 0x50, 0x10};
+        px[ux::pad::TOOL_UNSOLO_ALL] = ux::YELLOW;
+        break;
+      case ux::Context::StepTools:
+      case ux::Context::EuclidTools:
+        renderTrackRow(px, nowMs, static_cast<uint8_t>(1U << activeTrack));
+        if (funcHeld) for (uint8_t t = 0; t < 8; ++t) px[t] = ux::scaled(ux::RED, 70); // Func + track = clear
+        if (contextShowsLanes()) {
+          for (uint8_t c = 0; c < 8; ++c) {
+            uint8_t lane = lanePadToDrum(c);
+            bool used = seq.trackHasNote(activeTrack, gm::DRUM_PAD_NOTES[lane]);
+            if (lane == selectedDrumPad) px[8 + c] = ux::WHITE;
+            else px[8 + c] = used ? ux::Rgb{0x68, 0x28, 0x00} : ux::Rgb{0x14, 0x08, 0x00};
+          }
+        } else if (def().context == ux::Context::EuclidTools) {
+          px[8] = {0x30, 0x00, 0x60}; // reset flips
+        } else {
+          px[8]  = {0x00, 0x40, 0x60}; // duplicate page
+          px[9]  = {0x20, 0x20, 0x40}; // rotate left
+          px[10] = {0x20, 0x20, 0x40}; // rotate right
+        }
+        break;
+      case ux::Context::CellsTools:
+        px[ux::pad::TOOL_CUE_RESET] = {0x45, 0x00, 0x75};
+        break;
+      case ux::Context::None: break;
+    }
+  }
+
+  // Button LEDs light only in directions / layers that exist for the current bank.
+  void sendButtonLeds() {
+    lk.setButtonLed(0, 0xB0, lk4::BTN_PLAY, seq.isPlaying() ? 21 : 23);
+    lk.setButtonLed(1, seq.isRecording() ? 0xB2 : 0xB0, lk4::BTN_RECORD, seq.isRecording() ? 5 : 7);
+    bool hasCtx = def().context != ux::Context::None;
+    lk.setButtonLed(2, 0xB0, lk4::BTN_SCENE_GT, contextHeld ? 3 : (hasCtx ? 1 : 0));
+    lk.setButtonLed(3, 0xB0, lk4::BTN_FUNC, shiftHeld ? 5 : (funcHeld ? 13 : 1));
+
+    bool encUp = shiftHeld ? (mode != Mode::Tracks) : (activeBankIndex() > 0);
+    bool encDn = shiftHeld ? (mode != Mode::Global) : (activeBankIndex() + 1 < ux::bankCount(mode));
+    lk.setButtonLed(4, 0xB0, lk4::BTN_ENC_UP,   encUp ? 3 : 0);
+    lk.setButtonLed(5, 0xB0, lk4::BTN_ENC_DOWN, encDn ? 3 : 0);
+
+    bool padUp = false, padDn = false;
+    if (shiftHeld) {
+      padUp = activeTrack > 0;
+      padDn = activeTrack < 7;
+    } else if (contextHeld && contextShowsLanes()) {
+      padUp = (lanePage == 0);
+      padDn = (lanePage == 1);
+    } else {
+      switch (def().padPage) {
+        case ux::PadPage::Preset:   padUp = padDn = true; break;
+        case ux::PadPage::StepPage: padUp = stepPage > 0; padDn = stepPage < 1; break;
+        case ux::PadPage::BarPage:  padUp = barPage > 0; padDn = (barPage + 1U) * 8U < cellsStatus().totalBars; break;
+        case ux::PadPage::None: break;
+      }
+    }
+    lk.setButtonLed(6, 0xB0, lk4::BTN_PAD_UP,   padUp ? 3 : 0);
+    lk.setButtonLed(7, 0xB0, lk4::BTN_PAD_DOWN, padDn ? 3 : 0);
+    lk.commitButtons();
+  }
+
+  // Stationary OLED: line 0 = bank tag + track · line 1 = what the pads show · line 2 = status
   void sendStationaryOled() {
     char line0[24], line1[24], line2[24], trStr[8];
     const Track& tr = seq.track(activeTrack);
     transpose.formatShort(trStr, sizeof(trStr));
-
-    snprintf(line0, sizeof(line0), "%s T%d:%s %s", workspaceShortName(),
-             activeTrack + 1, tr.label, encModeShortName());
-
-    if (workspace == Workspace::Sequencer) {
-      const char* bk = (stepBank == 0) ? "1-16" : "17-32";
-      if (isDrumSeqTrack()) {
-        snprintf(line1, sizeof(line1), "DRM: %.13s", selectedDrumName());
-        snprintf(line2, sizeof(line2), "%s  Shift:Pick", bk);
-      } else {
-        snprintf(line1, sizeof(line1), "Steps %s (L%d)", bk, tr.length);
-        snprintf(line2, sizeof(line2), "%uB %s Key:%s", seq.bpm(),
-                 Sequencer::DIV_NAMES[tr.clockDivIdx % 6], trStr);
+    snprintf(line0, sizeof(line0), "%s T%d:%s", def().tag, activeTrack + 1, tr.label);
+    switch (def().pads) {
+      case Pads::Steps:
+      case Pads::Euclid: {
+        const char* pg = (stepPage == 0) ? "1-16" : "17-32";
+        if (showsNoteLane()) {
+          char nb[8];
+          if (isDrumSeqTrack()) snprintf(line1, sizeof(line1), "%.14s %s", selectedDrumName(), pg);
+          else { mc::music::formatNote(laneNote(), nb, sizeof(nb)); snprintf(line1, sizeof(line1), "E%d/%d %s %s", tr.euclid.pulses, tr.euclid.steps, nb, pg); }
+        } else {
+          snprintf(line1, sizeof(line1), "Steps %s L%d", pg, tr.length);
+        }
+        snprintf(line2, sizeof(line2), "%uB %s Key:%s", seq.bpm(), Sequencer::DIV_NAMES[tr.clockDivIdx % 6], trStr);
+        break;
       }
-    } else if (workspace == Workspace::Euclidean) {
-      char nBuf[6];
-      mc::music::formatNote(tr.euclid.baseNote, nBuf, sizeof(nBuf));
-      snprintf(line1, sizeof(line1), "Euclid %d/%d R%d", tr.euclid.pulses,
-               tr.euclid.steps, tr.euclid.rotation);
-      snprintf(line2, sizeof(line2), "%s %s %u BPM", nBuf,
-               Sequencer::DIV_NAMES[tr.clockDivIdx % 6], seq.bpm());
-    } else if (workspace == Workspace::DrumPads) {
-      snprintf(line1, sizeof(line1), "%.16s", selectedDrumName());
-      snprintf(line2, sizeof(line2), "%03d %.14s", seq.track(3).program,
-               gm::drumKitName(seq.track(3).program));
-    } else if (encMode == EncMode::Mixer && activeMixerBank() == 1) {
-      snprintf(line1, sizeof(line1), "L6max CH%d (Bus B)", lastL6Idx + 1);
-      snprintf(line2, sizeof(line2), "Lvl:%d  %u BPM",
-               l6.strip(lastL6Idx).level, seq.bpm());
-    } else {
-      snprintf(line1, sizeof(line1), "%03d %.14s", tr.program,
-               trackPatchName(activeTrack));
-      snprintf(line2, sizeof(line2), "%uB Key:%s %s", seq.bpm(), trStr,
-               mc::music::SCALE_NAMES[static_cast<uint8_t>(transpose.scale)]);
+      case Pads::CellsCue: {
+        auto s = cellsStatus();
+        snprintf(line1, sizeof(line1), "%.16s", s.loaded ? s.name : "No Cells piece");
+        snprintf(line2, sizeof(line2), "Bar %lu/%lu %s", static_cast<unsigned long>(s.currentBar + 1),
+                 static_cast<unsigned long>(s.totalBars), s.muted ? "MUTED" : "");
+        break;
+      }
+      case Pads::MixerStrip:
+        if (showsL6()) {
+          snprintf(line1, sizeof(line1), "L6max CH%d (Bus B)", lastL6Idx + 1);
+          snprintf(line2, sizeof(line2), "Lvl:%d  %u BPM", l6.strip(lastL6Idx).level, seq.bpm());
+          break;
+        }
+        // fallthrough
+      default:
+        snprintf(line1, sizeof(line1), "%03d %.14s", tr.program, trackPatchName(activeTrack));
+        snprintf(line2, sizeof(line2), "%uB Key:%s %s", seq.bpm(), trStr,
+                 mc::music::SCALE_NAMES[static_cast<uint8_t>(transpose.scale)]);
+        break;
     }
-
     lk.showStationaryOled3(line0, line1, line2);
   }
 
@@ -2002,8 +2146,7 @@ private:
       lk.showPopupGrid2x4(lastLabel, popupGrid);
     } else {
       char hdr[24];
-      const Track& tr = seq.track(activeTrack);
-      snprintf(hdr, sizeof(hdr), "T%d:%s  %s", activeTrack + 1, tr.label, encModeShortName());
+      snprintf(hdr, sizeof(hdr), "T%d:%s  %s", activeTrack + 1, seq.track(activeTrack).label, def().tag);
       lk.showPopupOled3(hdr, lastLabel, popupSub[0] ? popupSub : lastValue);
     }
   }

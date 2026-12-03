@@ -5,6 +5,7 @@
 #include "devices/l6max_device.h"
 #include "devices/sam2695_device.h"
 #include "gm_names.h"
+#include "ux/gestures.h"
 
 enum class BusRoute : uint8_t {
   BusA_Sam   = 0, // Internal SAM2695
@@ -63,8 +64,16 @@ public:
     return busC.isActive(nowMs, winMs);
   }
 
+  // Decaying note-on activity (0..127) of a bus route + channel, for pad flashes and meters.
+  uint8_t noteActivity(BusRoute bus, uint8_t ch, uint32_t nowMs) const {
+    uint8_t b = static_cast<uint8_t>(bus) & 0x03;
+    uint8_t c = static_cast<uint8_t>((ch - 1) & 0x0F);
+    return ux::activityLevel(lastNoteVel[b][c], nowMs - lastNoteMs[b][c]);
+  }
+
   // --- Explicit Bus-Routed MIDI Voice & Tone Methods ---
   void noteOn(BusRoute bus, uint8_t ch, uint8_t note, uint8_t vel) {
+    if (vel > 0) markNoteActivity(bus, ch, vel);
     sendRouted(bus, mc::MidiMsg::noteOn(ch, note, vel));
   }
   void noteOff(BusRoute bus, uint8_t ch, uint8_t note, uint8_t vel = 0) {
@@ -150,6 +159,15 @@ private:
   uint8_t circuitMasterFilter = 64;
   volatile uint32_t lastUsbMs = 0;
   volatile bool seenUsb = false;
+  volatile uint8_t  lastNoteVel[4][16] = {};
+  volatile uint32_t lastNoteMs[4][16]  = {};
+
+  void markNoteActivity(BusRoute bus, uint8_t ch, uint8_t vel) {
+    uint8_t b = static_cast<uint8_t>(bus) & 0x03;
+    uint8_t c = static_cast<uint8_t>((ch - 1) & 0x0F);
+    lastNoteVel[b][c] = vel;
+    lastNoteMs[b][c] = millis();
+  }
 
   static bool sendsToA(BusRoute r) { return r == BusRoute::BusA_Sam || r == BusRoute::BusA_And_C; }
   static bool sendsToB(BusRoute r) { return r == BusRoute::BusB_Mixer; }

@@ -258,8 +258,83 @@ void test_json_parser_compact_payload() {
   TEST_ASSERT_EQUAL_STRING("Electroswing", player.pieceName());
 }
 
+// 4 bars of 24 ticks, one marker note per bar (note = 60 + bar) so the played bar is observable.
+static void loadFourBarMarkers(mc::EventLoopPlayer& player) {
+  auto* st = player.acquireStaging();
+  st->setName("Cue");
+  st->barTicks = 24;
+  st->loopTicks = 96;
+  for (uint8_t bar = 0; bar < 4; ++bar) {
+    st->addEvent(bar * 24U,      0, 0x90, static_cast<uint8_t>(60 + bar), 100, player.eventCapacity());
+    st->addEvent(bar * 24U + 20, 0, 0x80, static_cast<uint8_t>(60 + bar), 0,   player.eventCapacity());
+  }
+  TEST_ASSERT_TRUE(player.commitStaging(mc::LoopSwapMode::Immediate, false));
+}
+
+static int lastNoteOn(const MockLoopSink& sink) {
+  for (auto it = sink.log.rbegin(); it != sink.log.rend(); ++it) {
+    if (it->msg.type() == 0x90 && it->msg.data2 > 0) return it->msg.data1;
+  }
+  return -1;
+}
+
+void test_cue_to_bar_keeps_phase_and_flushes() {
+  MockLoopSink sink;
+  mc::MasterClock clock;
+  mc::EventLoopPlayer player(sink);
+  TEST_ASSERT_TRUE(player.begin(64));
+  clock.addListener(&player);
+  loadFourBarMarkers(player);
+  clock.start();
+  for (int t = 0; t < 30; ++t) clock.dispatchTick(); // inside bar 1 (note 61 sounding)
+  TEST_ASSERT_EQUAL_INT(61, lastNoteOn(sink));
+
+  sink.clear();
+  player.cueToBar(3);
+  // The sounding note of bar 1 is released immediately
+  TEST_ASSERT_EQUAL_UINT32(1, sink.log.size());
+  TEST_ASSERT_EQUAL_UINT8(61, sink.log[0].msg.data1);
+
+  // Phase within the bar is preserved: next bar line lands on bar 0 (wrap after bar 3)
+  sink.clear();
+  for (int t = 30; t < 49; ++t) clock.dispatchTick();
+  TEST_ASSERT_EQUAL_INT(60, lastNoteOn(sink));
+}
+
+void test_loop_window_repeats_bar_and_slips_back() {
+  MockLoopSink sink;
+  mc::MasterClock clock;
+  mc::EventLoopPlayer player(sink);
+  TEST_ASSERT_TRUE(player.begin(64));
+  clock.addListener(&player);
+  loadFourBarMarkers(player);
+  clock.start();
+  for (int t = 0; t < 12; ++t) clock.dispatchTick(); // bar 0
+
+  player.setLoopWindow(2, 1); // hold "bar 3" pad
+  TEST_ASSERT_TRUE(player.isLoopWindowActive());
+  sink.clear();
+  for (int t = 12; t < 84; ++t) clock.dispatchTick(); // 3 bars of wall time
+  int ons = 0;
+  for (const auto& e : sink.log) {
+    if (e.msg.type() == 0x90 && e.msg.data2 > 0) {
+      TEST_ASSERT_EQUAL_UINT8(62, e.msg.data1); // only bar 2 plays
+      ++ons;
+    }
+  }
+  TEST_ASSERT_EQUAL_INT(3, ons);
+
+  player.setLoopWindow(0, 0); // release: slip back to where the piece would be (bar 3)
+  sink.clear();
+  for (int t = 84; t < 96; ++t) clock.dispatchTick();
+  for (int t = 96; t < 97; ++t) clock.dispatchTick(); // next bar line -> bar 0
+  TEST_ASSERT_EQUAL_INT(60, lastNoteOn(sink));
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_cue_to_bar_keeps_phase_and_flushes);
+  RUN_TEST(test_loop_window_repeats_bar_and_slips_back);
   RUN_TEST(test_basic_loop_wrap_and_ordering);
   RUN_TEST(test_transpose_mid_note_no_stuck_notes_and_skip_ch10);
   RUN_TEST(test_bar_quantized_hot_swap_flushes_notes_and_bend);

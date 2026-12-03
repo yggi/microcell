@@ -21,6 +21,25 @@ Disable **Easy Start** so the Launchkey does not mount as a USB Mass Storage dev
 * **Bus C — External Gear (`UART0`):** TRS Type-A MIDI Out (`TX = GPIO 6`, 31250 baud) for external synths/grooveboxes.
 * **`GPIO 38` & `GPIO 39`:** Reserved for future I2C (Wii Nunchuck).
 
+#### TRS Type-A Jack Wiring (Bus B & Bus C)
+Each output is a 3.3 V MIDI current loop driven straight from the UART TX pin: two resistors and a 3.5 mm **stereo** TRS jack, no opto/buffer needed (MIDI Association 3.3 V values):
+
+```
+Atom 3V3 ───[ 33 Ω ]───► Ring    (DIN pin 4, current source)
+Atom G5/G6 ─[ 10 Ω ]───► Tip     (DIN pin 5, data / sink)
+Atom GND ──────────────► Sleeve  (DIN pin 2, shield/ground)
+```
+
+| Jack | Tip (via 10 Ω) | Ring (via 33 Ω) | Sleeve |
+|---|---|---|---|
+| **Bus B — L6max** | `G5` | `3V3` | `GND` |
+| **Bus C — Ext** | `G6` | `3V3` | `GND` |
+
+* Do **not** use the 5 V 220 Ω values — at 3.3 V they starve the receiver's opto. ¼ W resistors are fine; a series ferrite bead per line is optional.
+* **Type B** gear (older Arturia/Novation) swaps Tip/Ring — use a B adapter. Always use stereo TRS cables (a mono TS plug shorts Ring to Sleeve).
+* For a **DIN-5** variant use the same resistors on pins 4 (33 Ω → 3V3), 5 (10 Ω → TX) and 2 (GND).
+* Bus C shares `Serial` (UART0): never print debug output to `Serial`, it would go out as MIDI. ROM boot logs use GPIO43, not G6.
+
 ### 4. Power Injection Wiring
 The AtomS3R cannot source 5V VBUS out of its USB-C port in host mode, so external 5V must be injected onto VBUS/GND:
 * **Power Socket (2-pin, fed via USB-A to C from 5V supply):** Connect `VBUS (+5V)` and `GND` to both the AtomS3R USB-C plug and the Launchkey socket.
@@ -46,45 +65,59 @@ Wi-Fi is **completely OFF by default** during performance to minimize power draw
 * **Enable / Toggle Wi-Fi Mode:**
   * Hold the **AtomS3R screen button (`BtnA`) during boot**, OR
   * Long-hold **`BtnA` (>= 2 s)** while running, OR
-  * Hold **`>`** (Top-Right) + tap **Top Pad 8** on the Launchkey.
+  * `Shift + Pad 9` (Global mode) → tap **Pad 1** on the Launchkey.
 * **Connect:** Joins saved STA Wi-Fi credentials; falls back after 10 s to SoftAP **`AtomCompanion`** (password: `keycompanion`).
 * **Web UI:** Open `http://keycompanion.local` (or the IP shown on the AtomS3R screen) for 8-track routing matrix, transposition/scale rules, Zoom L6max CC map, Wi-Fi settings, live log console, and `.bin` HTTP OTA upload.
 * **CLI OTA:** `pio run -e ota -t upload` pushes wirelessly over HTTP to `http://keycompanion.local/update` (firewall-friendly on NixOS).
 * **UDP Logs:** Broadcast on port `5555` while Wi-Fi is active (`nc -u -l 5555`).
 
-## Launchkey Mini MK4 Controls & Workspaces (Circuit Tracks–Inspired)
-Encoders and Workspaces are **strictly orthogonal**: switching Pad Workspace never hijacks your Encoders. Every Encoder Mode has **2 consistent banks (`1/2` and `2/2`)**, and `Enc ▲/▼` and `Pad ▲/▼` LEDs illuminate strictly in valid directions.
+## Launchkey Mini MK4 Controls (Modes × Banks)
+The whole surface follows one grammar, declared as a table in [`src/ux/surface_map.h`](src/ux/surface_map.h) — that table *is* the mapping: every bank row lists its 8 encoders, its pad layout, what `Pad ▲/▼` pages, its `>` context layer and whether its encoders are guarded.
 
-### Navigation, Quick-Jump & Global Controls
-| Control | Gesture | Function |
+### Navigation Grammar
+| Control | Function |
+| :--- | :--- |
+| **`Shift + Pad 1–4`** | **Mode:** `1` Tracks · `2` Mixer · `3` FX · `4` Sequence (the mode owns encoders *and* pads) |
+| **`Shift + Pad 9`** | **Global** mode (press again to return). Coming back from the Launchkey's own Drum/Chord/Custom pad modes just restores the DAW pads |
+| **`Shift + Enc ▲/▼`** | Prev / next mode (software fallback, includes Global) |
+| **`Enc ▲ / ▼`** | **Bank** within the mode — switches the 8 encoders and, where the bank has its own layout, the pads |
+| **`Pad ▲ / ▼`** | **Page the pads** of the current bank: presets (Tracks), steps `1–16 / 17–32` (Steps, Euclid), bars (Cells), drum lanes core/aux (inside `>` context) |
+| **Hold `>`** | **Context layer** of the bank (top row = tracks/tools, bottom row = picker/tools). Release returns; no tap action |
+| **`Func` + pad** | **Alternate** pad action (solo, copy/paste, clear) · tap `Func` alone = mute active track · `Shift + Func` = MIDI panic |
+| **`Shift + Pad ▲/▼`** | Prev / next active track from anywhere |
+| **Hold pad + encoder** | Encoders edit the held target (step p-locks, mixer strip, guarded track config) |
+| **AtomS3R `BtnA`** | Click: next bank · Hold ≥ 600 ms: MIDI panic · Hold ≥ 2 s: Wi-Fi/OTA |
+
+**Pad gesture rule:** *tap = latch/toggle, hold = momentary* (mutes, solos, performance FX, Cells mute). **Guarded banks** (routing) only change values while the target track pad is held; turning without holding shows the value.
+
+### Modes, Banks & Pads
+| Mode / Bank | Encoders 1–8 | Pads |
 | :--- | :--- | :--- |
-| **`>` (Top-Right)** | Tap / `Shift + >` | Cycle Pad Workspace (`Track/Mix` → `Sequencer` → `Euclidean` → `Drum Pads`) · `Shift + >` = Home (`Track/Mix`) |
-| **Hold `>` + Pads** | Direct Jump Overlay | **Top 1–4:** Jump directly to Workspace · **Top 7:** Clear Active Pattern · **Top 8:** Toggle Wi-Fi · **Bottom 9–16:** Select Track `T1–T8` |
-| **Enc `▲ / ▼`** | Tap / `Shift + ▲/▼` | Select **Bank 1/2** (`▲`) or **Bank 2/2** (`▼`) inside active Encoder Mode (tap current bank to peek knob hint) · `Shift + ▲/▼` switches Encoder Mode |
-| **Pad `▲ / ▼`** | Tap / `Shift + ▲/▼` | Directional bank/list move: **Steps `1–16` (`▲`) / `17–32` (`▼`)** in Seq/Euc, Track in `Track/Mix`, Kit in `Drum Pads` · `Shift + ▲/▼` = Prev/Next Track globally |
-| **`Func` (Bottom-Right)** | Tap / `Shift + Func` | Tap = **Mute/Unmute active track** (consistent across all workspaces) · `Shift + Func` = **Global MIDI Panic** |
-| **`Play ▶` / `Record ●`** | Tap | Start/Stop 24 PPQN Clock & Sequencer (`▶`) · Toggle real-time recording (`●`) |
-| **AtomS3R `BtnA`** | Click / Hold / 2s | Short click: toggle Encoder Bank `1/2 ↔ 2/2` · Hold >= 600 ms: MIDI Panic · Hold >= 2 s: Toggle Wi-Fi/OTA |
+| **Tracks · Sound** | Program, Family/Kit/Bank, Vol, Pan, Rev/Mac1, Cho/Mac2, Cutoff, Res | Top: select track (instrument-group color, flashes on note activity) · Pad 9: hold = sustain · Pad 16: hold = keys transpose · `Pad ▲/▼` = prev/next preset / drum kit |
+| **Tracks · Tone** | Attack, Decay, Release, Glide (0 = off), Vib Rate/Depth/Delay, Expression | same as Sound |
+| **Mixer · Tracks** | Track 1–8 volume | Top: brightness = level, hold = channel strip on encoders · Bottom: tap/hold mute, `Func` + pad = tap/hold solo; brightness = channel activity · `>`: unmute all / unsolo all |
+| **Mixer · L6max** | Bus B Ch 1–8 level | same, for the Zoom L6max strips |
+| **FX · Master + Perform** | SAM Rev Type/Lvl/Time, Cho Type/Lvl/Depth, Master Vol, Circuit Filter | Top: FX target tracks (toggle) · Bottom, tap/hold: Reverb throw, Chorus throw, Dark filter, Vibrato, Roll 4 / 2 / 1 steps, Kill |
+| **FX · Track Config** *(guarded)* | Bus, Channel, Program, Bank, Transpose Follow, Scale Lock, Default Note | Top: **hold a track** to edit its config; without holding the encoders only display |
+| **Sequence · Steps** | BPM, Global Swing, Length, Clock Div, Track Swing, Rotate, Default Gate, Prob Bias | 16 steps (see below) · `>`: top = select track (`Func` + track = clear pattern), bottom = drum lanes (`Func` + lane = clear lane) or Dup/Rot tools |
+| **Sequence · Euclid** | Steps, Pulses, Rotation, Note (drums: Lane), Accent Vel, Prob, Seed | 16 steps of the generated lane, tap = flip a step · `>`: tracks + drum lanes / reset flips |
+| **Sequence · Cells** | Bar (scrub, phase-aligned), Loop window (Off/1/2/4/8 bars) | Pad 1: tap/hold mute · Pad 2: transpose follow · Bottom: bars — press = jump & loop while held, release = play on · `>`: reset cue |
+| **Global** | Scale, Transpose Root, Transpose Quantize | Pad 1: Wi-Fi · Pad 2: Panic · Pad 3: Bass split |
 
-### Orthogonal Encoder Modes (4 Modes × 2 Banks)
-| Mode | Bank `1/2` (`Enc ▲`) | Bank `2/2` (`Enc ▼`) |
-| :--- | :--- | :--- |
-| **Plug-in (`PLG`)** | **Sound & Filter (`PLG1`):** Program, Family/Kit/Bank, Vol, Pan, Rev/M1, Cho/M2, Cutoff, Resonance | **Tone & Mod (`PLG2`):** Attack, Decay, Release, Glide Time, Vib Rate/Depth/Delay, Expression |
-| **Mixer (`MIX`)** | **Companion Tracks (`TRK1`, default):** Tracks 1–8 Volume (hold Top Pad 1–8 for Track Strip) | **Zoom L6max (`L6M2`):** Bus B Ch 1–8 Level (hold Top Pad 1–8 for EQ/Pan/Aux Strip) |
-| **Sends (`SND`)** | **Master FX (`SND1`):** SAM Reverb Type/Lvl/Time, Chorus Type/Lvl/Depth, SAM Master Vol, Circuit Master Filter | **Track Routing (`CFG2`):** Bus (A/B/C/A+C), MIDI Ch, Program, Bank MSB, Transpose Follow, Scale Lock, Pan, Vol |
-| **Transport (`TRN`)** | **Clock & Pattern (`SEQ1`):** Tempo BPM, Global Swing, Track Length, Clock Div, Track Swing, Rotate, Default Gate, Prob Bias | **Euclidean & Scale (`EUC2`):** Steps, Pulses, Rotate, Base Note, Accent Vel, Prob, Seed, Transpose Scale |
+The Euclidean generator **paints one note lane**: the selected drum voice on drum tracks (so several lanes can be generated one after another), or the base note on melodic tracks. Other notes on the steps are kept.
 
-### Step Sequencer Power Gestures
+Finger drumming uses the Launchkey's **native Drum pad mode** (`Shift + Pad 10`): its Ch 10 notes are routed to the drum track (and select the lane / record like keys).
+
+### Step Sequencer Gestures (Sequence · Steps)
 | Gesture | Function |
 | :--- | :--- |
-| **Tap Step Pad** | Toggle step on/off (on Ch 10 Drum track, toggles **only the selected Drum Voice** without erasing other drum hits; auto-expands track length on Bank 2) |
-| **Hold `Shift` + Pad (Drum Track)** | Temporarily turns the 16 pads into the **16-Voice Drum Picker** (tap any drum to audition & select its lane; release `Shift` to program steps) |
-| **Hold Step A + Tap Step B (`B > A`)** | **Multi-Step Tie:** sustains Step A continuously across `A..B` (tie tail glows teal; tap earlier step to untie) |
-| **Hold Step + Enc 3 (Gate)** | Sweeps `5%..95%` → `100% [LEG]` → `2..16 steps [TIE]` |
-| **Hold Step + Enc 1–8 / Keys** | Edit Step **P-Locks** (Pitch, Vel, Gate/Tie, Prob, Cutoff, Res, FX, Ratchet) or record single notes / polyphonic chords |
-| **Hold Step + Tap `Func`** | Clear Step P-Locks & Tie (tap a second time to clear step completely) |
-| **Hold `Func` + Tap Src → Tap Dst** | **Copy & Paste Steps** (notes, ties, velocity & P-locks); press `Pad ▲/▼` while holding `Func` to paste across banks `1–16 ↔ 17–32` |
-| **Hold `Func` + Tap `Pad ▼`** | **Duplicate Page `1–16 → 17–32`** and expand Track Length to 32 steps |
+| **Tap step** | Toggle step (drum track: toggles only the selected lane) |
+| **Hold step + encoders / keys** | P-locks (Pitch, Vel, Gate/Tie, Prob, Cutoff, Res, FX, Ratchet) or (poly) note recording |
+| **Hold step A + tap step B** | Multi-step tie A..B (tap an earlier step to untie) |
+| **Hold step + `Func`** | Clear p-locks (again: clear step) |
+| **Hold `Func` + tap src → tap dst** | Copy / paste steps; `Pad ▲/▼` while holding switches page |
+| **Hold `Func` + `Pad ▼`** | Duplicate page `1–16 → 17–32` |
+| **Hold `>` + bottom pad** (drum track) | Pick drum lane (also: play its GM key on the keybed) |
 
 ## Architecture (`microcell` Core vs. Companion App)
 The firmware is structured around a reusable, hard-real-time **`microcell_core`** local PlatformIO library (`lib/microcell_core/`) and explicit declarative wiring in `src/main.cpp`:
@@ -95,6 +128,7 @@ The firmware is structured around a reusable, hard-real-time **`microcell_core`*
   * `log.h` (`mc::RemoteLog`, UDP :5555), `storage.h` (`mc::Storage`), `params.h` (`mc::ParamRegistry` / `/api/params`), `net_shell.h` (Core-0 on-demand `mc::NetShell`)
 * **`src/board_atoms3r.h`:** Compile-time board pinout & UART topology (Bus A/B/C, reserved I2C `G38/G39`).
 * **`src/devices/` (Reusable Hardware Device Cards):** `sam2695_device.h`, `l6max_device.h`, `launchkey_mk4_card.h`.
+* **`src/ux/` (Pure, natively tested UX core):** `surface_map.h` (mode/bank/pad grammar table), `gestures.h` (tap/hold latch, activity decay, pad colors), `euclid.h` (Euclidean generator).
 * **`src/` (Companion App):** `midi_router.h`, `sequencer.h`, `controller.h`, `companion_web.h`, `atom_display.h`, `main.cpp`.
 
 ## First-Boot Troubleshooting

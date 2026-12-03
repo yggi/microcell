@@ -89,24 +89,23 @@ private:
     return ui::pal::CYAN;
   }
 
-  static uint16_t workspaceColor(SynthController::Workspace ws) {
-    switch (ws) {
-      case SynthController::Workspace::TrackMix:  return ui::pal::CYAN;
-      case SynthController::Workspace::Sequencer: return ui::pal::GREEN;
-      case SynthController::Workspace::Euclidean: return ui::pal::VIOLET;
-      case SynthController::Workspace::DrumPads:  return ui::pal::ORANGE;
+  static uint16_t modeColor(ux::Mode m) {
+    switch (m) {
+      case ux::Mode::Tracks:   return ui::pal::CYAN;
+      case ux::Mode::Mixer:    return ui::pal::GREEN;
+      case ux::Mode::Fx:       return ui::pal::ORANGE;
+      case ux::Mode::Sequence: return ui::pal::AMBER;
+      case ux::Mode::Global:   return ui::pal::VIOLET;
     }
     return ui::pal::CYAN;
   }
 
-  static uint16_t encModeColor(SynthController::EncMode m, uint8_t bank) {
-    switch (m) {
-      case SynthController::EncMode::Plugin:    return bank == 0 ? ui::pal::CYAN : ui::pal::VIOLET;
-      case SynthController::EncMode::Mixer:     return bank == 0 ? ui::pal::GREEN : ui::pal::MAGENTA;
-      case SynthController::EncMode::Sends:     return bank == 0 ? ui::pal::ORANGE : ui::pal::TEAL;
-      case SynthController::EncMode::Transport: return bank == 0 ? ui::pal::AMBER : ui::pal::VIOLET;
-    }
-    return ui::pal::CYAN;
+  // Even banks use the mode color, odd banks a companion accent so bank flips are visible.
+  static uint16_t bankColor(const SynthController& ctrl) {
+    static const uint16_t ALT[ux::MODE_COUNT] = {ui::pal::VIOLET, ui::pal::MAGENTA, ui::pal::TEAL, ui::pal::VIOLET, ui::pal::VIOLET};
+    uint8_t b = ctrl.activeBankIndex();
+    if (b == 2) return ui::pal::MAGENTA;
+    return (b & 1) ? ALT[static_cast<uint8_t>(ctrl.currentMode())] : modeColor(ctrl.currentMode());
   }
 
   template <typename Gfx>
@@ -167,34 +166,29 @@ private:
   static void drawContextStrip(Gfx& g, const SynthController& ctrl, const Sequencer& seq) {
     const uint8_t tIdx = ctrl.activeTrackIdx();
     const Track& tr = seq.track(tIdx);
-    uint16_t wsCol = workspaceColor(ctrl.currentWorkspace());
-    uint16_t encCol = encModeColor(ctrl.currentEncMode(), ctrl.activeEncBank());
+    uint16_t wsCol = modeColor(ctrl.currentMode());
+    uint16_t encCol = bankColor(ctrl);
 
-    // Left: Workspace pill (TRK / SEQ / EUC / DRM)
-    ui::pill(g, 3, 16, 24, 11, wsCol, ui::pal::BG, ctrl.workspaceShortName());
+    // Left: Mode pill (TRK / MIX / FX / SEQ / GLB)
+    ui::pill(g, 3, 16, 24, 11, wsCol, ui::pal::BG, ctrl.modeShortName());
 
     // Center: Active Track or Drum Lane context
-    bool showL6 = (ctrl.currentWorkspace() == SynthController::Workspace::TrackMix &&
-                   ctrl.currentEncMode() == SynthController::EncMode::Mixer &&
-                   ctrl.activeMixerBank() == 1);
+    bool showL6 = ctrl.showsL6();
     g.setTextSize(1);
     g.setCursor(30, 18);
     if (showL6) {
       g.setTextColor(ui::pal::MAGENTA, ui::pal::BG);
       g.printf("L6M CH%d", ctrl.activeL6StripIdx() + 1);
-    } else if (ctrl.currentWorkspace() == SynthController::Workspace::Sequencer && ctrl.isDrumSeqTrack()) {
+    } else if (ctrl.isDrumSeqTrack() && (ctrl.def().pads == ux::Pads::Steps || ctrl.def().pads == ux::Pads::Euclid)) {
       g.setTextColor(ui::pal::ORANGE, ui::pal::BG);
       g.printf("%.10s", ctrl.selectedDrumName());
-    } else if (ctrl.currentWorkspace() == SynthController::Workspace::DrumPads) {
-      g.setTextColor(ui::pal::ORANGE, ui::pal::BG);
-      g.print("DRUMS C10");
     } else {
       g.setTextColor(busColor(tr.bus), ui::pal::BG);
       g.printf("T%d:%.6s", tIdx + 1, tr.label);
     }
 
     // Right: Always-visible Encoder Bank pill (PLG1 / TRK1 / L6M2 / SEQ1 ...)
-    ui::pill(g, 95, 16, 30, 11, encCol, ui::pal::BG, ctrl.encModeShortName());
+    ui::pill(g, 95, 16, 30, 11, encCol, ui::pal::BG, ctrl.bankTag());
   }
 
   template <typename Gfx>
@@ -238,7 +232,7 @@ private:
       }
       g.setTextColor(ui::pal::DIM, ui::pal::SURFACE);
       g.setCursor(7, 89);
-      g.print("Hold >+Pad8: WiFi Off");
+      g.print("Global Pad1: WiFi Off");
     }
   }
 
@@ -247,7 +241,7 @@ private:
                                const Sequencer& seq) {
     const uint8_t tIdx = ctrl.activeTrackIdx();
     const Track& tr = seq.track(tIdx);
-    bool showL6 = (ctrl.currentEncMode() == SynthController::EncMode::Mixer && ctrl.activeMixerBank() == 1);
+    bool showL6 = ctrl.showsL6();
     uint8_t l6Idx = ctrl.activeL6StripIdx();
 
     // 8 Peak-Capped Vertical Faders with Channel Tags (y = 29..67)
@@ -295,9 +289,9 @@ private:
   static void drawSequencerView(Gfx& g, const SynthController& ctrl, const Sequencer& seq) {
     const uint8_t tIdx = ctrl.activeTrackIdx();
     const Track& tr = seq.track(tIdx);
-    bool drumLane = (ctrl.currentWorkspace() == SynthController::Workspace::Sequencer && ctrl.isDrumSeqTrack());
-    bool isEuc = (ctrl.currentWorkspace() == SynthController::Workspace::Euclidean);
-    uint8_t selDrum = ctrl.selectedDrumNote();
+    bool drumLane = ctrl.showsNoteLane(); // lane view: selected drum voice or Euclid note
+    bool isEuc = ctrl.showsEuclid();
+    uint8_t selDrum = ctrl.laneNote();
     int8_t copySrc = ctrl.copySourceStep();
     uint8_t bank = ctrl.activeStepBank();
 
@@ -316,7 +310,7 @@ private:
     }
 
     // 2x8 Velocity-Height Step Matrix (y = 41..80)
-    uint16_t tCol = drumLane ? ui::pal::ORANGE : (isEuc ? ui::pal::VIOLET : busColor(tr.bus));
+    uint16_t tCol = ctrl.isDrumSeqTrack() ? ui::pal::ORANGE : (isEuc ? ui::pal::VIOLET : busColor(tr.bus));
     for (uint8_t i = 0; i < 16; ++i) {
       uint8_t sIdx = static_cast<uint8_t>(bank * 16 + i);
       int col = i % 8;
@@ -346,12 +340,12 @@ private:
     }
 
     // Context Banner Card (y = 83..100)
-    if (drumLane) {
+    if (ctrl.isDrumSeqTrack()) {
       ui::card(g, 3, 83, 122, 18, ui::pal::SURFACE, ui::pal::ORANGE);
       g.setTextSize(1);
       g.setTextColor(ui::pal::ORANGE, ui::pal::SURFACE);
       g.setCursor(7, 88);
-      g.print("Shift+Pad: Pick Drum");
+      g.printf("%.10s  >:Lanes", ctrl.selectedDrumName());
     } else {
       char banner[24];
       seq.transposer().formatBanner(banner, sizeof(banner));
@@ -370,47 +364,47 @@ private:
     }
   }
 
+  // Cells loop player: piece, bar strip mirroring the bottom pads, cue/loop state
   template <typename Gfx>
-  static void drawDrumPadsView(Gfx& g, const SynthController& ctrl, const Sequencer& seq) {
-    const Track& drm = seq.track(3);
+  static void drawCellsView(Gfx& g, const SynthController& ctrl) {
+    auto s = ctrl.cellsStatus();
     g.setTextSize(1);
-    g.setTextColor(ui::pal::TEXT, ui::pal::BG);
+    if (!s.loaded) {
+      g.setTextColor(ui::pal::MUTED, ui::pal::BG);
+      g.setCursor(4, 40);
+      g.print("No Cells piece loaded");
+      g.setCursor(4, 54);
+      g.print("cells-push -> /api/cells");
+      return;
+    }
+    g.setTextColor(s.muted ? ui::pal::RED : ui::pal::VIOLET, ui::pal::BG);
     g.setCursor(4, 30);
-    g.printf("%03d %.13s", drm.program, gm::drumKitName(drm.program));
-    ui::pill(g, 99, 29, 26, 9, ui::pal::ORANGE, ui::pal::BG, "CH10");
+    g.printf("%.20s", s.name);
 
-    // Mini 2x8 Drum Pad Grid mirroring Launchkey's 16 pads (y = 41..66)
-    for (uint8_t i = 0; i < 16; ++i) {
-      int col = i % 8;
-      int row = i / 8;
-      int cx = 4 + col * 15;
-      int cy = 41 + row * 13;
-      bool sel  = (i == ctrl.selectedDrumPadIdx());
-      bool used = seq.trackHasNote(3, gm::DRUM_PAD_NOTES[i]);
-      uint16_t fill = sel ? ui::pal::WHITE : (used ? ui::pal::ORANGE : (i >= 8 ? 0x5140 : ui::pal::TRACK));
-      g.fillRoundRect(cx, cy, 13, 11, 2, fill);
-      g.drawRoundRect(cx, cy, 13, 11, 2, sel ? ui::pal::YELLOW : ui::pal::BORDER);
+    uint8_t page = ctrl.cellsBarPage();
+    for (uint8_t i = 0; i < 8; ++i) {
+      uint32_t bar = static_cast<uint32_t>(page) * 8U + i;
+      int cx = 4 + i * 15;
+      bool exists = bar < s.totalBars;
+      bool cur = exists && bar == s.currentBar;
+      g.fillRoundRect(cx, 42, 13, 18, 2, cur ? ui::pal::WHITE : (exists ? 0x3008 : ui::pal::TRACK));
+      if (exists) {
+        g.setTextColor(cur ? ui::pal::BG : ui::pal::MUTED, cur ? ui::pal::WHITE : 0x3008);
+        g.setCursor(cx + 1 + (bar + 1 < 10 ? 3 : 0), 47);
+        g.printf("%lu", static_cast<unsigned long>(bar + 1));
+      }
     }
 
-    // Selected Voice Hero Card + Labeled Velocity Meter (y = 69..101)
-    ui::card(g, 3, 69, 122, 32, ui::pal::SURFACE, ui::pal::ORANGE);
-    g.setTextSize(1);
-    g.setTextColor(ui::pal::ORANGE, ui::pal::SURFACE);
-    g.setCursor(7, 73);
-    g.printf("VOICE: %.12s", ctrl.selectedDrumName());
-
-    // Labeled velocity bar inside card
-    char vStr[8];
-    snprintf(vStr, sizeof(vStr), "%u", ctrl.lastDrumVel());
-    g.setTextColor(ui::pal::MUTED, ui::pal::SURFACE);
-    g.setCursor(7, 84);
-    g.print("VEL");
+    ui::card(g, 3, 66, 122, 35, ui::pal::SURFACE, ui::pal::VIOLET);
     g.setTextColor(ui::pal::TEXT, ui::pal::SURFACE);
-    g.setCursor(121 - static_cast<int>(strlen(vStr)) * 6, 84);
-    g.print(vStr);
-    g.fillRoundRect(7, 93, 114, 4, 1, ui::pal::TRACK);
-    int vw = (static_cast<int>(ctrl.lastDrumVel()) * 112) / 127;
-    if (vw > 0) g.fillRect(8, 94, vw, 2, ui::pal::ORANGE);
+    g.setCursor(7, 70);
+    g.printf("Bar %lu/%lu  %u BPM", static_cast<unsigned long>(s.currentBar + 1),
+             static_cast<unsigned long>(s.totalBars), s.bpm);
+    g.setTextColor(ui::pal::MUTED, ui::pal::SURFACE);
+    g.setCursor(7, 82);
+    g.printf("Transp %s%s", s.transposeFollow ? "follow" : "fixed", s.swapPending ? "  swap.." : "");
+    g.setCursor(7, 92);
+    g.print("Tap bar=jump Hold=loop");
   }
 
   template <typename Gfx>
@@ -419,6 +413,7 @@ private:
     g.fillScreen(ui::pal::BG);
     drawTopBar(g, ctrl, seq, net, dotMask);
     drawContextStrip(g, ctrl, seq);
+    uint16_t acc = bankColor(ctrl);
 
     if (net.isActive()) {
       drawWifiView(g, ctrl, net);
@@ -429,19 +424,17 @@ private:
       ctrl.fillActiveEncLabels(lbls);
       ctrl.fillActiveEncValues(valBufs);
       for (int i = 0; i < 8; ++i) vals[i] = valBufs[i];
-      uint16_t acc = encModeColor(ctrl.currentEncMode(), ctrl.activeEncBank());
-      ui::encMap2x4(g, 3, 30, 122, 71, ctrl.encBankTitle(), lbls, vals, acc);
-    } else if (ctrl.currentWorkspace() == SynthController::Workspace::TrackMix) {
-      drawTrackMixView(g, ctrl, router, seq);
-    } else if (ctrl.currentWorkspace() == SynthController::Workspace::Sequencer ||
-               ctrl.currentWorkspace() == SynthController::Workspace::Euclidean) {
-      drawSequencerView(g, ctrl, seq);
+      ui::encMap2x4(g, 3, 30, 122, 71, ctrl.bankTitle(), lbls, vals, acc);
     } else {
-      drawDrumPadsView(g, ctrl, seq);
+      switch (ctrl.def().pads) {
+        case ux::Pads::Steps:
+        case ux::Pads::Euclid:   drawSequencerView(g, ctrl, seq); break;
+        case ux::Pads::CellsCue: drawCellsView(g, ctrl); break;
+        default:                 drawTrackMixView(g, ctrl, router, seq); break;
+      }
     }
 
     // Bottom Sleek Parameter HUD (y = 104..126)
-    uint16_t acc = encModeColor(ctrl.currentEncMode(), ctrl.activeEncBank());
     ui::paramFooter(g, 3, 104, 122, 22,
                     ctrl.lastParamLabel(), ctrl.lastParamValue(),
                     ctrl.lastParamBarVal(), ctrl.lastParamBarMin(), ctrl.lastParamBarMax(),
