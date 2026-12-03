@@ -459,6 +459,31 @@ public:
     playheadDirty = true;
   }
 
+  // Track copy: pattern + sequencing settings. The target keeps its routing, sound and mute state.
+  void copyTrack(uint8_t srcIdx, uint8_t dstIdx) {
+    Lock lk(seqMutex);
+    srcIdx &= 0x07;
+    dstIdx &= 0x07;
+    if (srcIdx == dstIdx) return;
+    const Track& src = tracks[srcIdx];
+    Track& dst = tracks[dstIdx];
+    flushTrackNotes(dstIdx);
+    StepClipboard tmp;
+    for (uint8_t s = 0; s < MAX_STEPS; ++s) {
+      copyStep(srcIdx, s, tmp);
+      pasteStep(dstIdx, s, tmp);
+    }
+    dst.length      = src.length;
+    dst.clockDivIdx = src.clockDivIdx;
+    dst.swing       = src.swing;
+    dst.defaultGate = src.defaultGate;
+    dst.probBias    = src.probBias;
+    dst.defaultNote = src.defaultNote;
+    dst.euclid      = src.euclid;
+    playheadDirty = true;
+    mc::logPrintf("Copied T%d -> T%d", srcIdx + 1, dstIdx + 1);
+  }
+
   void rotatePattern(uint8_t tIdx, int dir) {
     Lock lk(seqMutex);
     Track& tr = tracks[tIdx & 0x07];

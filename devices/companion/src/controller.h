@@ -74,6 +74,9 @@ public:
       return;
     }
     inCustomEncMode = false;
+    // The Launchkey re-reports its current encoder mode (e.g. while encoders move). Only Shift + pad
+    // or an actual change may (re-)enter a mode, otherwise the bank grid buries every value popup.
+    if (!shiftHeld && hwMode == hwEncModeFor(mode == Mode::Global ? modeBeforeGlobal : mode)) return;
     switch (hwMode) {
       case lk4::ENC_MODE_PLUGIN:    enterMode(Mode::Tracks); break;
       case lk4::ENC_MODE_MIXER:     enterMode(Mode::Mixer); break;
@@ -156,13 +159,15 @@ public:
       sendSurfaceLeds(nowMs);
       padsDirty = false;
     }
-    if (statDirty) {
+    // A stationary rewrite would cut a fresh popup short: let the popup stand first.
+    if (statDirty && (popupDirty || nowMs - lastPopupMs >= POPUP_HOLD_MS)) {
       sendStationaryOled();
       statDirty = false;
     }
     if (popupDirty) {
       sendPopupOled();
       popupDirty = false;
+      lastPopupMs = nowMs;
     }
     lastOledMs = nowMs;
   }
@@ -364,6 +369,7 @@ private:
   bool   funcHeld           = false;
   bool   funcComboUsed      = false;
   int8_t funcCopySourceStep = -1;
+  int8_t funcCopySourceTrack = -1;
   bool   contextHeld        = false;
   bool   inCustomEncMode    = false;
   bool   wifiToggleReq      = false;
@@ -398,6 +404,8 @@ private:
   bool     popupDirty = false;
   bool     lcdDirty   = true;
   uint32_t lastOledMs = 0;
+  uint32_t lastPopupMs = 0;
+  static constexpr uint32_t POPUP_HOLD_MS = 1500;
   uint32_t encMapOverlayUntilMs = 0;
   uint32_t activitySig = 0;
   uint32_t cellsBarSig = 0xFFFFFFFF;
@@ -583,15 +591,19 @@ private:
     padsDirty = statDirty = true;
   }
 
-  void syncLaunchkeyEncMode() {
-    uint8_t hw;
-    switch (mode) {
-      case Mode::Tracks:   hw = lk4::ENC_MODE_PLUGIN; break;
-      case Mode::Mixer:    hw = lk4::ENC_MODE_MIXER; break;
-      case Mode::Fx:       hw = lk4::ENC_MODE_SENDS; break;
-      case Mode::Sequence: hw = lk4::ENC_MODE_TRANSPORT; break;
-      default: return; // Global has no hardware encoder mode; encoders route by our bank anyway
+  static uint8_t hwEncModeFor(Mode m) {
+    switch (m) {
+      case Mode::Tracks:   return lk4::ENC_MODE_PLUGIN;
+      case Mode::Mixer:    return lk4::ENC_MODE_MIXER;
+      case Mode::Fx:       return lk4::ENC_MODE_SENDS;
+      case Mode::Sequence: return lk4::ENC_MODE_TRANSPORT;
+      default:             return 0; // Global has no hardware encoder mode
     }
+  }
+
+  void syncLaunchkeyEncMode() {
+    uint8_t hw = hwEncModeFor(mode);
+    if (!hw) return; // Global: encoders route by our bank anyway
     lk.setEncoderMode(hw);
     inCustomEncMode = false;
   }
@@ -653,13 +665,16 @@ private:
       funcHeld = true;
       funcComboUsed = false;
       funcCopySourceStep = -1;
+      funcCopySourceTrack = -1;
       if (def().pads == Pads::Steps && !contextHeld) showPopup("COPY: Tap Src", "PadDn=Dup 16->32");
+      else if (def().pads == Pads::TrackPlay) showPopup("COPY: Tap Src", "then tap dst track");
       padsDirty = true;
     } else {
       if (funcHeld && !funcComboUsed) toggleActiveTrackMute();
       funcHeld = false;
       funcComboUsed = false;
       funcCopySourceStep = -1;
+      funcCopySourceTrack = -1;
       padsDirty = true;
     }
   }
@@ -789,10 +804,12 @@ private:
     }
   }
 
-  // --- TrackPlay: top = select track · bottom = hold-to-play performance keys ---
+  // --- TrackPlay: top = select track (Func: tap src, tap dst = copy track) · bottom = hold keys ---
   void onTrackPlayPad(uint8_t idx, bool down) {
     if (idx < 8) {
-      if (down) selectTrack(idx);
+      if (!down) return;
+      if (funcHeld) copyTrackGesture(idx);
+      else selectTrack(idx);
       return;
     }
     if (idx == ux::pad::SUSTAIN) {
@@ -804,6 +821,22 @@ private:
       statDirty = true;
     }
     padsDirty = true;
+  }
+
+  // Func held: first track pad = source, every further tap pastes the source onto that track.
+  void copyTrackGesture(uint8_t t) {
+    funcComboUsed = true;
+    char title[24];
+    if (funcCopySourceTrack < 0) {
+      funcCopySourceTrack = static_cast<int8_t>(t);
+      snprintf(title, sizeof(title), "COPY T%d:%s", t + 1, seq.track(t).label);
+      showPopup(title, "Tap dst track");
+    } else if (funcCopySourceTrack != t) {
+      seq.copyTrack(static_cast<uint8_t>(funcCopySourceTrack), t);
+      snprintf(title, sizeof(title), "T%d -> T%d:%s", funcCopySourceTrack + 1, t + 1, seq.track(t).label);
+      showPopup(title, "Pattern Copied");
+    }
+    padsDirty = statDirty = true;
   }
 
   void setPadSustain(bool on) {
@@ -1946,6 +1979,7 @@ private:
 
   void renderTrackPlay(ux::Rgb* px, uint32_t nowMs) {
     renderTrackRow(px, nowMs, static_cast<uint8_t>(1U << activeTrack));
+    if (funcHeld && funcCopySourceTrack >= 0) px[funcCopySourceTrack] = {0x7F, 0x70, 0x00};
     px[ux::pad::SUSTAIN]   = padSustainVoice.ch ? ux::Rgb{0x30, 0x60, 0x7F} : ux::Rgb{0x06, 0x0C, 0x14};
     px[ux::pad::TRANSPOSE] = transpose.armed ? ux::Rgb{0x7F, 0x00, 0x7F} : ux::Rgb{0x14, 0x00, 0x18};
   }

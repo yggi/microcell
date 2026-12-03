@@ -93,7 +93,7 @@ The whole surface follows one grammar, declared as a table in [`src/ux/surface_m
 ### Modes, Banks & Pads
 | Mode / Bank | Encoders 1–8 | Pads |
 | :--- | :--- | :--- |
-| **Tracks · Sound** | Program, Family/Kit/Bank, Vol, Pan, Rev/Mac1, Cho/Mac2, Cutoff, Res | Top: select track (instrument-group color, flashes on note activity) · Pad 9: hold = sustain · Pad 16: hold = keys transpose · `Pad ▲/▼` = prev/next preset / drum kit |
+| **Tracks · Sound** | Program, Family/Kit/Bank, Vol, Pan, Rev/Mac1, Cho/Mac2, Cutoff, Res | Top: select track (instrument-group color, flashes on note activity), hold `Func` + tap src → tap dst = copy track (pattern + length/div/swing/gate/prob/Euclid; target keeps sound & routing) · Pad 9: hold = sustain · Pad 16: hold = keys transpose · `Pad ▲/▼` = prev/next preset / drum kit |
 | **Tracks · Tone** | Attack, Decay, Release, Glide (0 = off), Vib Rate/Depth/Delay, Expression | same as Sound |
 | **Mixer · Tracks** | Track 1–8 volume | Top: brightness = level, hold = channel strip on encoders · Bottom: tap/hold mute, `Func` + pad = tap/hold solo; brightness = channel activity · `>`: unmute all / unsolo all |
 | **Mixer · L6max** | Bus B Ch 1–8 level | same, for the Zoom L6max strips |

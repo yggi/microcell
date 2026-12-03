@@ -38,7 +38,7 @@ constexpr uint8_t BANK_COUNT = 10;
 
 // Pad layout owned by a bank (Pad ▲/▼ pages within it, '>' overlays its context layer).
 enum class Pads : uint8_t {
-  TrackPlay,   // top: select track (group color, flashes on activity) · bottom: perform keys
+  TrackPlay,   // top: select track (group color, flashes on activity), Func = tap src → dst copies track · bottom: perform keys
   MixerStrip,  // top: hold = channel strip on encoders · bottom: mute (Func = solo), tap/hold
   FxPerform,   // top: FX target tracks · bottom: performance FX, tap/hold
   TrackPick,   // top: hold track = unlock guarded encoders for it
