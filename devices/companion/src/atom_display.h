@@ -442,6 +442,9 @@ private:
     ux::formatGate(l, drums, gb, sizeof(gb));
     if (drums) g.printf("V%d G%s P%d%% M%d", l.vel, gb, l.curProb(), l.mutate);
     else g.printf("G%s P%d%% M%d %s", gb, l.curProb(), l.mutate, ux::ARP_NAMES[static_cast<uint8_t>(l.arp)]);
+    g.setTextColor(ui::pal::MUTED, ui::pal::BG);
+    g.setCursor(3, 104);
+    g.printf("Rate %s  Func+Stp", ux::RATE_NAMES[l.rate % ux::RATE_COUNT]);
   }
 
   // Cells loop player: piece, bar strip mirroring the bottom pads, cue/loop state

@@ -39,6 +39,12 @@ inline uint32_t stepsMask(uint8_t steps) {
 enum class Arp : uint8_t { Chord, Up, Down, UpDown, Random, COUNT };
 constexpr const char* ARP_NAMES[static_cast<uint8_t>(Arp::COUNT)] = {"Chord", "Up", "Down", "UpDn", "Rand"};
 
+// Lane step rate (24 PPQN ticks per step), ordered from slow to fast; new lanes default to 1/8.
+constexpr uint8_t RATE_COUNT = 8;
+constexpr uint8_t RATE_TICKS[RATE_COUNT] = {48, 24, 16, 12, 8, 6, 4, 3};
+constexpr const char* RATE_NAMES[RATE_COUNT] = {"1/2", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32"};
+constexpr uint8_t RATE_8TH = 3;
+
 // Defaults a lane takes when it is first used, plus the probability applied to every lane.
 struct EuclidGlobals {
   uint8_t prob     = 100; // global Euclid probability, multiplies each lane's own
@@ -47,6 +53,7 @@ struct EuclidGlobals {
   uint8_t defVel   = 100;
   uint8_t defGate  = 50;  // % of one step
   uint8_t defProb  = 100;
+  uint8_t defRate  = RATE_8TH;
 };
 
 struct EuclidLane {
@@ -61,6 +68,7 @@ struct EuclidLane {
   uint16_t gate      = 50;    // % of one step: 5..100, above = drums ratchet (200/300/400 = 2x..4x),
                               // melodic notes tie over several steps (up to 800 = 8 steps)
   uint8_t  prob      = 100;   // %
+  uint8_t  rate      = RATE_8TH; // index into RATE_TICKS: each lane runs at its own step rate
   uint8_t  mutate    = 0;     // 0 = constant · then the lane drifts per cycle, adding with the amount:
                               // rotation (1+), probability (MUT_PROB+), pulses (MUT_PULSES+), steps (MUT_STEPS+)
   Arp      arp       = Arp::Chord;
@@ -89,6 +97,7 @@ struct EuclidLane {
     vel   = g.defVel;
     gate  = g.defGate;
     prob  = g.defProb;
+    rate  = g.defRate;
   }
 
   static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -103,6 +112,8 @@ struct EuclidLane {
   uint32_t hits() const { return (euclidMask(curLen(), curPulses(), curRotation()) ^ flips) & stepsMask(curLen()); }
   bool hitAt(uint8_t step) const { return (hits() >> (step % curLen())) & 1U; }
   bool isActive() const { return used && !muted && hits() != 0; }
+
+  uint8_t rateTicks() const { return RATE_TICKS[rate % RATE_COUNT]; }
 
   // Drums: hits per step (gate 200/300/400 = 2x..4x ratchet).
   uint8_t ratchets() const { return gate > 100 ? static_cast<uint8_t>(clampi(gate / 100, 2, 4)) : 1; }

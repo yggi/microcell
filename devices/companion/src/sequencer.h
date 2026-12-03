@@ -867,16 +867,18 @@ private:
     scheduleNoteOff(tr.bus, tr.midiCh, note, nowTick + max<uint16_t>(1, gateTicks));
   }
 
-  // Every used lane advances one step of its own cycle (polymetric, mutating at its cycle end),
-  // also while the track is muted, so lanes stay in phase. Gate > 100 %: drums ratchet,
+  // Every used lane advances one step of its own cycle at its own rate (polymetric, mutating at its
+  // cycle end), also while the track is muted, so lanes stay in phase. Gate > 100 %: drums ratchet,
   // melodic notes hold over several steps.
-  void fireEuclidLanes(uint8_t tIdx, uint32_t nowTick, uint8_t stepTicks, bool muted) {
+  void fireEuclidLanes(uint8_t tIdx, uint32_t nowTick, bool muted) {
     Track& tr = tracks[tIdx];
     uint8_t count = euclidLaneCount(tr);
     bool drums = (tr.midiCh == 10);
     for (uint8_t li = 0; li < count; ++li) {
       ux::EuclidLane& l = tr.euclid.lanes[li];
       if (!l.used) continue;
+      uint8_t stepTicks = l.rateTicks();
+      if (nowTick % stepTicks) continue;
       uint8_t pos = l.advance(prngState);
       if (muted || !l.isActive() || !l.hitAt(pos)) continue;
       uint8_t prob = ux::hitProbability(l, euGlobals);
@@ -955,6 +957,7 @@ public:
 
       bool fireEven = (posInPair == 0);
       bool fireOdd  = (posInPair == static_cast<uint32_t>(stepTicks + swingDelay));
+      fireEuclidLanes(tIdx, tick, isTrackEffectivelyMuted(tIdx)); // lanes keep their own rates
       if (!fireEven && !fireOdd) continue;
 
       uint32_t stepNum = (tick / pairTicks) * 2U + (fireOdd ? 1U : 0U);
@@ -970,9 +973,7 @@ public:
       tr.curStep = sIdx;
       playheadDirty = true;
 
-      bool trackMuted = isTrackEffectivelyMuted(tIdx);
-      fireEuclidLanes(tIdx, tick, stepTicks, trackMuted);
-      if (trackMuted) continue;
+      if (isTrackEffectivelyMuted(tIdx)) continue;
       const Step& st = tr.steps[sIdx];
       if (!st.active || st.headNote < 0) continue;
 

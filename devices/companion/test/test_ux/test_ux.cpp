@@ -106,6 +106,19 @@ void test_euclid_mutate_tiers() {
   TEST_ASSERT_EQUAL_UINT8(0, silent.curPulses());
 }
 
+void test_euclid_lane_rates() {
+  ux::EuclidGlobals g;
+  ux::EuclidLane l;
+  l.touch(g);
+  TEST_ASSERT_EQUAL_STRING("1/8", ux::RATE_NAMES[l.rate]);   // new lanes run in 8ths
+  TEST_ASSERT_EQUAL_UINT8(12, l.rateTicks());                 // 24 PPQN
+  for (uint8_t i = 1; i < ux::RATE_COUNT; ++i) TEST_ASSERT_TRUE(ux::RATE_TICKS[i] < ux::RATE_TICKS[i - 1]); // slow -> fast
+  g.defRate = 5;
+  ux::EuclidLane m;
+  m.touch(g);
+  TEST_ASSERT_EQUAL_UINT8(6, m.rateTicks());                  // 1/16 from the new-lane default
+}
+
 void test_euclid_long_gates() {
   ux::EuclidLane l;
   char b[8];
@@ -217,6 +230,7 @@ int main(int, char**) {
   RUN_TEST(test_euclid_arp_modes);
   RUN_TEST(test_euclid_mutate_tiers);
   RUN_TEST(test_euclid_long_gates);
+  RUN_TEST(test_euclid_lane_rates);
   RUN_TEST(test_drum_lane_colors_by_kind);
   RUN_TEST(test_tap_latches_hold_reverts);
   RUN_TEST(test_tap_hold_multiple_pads_independent);

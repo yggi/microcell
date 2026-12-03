@@ -325,6 +325,7 @@ public:
           snprintf(out[4], 6, "%d", g.defVel);
           snprintf(out[5], 6, "%d%%", g.defGate);
           snprintf(out[6], 6, "%d%%", g.defProb);
+          snprintf(out[7], 6, "%s", ux::RATE_NAMES[g.defRate]);
           break;
         }
         ux::EuclidLane l = seq.euclidLane(activeTrack, li);
@@ -714,6 +715,7 @@ private:
       funcCopySourceTrack = -1;
       if (def().pads == Pads::Steps && !contextHeld) showPopup("COPY: Tap Src", "PadDn=Dup 16->32");
       else if (def().pads == Pads::TrackPlay) showPopup("COPY: Tap Src", "then tap dst track");
+      else if (def().pads == Pads::Euclid && !euLanesView) showPopup("Func + Stp knob", "= Lane Rate");
       padsDirty = true;
     } else {
       if (funcHeld && !funcComboUsed) toggleActiveTrackMute();
@@ -1888,6 +1890,10 @@ private:
         case 4: g.defVel = vel(g.defVel, 1, 127); snprintf(vBuf, sizeof(vBuf), "%d", g.defVel); showParamBar("New Lane Vel", vBuf, g.defVel, 1, 127); break;
         case 5: g.defGate = pct(g.defGate, 5, 100); snprintf(vBuf, sizeof(vBuf), "%d%%", g.defGate); showParamBar("New Lane Gate", vBuf, g.defGate, 5, 100); break;
         case 6: g.defProb = pct(g.defProb, 0, 100); snprintf(vBuf, sizeof(vBuf), "%d%%", g.defProb); showParamBar("New Lane Prob", vBuf, g.defProb, 0, 100); break;
+        case 7:
+          g.defRate = static_cast<uint8_t>(turnIdx(g.defRate, val, isRel, 0, ux::RATE_COUNT - 1));
+          showPopup("New Lane Rate", ux::RATE_NAMES[g.defRate]);
+          break;
         default: return;
       }
       statDirty = lcdDirty = true;
@@ -1900,6 +1906,14 @@ private:
     char title[24];
     snprintf(title, sizeof(title), "L%d ", li + 1);
     size_t tl = strlen(title);
+    if (funcHeld && enc == 1) { // Func + Steps knob = step rate (how long one lane step is)
+      funcComboUsed = true;
+      l.rate = static_cast<uint8_t>(turnIdx(l.rate, val, isRel, 0, ux::RATE_COUNT - 1));
+      snprintf(title + tl, sizeof(title) - tl, "Rate");
+      showPopup(title, ux::RATE_NAMES[l.rate]);
+      padsDirty = statDirty = lcdDirty = true;
+      return;
+    }
     switch (enc) {
       case 1:
         l.steps = static_cast<uint8_t>(turnIdx(l.steps, val, isRel, 1, 32));
@@ -1944,7 +1958,7 @@ private:
         showParamBar(title, vBuf, l.prob, 0, 100);
         break;
       case 6: {
-        l.mutate = pct(l.mutate, 0, 100);
+        l.mutate = static_cast<uint8_t>(isRel ? constrain(static_cast<int>(l.mutate) + val, 0, 100) : (val * 100) / 127);
         if (l.mutate == 0) l.mutateCycle(mutateRng); // snap back to the edited settings
         static const char* const TIERS[5] = {"constant", "rotation", "rot+prob", "rot+prob+puls", "all+steps"};
         int tier = l.mutate == 0 ? 0 : l.mutate < ux::EuclidLane::MUT_PROB ? 1 : l.mutate < ux::EuclidLane::MUT_PULSES ? 2
@@ -2404,7 +2418,7 @@ private:
         l.touch(seq.euclidGlobals());
         if (euLanesView) snprintf(line1, sizeof(line1), "All Lanes > %.10s", name);
         else snprintf(line1, sizeof(line1), "%.10s E%d/%d R%d", name, l.pulses, l.len(), l.rotation % l.len());
-        snprintf(line2, sizeof(line2), "%uB GPrb%d%% %s", seq.bpm(), seq.euclidGlobals().prob,
+        snprintf(line2, sizeof(line2), "%uB %s GP%d%% %s", seq.bpm(), ux::RATE_NAMES[l.rate % ux::RATE_COUNT], seq.euclidGlobals().prob,
                  l.muted ? "MUTE" : (isDrumSeqTrack() ? "" : ux::ARP_NAMES[static_cast<uint8_t>(l.arp)]));
         break;
       }

@@ -124,7 +124,7 @@ static_assert(bankAt(Mode::Fx, 1) == Bank::TrackConfig, "FX bank 2 is the guarde
 static_assert(bankIndexInMode(Bank::Cells) == 2, "Cells is the third Sequence bank");
 
 // Euclid all-lanes view ('>'): encoders edit the global Euclid settings and lane defaults.
-constexpr const char* EUCLID_GLOBAL_KNOBS[8] = {"Lane", "GPrb", "Acc", "DStp", "DVel", "DGat", "DPrb", "-"};
+constexpr const char* EUCLID_GLOBAL_KNOBS[8] = {"Lane", "GPrb", "Acc", "DStp", "DVel", "DGat", "DPrb", "DRat"};
 
 // --- Fixed pad slots inside layouts (readable names instead of magic pad numbers) ---
 namespace pad {
