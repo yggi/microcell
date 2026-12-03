@@ -165,8 +165,7 @@ public:
     Lock lk(seqMutex);
     for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
       tracks[i].curStep = 0;
-      for (auto& l : tracks[i].euclid.lanes) l.arpPos = 0;
-      euStepNum[i] = 0;
+      for (auto& l : tracks[i].euclid.lanes) l.restart();
     }
     playheadDirty = true;
   }
@@ -534,6 +533,9 @@ public:
     for (auto& r : ratchets) {
       if (r.active && r.trackIdx == (tIdx & 0x07)) r.active = false;
     }
+    for (auto& r : euRatchets) {
+      if (r.active && r.trackIdx == (tIdx & 0x07)) r.active = false;
+    }
   }
 
   // --- Euclidean lanes: run next to the step pattern, never written into it ---
@@ -543,7 +545,7 @@ public:
   ux::EuclidLane& euclidLane(uint8_t tIdx, uint8_t lane) { return tracks[tIdx & 0x07].euclid.lanes[lane & 0x0F]; }
   const ux::EuclidLane& euclidLane(uint8_t tIdx, uint8_t lane) const { return tracks[tIdx & 0x07].euclid.lanes[lane & 0x0F]; }
   // Current step of a lane (its own length) and the time of its last hit (pad activity).
-  uint8_t euclidLanePos(uint8_t tIdx, uint8_t lane) const { return euclidLane(tIdx, lane).posAt(euStepNum[tIdx & 0x07]); }
+  uint8_t euclidLanePos(uint8_t tIdx, uint8_t lane) const { return euclidLane(tIdx, lane).pos; }
   uint32_t euclidLaneHitMs(uint8_t tIdx, uint8_t lane) const { return euHitMs[tIdx & 0x07][lane & 0x0F]; }
 
   void flipEuclidStep(uint8_t tIdx, uint8_t lane, uint8_t step) {
@@ -679,7 +681,17 @@ private:
   volatile bool recording = false;
   volatile bool playheadDirty = false;
   ux::EuclidGlobals euGlobals;
-  uint32_t euStepNum[NUM_TRACKS] = {};     // global step count per track (Euclid lane positions)
+  struct EuclidRatchet {
+    uint8_t  trackIdx = 0;
+    uint8_t  note = 0;
+    uint8_t  vel = 0;
+    uint32_t fireTick = 0;
+    uint8_t  remaining = 0;
+    uint8_t  intervalTicks = 1;
+    uint8_t  gateTicks = 1;
+    bool     active = false;
+  };
+  EuclidRatchet euRatchets[16];
   uint32_t euHitMs[NUM_TRACKS][EuclidRig::LANES] = {};
   uint32_t prngState = 0x12345678U;
 
@@ -797,6 +809,7 @@ private:
     for (auto& r : ratchets) {
       r.active = false;
     }
+    for (auto& r : euRatchets) r.active = false;
   }
 
   void fireStepNotes(uint8_t tIdx, uint8_t sIdx, uint32_t nowTick, uint16_t gateTicks) {
@@ -854,25 +867,40 @@ private:
     scheduleNoteOff(tr.bus, tr.midiCh, note, nowTick + max<uint16_t>(1, gateTicks));
   }
 
-  // Every lane of the track plays its own cycle at global step `stepNum` (polymetric lanes).
-  void fireEuclidLanes(uint8_t tIdx, uint32_t stepNum, uint32_t nowTick, uint8_t stepTicks) {
+  // Every used lane advances one step of its own cycle (polymetric, mutating at its cycle end),
+  // also while the track is muted, so lanes stay in phase. Gate > 100 %: drums ratchet,
+  // melodic notes hold over several steps.
+  void fireEuclidLanes(uint8_t tIdx, uint32_t nowTick, uint8_t stepTicks, bool muted) {
     Track& tr = tracks[tIdx];
     uint8_t count = euclidLaneCount(tr);
+    bool drums = (tr.midiCh == 10);
     for (uint8_t li = 0; li < count; ++li) {
       ux::EuclidLane& l = tr.euclid.lanes[li];
-      if (!l.isActive()) continue;
-      uint8_t pos = l.posAt(stepNum);
-      if (!l.hitAt(pos)) continue;
+      if (!l.used) continue;
+      uint8_t pos = l.advance(prngState);
+      if (muted || !l.isActive() || !l.hitAt(pos)) continue;
       uint8_t prob = ux::hitProbability(l, euGlobals);
       if (prob < 100 && nextRand100() >= prob) continue;
 
       uint8_t vel = ux::hitVelocity(l, pos, euGlobals);
-      uint16_t gate = static_cast<uint16_t>(max<int>(1, (stepTicks * l.gate) / 100));
       euHitMs[tIdx][li] = millis();
-      if (tr.midiCh == 10) {
+      if (drums) {
+        uint8_t rat = l.ratchets();
+        uint8_t interval = max<uint8_t>(1, stepTicks / rat);
+        uint16_t gate = (rat > 1) ? max<uint8_t>(1, interval / 2)
+                                  : static_cast<uint16_t>(max<int>(1, (stepTicks * l.gate) / 100));
         playNote(tr, gm::DRUM_PAD_NOTES[li], vel, nowTick, gate);
+        if (rat > 1) {
+          for (auto& r : euRatchets) {
+            if (r.active) continue;
+            r = {tIdx, gm::DRUM_PAD_NOTES[li], vel, nowTick + interval, static_cast<uint8_t>(rat - 1), interval,
+                 static_cast<uint8_t>(gate), true};
+            break;
+          }
+        }
         continue;
       }
+      uint16_t gate = static_cast<uint16_t>(max<int>(1, (static_cast<int>(stepTicks) * l.gate) / 100));
       uint8_t notes[ux::EuclidLane::MAX_NOTES];
       uint8_t n = ux::arpNotes(l, l.arpPos++, prngState, notes);
       for (uint8_t i = 0; i < n; ++i) {
@@ -908,6 +936,14 @@ public:
       }
     }
 
+    // 2b. Euclid drum ratchet sub-hits
+    for (auto& r : euRatchets) {
+      if (!r.active || tick < r.fireTick) continue;
+      if (!isTrackEffectivelyMuted(r.trackIdx)) playNote(tracks[r.trackIdx], r.note, r.vel, tick, r.gateTicks);
+      if (--r.remaining) r.fireTick = tick + r.intervalTicks;
+      else r.active = false;
+    }
+
     // 3. Advance tracks
     for (uint8_t tIdx = 0; tIdx < NUM_TRACKS; ++tIdx) {
       Track& tr = tracks[tIdx];
@@ -932,11 +968,11 @@ public:
         sIdx = static_cast<uint8_t>((rollBase[tIdx] + (stepNum - rollAnchor[tIdx]) % rollSteps) % len);
       }
       tr.curStep = sIdx;
-      euStepNum[tIdx] = stepNum;
       playheadDirty = true;
 
-      if (isTrackEffectivelyMuted(tIdx)) continue;
-      fireEuclidLanes(tIdx, stepNum, tick, stepTicks);
+      bool trackMuted = isTrackEffectivelyMuted(tIdx);
+      fireEuclidLanes(tIdx, tick, stepTicks, trackMuted);
+      if (trackMuted) continue;
       const Step& st = tr.steps[sIdx];
       if (!st.active || st.headNote < 0) continue;
 

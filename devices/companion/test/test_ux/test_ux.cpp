@@ -50,12 +50,79 @@ void test_euclid_lane_defaults_and_polymeter() {
   l.steps = 9;
   l.touch(g);                                          // a used lane keeps its own settings
   TEST_ASSERT_EQUAL_UINT8(9, l.steps);
-  TEST_ASSERT_EQUAL_UINT8(0, l.posAt(9));              // own cycle length against global steps
-  TEST_ASSERT_EQUAL_UINT8(4, l.posAt(13));
+  uint32_t rng = 7;
+  for (uint8_t i = 0; i < 9; ++i) TEST_ASSERT_EQUAL_UINT8(i, l.advance(rng)); // own cycle length
+  TEST_ASSERT_EQUAL_UINT8(0, l.advance(rng));
   l.pulses = 2;
   TEST_ASSERT_TRUE(l.isActive());
   l.muted = true;
   TEST_ASSERT_FALSE(l.isActive());
+}
+
+void test_euclid_mutate_tiers() {
+  ux::EuclidGlobals g;
+  ux::EuclidLane l;
+  l.touch(g);
+  l.steps = 16;
+  l.pulses = 5;
+  uint32_t rng = 3;
+  uint32_t base = l.hits();
+  for (int i = 0; i < 16 * 50; ++i) l.advance(rng);            // mutate 0: constant
+  TEST_ASSERT_EQUAL_HEX32(base, l.hits());
+
+  l.mutate = 20;                                               // low: rotation only
+  bool rotated = false;
+  for (int i = 0; i < 16 * 200; ++i) {
+    l.advance(rng);
+    rotated |= (l.mRot != 0);
+    TEST_ASSERT_EQUAL_INT8(0, l.mProb);
+    TEST_ASSERT_EQUAL_UINT8(5, l.curPulses());
+    TEST_ASSERT_EQUAL_UINT8(16, l.curLen());
+  }
+  TEST_ASSERT_TRUE(rotated);
+
+  l.mutate = 100;                                              // highest: everything, bounded
+  bool prob = false, pulses = false, steps = false;
+  for (int i = 0; i < 16 * 400; ++i) {
+    l.advance(rng);
+    prob |= l.mProb != 0;
+    pulses |= l.mPulses != 0;
+    steps |= l.mSteps != 0;
+    TEST_ASSERT_TRUE(l.mProb >= -50 && l.mProb <= 50);
+    TEST_ASSERT_TRUE(l.mPulses >= -3 && l.mPulses <= 3);
+    TEST_ASSERT_TRUE(l.curLen() >= 12 && l.curLen() <= 20);
+    TEST_ASSERT_TRUE(l.curPulses() >= 1 && l.curPulses() <= l.curLen());
+  }
+  TEST_ASSERT_TRUE(prob && pulses && steps);
+
+  l.mutate = 0;
+  l.mutateCycle(rng);                                          // back to 0 snaps to the settings
+  TEST_ASSERT_EQUAL_HEX32(base, l.hits());
+
+  ux::EuclidLane silent;                                       // mutation never wakes a 0-pulse lane
+  silent.touch(g);
+  silent.mutate = 100;
+  for (int i = 0; i < 16 * 50; ++i) silent.advance(rng);
+  TEST_ASSERT_EQUAL_UINT8(0, silent.curPulses());
+}
+
+void test_euclid_long_gates() {
+  ux::EuclidLane l;
+  char b[8];
+  l.gate = 50;  ux::formatGate(l, true, b, sizeof(b));  TEST_ASSERT_EQUAL_STRING("50%", b);
+  TEST_ASSERT_EQUAL_UINT8(1, l.ratchets());
+  l.gate = 300; ux::formatGate(l, true, b, sizeof(b));  TEST_ASSERT_EQUAL_STRING("3x", b);
+  TEST_ASSERT_EQUAL_UINT8(3, l.ratchets());
+  l.gate = 250; ux::formatGate(l, false, b, sizeof(b)); TEST_ASSERT_EQUAL_STRING("2.5st", b);
+  l.gate = 800; TEST_ASSERT_EQUAL_UINT8(4, l.ratchets()); // drums cap at 4x
+}
+
+void test_drum_lane_colors_by_kind() {
+  TEST_ASSERT_TRUE(ux::drumLaneColor(12) == ux::drumLaneColor(13));   // closed + open hat: same kind
+  TEST_ASSERT_FALSE(ux::drumLaneColor(8) == ux::drumLaneColor(12));  // kick vs hat
+  TEST_ASSERT_TRUE(ux::drumLaneColor(0) == ux::drumLaneColor(14));    // toms
+  ux::Rgb d = ux::dimmed(ux::drumLaneColor(8));
+  TEST_ASSERT_TRUE(d.r > 0 && d.r < ux::drumLaneColor(8).r);         // empty lanes: dim, not off
 }
 
 void test_euclid_arp_modes() {
@@ -148,6 +215,9 @@ int main(int, char**) {
   RUN_TEST(test_euclid_lane_accent_and_probability);
   RUN_TEST(test_euclid_lane_defaults_and_polymeter);
   RUN_TEST(test_euclid_arp_modes);
+  RUN_TEST(test_euclid_mutate_tiers);
+  RUN_TEST(test_euclid_long_gates);
+  RUN_TEST(test_drum_lane_colors_by_kind);
   RUN_TEST(test_tap_latches_hold_reverts);
   RUN_TEST(test_tap_hold_multiple_pads_independent);
   RUN_TEST(test_activity_decay);

@@ -82,7 +82,7 @@ constexpr BankDef BANKS[BANK_COUNT] = {
   {Bank::FxMaster,    Mode::Fx,       "FX 1", "FX: Master+Perf",{"RevT", "RevL", "RevD", "ChoT", "ChoL", "ChoD", "MVol", "CMF"},  Pads::FxPerform,   PadPage::None,     Context::None,        Guard::Free},
   {Bank::TrackConfig, Mode::Fx,       "CFG2", "FX: Track Cfg",  {"Bus",  "Ch",   "Pgm",  "Bank", "TrFl", "ScLk", "Note", "-"},    Pads::TrackPick,   PadPage::None,     Context::None,        Guard::HoldTrackPad},
   {Bank::Steps,       Mode::Sequence, "STP1", "Seq: Steps",     {"BPM",  "GSwg", "Len",  "Div",  "TSwg", "Rot",  "Gate", "Prob"}, Pads::Steps,       PadPage::StepPage, Context::StepTools,   Guard::Free},
-  {Bank::Euclid,      Mode::Sequence, "EUC2", "Seq: Euclid",    {"Lane", "Stp",  "Pls",  "Rot",  "Vel",  "Gate", "Prob", "Arp"},  Pads::Euclid,      PadPage::StepPage, Context::EuclidView,  Guard::Free},
+  {Bank::Euclid,      Mode::Sequence, "EUC2", "Seq: Euclid",    {"Lane", "Stp",  "Pls",  "Rot",  "Gate", "Prob", "Mut",  "Arp"},  Pads::Euclid,      PadPage::StepPage, Context::EuclidView,  Guard::Free},
   {Bank::Cells,       Mode::Sequence, "CEL3", "Seq: Cells",     {"Bar",  "Loop", "-",    "-",    "-",    "-",    "-",    "-"},    Pads::CellsCue,    PadPage::BarPage,  Context::CellsTools,  Guard::Free},
   {Bank::Global,      Mode::Global,   "GLOB", "Global",         {"Scale","Root", "TrQn", "-",    "-",    "-",    "-",    "-"},    Pads::GlobalTools, PadPage::None,     Context::None,        Guard::Free},
 };

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <cstdio>
 
 // Pure Euclidean lane engine (no Arduino deps, natively unit-tested).
 //
@@ -57,15 +58,28 @@ struct EuclidLane {
   uint8_t  pulses    = 0;     // 0..steps
   uint8_t  rotation  = 0;     // 0..steps-1
   uint8_t  vel       = 100;
-  uint8_t  gate      = 50;    // % of one step (5..100)
+  uint16_t gate      = 50;    // % of one step: 5..100, above = drums ratchet (200/300/400 = 2x..4x),
+                              // melodic notes tie over several steps (up to 800 = 8 steps)
   uint8_t  prob      = 100;   // %
+  uint8_t  mutate    = 0;     // 0 = constant · then the lane drifts per cycle, adding with the amount:
+                              // rotation (1+), probability (MUT_PROB+), pulses (MUT_PULSES+), steps (MUT_STEPS+)
   Arp      arp       = Arp::Chord;
   uint8_t  noteCount = 0;     // melodic lanes only
   uint8_t  notes[MAX_NOTES] = {};
   uint32_t flips     = 0;     // manual step toggles on top of the generated pattern
-  uint8_t  arpPos    = 0;     // runtime: hits played since start (arp cursor)
+
+  // --- runtime (not part of the lane settings) ---
+  uint8_t  arpPos    = 0;     // hits played since start (arp cursor)
+  uint8_t  pos       = 0;     // step playing now
+  uint8_t  nextPos   = 0;
+  int8_t   mRot = 0, mProb = 0, mPulses = 0, mSteps = 0; // mutation offsets around the settings
+
+  static constexpr uint8_t MUT_PROB   = 26;
+  static constexpr uint8_t MUT_PULSES = 51;
+  static constexpr uint8_t MUT_STEPS  = 76;
 
   void reset() { *this = EuclidLane{}; }
+  void restart() { arpPos = pos = nextPos = 0; mRot = mProb = mPulses = mSteps = 0; }
 
   // First edit of an untouched lane: start from the global defaults.
   void touch(const EuclidGlobals& g) {
@@ -77,13 +91,49 @@ struct EuclidLane {
     prob  = g.defProb;
   }
 
-  uint8_t len() const { return steps < 1 ? 1 : (steps > 32 ? 32 : steps); }
-  uint32_t hits() const { return (euclidMask(len(), pulses, rotation) ^ flips) & stepsMask(len()); }
-  bool hitAt(uint8_t step) const { return (hits() >> (step % len())) & 1U; }
+  static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+  // Settings as edited (len) and as currently playing, mutation included (cur*).
+  uint8_t len() const { return static_cast<uint8_t>(clampi(steps, 1, 32)); }
+  uint8_t curLen() const { return static_cast<uint8_t>(clampi(len() + mSteps, 1, 32)); }
+  uint8_t curPulses() const { return pulses ? static_cast<uint8_t>(clampi(pulses + mPulses, 1, curLen())) : 0; }
+  uint8_t curRotation() const { int n = curLen(); return static_cast<uint8_t>(((rotation + mRot) % n + n) % n); }
+  uint8_t curProb() const { return static_cast<uint8_t>(clampi(prob + mProb, 0, 100)); }
+
+  uint32_t hits() const { return (euclidMask(curLen(), curPulses(), curRotation()) ^ flips) & stepsMask(curLen()); }
+  bool hitAt(uint8_t step) const { return (hits() >> (step % curLen())) & 1U; }
   bool isActive() const { return used && !muted && hits() != 0; }
 
-  // Position of this lane at global step `stepNum` (lanes of different length drift: polymeter).
-  uint8_t posAt(uint32_t stepNum) const { return static_cast<uint8_t>(stepNum % len()); }
+  // Drums: hits per step (gate 200/300/400 = 2x..4x ratchet).
+  uint8_t ratchets() const { return gate > 100 ? static_cast<uint8_t>(clampi(gate / 100, 2, 4)) : 1; }
+
+  // Advance one step: returns the step to play now; at the cycle end the lane mutates.
+  uint8_t advance(uint32_t& rng) {
+    pos = static_cast<uint8_t>(nextPos % curLen());
+    nextPos = static_cast<uint8_t>(pos + 1);
+    if (nextPos >= curLen()) {
+      nextPos = 0;
+      mutateCycle(rng);
+    }
+    return pos;
+  }
+
+  // One random-walk step per enabled dimension, each with a chance of `mutate` %. Offsets stay
+  // bounded around the settings, so mutate = 0 snaps the lane back to exactly what was edited.
+  void mutateCycle(uint32_t& rng) {
+    if (mutate == 0) { mRot = mProb = mPulses = mSteps = 0; return; }
+    auto roll = [&rng]() { rng = rng * 1664525U + 1013904223U; return static_cast<uint8_t>((rng >> 16) % 100U); };
+    auto walk = [&](int8_t& v, int step, int lim) {
+      if (roll() >= mutate) return;
+      int d = (roll() & 1U) ? step : -step;
+      if (v + d > lim || v + d < -lim) d = -d;
+      v = static_cast<int8_t>(v + d);
+    };
+    walk(mRot, 1, 31);
+    if (mutate >= MUT_PROB) walk(mProb, 10, 50); else mProb = 0;
+    if (mutate >= MUT_PULSES) walk(mPulses, 1, 3); else mPulses = 0;
+    if (mutate >= MUT_STEPS) walk(mSteps, 1, 4); else mSteps = 0;
+  }
 
   // True if `step` is the first hit of the lane cycle (gets the accent).
   bool isFirstHit(uint8_t step) const {
@@ -136,9 +186,16 @@ inline uint8_t hitVelocity(const EuclidLane& l, uint8_t step, const EuclidGlobal
   return static_cast<uint8_t>(v < 1 ? 1 : (v > 127 ? 127 : v));
 }
 
+// Lane gate text: "50%" · drums above 100 % = "2x".."4x" ratchet · melodic = "2.5st" tie length.
+inline void formatGate(const EuclidLane& l, bool drums, char* buf, size_t len) {
+  if (l.gate <= 100) snprintf(buf, len, "%d%%", l.gate);
+  else if (drums) snprintf(buf, len, "%dx", l.ratchets());
+  else snprintf(buf, len, "%d.%dst", l.gate / 100, (l.gate % 100) / 10);
+}
+
 // Effective probability (0..100) of a lane hit: lane % x global %.
 inline uint8_t hitProbability(const EuclidLane& l, const EuclidGlobals& g) {
-  return static_cast<uint8_t>((static_cast<uint16_t>(l.prob) * g.prob) / 100U);
+  return static_cast<uint8_t>((static_cast<uint16_t>(l.curProb()) * g.prob) / 100U);
 }
 
 } // namespace ux

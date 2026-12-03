@@ -238,7 +238,7 @@ public:
       if (ext) { out[4] = "Mac1"; out[5] = "Mac2"; }
     } else if (d.bank == Bank::Euclid) {
       if (euLanesView) for (int i = 0; i < 8; ++i) out[i] = ux::EUCLID_GLOBAL_KNOBS[i];
-      else if (isDrumSeqTrack()) out[7] = "-";
+      else if (isDrumSeqTrack()) out[7] = "Vel"; // melodic lanes take velocity from the keys
     }
   }
 
@@ -332,10 +332,11 @@ public:
         snprintf(out[1], 6, "%d", l.steps);
         snprintf(out[2], 6, "%d", l.pulses);
         snprintf(out[3], 6, "%d", l.rotation % l.len());
-        snprintf(out[4], 6, "%d", l.vel);
-        snprintf(out[5], 6, "%d%%", l.gate);
-        snprintf(out[6], 6, "%d%%", l.prob);
-        if (!isDrumSeqTrack()) snprintf(out[7], 6, "%.5s", ux::ARP_NAMES[static_cast<uint8_t>(l.arp)]);
+        formatEuclidGate(l, out[4], 6);
+        snprintf(out[5], 6, "%d%%", l.prob);
+        snprintf(out[6], 6, "%d", l.mutate);
+        if (isDrumSeqTrack()) snprintf(out[7], 6, "%d", l.vel);
+        else snprintf(out[7], 6, "%.5s", ux::ARP_NAMES[static_cast<uint8_t>(l.arp)]);
         break;
       }
       case Bank::Cells: {
@@ -389,6 +390,7 @@ private:
   bool    euLanesView      = false;      // Euclid: false = lane steps, true = all lanes ('>' toggles)
   uint8_t euLane[8]        = {8, 8, 8, 8, 8, 8, 8, 8}; // Euclid lane per track (8 = Kick on drums, lane 1 melodic)
   uint32_t euEntryKeys[4]  = {};         // keys held while entering melodic lane notes (chord = one entry)
+  uint32_t mutateRng        = 1;
   uint8_t lastPadMode      = lk4::PAD_MODE_DAW;
 
   // --- Modifiers & gestures ---
@@ -1234,12 +1236,13 @@ private:
     return !euLanesView || (heldPad >= 0 && heldPad < 8);
   }
 
-  void enterEuclidKey(uint8_t key) {
+  void enterEuclidKey(uint8_t key, uint8_t vel) {
     uint8_t lane = euLanesView ? static_cast<uint8_t>(heldPad) : euclidLaneIdx();
     ux::EuclidLane& l = seq.euclidLane(activeTrack, lane);
     bool fresh = !(euEntryKeys[0] | euEntryKeys[1] | euEntryKeys[2] | euEntryKeys[3]);
     l.touch(seq.euclidGlobals());
     if (fresh) l.noteCount = 0;
+    l.vel = fresh ? vel : max(l.vel, vel); // melodic lane velocity = how hard its notes were played
     l.addNote(key);
     euEntryKeys[key >> 5] |= (1UL << (key & 31));
     if (euLanesView) heldPadUsedAsMod = true;
@@ -1455,7 +1458,7 @@ private:
           else selectDrumLane(static_cast<uint8_t>(dIdx));
         }
       } else if (euclidTakesKeys()) {
-        enterEuclidKey(key);
+        enterEuclidKey(key, vel);
       }
 
       // D. Live recording
@@ -1921,26 +1924,44 @@ private:
         showParamBar(title, vBuf, l.rotation, 0, max(1, n - 1));
         break;
       }
-      case 4:
-        l.vel = vel(l.vel, 1, 127);
-        snprintf(vBuf, sizeof(vBuf), "%d", l.vel);
-        snprintf(title + tl, sizeof(title) - tl, "Velocity");
-        showParamBar(title, vBuf, l.vel, 1, 127);
+      case 4: {
+        bool drums = isDrumSeqTrack();
+        int maxG = drums ? 400 : 800;
+        int g = l.gate;
+        if (!isRel) g = 5 + (val * (maxG - 5)) / 127;
+        else if (val > 0) g += (g < 100) ? 5 : (drums ? 100 : 50);
+        else g -= (g <= 100) ? 5 : (drums ? 100 : 50);
+        l.gate = static_cast<uint16_t>(constrain(g, 5, maxG));
+        formatEuclidGate(l, vBuf, sizeof(vBuf));
+        snprintf(title + tl, sizeof(title) - tl, drums && l.gate > 100 ? "Ratchet" : (l.gate > 100 ? "Tie" : "Gate"));
+        showParamBar(title, vBuf, l.gate, 5, maxG);
         break;
+      }
       case 5:
-        l.gate = pct(l.gate, 5, 100);
-        snprintf(vBuf, sizeof(vBuf), "%d%%", l.gate);
-        snprintf(title + tl, sizeof(title) - tl, "Gate");
-        showParamBar(title, vBuf, l.gate, 5, 100);
-        break;
-      case 6:
         l.prob = pct(l.prob, 0, 100);
         snprintf(vBuf, sizeof(vBuf), "%d%%", l.prob);
         snprintf(title + tl, sizeof(title) - tl, "Prob");
         showParamBar(title, vBuf, l.prob, 0, 100);
         break;
+      case 6: {
+        l.mutate = pct(l.mutate, 0, 100);
+        if (l.mutate == 0) l.mutateCycle(mutateRng); // snap back to the edited settings
+        static const char* const TIERS[5] = {"constant", "rotation", "rot+prob", "rot+prob+puls", "all+steps"};
+        int tier = l.mutate == 0 ? 0 : l.mutate < ux::EuclidLane::MUT_PROB ? 1 : l.mutate < ux::EuclidLane::MUT_PULSES ? 2
+                 : l.mutate < ux::EuclidLane::MUT_STEPS ? 3 : 4;
+        snprintf(vBuf, sizeof(vBuf), "%d %s", l.mutate, TIERS[tier]);
+        snprintf(title + tl, sizeof(title) - tl, "Mutate");
+        showParamBar(title, vBuf, l.mutate, 0, 100);
+        break;
+      }
       case 7:
-        if (isDrumSeqTrack()) return;
+        if (isDrumSeqTrack()) {
+          l.vel = vel(l.vel, 1, 127);
+          snprintf(vBuf, sizeof(vBuf), "%d", l.vel);
+          snprintf(title + tl, sizeof(title) - tl, "Velocity");
+          showParamBar(title, vBuf, l.vel, 1, 127);
+          break;
+        }
         l.arp = static_cast<ux::Arp>(turnIdx(static_cast<int>(l.arp), val, isRel, 0, static_cast<int>(ux::Arp::COUNT) - 1));
         snprintf(title + tl, sizeof(title) - tl, "Play");
         showPopup(title, ux::ARP_NAMES[static_cast<uint8_t>(l.arp)]);
@@ -1948,6 +1969,10 @@ private:
       default: return;
     }
     padsDirty = statDirty = lcdDirty = true;
+  }
+
+  void formatEuclidGate(const ux::EuclidLane& l, char* buf, size_t len) const {
+    ux::formatGate(l, isDrumSeqTrack(), buf, len);
   }
 
   void applyCellsEncoder(uint8_t enc, int val, bool isRel) {
@@ -2202,7 +2227,7 @@ private:
     bool lane = showsNoteLane();
     uint8_t ln = laneNote();
     uint8_t len = tr.length;
-    ux::Rgb base = trackColor(activeTrack);
+    ux::Rgb base = lane ? ux::drumLaneColor(selectedDrumPad) : trackColor(activeTrack);
     for (uint8_t i = 0; i < 16; ++i) {
       uint8_t s = stepIndex(i);
       bool inLen = (s < len);
@@ -2215,12 +2240,17 @@ private:
       else if (lane) {
         bool hit = inLen && seq.stepHasNote(activeTrack, s, ln);
         if (hit) c = locked ? ux::Rgb{0x7F, 0x48, 0x00} : base;
-        else if (active) c = ux::scaled(base, 20); // other notes on this step (groove ghost)
+        else if (active) c = ux::scaled(trackColor(activeTrack), 20); // other notes on this step (groove ghost)
       } else if (locked) c = ux::AMBER;
       else if (active) c = base;
       else if (inLen && seq.isStepInTieTail(activeTrack, s)) c = ux::TEAL;
       px[i] = c;
     }
+  }
+
+  // Drum lanes are shaded by kind (kick, snare, toms, hats, cymbals, percussion); melodic = track color.
+  ux::Rgb euclidLaneColor(uint8_t lane) const {
+    return isDrumSeqTrack() ? ux::drumLaneColor(lane) : trackColor(activeTrack);
   }
 
   uint8_t euclidLaneActivity(uint8_t lane, uint32_t nowMs) const {
@@ -2234,15 +2264,15 @@ private:
     uint8_t li = euclidLaneIdx();
     ux::EuclidLane l = seq.euclidLane(activeTrack, li);
     l.touch(seq.euclidGlobals());
-    ux::Rgb base = l.muted ? ux::RED : trackColor(activeTrack);
+    ux::Rgb base = l.muted ? ux::RED : euclidLaneColor(li);
     uint32_t hits = l.hits();
     uint8_t pos = seq.euclidLanePos(activeTrack, li);
     for (uint8_t i = 0; i < 16; ++i) {
       uint8_t s = stepIndex(i);
-      if (s >= l.len()) { px[i] = ux::OFF; continue; }
+      if (s >= l.curLen()) { px[i] = ux::OFF; continue; }
       bool hit = (hits >> s) & 1U;
       bool flipped = (l.flips >> s) & 1U;
-      ux::Rgb c = ux::FAINT;
+      ux::Rgb c = ux::dimmed(base);
       if (hit) c = flipped ? ux::Rgb{0x00, 0x60, 0x70} : (l.isFirstHit(s) ? base : ux::scaled(base, 60));
       else if (flipped) c = ux::scaled(ux::RED, 25);
       if (seq.isPlaying() && pos == s) c = hit ? ux::WHITE : ux::Rgb{0x30, 0x30, 0x30};
@@ -2256,17 +2286,17 @@ private:
     bool drums = isDrumSeqTrack();
     uint8_t count = euclidLaneCount();
     uint8_t sel = euclidLaneIdx();
-    ux::Rgb base = trackColor(activeTrack);
     for (uint8_t li = 0; li < count; ++li) {
       const ux::EuclidLane& l = seq.euclidLane(activeTrack, li);
+      ux::Rgb base = euclidLaneColor(li);
       bool live = l.used && l.hits() != 0 && (drums || l.noteCount > 0);
       bool isSel = (li == sel);
       ux::Rgb c = live ? ux::channelPad(base, isSel, euclidLaneActivity(li, nowMs))
-                       : (isSel ? ux::scaled(base, 25) : ux::FAINT);
+                       : (isSel ? ux::scaled(base, 40) : ux::dimmed(base));
       if (l.muted) c = ux::scaled(ux::RED, isSel ? 110 : (live ? 60 : 20));
       if (heldPad == static_cast<int8_t>(li)) c = ux::WHITE;
       px[li] = c;
-      if (!drums) px[8 + li] = l.muted ? ux::scaled(ux::RED, 90) : (live ? ux::Rgb{0x00, 0x30, 0x08} : ux::FAINT);
+      if (!drums) px[8 + li] = l.muted ? ux::scaled(ux::RED, 90) : (live ? ux::Rgb{0x00, 0x30, 0x08} : ux::dimmed(ux::Rgb{0x00, 0x30, 0x08}));
     }
   }
 
@@ -2305,8 +2335,9 @@ private:
           for (uint8_t c = 0; c < 8; ++c) {
             uint8_t lane = lanePadToDrum(c);
             bool used = seq.trackHasNote(activeTrack, gm::DRUM_PAD_NOTES[lane]);
+            ux::Rgb dc = ux::drumLaneColor(lane);
             if (lane == selectedDrumPad) px[8 + c] = ux::WHITE;
-            else px[8 + c] = used ? ux::Rgb{0x68, 0x28, 0x00} : ux::Rgb{0x14, 0x08, 0x00};
+            else px[8 + c] = used ? dc : ux::dimmed(dc);
           }
         } else {
           px[8]  = {0x00, 0x40, 0x60}; // duplicate page

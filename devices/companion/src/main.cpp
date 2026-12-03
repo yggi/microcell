@@ -55,8 +55,13 @@ AtomDisplay     display;
 bool btnWifiToggled   = false;
 bool suppressBootHold = false;
 
+// Wi-Fi is a manual toggle that survives reboots (incl. the one after an OTA flash).
+constexpr const char* WIFI_ON_KEY = "wifi_on";
+
 void handleWifiToggle() {
   bool turningOn = net.toggle();
+  uint8_t on = turningOn ? 1 : 0;
+  storage.putBytes(WIFI_ON_KEY, &on, sizeof(on));
   controller.notifyWifiState(turningOn,
                              turningOn ? net.mdnsHost() : "Perf Mode");
 }
@@ -69,8 +74,11 @@ void setup() {
 
   // Hold AtomS3R screen button during boot -> enable Wi-Fi/OTA immediately
   M5.update();
-  bool bootWifi = M5.BtnA.isPressed();
-  suppressBootHold = bootWifi;
+  bool bootHold = M5.BtnA.isPressed();
+  suppressBootHold = bootHold;
+  uint8_t savedWifi = 0;
+  storage.getBytes(WIFI_ON_KEY, &savedWifi, sizeof(savedWifi));
+  bool bootWifi = bootHold || savedWifi == 1;
 
   display.begin();
   transposeEngine.load();
@@ -80,7 +88,11 @@ void setup() {
   net.beginOff();
   if (bootWifi) {
     net.start();
-    controller.notifyWifiState(true, "Boot Wi-Fi");
+    controller.notifyWifiState(true, bootHold ? "Boot Wi-Fi" : "Wi-Fi (kept on)");
+    if (bootHold) {
+      uint8_t on = 1;
+      storage.putBytes(WIFI_ON_KEY, &on, sizeof(on));
+    }
   }
   display.render(controller, midiRouter, sequencer, net, millis(), true);
 
