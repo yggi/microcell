@@ -83,6 +83,7 @@ The whole surface follows one grammar, declared as a table in [`src/ux/surface_m
 | **`Enc ▲ / ▼`** | **Bank** within the mode — switches the 8 encoders and, where the bank has its own layout, the pads |
 | **`Pad ▲ / ▼`** | **Page the pads** of the current bank: presets (Tracks), steps `1–16 / 17–32` (Steps, Euclid), bars (Cells), drum lanes core/aux (inside `>` context) |
 | **Hold `>`** | **Context layer** of the bank (top row = tracks/tools, bottom row = picker/tools). Release returns; no tap action |
+| **Tap `>`** (Euclid) | **Switch view**: lane steps ↔ all lanes (`>` lit while all lanes are shown) |
 | **`Func` + pad** | **Alternate** pad action (solo, copy/paste, clear) · tap `Func` alone = mute active track · `Shift + Func` = MIDI panic |
 | **`Shift + Pad ▲/▼`** | Prev / next active track from anywhere |
 | **Hold pad + encoder** | Encoders edit the held target (step p-locks, mixer strip, guarded track config) |
@@ -100,11 +101,11 @@ The whole surface follows one grammar, declared as a table in [`src/ux/surface_m
 | **FX · Master + Perform** | SAM Rev Type/Lvl/Time, Cho Type/Lvl/Depth, Master Vol, Circuit Filter | Top: FX target tracks (toggle) · Bottom, tap/hold: Reverb throw, Chorus throw, Dark filter, Vibrato, Roll 4 / 2 / 1 steps, Kill |
 | **FX · Track Config** *(guarded)* | Bus, Channel, Program, Bank, Transpose Follow, Scale Lock, Default Note | Top: **hold a track** to edit its config; without holding the encoders only display |
 | **Sequence · Steps** | BPM, Global Swing, Length, Clock Div, Track Swing, Rotate, Default Gate, Prob Bias | 16 steps (see below) · `>`: top = select track (`Func` + track = clear pattern), bottom = drum lanes (`Func` + lane = clear lane) or Dup/Rot tools |
-| **Sequence · Euclid** | Steps, Pulses, Rotation, Note (drums: Lane), Accent Vel, Prob, Seed | 16 steps of the generated lane, tap = flip a step · `>`: tracks + drum lanes / reset flips |
+| **Sequence · Euclid** | Lane steps view: Lane, Steps, Pulses, Rotation, Vel, Gate, Prob, Arp (melodic) · All-lanes view: Lane, Global Prob, Accent, new-lane Steps/Vel/Gate/Prob | Lane steps: tap = flip a step (pip on the Atom), `Pad ▲/▼` = 17–32 · All lanes: tap = open lane, hold lane + encoders/keys = edit it, `Func` + lane = mute, hold lane + `Func` = clear; melodic bottom row = lane mutes |
 | **Sequence · Cells** | Bar (scrub, phase-aligned), Loop window (Off/1/2/4/8 bars) | Pad 1: tap/hold mute · Pad 2: transpose follow · Bottom: bars — press = jump & loop while held, release = play on · `>`: reset cue |
 | **Global** | Scale, Transpose Root, Transpose Quantize | Pad 1: Wi-Fi · Pad 2: Panic · Pad 3: Bass split |
 
-The Euclidean generator **paints one note lane**: the selected drum voice on drum tracks (so several lanes can be generated one after another), or the base note on melodic tracks. Other notes on the steps are kept.
+**Euclidean lanes run next to the step pattern, never inside it**: they start and stop with the sequencer and play on the same track, but editing them never touches the programmed steps. Drum tracks have **16 lanes** (one per drum voice, pad order = drum pads), melodic tracks **8 lanes**. Every lane has its own length, pulses, rotation, velocity, gate, probability and manual flips, so lanes of different length run polymetrically. A melodic lane holds up to 4 notes: play them on the keybed in the lane steps view (or while holding the lane pad in the all-lanes view); keys pressed together form one chord, a fresh press replaces the notes. `Arp` plays them as a chord or one note per hit (Up / Down / Up-Down / Random). Effective probability = lane prob × global prob; the first hit of each cycle gets the accent. Untouched lanes are silent and take the new-lane defaults on their first edit. Euclid lanes live in RAM like the step pattern (not saved yet).
 
 Finger drumming uses the Launchkey's **native Drum pad mode** (`Shift + Pad 10`): its Ch 10 notes are routed to the drum track (and select the lane / record like keys).
 
@@ -128,7 +129,7 @@ The firmware is structured around a reusable, hard-real-time **`microcell_core`*
   * `log.h` (`mc::RemoteLog`, UDP :5555), `storage.h` (`mc::Storage`), `params.h` (`mc::ParamRegistry` / `/api/params`), `net_shell.h` (Core-0 on-demand `mc::NetShell`)
 * **`src/board_atoms3r.h`:** Compile-time board pinout & UART topology (Bus A/B/C, reserved I2C `G38/G39`).
 * **`src/devices/` (Reusable Hardware Device Cards):** `sam2695_device.h`, `l6max_device.h`, `launchkey_mk4_card.h`.
-* **`src/ux/` (Pure, natively tested UX core):** `surface_map.h` (mode/bank/pad grammar table), `gestures.h` (tap/hold latch, activity decay, pad colors), `euclid.h` (Euclidean generator).
+* **`src/ux/` (Pure, natively tested UX core):** `surface_map.h` (mode/bank/pad grammar table), `gestures.h` (tap/hold latch, activity decay, pad colors), `euclid.h` (Euclidean lanes: pattern, accents, probability, arpeggios).
 * **`src/` (Companion App):** `midi_router.h`, `sequencer.h`, `controller.h`, `companion_web.h`, `atom_display.h`, `main.cpp`.
 
 ## First-Boot Troubleshooting

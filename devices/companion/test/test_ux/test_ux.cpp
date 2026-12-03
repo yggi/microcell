@@ -18,17 +18,67 @@ void test_euclid_classic_patterns() {
   TEST_ASSERT_EQUAL_HEX32(0, ux::euclidMask(0, 3, 0));
 }
 
-void test_euclid_first_hit_accented() {
-  uint32_t rng = ux::euclidSeed(1);
-  TEST_ASSERT_EQUAL_UINT8(110, ux::euclidVelocity(0, 110, rng));
-  rng = ux::euclidSeed(1);
-  uint8_t soft = 0;
-  for (uint8_t i = 1; i < 16; ++i) {
-    uint8_t v = ux::euclidVelocity(i, 50, rng);
-    TEST_ASSERT_TRUE(v == 50 || v == 35);
-    if (v == 35) ++soft;
-  }
-  TEST_ASSERT_TRUE(soft > 0);
+void test_euclid_lane_accent_and_probability() {
+  ux::EuclidGlobals g;
+  g.accent = 20;
+  g.prob = 50;
+  ux::EuclidLane l;
+  l.touch(g);
+  l.vel = 90;
+  l.prob = 80;
+  l.pulses = 3;
+  l.steps = 8;                                         // x..x..x.
+  TEST_ASSERT_TRUE(l.isFirstHit(0));
+  TEST_ASSERT_FALSE(l.isFirstHit(3));
+  TEST_ASSERT_EQUAL_UINT8(110, ux::hitVelocity(l, 0, g));
+  TEST_ASSERT_EQUAL_UINT8(90, ux::hitVelocity(l, 3, g));
+  TEST_ASSERT_EQUAL_UINT8(40, ux::hitProbability(l, g)); // 80% lane x 50% global
+  l.flips = 0x01;                                      // flip the downbeat away
+  TEST_ASSERT_FALSE(l.hitAt(0));
+  TEST_ASSERT_TRUE(l.isFirstHit(3));                   // accent moves to the first remaining hit
+}
+
+void test_euclid_lane_defaults_and_polymeter() {
+  ux::EuclidGlobals g;
+  g.defSteps = 5;
+  g.defVel = 70;
+  ux::EuclidLane l;
+  TEST_ASSERT_FALSE(l.isActive());                     // untouched lanes stay silent
+  l.touch(g);
+  TEST_ASSERT_EQUAL_UINT8(5, l.steps);
+  TEST_ASSERT_EQUAL_UINT8(70, l.vel);
+  l.steps = 9;
+  l.touch(g);                                          // a used lane keeps its own settings
+  TEST_ASSERT_EQUAL_UINT8(9, l.steps);
+  TEST_ASSERT_EQUAL_UINT8(0, l.posAt(9));              // own cycle length against global steps
+  TEST_ASSERT_EQUAL_UINT8(4, l.posAt(13));
+  l.pulses = 2;
+  TEST_ASSERT_TRUE(l.isActive());
+  l.muted = true;
+  TEST_ASSERT_FALSE(l.isActive());
+}
+
+void test_euclid_arp_modes() {
+  ux::EuclidLane l;
+  l.addNote(67);
+  l.addNote(60);
+  l.addNote(64);
+  l.addNote(60);                                       // duplicate ignored, notes kept sorted
+  TEST_ASSERT_EQUAL_UINT8(3, l.noteCount);
+  TEST_ASSERT_EQUAL_UINT8(60, l.notes[0]);
+  uint32_t rng = 1;
+  uint8_t out[ux::EuclidLane::MAX_NOTES];
+  TEST_ASSERT_EQUAL_UINT8(3, ux::arpNotes(l, 0, rng, out)); // Chord: all notes on every hit
+
+  const uint8_t up[4] = {60, 64, 67, 60}, down[4] = {67, 64, 60, 67}, updn[6] = {60, 64, 67, 64, 60, 64};
+  l.arp = ux::Arp::Up;
+  for (uint8_t i = 0; i < 4; ++i) { TEST_ASSERT_EQUAL_UINT8(1, ux::arpNotes(l, i, rng, out)); TEST_ASSERT_EQUAL_UINT8(up[i], out[0]); }
+  l.arp = ux::Arp::Down;
+  for (uint8_t i = 0; i < 4; ++i) { ux::arpNotes(l, i, rng, out); TEST_ASSERT_EQUAL_UINT8(down[i], out[0]); }
+  l.arp = ux::Arp::UpDown;
+  for (uint8_t i = 0; i < 6; ++i) { ux::arpNotes(l, i, rng, out); TEST_ASSERT_EQUAL_UINT8(updn[i], out[0]); }
+  l.arp = ux::Arp::Random;
+  for (uint8_t i = 0; i < 16; ++i) { ux::arpNotes(l, i, rng, out); TEST_ASSERT_TRUE(out[0] == 60 || out[0] == 64 || out[0] == 67); }
 }
 
 void test_tap_latches_hold_reverts() {
@@ -95,7 +145,9 @@ void test_surface_map_navigation() {
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_euclid_classic_patterns);
-  RUN_TEST(test_euclid_first_hit_accented);
+  RUN_TEST(test_euclid_lane_accent_and_probability);
+  RUN_TEST(test_euclid_lane_defaults_and_polymeter);
+  RUN_TEST(test_euclid_arp_modes);
   RUN_TEST(test_tap_latches_hold_reverts);
   RUN_TEST(test_tap_hold_multiple_pads_independent);
   RUN_TEST(test_activity_decay);

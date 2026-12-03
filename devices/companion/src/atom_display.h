@@ -179,7 +179,12 @@ private:
     if (showL6) {
       g.setTextColor(ui::pal::MAGENTA, ui::pal::BG);
       g.printf("L6M CH%d", ctrl.activeL6StripIdx() + 1);
-    } else if (ctrl.isDrumSeqTrack() && (ctrl.def().pads == ux::Pads::Steps || ctrl.def().pads == ux::Pads::Euclid)) {
+    } else if (ctrl.def().pads == ux::Pads::Euclid) {
+      char name[20];
+      ctrl.euclidLaneName(ctrl.euclidLaneIdx(), name, sizeof(name));
+      g.setTextColor(ctrl.isDrumSeqTrack() ? ui::pal::ORANGE : ui::pal::VIOLET, ui::pal::BG);
+      g.printf("%.10s", name);
+    } else if (ctrl.isDrumSeqTrack() && ctrl.def().pads == ux::Pads::Steps) {
       g.setTextColor(ui::pal::ORANGE, ui::pal::BG);
       g.printf("%.10s", ctrl.selectedDrumName());
     } else {
@@ -289,8 +294,7 @@ private:
   static void drawSequencerView(Gfx& g, const SynthController& ctrl, const Sequencer& seq) {
     const uint8_t tIdx = ctrl.activeTrackIdx();
     const Track& tr = seq.track(tIdx);
-    bool drumLane = ctrl.showsNoteLane(); // lane view: selected drum voice or Euclid note
-    bool isEuc = ctrl.showsEuclid();
+    bool drumLane = ctrl.showsNoteLane(); // lane view: selected drum voice
     uint8_t selDrum = ctrl.laneNote();
     int8_t copySrc = ctrl.copySourceStep();
     uint8_t bank = ctrl.activeStepBank();
@@ -303,14 +307,10 @@ private:
     g.setTextSize(1);
     g.setTextColor(ui::pal::MUTED, ui::pal::BG);
     g.setCursor(69, 30);
-    if (isEuc) {
-      g.printf("%d/%d R%d", tr.euclid.pulses, tr.euclid.steps, tr.euclid.rotation);
-    } else {
-      g.printf("L%02d %s", tr.length, Sequencer::DIV_NAMES[tr.clockDivIdx % 6]);
-    }
+    g.printf("L%02d %s", tr.length, Sequencer::DIV_NAMES[tr.clockDivIdx % 6]);
 
     // 2x8 Velocity-Height Step Matrix (y = 41..80)
-    uint16_t tCol = ctrl.isDrumSeqTrack() ? ui::pal::ORANGE : (isEuc ? ui::pal::VIOLET : busColor(tr.bus));
+    uint16_t tCol = ctrl.isDrumSeqTrack() ? ui::pal::ORANGE : busColor(tr.bus);
     for (uint8_t i = 0; i < 16; ++i) {
       uint8_t sIdx = static_cast<uint8_t>(bank * 16 + i);
       int col = i % 8;
@@ -362,6 +362,78 @@ private:
       g.setCursor(121 - sLen * 6, 88);
       g.print(scName);
     }
+  }
+
+  // Euclid: the selected lane's steps, or every lane as one row (ratio, notes/voice, mute)
+  template <typename Gfx>
+  static void drawEuclidView(Gfx& g, const SynthController& ctrl, const Sequencer& seq) {
+    const uint8_t tIdx = ctrl.activeTrackIdx();
+    const ux::EuclidGlobals& glob = seq.euclidGlobals();
+    bool drums = ctrl.isDrumSeqTrack();
+    uint16_t tCol = drums ? ui::pal::ORANGE : ui::pal::VIOLET;
+    uint8_t sel = ctrl.euclidLaneIdx();
+    char name[20];
+    g.setTextSize(1);
+
+    if (ctrl.euclidLanesView()) {
+      uint8_t count = ctrl.euclidLaneCount();
+      uint8_t cols = count > 8 ? 2 : 1;
+      int colW = 122 / cols;
+      for (uint8_t li = 0; li < count; ++li) {
+        const ux::EuclidLane& l = seq.euclidLane(tIdx, li);
+        int x = 3 + (li / 8) * colW;
+        int y = 30 + (li % 8) * 9;
+        bool live = l.used && l.hits() != 0;
+        uint16_t c = l.muted ? ui::pal::RED : (live ? tCol : ui::pal::MUTED);
+        uint16_t bg = (li == sel) ? ui::pal::SURFACE : ui::pal::BG;
+        g.fillRect(x, y - 1, colW - 2, 9, bg);
+        g.setTextColor(c, bg);
+        g.setCursor(x + 1, y);
+        if (drums) {
+          if (live) g.printf("%.5s %d/%d", gm::DRUM_PAD_NAMES[li], l.pulses, l.len());
+          else g.printf("%.5s -", gm::DRUM_PAD_NAMES[li]);
+        } else {
+          ctrl.euclidLaneName(li, name, sizeof(name));
+          if (live) g.printf("%-9.9s %2d/%-2d %s", name, l.pulses, l.len(), ux::ARP_NAMES[static_cast<uint8_t>(l.arp)]);
+          else g.printf("%-9.9s -", name);
+        }
+      }
+      g.setTextColor(ui::pal::MUTED, ui::pal::BG);
+      g.setCursor(3, 104);
+      g.printf("GPrb %d%% Acc+%d", glob.prob, glob.accent);
+      return;
+    }
+
+    ux::EuclidLane l = seq.euclidLane(tIdx, sel);
+    l.touch(glob);
+    uint8_t page = ctrl.activeStepBank();
+    uint8_t pos = seq.euclidLanePos(tIdx, sel);
+    ui::pill(g, 3,  29, 28, 9, page == 0 ? ui::pal::CYAN : ui::pal::SURFACE,
+             page == 0 ? ui::pal::BG : ui::pal::MUTED, "1-16");
+    ui::pill(g, 33, 29, 32, 9, page == 1 ? ui::pal::CYAN : ui::pal::SURFACE,
+             page == 1 ? ui::pal::BG : ui::pal::MUTED, "17-32");
+    g.setTextColor(l.muted ? ui::pal::RED : ui::pal::MUTED, ui::pal::BG);
+    g.setCursor(69, 30);
+    g.printf("E%d/%d R%d", l.pulses, l.len(), l.rotation % l.len());
+
+    uint32_t hits = l.hits();
+    for (uint8_t i = 0; i < 16; ++i) {
+      uint8_t s = static_cast<uint8_t>(page * 16 + i);
+      ui::StepCellStyle st;
+      st.inLen     = s < l.len();
+      st.active    = st.inLen && ((hits >> s) & 1U);
+      st.hasLocks  = st.inLen && ((l.flips >> s) & 1U); // pip = manual flip
+      st.playhead  = seq.isPlaying() && pos == s;
+      st.vel       = l.isFirstHit(s) ? 127 : l.vel;
+      st.activeCol = l.muted ? ui::pal::RED : tCol;
+      ui::stepCell(g, 4 + (i % 8) * 15, 41 + (i / 8) * 20, 13, 18, st);
+    }
+
+    ui::card(g, 3, 83, 122, 18, ui::pal::SURFACE, tCol);
+    g.setTextColor(ui::pal::TEXT, ui::pal::SURFACE);
+    g.setCursor(7, 88);
+    if (drums) g.printf("V%d G%d%% P%d%%  >:Lanes", l.vel, l.gate, l.prob);
+    else g.printf("V%d G%d%% P%d%% %s", l.vel, l.gate, l.prob, ux::ARP_NAMES[static_cast<uint8_t>(l.arp)]);
   }
 
   // Cells loop player: piece, bar strip mirroring the bottom pads, cue/loop state
@@ -428,7 +500,7 @@ private:
     } else {
       switch (ctrl.def().pads) {
         case ux::Pads::Steps:
-        case ux::Pads::Euclid:   drawSequencerView(g, ctrl, seq); break;
+        case ux::Pads::Euclid:   drawEuclidView(g, ctrl, seq); break;
         case ux::Pads::CellsCue: drawCellsView(g, ctrl); break;
         default:                 drawTrackMixView(g, ctrl, router, seq); break;
       }

@@ -66,15 +66,10 @@ struct StepClipboard {
   uint8_t vels[MAX_NOTES]  = {};
 };
 
-struct EuclidConfig {
-  uint8_t  steps     = 16;   // 1..32
-  uint8_t  pulses    = 4;    // 0..steps
-  uint8_t  rotation  = 0;    // 0..steps-1
-  uint8_t  baseNote  = 60;
-  uint8_t  accentVel = 110;
-  uint8_t  prob      = 100;
-  uint8_t  seed      = 1;
-  uint32_t xorMask   = 0;    // Manual step toggles on top of Euclidean pattern
+// Independent Euclidean lanes of a track (see ux/euclid.h): drums use all 16, melodic tracks 8.
+struct EuclidRig {
+  static constexpr uint8_t LANES = 16;
+  ux::EuclidLane lanes[LANES];
 };
 
 struct Track {
@@ -118,7 +113,7 @@ struct Track {
   bool         resLockApplied  = false;
   bool         fxLockApplied   = false;
 
-  EuclidConfig euclid;
+  EuclidRig    euclid;
   Step         steps[32];
 };
 
@@ -170,6 +165,8 @@ public:
     Lock lk(seqMutex);
     for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
       tracks[i].curStep = 0;
+      for (auto& l : tracks[i].euclid.lanes) l.arpPos = 0;
+      euStepNum[i] = 0;
     }
     playheadDirty = true;
   }
@@ -520,7 +517,6 @@ public:
       tr.steps[s].active = false;
       tr.steps[s].clearLocks();
     }
-    tr.euclid.xorMask = 0;
     flushTrackNotes(tIdx);
     playheadDirty = true;
     mc::logPrintf("Cleared pattern T%d (%s)", tIdx + 1, tr.label);
@@ -540,47 +536,34 @@ public:
     }
   }
 
-  // --- Euclidean generator: paints ONE note lane (drum voice or melodic base note) ---
-  // Hits get the lane note, non-hits lose it; other notes on the same steps are kept, so several
-  // drum lanes can be generated independently and hand-programmed notes survive.
-  void applyEuclidean(uint8_t tIdx, uint8_t laneNote) {
-    Lock lk(seqMutex);
-    tIdx &= 0x07;
-    Track& tr = tracks[tIdx];
-    EuclidConfig& ec = tr.euclid;
-    uint8_t n = constrain(ec.steps, 1, 32);
-    if (ec.pulses > n) ec.pulses = n;
-    ec.rotation %= n;
-    tr.length = n;
+  // --- Euclidean lanes: run next to the step pattern, never written into it ---
+  static uint8_t euclidLaneCount(const Track& tr) { return tr.midiCh == 10 ? 16 : 8; }
+  ux::EuclidGlobals& euclidGlobals() { return euGlobals; }
+  const ux::EuclidGlobals& euclidGlobals() const { return euGlobals; }
+  ux::EuclidLane& euclidLane(uint8_t tIdx, uint8_t lane) { return tracks[tIdx & 0x07].euclid.lanes[lane & 0x0F]; }
+  const ux::EuclidLane& euclidLane(uint8_t tIdx, uint8_t lane) const { return tracks[tIdx & 0x07].euclid.lanes[lane & 0x0F]; }
+  // Current step of a lane (its own length) and the time of its last hit (pad activity).
+  uint8_t euclidLanePos(uint8_t tIdx, uint8_t lane) const { return euclidLane(tIdx, lane).posAt(euStepNum[tIdx & 0x07]); }
+  uint32_t euclidLaneHitMs(uint8_t tIdx, uint8_t lane) const { return euHitMs[tIdx & 0x07][lane & 0x0F]; }
 
-    uint32_t lenMask = (n >= 32) ? 0xFFFFFFFFUL : ((1UL << n) - 1UL);
-    uint32_t hits = ux::euclidMask(n, ec.pulses, ec.rotation) ^ (ec.xorMask & lenMask);
-    uint32_t rng = ux::euclidSeed(ec.seed);
-    uint8_t ordinal = 0;
-    for (uint8_t i = 0; i < n; ++i) {
-      Step& st = tr.steps[i];
-      if (!st.active && st.headNote >= 0) clearStepNotes(tIdx, i); // never resurrect hidden notes
-      if ((hits >> i) & 1U) {
-        addStepNote(tIdx, i, laneNote, ux::euclidVelocity(ordinal++, ec.accentVel, rng));
-        st.tieSteps = 1;
-        st.prob = ec.prob;
-      } else {
-        removeStepNote(tIdx, i, laneNote);
-      }
-    }
+  void flipEuclidStep(uint8_t tIdx, uint8_t lane, uint8_t step) {
+    Lock lk(seqMutex);
+    ux::EuclidLane& l = euclidLane(tIdx, lane);
+    l.touch(euGlobals);
+    l.flips ^= (1UL << (step & 0x1F));
+    playheadDirty = true;
   }
 
-  // Remove a note lane from every step (used when the melodic Euclid base note moves).
+  void clearEuclidLane(uint8_t tIdx, uint8_t lane) {
+    Lock lk(seqMutex);
+    euclidLane(tIdx, lane).reset();
+    playheadDirty = true;
+  }
+
+  // Remove a note lane from every step (Func + drum lane in the Steps context).
   void eraseNoteLane(uint8_t tIdx, uint8_t note) {
     Lock lk(seqMutex);
     for (uint8_t s = 0; s < MAX_STEPS; ++s) removeStepNote(tIdx, s, note);
-  }
-
-  void toggleEuclideanXor(uint8_t tIdx, uint8_t stepIdx, uint8_t laneNote) {
-    Lock lk(seqMutex);
-    Track& tr = tracks[tIdx & 0x07];
-    tr.euclid.xorMask ^= (1UL << (stepIdx & 0x1F));
-    applyEuclidean(tIdx, laneNote);
   }
 
   // Remove a single note from a step; the step deactivates when its last note is gone.
@@ -695,6 +678,9 @@ private:
   volatile uint8_t killMask = 0; // Performance 'Kill': momentarily silenced tracks
   volatile bool recording = false;
   volatile bool playheadDirty = false;
+  ux::EuclidGlobals euGlobals;
+  uint32_t euStepNum[NUM_TRACKS] = {};     // global step count per track (Euclid lane positions)
+  uint32_t euHitMs[NUM_TRACKS][EuclidRig::LANES] = {};
   uint32_t prngState = 0x12345678U;
 
   struct Lock {
@@ -765,8 +751,6 @@ private:
       t.defaultNote = defs[i].note;
       t.transposeFollow = defs[i].trFollow;
       t.scaleLock = defs[i].scLock;
-      t.euclid.baseNote = defs[i].note;
-      t.euclid.pulses = (i == 3) ? 4 : 0;
     }
   }
 
@@ -852,17 +836,48 @@ private:
                                               tr.transposeFollow, tr.scaleLock);
       uint8_t vel = static_cast<uint8_t>(constrain(
           (static_cast<int>(sn.vel) * static_cast<int>(st.vel)) / 100, 1, 127));
-      // Prevent double-stacking identical pitch while allowing different pitches to overlap for legato glide
-      for (auto& p : noteOffs) {
-        if (p.active && p.bus == tr.bus && p.ch == tr.midiCh && p.note == finalNote) {
-          router.noteOff(p.bus, p.ch, p.note, 0);
-          p.active = false;
-          break;
-        }
-      }
-      router.noteOn(tr.bus, tr.midiCh, finalNote, vel);
-      scheduleNoteOff(tr.bus, tr.midiCh, finalNote, nowTick + max<uint16_t>(1, gateTicks));
+      playNote(tr, finalNote, vel, nowTick, gateTicks);
       cur = sn.next;
+    }
+  }
+
+  void playNote(const Track& tr, uint8_t note, uint8_t vel, uint32_t nowTick, uint16_t gateTicks) {
+    // Prevent double-stacking identical pitch while allowing different pitches to overlap for legato glide
+    for (auto& p : noteOffs) {
+      if (p.active && p.bus == tr.bus && p.ch == tr.midiCh && p.note == note) {
+        router.noteOff(p.bus, p.ch, p.note, 0);
+        p.active = false;
+        break;
+      }
+    }
+    router.noteOn(tr.bus, tr.midiCh, note, vel);
+    scheduleNoteOff(tr.bus, tr.midiCh, note, nowTick + max<uint16_t>(1, gateTicks));
+  }
+
+  // Every lane of the track plays its own cycle at global step `stepNum` (polymetric lanes).
+  void fireEuclidLanes(uint8_t tIdx, uint32_t stepNum, uint32_t nowTick, uint8_t stepTicks) {
+    Track& tr = tracks[tIdx];
+    uint8_t count = euclidLaneCount(tr);
+    for (uint8_t li = 0; li < count; ++li) {
+      ux::EuclidLane& l = tr.euclid.lanes[li];
+      if (!l.isActive()) continue;
+      uint8_t pos = l.posAt(stepNum);
+      if (!l.hitAt(pos)) continue;
+      uint8_t prob = ux::hitProbability(l, euGlobals);
+      if (prob < 100 && nextRand100() >= prob) continue;
+
+      uint8_t vel = ux::hitVelocity(l, pos, euGlobals);
+      uint16_t gate = static_cast<uint16_t>(max<int>(1, (stepTicks * l.gate) / 100));
+      euHitMs[tIdx][li] = millis();
+      if (tr.midiCh == 10) {
+        playNote(tr, gm::DRUM_PAD_NOTES[li], vel, nowTick, gate);
+        continue;
+      }
+      uint8_t notes[ux::EuclidLane::MAX_NOTES];
+      uint8_t n = ux::arpNotes(l, l.arpPos++, prngState, notes);
+      for (uint8_t i = 0; i < n; ++i) {
+        playNote(tr, transpose.transform(notes[i], tr.transposeFollow, tr.scaleLock), vel, nowTick, gate);
+      }
     }
   }
 
@@ -917,9 +932,11 @@ public:
         sIdx = static_cast<uint8_t>((rollBase[tIdx] + (stepNum - rollAnchor[tIdx]) % rollSteps) % len);
       }
       tr.curStep = sIdx;
+      euStepNum[tIdx] = stepNum;
       playheadDirty = true;
 
       if (isTrackEffectivelyMuted(tIdx)) continue;
+      fireEuclidLanes(tIdx, stepNum, tick, stepTicks);
       const Step& st = tr.steps[sIdx];
       if (!st.active || st.headNote < 0) continue;
 

@@ -11,6 +11,7 @@
 //   Enc ▲ / ▼          BANK      bank within the mode: switches the 8 encoders AND the pad layout
 //   Pad ▲ / ▼          PAGE      pages the pads of the current bank (presets, steps, bars, lanes)
 //   Hold '>'           CONTEXT   momentary layer: top row = tools, bottom row = picker
+//   Tap '>'            VIEW      banks with a second view (Euclid: lane steps <-> all lanes)
 //   Func + pad         ALT       alternate pad action (solo, copy/paste, clear lane)
 //   Tap Func           MUTE      mute / unmute the active track     · Shift + Func = MIDI panic
 //   Shift + Pad ▲/▼    TRACK     prev / next active track (from any mode)
@@ -31,7 +32,7 @@ enum class Bank : uint8_t {
   Sound, Tone,           // Tracks:   active track's voice
   MixTracks, MixL6,      // Mixer:    companion tracks, Zoom L6max
   FxMaster, TrackConfig, // FX:       master FX + performance pads, guarded routing
-  Steps, Euclid, Cells,  // Sequence: step sequencer, Euclidean generator, Cells loop player
+  Steps, Euclid, Cells,  // Sequence: step sequencer, Euclidean lanes, Cells loop player
   Global,                // Global:   scale / key / transposition, system pads
 };
 constexpr uint8_t BANK_COUNT = 10;
@@ -43,7 +44,8 @@ enum class Pads : uint8_t {
   FxPerform,   // top: FX target tracks · bottom: performance FX, tap/hold
   TrackPick,   // top: hold track = unlock guarded encoders for it
   Steps,       // 16 steps: tap toggle, hold = p-locks/chord rec, hold+tap = tie, Func = copy
-  Euclid,      // 16 steps of the generated lane: tap = manual flip
+  Euclid,      // lane view: steps of the lane, tap = flip · all-lanes view: tap lane = open it,
+               // Func + lane = mute, hold lane + Func = clear (melodic: bottom row = lane mutes)
   CellsCue,    // top: mute / transpose-follow · bottom: bars, tap = jump, hold = loop bar
   GlobalTools, // top: system toggles
 };
@@ -51,8 +53,9 @@ enum class Pads : uint8_t {
 // What Pad ▲/▼ pages.
 enum class PadPage : uint8_t { None, Preset, StepPage, BarPage };
 
-// The momentary '>' context layer of a bank.
-enum class Context : uint8_t { None, MixerTools, StepTools, EuclidTools, CellsTools };
+// What '>' does in a bank: a momentary context layer (hold), or a view toggle (tap).
+enum class Context : uint8_t { None, MixerTools, StepTools, EuclidView, CellsTools };
+constexpr bool isViewToggle(Context c) { return c == Context::EuclidView; }
 
 // Encoder safety: Guarded banks need a held target pad to commit changes.
 enum class Guard : uint8_t { Free, HoldTrackPad };
@@ -79,7 +82,7 @@ constexpr BankDef BANKS[BANK_COUNT] = {
   {Bank::FxMaster,    Mode::Fx,       "FX 1", "FX: Master+Perf",{"RevT", "RevL", "RevD", "ChoT", "ChoL", "ChoD", "MVol", "CMF"},  Pads::FxPerform,   PadPage::None,     Context::None,        Guard::Free},
   {Bank::TrackConfig, Mode::Fx,       "CFG2", "FX: Track Cfg",  {"Bus",  "Ch",   "Pgm",  "Bank", "TrFl", "ScLk", "Note", "-"},    Pads::TrackPick,   PadPage::None,     Context::None,        Guard::HoldTrackPad},
   {Bank::Steps,       Mode::Sequence, "STP1", "Seq: Steps",     {"BPM",  "GSwg", "Len",  "Div",  "TSwg", "Rot",  "Gate", "Prob"}, Pads::Steps,       PadPage::StepPage, Context::StepTools,   Guard::Free},
-  {Bank::Euclid,      Mode::Sequence, "EUC2", "Seq: Euclid",    {"Stp",  "Pls",  "Rot",  "Note", "Vel",  "Prob", "Seed", "-"},    Pads::Euclid,      PadPage::StepPage, Context::EuclidTools, Guard::Free},
+  {Bank::Euclid,      Mode::Sequence, "EUC2", "Seq: Euclid",    {"Lane", "Stp",  "Pls",  "Rot",  "Vel",  "Gate", "Prob", "Arp"},  Pads::Euclid,      PadPage::StepPage, Context::EuclidView,  Guard::Free},
   {Bank::Cells,       Mode::Sequence, "CEL3", "Seq: Cells",     {"Bar",  "Loop", "-",    "-",    "-",    "-",    "-",    "-"},    Pads::CellsCue,    PadPage::BarPage,  Context::CellsTools,  Guard::Free},
   {Bank::Global,      Mode::Global,   "GLOB", "Global",         {"Scale","Root", "TrQn", "-",    "-",    "-",    "-",    "-"},    Pads::GlobalTools, PadPage::None,     Context::None,        Guard::Free},
 };
@@ -119,6 +122,9 @@ constexpr uint8_t bankIndexInMode(Bank b) {
 static_assert(bankCount(Mode::Sequence) == 3, "Sequence mode has Steps / Euclid / Cells banks");
 static_assert(bankAt(Mode::Fx, 1) == Bank::TrackConfig, "FX bank 2 is the guarded track config");
 static_assert(bankIndexInMode(Bank::Cells) == 2, "Cells is the third Sequence bank");
+
+// Euclid all-lanes view ('>'): encoders edit the global Euclid settings and lane defaults.
+constexpr const char* EUCLID_GLOBAL_KNOBS[8] = {"Lane", "GPrb", "Acc", "DStp", "DVel", "DGat", "DPrb", "-"};
 
 // --- Fixed pad slots inside layouts (readable names instead of magic pad numbers) ---
 namespace pad {
