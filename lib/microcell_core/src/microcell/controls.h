@@ -1,0 +1,271 @@
+#pragma once
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+namespace mc {
+
+// ============================================================================
+// Declarative controls: a device declares every control once, in a const table, and everything
+// else is derived from it: the manifest (JSON, served over HTTP and SysEx), the wire address
+// (a pinned 14-bit NRPN number), the web UI's widgets, NVS persistence and what a preset holds.
+// Pure and zero-heap: the table is static data, the device supplies get/set by index.
+// ============================================================================
+
+enum class CtlType : uint8_t { Float = 0, Int = 1, Bool = 2, Enum = 3, Trigger = 4 };
+
+enum CtlFlag : uint8_t {
+  CTL_PRESET  = 1 << 0, // held by its engine's presets and the device's snapshots
+  CTL_PERSIST = 1 << 1, // a device setting kept in NVS
+  CTL_REBOOT  = 1 << 2, // takes effect after a restart: never on a knob
+  CTL_HIDDEN  = 1 << 3, // left out of generic UIs (still in the manifest)
+};
+
+static constexpr uint8_t CTL_NO_CC = 0xFF;
+static constexpr uint16_t CTL_NO_NRPN = 0xFFFF;
+
+// One control. `scope` 0 is the device; 1..n the engine of that index in the engine table.
+struct Control {
+  const char*        id;           // stable, never reused: "<scope>.<name>"
+  const char*        label;
+  const char*        group;
+  uint8_t            scope;
+  CtlType            type;
+  float              lo;
+  float              hi;
+  float              def;
+  uint16_t           nrpn;         // pinned 14-bit address, never renumbered
+  uint8_t            cc;           // default performance CC (learnable), CTL_NO_CC for none
+  uint8_t            flags;
+  const char* const* options;      // Enum labels, value lo + i
+  uint8_t            optionCount;
+  const char*        unit;         // "" or e.g. "bpm"
+};
+
+// An engine the device runs: its presets are a program bank of their own.
+struct EngineDecl {
+  const char*        id;           // e.g. "chroma_melody"
+  const char*        label;
+  uint8_t            bank;         // Bank Select MSB that addresses its presets
+  uint8_t            factoryCount; // read-only presets, slots 0..factoryCount-1
+  const char* const* factoryNames;
+};
+
+// The device's own program bank (bank 0): snapshots of every CTL_PRESET control.
+struct ProgramBankDecl {
+  uint8_t            bank;
+  uint8_t            slots;
+  bool               storable;
+};
+
+struct DeviceDecl {
+  const char*       id;            // e.g. "chromafield"
+  const char*       label;
+  const char*       version;       // firmware version
+  uint8_t           identityModel; // Universal Device Inquiry model code
+  const Control*    controls;
+  uint16_t          controlCount;
+  const EngineDecl* engines;
+  uint8_t           engineCount;
+  ProgramBankDecl   snapshots;
+};
+
+static constexpr uint16_t WIRE_MAX = 16383;
+
+// Values travel as 14 bits over [lo, hi]: 0 is lo, 16383 is hi, every type alike, so a 7-bit
+// sender (CC 6 alone) still sweeps the whole range.
+inline uint16_t toWire(const Control& c, float v) {
+  float span = c.hi - c.lo;
+  if (span <= 0.0f) return 0;
+  float n = (v - c.lo) / span;
+  if (n < 0.0f) n = 0.0f;
+  if (n > 1.0f) n = 1.0f;
+  return static_cast<uint16_t>(std::lround(n * WIRE_MAX));
+}
+
+inline float fromWire(const Control& c, uint16_t w) {
+  if (w > WIRE_MAX) w = WIRE_MAX;
+  float v = c.lo + (c.hi - c.lo) * (static_cast<float>(w) / WIRE_MAX);
+  if (c.type != CtlType::Float) v = std::round(v);
+  return v;
+}
+
+// A value clamped to the control's range and rounded where it is not a float.
+inline float clampControl(const Control& c, float v) {
+  if (v < c.lo) v = c.lo;
+  if (v > c.hi) v = c.hi;
+  if (c.type != CtlType::Float) v = std::round(v);
+  return v;
+}
+
+inline const char* typeName(CtlType t) {
+  switch (t) {
+    case CtlType::Float:   return "float";
+    case CtlType::Int:     return "int";
+    case CtlType::Bool:    return "bool";
+    case CtlType::Enum:    return "enum";
+    case CtlType::Trigger: return "trigger";
+  }
+  return "float";
+}
+
+class ControlTable {
+public:
+  explicit ControlTable(const DeviceDecl& d) : dev(d) {}
+
+  const DeviceDecl& device() const { return dev; }
+  uint16_t size() const { return dev.controlCount; }
+  const Control& at(uint16_t i) const { return dev.controls[i]; }
+
+  int indexOf(const char* id) const {
+    if (!id) return -1;
+    for (uint16_t i = 0; i < dev.controlCount; ++i) {
+      if (std::strcmp(dev.controls[i].id, id) == 0) return i;
+    }
+    return -1;
+  }
+
+  int indexOfNrpn(uint16_t nrpn) const {
+    for (uint16_t i = 0; i < dev.controlCount; ++i) {
+      if (dev.controls[i].nrpn == nrpn) return i;
+    }
+    return -1;
+  }
+
+  const char* scopeId(uint8_t scope) const {
+    if (scope == 0 || scope > dev.engineCount) return "device";
+    return dev.engines[scope - 1].id;
+  }
+
+  const EngineDecl* engineByBank(uint8_t bank) const {
+    for (uint8_t i = 0; i < dev.engineCount; ++i) {
+      if (dev.engines[i].bank == bank) return &dev.engines[i];
+    }
+    return nullptr;
+  }
+
+  // Problems a table can have, for tests: duplicate ids or NRPN numbers, bad ranges or defaults.
+  // Returns the index of the first bad control, or -1.
+  int firstProblem() const {
+    for (uint16_t i = 0; i < dev.controlCount; ++i) {
+      const Control& c = dev.controls[i];
+      if (!c.id || !c.id[0] || c.hi < c.lo || c.def < c.lo || c.def > c.hi) return i;
+      if (c.nrpn != CTL_NO_NRPN && c.nrpn > WIRE_MAX) return i;
+      if (c.type == CtlType::Enum && (!c.options || c.optionCount != static_cast<uint8_t>(c.hi - c.lo + 1))) return i;
+      if (c.scope > dev.engineCount) return i;
+      for (uint16_t j = 0; j < i; ++j) {
+        if (std::strcmp(dev.controls[j].id, c.id) == 0) return i;
+        if (c.nrpn != CTL_NO_NRPN && dev.controls[j].nrpn == c.nrpn) return i;
+      }
+    }
+    return -1;
+  }
+
+  // The manifest: what a host reads to know every control, engine and program bank.
+  // ASCII only (labels are), so it travels in SysEx as it is.
+  template <typename Str>
+  void appendManifest(Str& out) const {
+    out += "{\"protocol\":1,\"device\":\""; esc(out, dev.id);
+    out += "\",\"label\":\""; esc(out, dev.label);
+    out += "\",\"version\":\""; esc(out, dev.version);
+    out += "\",\"snapshots\":{\"bank\":"; num(out, dev.snapshots.bank);
+    out += ",\"slots\":"; num(out, dev.snapshots.slots);
+    out += ",\"storable\":"; out += dev.snapshots.storable ? "true" : "false";
+    out += "},\"engines\":[";
+    for (uint8_t e = 0; e < dev.engineCount; ++e) {
+      const EngineDecl& en = dev.engines[e];
+      if (e) out += ',';
+      out += "{\"id\":\""; esc(out, en.id);
+      out += "\",\"label\":\""; esc(out, en.label);
+      out += "\",\"bank\":"; num(out, en.bank);
+      out += ",\"factory\":[";
+      for (uint8_t k = 0; k < en.factoryCount; ++k) {
+        if (k) out += ',';
+        out += '"'; esc(out, en.factoryNames[k]); out += '"';
+      }
+      out += "]}";
+    }
+    out += "],\"controls\":[";
+    for (uint16_t i = 0; i < dev.controlCount; ++i) {
+      const Control& c = dev.controls[i];
+      if (i) out += ',';
+      out += "{\"id\":\""; esc(out, c.id);
+      out += "\",\"label\":\""; esc(out, c.label);
+      out += "\",\"group\":\""; esc(out, c.group);
+      out += "\",\"scope\":\""; esc(out, scopeId(c.scope));
+      out += "\",\"type\":\""; out += typeName(c.type);
+      out += "\",\"lo\":"; flt(out, c.lo);
+      out += ",\"hi\":"; flt(out, c.hi);
+      out += ",\"def\":"; flt(out, c.def);
+      if (c.nrpn != CTL_NO_NRPN) { out += ",\"nrpn\":"; num(out, c.nrpn); }
+      if (c.cc != CTL_NO_CC) { out += ",\"cc\":"; num(out, c.cc); }
+      if (c.unit && c.unit[0]) { out += ",\"unit\":\""; esc(out, c.unit); out += '"'; }
+      if (c.flags & CTL_PRESET) out += ",\"preset\":true";
+      if (c.flags & CTL_PERSIST) out += ",\"persist\":true";
+      if (c.flags & CTL_REBOOT) out += ",\"reboot\":true";
+      if (c.flags & CTL_HIDDEN) out += ",\"hidden\":true";
+      if (c.type == CtlType::Enum && c.options) {
+        out += ",\"options\":[";
+        for (uint8_t k = 0; k < c.optionCount; ++k) {
+          if (k) out += ',';
+          out += '"'; esc(out, c.options[k]); out += '"';
+        }
+        out += ']';
+      }
+      out += '}';
+    }
+    out += "]}";
+  }
+
+  // FNV-1a over the manifest: a host compares it with the manifest it holds.
+  uint32_t manifestHash() const {
+    Fnv h;
+    appendManifest(h);
+    return h.v;
+  }
+
+  size_t manifestLength() const {
+    Counter c;
+    appendManifest(c);
+    return c.n;
+  }
+
+private:
+  const DeviceDecl& dev;
+
+  struct Fnv {
+    uint32_t v = 2166136261u;
+    Fnv& operator+=(char ch) { v = (v ^ static_cast<uint8_t>(ch)) * 16777619u; return *this; }
+    Fnv& operator+=(const char* s) { while (s && *s) *this += *s++; return *this; }
+  };
+  struct Counter {
+    size_t n = 0;
+    Counter& operator+=(char) { ++n; return *this; }
+    Counter& operator+=(const char* s) { while (s && *s++) ++n; return *this; }
+  };
+
+  template <typename Str>
+  static void esc(Str& out, const char* s) {
+    if (!s) return;
+    for (; *s; ++s) {
+      char ch = *s;
+      if (ch == '"' || ch == '\\') { out += '\\'; out += ch; }
+      else if (static_cast<uint8_t>(ch) >= 0x20 && static_cast<uint8_t>(ch) < 0x80) out += ch;
+    }
+  }
+  template <typename Str>
+  static void num(Str& out, long v) {
+    char b[16];
+    std::snprintf(b, sizeof(b), "%ld", v);
+    out += b;
+  }
+  template <typename Str>
+  static void flt(Str& out, float v) {
+    char b[24];
+    std::snprintf(b, sizeof(b), "%.6g", static_cast<double>(v));
+    out += b;
+  }
+};
+
+} // namespace mc

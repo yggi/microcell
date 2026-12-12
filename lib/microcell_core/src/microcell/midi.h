@@ -123,6 +123,38 @@ public:
   }
 };
 
+// Assembles SysEx from a byte stream or USB-MIDI packets into a fixed buffer; longer ones are
+// dropped whole.
+class SysExAssembler {
+public:
+  static constexpr size_t CAP = 128;
+
+  // Feed one byte; true when a complete F0..F7 message is ready in data()/size().
+  bool feed(uint8_t b) {
+    if (b >= 0xF8) return false; // realtime interleaves
+    if (b == 0xF0) { n = 0; active = true; dropped = false; buf[n++] = b; return false; }
+    if (!active) return false;
+    if (b == 0xF7) {
+      active = false;
+      if (dropped || n + 1 > CAP) return false;
+      buf[n++] = b;
+      return true;
+    }
+    if (b & 0x80) { active = false; return false; } // any other status ends it, unfinished
+    if (n < CAP) buf[n++] = b; else dropped = true;
+    return false;
+  }
+
+  const uint8_t* data() const { return buf; }
+  size_t size() const { return n; }
+
+private:
+  uint8_t buf[CAP];
+  size_t n = 0;
+  bool active = false;
+  bool dropped = false;
+};
+
 // Symmetric, non-allocating MIDI input source abstraction (UART RX, USB Host, USB Device, etc.)
 class MidiIn {
 public:
@@ -137,6 +169,14 @@ public:
     return false;
   }
 
+  // Complete SysEx messages are handed to this callback from inside poll() (and so from drain()),
+  // on the caller's core; transports that don't assemble SysEx never call it.
+  using SysExFn = void (*)(void* ctx, const uint8_t* data, size_t len, uint8_t port);
+  void onSysEx(SysExFn fn, void* ctx = nullptr) {
+    sysexFn = fn;
+    sysexCtx = ctx;
+  }
+
   template <typename Fn>
   size_t drain(Fn&& fn) {
     size_t count = 0;
@@ -147,6 +187,15 @@ public:
     }
     return count;
   }
+
+protected:
+  void emitSysEx(const uint8_t* data, size_t len, uint8_t port) {
+    if (sysexFn) sysexFn(sysexCtx, data, len, port);
+  }
+
+private:
+  SysExFn sysexFn = nullptr;
+  void* sysexCtx = nullptr;
 };
 
 // Pure, zero-heap MIDI 1.0 byte-stream parser (reusable across UART, BLE, UDP, and native tests).

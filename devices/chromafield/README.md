@@ -32,6 +32,15 @@ pio run -e espota -t upload         # Wi-Fi: ArduinoOTA (C3: -e espota-c3)
 
 You can also upload a `.bin` in the Web UI under *Matrix Layout … & Firmware → Firmware Update*. While an update is running, the LEDs show its progress.
 
+## MIDI control
+
+Every control is declared once in `src/controls.h` (63 of them: the LEDs, playing, MIDI, the hardware pins, and the two engines, `chroma_melody` for the melodic foreground and `chroma_rhythm` for the percussive background). The web UI's engine sliders, `/api/manifest`, `/api/params` and the MIDI control protocol all come from it ([docs/control-protocol.md](../../docs/control-protocol.md)).
+
+- **USB** shows two ports: *ChromaField* (music) and *ChromaField Config* (control on every channel: NRPN, Bank Select + Program Change, SysEx).
+- **Management channel**: off by default. Set it in the web UI (MIDI Control) or by NRPN 0x020 on the config port, and that channel of the main port and DIN becomes control.
+- **Programs**: bank 0 the six snapshots, bank 1 `chroma_melody`'s eight presets, bank 2 `chroma_rhythm`'s eight.
+- **Performance CCs** on any channel stay as they were (CC 1/74 melody morph, 71/72 rhythm morph, 73/75/76/77, learnable), and so does Program Change 0–5 on any channel, which can be switched off (`midi.pc_any_channel`).
+
 ## Network
 
 Wi-Fi comes up at boot. It joins the saved network and falls back to the SoftAP `ChromaField-Setup` (password `12345678`) after 9 s. Open the Web UI at `http://chromafield.local`. UDP logs go to port 5555 (`nc -u -l 5555`), and the logs are also available at `/api/logs`.

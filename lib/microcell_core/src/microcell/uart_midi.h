@@ -64,7 +64,7 @@ struct UartMidiInConfig {
 
 // Config-driven hardware UART MIDI input parser implementing mc::MidiIn.
 // Supports Running Status, interleaved System Realtime (0xF8..0xFF) without corrupting
-// running status, System Common skipping, and safe SysEx skipping.
+// running status, System Common skipping, and SysEx handed to onSysEx() whole.
 class UartMidiIn : public MidiIn {
 public:
   UartMidiIn() = default;
@@ -95,6 +95,7 @@ public:
     if (!cfg.uart) return false;
     while (cfg.uart->available() > 0) {
       uint8_t b = static_cast<uint8_t>(cfg.uart->read());
+      if (sysex.feed(b)) emitSysEx(sysex.data(), sysex.size(), cfg.portId);
       if (parser.feed(b, out, cfg.portId)) {
         if (!out.isRealtime()) {
           lastRxMs = millis();
@@ -116,6 +117,7 @@ public:
 private:
   UartMidiInConfig cfg;
   MidiStreamParser parser;
+  SysExAssembler sysex;
   volatile uint32_t lastRxMs = 0;
   volatile bool seenRx = false;
 };

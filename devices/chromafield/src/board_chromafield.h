@@ -28,6 +28,10 @@ constexpr const char* NVS_APP_NS       = "chromafield";
 constexpr const char* NVS_WIFI_NS      = "wifi";
 constexpr const char* USB_PRODUCT_NAME = "ChromaField";
 constexpr const char* USB_MANUFACTURER = "ChromaField";
+// Two USB-MIDI cables: the main port (content, and control on the management channel when that
+// is switched on) and the configuration port (the control protocol on every channel).
+constexpr uint8_t     CONFIG_CABLE     = 1;
+inline const char* const USB_CABLE_NAMES[] = {"ChromaField", "ChromaField Config"};
 
 inline mc::UartMidiInConfig makeMidiInConfig(int rxPin = DEFAULT_MIDI_RX_PIN,
                                              int txPin = DEFAULT_MIDI_TX_PIN) {

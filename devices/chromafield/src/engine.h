@@ -414,6 +414,8 @@ public:
   bool demoArpOn = false;
   bool percBeatOn = false;
   bool testPatternOn = false;
+  // Legacy: Program Change 0-5 on any content channel recalls a snapshot (midi.pc_any_channel).
+  bool pcAnyChannel = true;
 
   float kickEnv = 0, snareEnv = 0, hatEnv = 0;
   float effGamma = 1.5f, hueShiftRad = 0.0f;
@@ -642,7 +644,7 @@ public:
         }
       }
     } else if (status == 0xC0) {
-      if (d1 < 6) { autoMode = false; recallScene(d1, false); }
+      if (pcAnyChannel && d1 < 6) { autoMode = false; recallScene(d1, false); }
     } else if (status == 0xD0) {
       _aftertouch = (float)d1 / 127.0f;
     } else if (status == 0xE0) {

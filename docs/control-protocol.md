@@ -1,0 +1,64 @@
+# The microcell control protocol (version 1)
+
+A device declares every control once, in a `constexpr` table of `mc::Control` (`lib/microcell_core/src/microcell/controls.h`).
+From that table come the manifest, the NRPN each control answers to, the device's `/api/params`, what a preset holds and the web UI's widgets.
+`mc::ControlProtocol` (`control_protocol.h`) speaks it; both are pure and tested natively (`test/test_controls`).
+
+## Where control is
+
+The same messages are understood in three places:
+
+- **The configuration port**: a second USB-MIDI cable (ChromaField: "ChromaField Config"). Every channel there is control; nothing there reaches the engines as music.
+- **The management channel** of the main port and DIN in: off by default (`midi.management_channel`, NRPN 0x020). When it is set to a channel, that channel is control and the other 15 stay content.
+- **SysEx** with our header is recognised on every port, since its header names it.
+
+On content channels only CCs mapped for performance (the defaults in the table's `cc`, and CC learn) act.
+NRPN, Bank Select and Program Change are not taken there (ChromaField's legacy "program change 0–5 on any channel" stays, switchable: `midi.pc_any_channel`, NRPN 0x021).
+
+## Setting a control: NRPN
+
+CC 99 and CC 98 select the control's pinned 14-bit number (`nrpn` in the table, never renumbered or reused).
+CC 6 sets the value's top 7 bits and commits, scaled to the full range (`v << 7 | v`), so a 7-bit sender sweeps the whole range.
+CC 38 then sets the low 7 bits and commits the exact 14-bit value.
+A value is 0–16383 over the control's `[lo, hi]`, every type alike: an int, an enum or a bool is rounded after scaling.
+A restart-only control (`reboot`) is never set this way.
+
+## Programs: Bank Select and Program Change
+
+CC 0 picks the bank, Program Change the slot.
+Bank 0 is the device's snapshots (every `preset` control of every engine); each engine has a bank of its own (`bank` in the manifest) for its presets.
+ChromaField: bank 0 six snapshots (storable), bank 1 `chroma_melody`'s eight factory presets, bank 2 `chroma_rhythm`'s eight; factory presets are read-only.
+
+## SysEx
+
+`F0 7D 6D 63 <cmd> … F7`: 7D is MIDI's non-commercial ID, 6D 63 "mc".
+Numbers are 7-bit groups, most significant first: u14 two bytes, u21 three, u32 five.
+
+| Request | Reply |
+|---|---|
+| `01` hello | `02` version, manifest hash (u32, FNV-1a of the manifest's bytes), manifest length (u21), management channel (0 off), device id, 00, firmware version, 00 |
+| `03` manifest, chunk (u14) | `04` chunk (u14), chunks (u14), up to 192 bytes of the manifest's ASCII JSON |
+| `10` get, nrpn (u14) | `11` nrpn (u14), value (u14) |
+| `12` get all | `13` last (0/1), count, count × (nrpn u14, value u14), in parts of up to 32 |
+| `20` names, bank | `21` bank, count, count × (name, 00) |
+| `22` dump, bank, slot | `23` bank, slot, last, count, pairs as `13`, in parts |
+| `24` store, bank, slot | `7F` ack, cmd, or `7E` nak, cmd, reason (1 unknown, 2 range, 3 read-only, 4 failed) |
+
+A request longer than 128 bytes is dropped. Replies leave by the port the request came on.
+
+The Universal Device Inquiry (`F0 7E <ch> 06 01 F7`) is answered: manufacturer 7D, family `01 00` (microcell), model (ChromaField `01 00`), version as four bytes (major, minor, patch, 0).
+
+## The manifest
+
+JSON, ASCII, served at `/api/manifest` and by SysEx `03`:
+
+```json
+{"protocol":1,"device":"chromafield","label":"ChromaField","version":"0.2.0",
+ "snapshots":{"bank":0,"slots":6,"storable":true},
+ "engines":[{"id":"chroma_melody","label":"Melody","bank":1,"factory":["Oscilloscope", …]}, …],
+ "controls":[{"id":"chroma_melody.decay","label":"Decay","group":"Physics","scope":"chroma_melody",
+              "type":"float","lo":0.55,"hi":0.985,"def":0.88,"nrpn":290,"preset":true}, …]}
+```
+
+A control may also carry `cc` (its default performance CC), `unit`, `options` (an enum's labels, from `lo`), `persist` (kept in flash), `reboot` (applied after a restart) and `hidden`.
+A host keeps the manifest it was built against and compares the hash `hello` returns; a different hash means the device runs other controls, and its manifest can be read over SysEx.
