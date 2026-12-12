@@ -28,6 +28,7 @@ A restart-only control (`reboot`) is never set this way.
 CC 0 picks the bank, Program Change the slot.
 Bank 0 is the device's snapshots (every `preset` control of every engine); each engine has a bank of its own (`bank` in the manifest) for its presets.
 ChromaField: bank 0 six snapshots (storable), bank 1 `chroma_melody`'s eight factory presets, bank 2 `chroma_rhythm`'s eight; factory presets are read-only.
+ChipCell: bank 0 eight snapshots (storable), bank 1 `chip_melody`'s twelve patches, bank 2 `chip_rhythm`'s six kits; on its main port a Program Change on the melody or rhythm channel picks that engine's preset without Bank Select.
 
 ## SysEx
 
@@ -46,7 +47,7 @@ Numbers are 7-bit groups, most significant first: u14 two bytes, u21 three, u32 
 
 A request longer than 128 bytes is dropped. Replies leave by the port the request came on.
 
-The Universal Device Inquiry (`F0 7E <ch> 06 01 F7`) is answered: manufacturer 7D, family `01 00` (microcell), model (ChromaField `01 00`), version as four bytes (major, minor, patch, 0).
+The Universal Device Inquiry (`F0 7E <ch> 06 01 F7`) is answered: manufacturer 7D, family `01 00` (microcell), model (ChromaField `01 00`, ChipCell `02 00`), version as four bytes (major, minor, patch, 0).
 
 ## The manifest
 

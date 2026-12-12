@@ -14,6 +14,7 @@ test/test_microcell_core/ library unit tests (native)
 devices/
   companion/              AtomS3R + Launchkey Mini MK4 + SAM2695 suitcase companion
   chromafield/            ESP32-S3/C3 LED matrix / strip MIDI visualizer (any WxH, down to 1D)
+  chipcell/               ESP32-S3/C3 four-voice retro chip synth: MIDI in, 1-bit PDM line out or piezo
 ```
 
 Each `devices/<name>/` is a standalone PlatformIO project that pulls in the library via `lib_extra_dirs = ../../lib`.
@@ -33,6 +34,7 @@ Each `devices/<name>/` is a standalone PlatformIO project that pulls in the libr
 | `storage.h` | `mc::Storage` (NVS) |
 | `net_shell.h`, `net_http_sync.h` | on-demand Core-0 Wi-Fi/HTTP/OTA shell, `/api/params` |
 | `log.h` | `mc::RemoteLog` (UDP :5555) |
+| `chip/osc.h`, `chip/kits.h`, `chip/chip.h` | `mc::chip::Chip`: four chip voices (pulse, 4-bit triangle, saw, wavetable, pitched LFSR noise; ring, sync, xor), a frame clock stepping envelopes, arps and sweeps, a melody and a rhythm engine, filter and crush; pure, integer at audio rate |
 
 ## Develop
 
@@ -47,6 +49,10 @@ pio test -e native                 # companion UX/widget/event-loop tests
 
 cd ../chromafield
 pio run -e esp32-s3                # or -e esp32-c3
+
+cd ../chipcell
+pio run -e esp32-s3                # or -e esp32-c3; see devices/chipcell/README.md for wiring
+pio test -e native
 ```
 
 You can also run `nix-shell ../../shell.nix` from inside a device directory. The PlatformIO core (toolchains, frameworks) is cached in `~/.platformio`.
