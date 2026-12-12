@@ -25,7 +25,7 @@ Disable **Easy Start** so the Launchkey does not mount as a USB Mass Storage dev
 
 ### 3. Multi-Bus UART MIDI Wiring
 * **Bus A — SAM2695 (`UART2`):** Grove port (`RX = GPIO 1`, `TX = GPIO 2`, 31250 baud). Set Unit MIDI switch to **Bypass** so SAM2695 traffic does not leak to DIN Out.
-* **Bus B — Mixer Control (`UART1`):** TRS Type-A MIDI Out (`TX = GPIO 5`, 31250 baud) for **Zoom LiveTrak L6max** (isolated from synth CCs/PCs). Uses the L6max factory CC map on **Ch 1** (levels CC 81–88, mutes 93–95/102–106, …; see `suitcase_midi_cc_encoder_reference.md`). On the L6max set **Menu > Mixer > Mixer Control via MIDI = On**, otherwise its TRS MIDI IN ignores mixer CCs.
+* **Bus B — Mixer Control (`UART1`):** TRS Type-A MIDI Out (`TX = GPIO 5`, 31250 baud) for **Zoom LiveTrak L6max** (isolated from synth CCs/PCs). Uses the L6max factory CC map on **Ch 1** (levels CC 81–88, mutes 93–95/102–106, …; see [`docs/suitcase_midi_cc_encoder_reference.md`](docs/suitcase_midi_cc_encoder_reference.md)). On the L6max set **Menu > Mixer > Mixer Control via MIDI = On**, otherwise its TRS MIDI IN ignores mixer CCs.
 * **Bus C — External Gear (`UART0`):** TRS Type-A MIDI Out (`TX = GPIO 6`, 31250 baud) for external synths/grooveboxes.
 * **`GPIO 38` & `GPIO 39`:** Reserved for future I2C (Wii Nunchuck).
 
@@ -59,7 +59,7 @@ The AtomS3R cannot source 5V VBUS out of its USB-C port in host mode, so externa
 ## Build & Flash (Nix + PlatformIO)
 
 ```bash
-nix-shell
+nix-shell ../../shell.nix     # shared microcell dev env (or `nix-shell` at the repo root, then cd devices/companion)
 pio run                     # Build default wired target
 pio run -t upload           # Flash over USB (/dev/ttyACM0 in bootloader mode)
 pio run -e ota -t upload    # Wireless OTA flash to keycompanion.local (when Wi-Fi mode is active)
@@ -129,9 +129,9 @@ Finger drumming uses the Launchkey's **native Drum pad mode** (`Shift + Pad 10`)
 | **Hold `>` + bottom pad** (drum track) | Pick drum lane (also: play its GM key on the keybed) |
 
 ## Architecture (`microcell` Core vs. Companion App)
-The firmware is structured around a reusable, hard-real-time **`microcell_core`** local PlatformIO library (`lib/microcell_core/`) and explicit declarative wiring in `src/main.cpp`:
+The firmware is structured around a reusable, hard-real-time **`microcell_core`** PlatformIO library at the microcell repo root ([`../../lib/microcell_core/`](../../lib/microcell_core/)) and explicit declarative wiring in `src/main.cpp`:
 
-* **`lib/microcell_core/src/microcell/` (Reusable Core):**
+* **`../../lib/microcell_core/src/microcell/` (Reusable Core, shared with other microcell devices):**
   * `midi.h` (`mc::MidiMsg`, `mc::MidiOut`), `uart_midi.h` (`mc::UartMidiPort`), `usb_midi_host.h` (`mc::UsbMidiHost`)
   * `clock.h` (`mc::MasterClock`, `mc::MidiClockOut`, `mc::ClockListener`), `scales.h` (`mc::music`, `mc::TransposeEngine`)
   * `log.h` (`mc::RemoteLog`, UDP :5555), `storage.h` (`mc::Storage`), `params.h` (`mc::ParamRegistry` / `/api/params`), `net_shell.h` (Core-0 on-demand `mc::NetShell`)

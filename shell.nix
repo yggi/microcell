@@ -1,7 +1,13 @@
 { pkgs ? import <nixpkgs> {} }:
 
+# One FHS dev environment for the whole microcell tree (library + all devices).
+# Enter from anywhere in the repo: `nix-shell /path/to/microcell/shell.nix`,
+# or `nix-shell` at the repo root, then `cd devices/<name>`.
+let
+  root = toString ./.;
+in
 (pkgs.buildFHSEnv {
-  name = "atoms3r-launchkey-sam";
+  name = "microcell";
 
   targetPkgs = pkgs: with pkgs; [
     python3
@@ -25,12 +31,13 @@
   runScript = "bash";
 
   profile = ''
+    export MICROCELL_ROOT="${root}"
     export PLATFORMIO_CORE_DIR="$HOME/.platformio"
-    if [ ! -d .pio-venv ]; then
-      python3 -m venv .pio-venv
-      .pio-venv/bin/pip install --upgrade pip platformio
+    if [ ! -d "$MICROCELL_ROOT/.pio-venv" ]; then
+      python3 -m venv "$MICROCELL_ROOT/.pio-venv"
+      "$MICROCELL_ROOT/.pio-venv/bin/pip" install --upgrade pip platformio
     fi
-    export PATH="$PWD/.pio-venv/bin:$PATH"
+    export PATH="$MICROCELL_ROOT/.pio-venv/bin:$PATH"
     echo "FHS PlatformIO ready: $(pio --version)"
   '';
 }).env

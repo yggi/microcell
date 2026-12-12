@@ -3,6 +3,7 @@
 .pio-venv/
 .pioenvs/
 .piolibdeps/
+.platformio/
 
 # Editor / IDE / LSP
 .vscode/
@@ -17,5 +18,4 @@ result
 result-*
 
 # Host CLI tools
-tools/cells-push/node_modules/
-
+node_modules/
