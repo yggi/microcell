@@ -176,6 +176,12 @@ details.drw>summary::-webkit-details-marker{display:none}
         <button id="btnPins" class="pri">Save Pins &amp; Reboot</button>
       </div>
 
+      <div class="shd"><h2>MIDI Control (config port, or a management channel on the main port &amp; DIN)</h2></div>
+      <div class="row">
+        <div class="fld"><label>Management Channel</label><select id="cMgmt"></select></div>
+        <div class="fld"><label>Program Change on Any Channel (legacy)</label><select id="cPcAny"><option value="1">On</option><option value="0">Off</option></select></div>
+      </div>
+
       <div class="shd"><h2>MIDI CC Learn (Works with UART, USB &amp; WebMIDI)</h2></div>
       <div id="ccGrid" class="sgrid" style="margin-bottom:10px"></div>
 
@@ -205,8 +211,9 @@ details.drw>summary::-webkit-details-marker{display:none}
 (()=>{
 const FG_A=[["Oscilloscope",.14,.14],["Spectrogram",.50,.12],["Waterfall Lin",.86,.14],["Harmonograph",.15,.50],["Circular Halo",.85,.50],["Raindrops",.14,.86],["Fireworks",.50,.88],["Flames",.86,.86]];
 const BG_A=[["Velvet Breath",.14,.14],["Horizon Bars",.86,.14],["Liquid Pulse",.14,.86],["Strobe Matrix",.86,.86],["Aurora Drift",.50,.12],["Heartbeat",.14,.50],["Shockwave",.86,.50],["Prism Scatter",.50,.88]];
-const FG_P=[["waveExtent",0,1,.01],["harmAmount",0,1,.01],["harmRatio",.5,3,.05],["harmonicGlow",0,1,.01],["emitY",0,1,.01],["sustainDrive",0,1,.01],["fuseDelay",0,1.2,.02],["burstSparks",0,1,.02],["xyJitter",0,1,.01],["gravity",-.6,1,.02],["flowX",-1,1,.02],["flowY",-1,1,.02],["radialFlow",-1,1,.02],["swirl",-1,1,.02],["triggerOrigin",0,1,.02],["ripple",0,1,.01],["diffusion",0,1,.01],["turbulence",0,1,.01],["decay",.55,.985,.005],["heatShift",0,1,.01],["symmetry",0,1,.02]];
-const BG_P=[["bgLevel",0,1,.01],["spatialSharp",0,1,.01],["geoAxis",0,1,.01],["ringWave",0,1,.01],["hatShimmer",0,1,.01],["bgDrift",-1,1,.02],["bgDecay",.55,.97,.01],["colorHarm",0,1,.01],["bgSat",0,1,.01],["fgMasking",0,1,.01],["fgGammaPump",-.6,.8,.02],["fgHueKick",-1,1,.02],["fgShockPush",0,1,.01],["fgSidechain",-.5,.5,.02]];
+// Engine sliders come from the device's manifest (controls.h), in each engine's parameter order.
+let FG_P=[],BG_P=[];
+const sliderList=(m,eng)=>m.controls.filter(c=>c.scope===eng&&c.group==="Physics").map(c=>[c.label,c.lo,c.hi,+((c.hi-c.lo)/100).toPrecision(2)]);
 const CC_L=["FG Morph X","FG Morph Y","BG Morph X","BG Morph Y","BG Intensity","FG Gamma Pump","FG Shock Push","Harmonic Glow"];
 const CH_COLS=["#38bdf8","#fb923c","#34d399","#c084fc","#f472b6","#facc15","#22d3ee","#a3e635","#fb7185","#f97316","#60a5fa","#e879f9","#4ade80","#fbbf24","#818cf8","#2dd4bf"];
 
@@ -355,6 +362,7 @@ function syncUI(){
   el("cGam").value=st.cfg.gam;el("vGam").textContent=st.cfg.gam.toFixed(1);
   el("cOct").value=st.cfg.oct;el("cSpan").value=`${st.cfg.lo},${st.cfg.hi}`;
   el("cPercSrc").value=st.cfg.psrc;el("cPat").value=st.cfg.pat;el("cBpm").value=st.cfg.bpm;el("vBpm").textContent=st.cfg.bpm;
+  el("cMgmt").value=st.mgmt;el("cPcAny").value=st.pcAny?1:0;
   el("pLed").value=st.cfg.pLed;el("pRx").value=st.cfg.pRx;el("pTx").value=st.cfg.pTx;
   const sg=el("scnGrid");sg.innerHTML="";
   for(let i=0;i<6;i++){const b=document.createElement("button");b.textContent=i+1;if(st.scn===i)b.className="act";b.onclick=e=>send({cmd:e.shiftKey?"saveScene":"scene",idx:i});sg.appendChild(b);}
@@ -383,8 +391,15 @@ function buildPiano(){
 
 buildPad("fgPad","fgPuck","fgC","fgOrb",FG_A,"fg");
 buildPad("bgPad","bgPuck","bgC","bgOrb",BG_A,"bg");
-buildSliders("fgSliders",FG_P,"fg");
-buildSliders("bgSliders",BG_P,"bg");
+fetch("/api/manifest").then(r=>r.json()).then(m=>{
+  FG_P=sliderList(m,"chroma_melody");BG_P=sliderList(m,"chroma_rhythm");
+  buildSliders("fgSliders",FG_P,"fg");buildSliders("bgSliders",BG_P,"bg");
+  const mg=m.controls.find(c=>c.id==="midi.management_channel");
+  el("cMgmt").innerHTML=mg.options.map((o,i)=>`<option value="${i}">${i?"Ch "+o:"Off"}</option>`).join("");
+  syncUI();
+});
+el("cMgmt").onchange=e=>send({cmd:"control",id:"midi.management_channel",v:+e.target.value});
+el("cPcAny").onchange=e=>send({cmd:"control",id:"midi.pc_any_channel",v:+e.target.value});
 buildPiano();
 initWebMidi();
 

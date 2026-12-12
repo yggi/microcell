@@ -23,11 +23,13 @@ Each `devices/<name>/` is a standalone PlatformIO project that pulls in the libr
 | Header | Provides |
 |---|---|
 | `midi.h` | `mc::MidiMsg`, `mc::MidiOut` / `MidiIn` |
-| `uart_midi.h`, `usb_midi_host.h`, `usb_device_midi.h` | MIDI transports: DIN/TRS UART, USB host, USB device |
+| `uart_midi.h`, `usb_midi_host.h`, `usb_device_midi.h` | MIDI transports: DIN/TRS UART, USB host, USB device (up to four named cables); SysEx handed whole to `onSysEx()` |
 | `clock.h` | `mc::MasterClock`, `mc::MidiClockOut`, `mc::ClockListener` |
 | `scales.h` | `mc::music`, `mc::TransposeEngine` |
 | `event_loop.h` | `mc::EventLoopPlayer`: plays pre-realized timed MIDI loops (cells pieces) |
-| `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks |
+| `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks (the companion) |
+| `controls.h` | `mc::Control`, `mc::ControlTable`: a device's controls declared once, its manifest |
+| `control_protocol.h` | `mc::ControlProtocol`: NRPN, Bank Select + Program Change and SysEx on a config port or management channel ([docs/control-protocol.md](docs/control-protocol.md)) |
 | `storage.h` | `mc::Storage` (NVS) |
 | `net_shell.h`, `net_http_sync.h` | on-demand Core-0 Wi-Fi/HTTP/OTA shell, `/api/params` |
 | `log.h` | `mc::RemoteLog` (UDP :5555) |
