@@ -3,7 +3,8 @@
 #include <microcell/net_shell.h>
 #include <microcell/uart_midi.h>
 
-// Compile-time board topology for ChromaField 20x20 (ESP32-S3 & ESP32-C3).
+// Compile-time board topology for ChromaField (ESP32-S3 & ESP32-C3). Matrix geometry
+// (MATRIX_W / MATRIX_H) is an engine concern, see engine.h.
 // Hardware defaults remain overridable via platformio.ini build_flags and runtime NVS config.
 namespace board::chromafield {
 
@@ -16,12 +17,6 @@ namespace board::chromafield {
 #ifndef MIDI_TX_PIN
   #define MIDI_TX_PIN 12
 #endif
-#ifndef MATRIX_W
-  #define MATRIX_W 20
-#endif
-#ifndef MATRIX_H
-  #define MATRIX_H 20
-#endif
 
 constexpr uint8_t  DEFAULT_LED_PIN     = LED_DATA_PIN;
 constexpr int      DEFAULT_MIDI_RX_PIN = MIDI_RX_PIN;
@@ -31,7 +26,7 @@ constexpr uint32_t LED_MAX_MA          = 3000; // Hardware safety power limit
 
 constexpr const char* NVS_APP_NS       = "chromafield";
 constexpr const char* NVS_WIFI_NS      = "wifi";
-constexpr const char* USB_PRODUCT_NAME = "ChromaField 20x20";
+constexpr const char* USB_PRODUCT_NAME = "ChromaField";
 constexpr const char* USB_MANUFACTURER = "ChromaField";
 
 inline mc::UartMidiInConfig makeMidiInConfig(int rxPin = DEFAULT_MIDI_RX_PIN,

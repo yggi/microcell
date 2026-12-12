@@ -13,7 +13,7 @@ lib/microcell_core/       the library (src/microcell/*.h)
 test/test_microcell_core/ library unit tests (native)
 devices/
   companion/              AtomS3R + Launchkey Mini MK4 + SAM2695 suitcase companion
-  chromafield/            ESP32-S3/C3 20x20 LED matrix visualizer/instrument
+  chromafield/            ESP32-S3/C3 LED matrix / strip MIDI visualizer (any WxH, down to 1D)
 ```
 
 Each `devices/<name>/` is a standalone PlatformIO project that pulls in the library via `lib_extra_dirs = ../../lib`.

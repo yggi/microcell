@@ -6,7 +6,7 @@
 #include <string.h>
 
 #ifndef MATRIX_W
-#define MATRIX_W 20
+#define MATRIX_W 20 // default geometry; override with -DMATRIX_W / -DMATRIX_H build flags
 #endif
 #ifndef MATRIX_H
 #define MATRIX_H 20
@@ -21,9 +21,37 @@
 #define MIDI_TX_PIN 12
 #endif
 
+// Geometry is a build-time choice (MATRIX_W / MATRIX_H build flags): any WxH matrix down to a
+// 1D strip (MATRIX_W=N, MATRIX_H=1). Motion and blob sizes are expressed relative to a
+// 20-cell reference axis via SPAN_UNIT, so the look carries across sizes.
 static constexpr int MW = MATRIX_W;
 static constexpr int MH = MATRIX_H;
 static constexpr int NUM_LEDS = MW * MH;
+static_assert(MW >= 1 && MH >= 1, "MATRIX_W / MATRIX_H must be >= 1");
+static_assert(MW > 1 || MH == 1, "1D strips are MATRIX_W=<leds> MATRIX_H=1 (pitch maps to X)");
+static_assert(NUM_LEDS <= 4096, "LED count exceeds the uint16 LUT / RAM budget (~90 B per LED)");
+
+static constexpr bool HAS_X = MW > 1;
+static constexpr bool HAS_Y = MH > 1;
+static constexpr int MAX_DIM = MW > MH ? MW : MH;
+static constexpr float INV_W1 = HAS_X ? 1.0f / (MW - 1) : 0.0f;
+static constexpr float INV_H1 = HAS_Y ? 1.0f / (MH - 1) : 0.0f;
+static constexpr float SPAN_UNIT = (MAX_DIM > 1 ? (float)(MAX_DIM - 1) : 1.0f) / 19.0f; // 1.0 on a 20-cell axis
+static constexpr float BLOB_SCALE = SPAN_UNIT < 0.6f ? 0.6f : (SPAN_UNIT > 3.0f ? 3.0f : SPAN_UNIT);
+// Deposit gain keeps brightness/headroom comparable across sizes (fitted on the host harness
+// against the 20x20 reference). On a strip every voice lands on one row, hence the low base gain.
+// The rest compensates blob coverage: blobs scale with the longest axis (clamped), so on small,
+// long or non-square fields they cover relatively more or less of the field than at 20x20.
+#ifndef CF_STRIP_GAIN
+#define CF_STRIP_GAIN 0.12f
+#endif
+static const float DEPOSIT_GAIN = HAS_Y
+  ? sqrtf(((MW - 1) * (MH - 1) / 361.0f) / (BLOB_SCALE * BLOB_SCALE))
+  : CF_STRIP_GAIN * sqrtf(SPAN_UNIT / BLOB_SCALE);
+// Laplacian neighbour weights: 4-neighbour on a matrix, 2-neighbour along a strip
+static constexpr float LAP_V = HAS_Y ? 0.25f : 0.0f;
+static constexpr float LAP_H = HAS_Y ? 0.25f : 0.5f;
+
 static constexpr uint32_t CFG_MAGIC = 0xCF200002u; // Binary-compatible with v2 NVS!
 
 // ===========================================================================
@@ -366,7 +394,7 @@ struct BgRing {
 };
 
 // ===========================================================================
-// 6. MAIN 20x20 MULTICHANNEL DUAL-SPACE ENGINE
+// 6. MAIN MULTICHANNEL DUAL-SPACE ENGINE (any WxH, down to a 1D strip)
 // ===========================================================================
 class ChromaFieldEngine {
 public:
@@ -410,14 +438,20 @@ public:
       fg.evaluateAt(ch[c].x, ch[c].y, ch[c].p);
     }
 
+    // nx/ny: edge-normalised [-1,1] per axis (linear BG geometry). On a strip the "bars" run
+    // along the strip, so ny mirrors nx. Radial distance is aspect-correct (circles stay round
+    // on non-square matrices; 1.0 = half the longest axis).
+    float halfMax = HAS_X || HAS_Y ? (MAX_DIM - 1) * 0.5f : 1.0f;
     for (int y = 0; y < MH; y++) {
-      float ny = ((float)y / (MH - 1)) * 2.0f - 1.0f;
       for (int x = 0; x < MW; x++) {
         int idx = y * MW + x;
-        float nx = ((float)x / (MW - 1)) * 2.0f - 1.0f;
+        float nx = HAS_X ? (float)x * INV_W1 * 2.0f - 1.0f : 0.0f;
+        float ny = HAS_Y ? (float)y * INV_H1 * 2.0f - 1.0f : nx;
+        float rx = ((float)x - (MW - 1) * 0.5f) / halfMax;
+        float ry = ((float)y - (MH - 1) * 0.5f) / halfMax;
         _nxLut[idx] = nx;
         _nyLut[idx] = ny;
-        _radDistLut[idx] = sqrtf(nx * nx + ny * ny);
+        _radDistLut[idx] = sqrtf(rx * rx + ry * ry);
       }
     }
 
@@ -426,7 +460,15 @@ public:
     rebuildXyLut();
     ensureGammaLut(cfg.baseGamma);
     clearField();
+    startRainbow(BOOT_RAINBOW_SEC);
   }
+
+  // Full-field rainbow sweep (boot self-test: every LED cycles through every hue), then a
+  // crossfade into the live engine output.
+  static constexpr float BOOT_RAINBOW_SEC = 3.2f;
+  static constexpr uint8_t RAINBOW_LEVEL = 80; // ~30% drive: enough to check every LED, gentle on the supply while Wi-Fi joins
+  void startRainbow(float sec) { _rainbowLeft = _rainbowTotal = sec; }
+  bool rainbowActive() const { return _rainbowLeft > 0.0f; }
 
   void initDefaultScenes() {
     float s0fg[FG_PARAM_COUNT] = {
@@ -719,12 +761,17 @@ public:
       float sX = baseX * (1.0f - jit * 0.6f) + (0.1f + rand01() * 0.8f) * (MW - 1) * (jit * 0.6f);
       float sY = fminf((float)(MH - 1), baseY);
       float apexY = (0.14f + rand01() * 0.46f) * (MH - 1);
+      if (!HAS_Y) {
+        // Strip: no vertical launch, so the rocket streaks in from the far end toward its burst point
+        sX = (targetX < (MW - 1) * 0.5f) ? (float)(MW - 1) : 0.0f;
+        sX = sX * 0.85f + targetX * 0.15f;
+      }
       float fuse = ep[FG_FUSE_DELAY] * (0.75f + rand01() * 0.5f);
       Entity* e = allocEntity();
       if (e) {
         e->kind = ENT_ROCKET; e->x = sX; e->y = sY;
         e->vx = (targetX - sX) / fmaxf(0.15f, fuse);
-        e->vy = (apexY - sY) / fmaxf(0.15f, fuse) - ep[FG_GRAVITY] * 3.0f * fuse;
+        e->vy = HAS_Y ? (apexY - sY) / fmaxf(0.15f, fuse) - ep[FG_GRAVITY] * 3.0f * fuse * SPAN_UNIT : 0.0f;
         e->age = 0; e->maxAge = fuse; e->note = note; e->channel = chIdx; e->vel = vNorm; e->rgb = rgb;
       }
     } else if (ep[FG_BURST_SPARKS] >= 0.08f) {
@@ -777,17 +824,21 @@ public:
     }
   }
 
+  // Orientation test: corner blocks TL red, TR green, BL blue, BR yellow (on a strip: start red,
+  // end green), white tick line along the first row, cyan along the first column.
   void renderTestPattern(CRGB* leds) {
+    const int cx = MW >= 12 ? 3 : (MW >= 4 ? MW / 4 : 1);
+    const int cy = MH >= 12 ? 3 : (MH >= 4 ? MH / 4 : 1);
     for (int y = 0; y < MH; y++) {
       for (int x = 0; x < MW; x++) {
         uint8_t r = 0, g = 0, b = 0;
-        if (x < 3 && y < 3)                 { r = 255; }
-        else if (x >= MW - 3 && y < 3)      { g = 255; }
-        else if (x < 3 && y >= MH - 3)      { b = 255; }
-        else if (x >= MW - 3 && y >= MH - 3){ r = 255; g = 220; }
-        else if (y == 1 && x >= 4 && x < MW - 4) { r = 180; g = 180; b = 180; }
-        else if (x == 1 && y >= 4 && y < MH - 4) { g = 160; b = 200; }
-        else if (((x + y) & 3) == 0)        { r = 12; g = 12; b = 18; }
+        if (x < cx && y < cy)                      { r = 255; }
+        else if (x >= MW - cx && y < cy)           { g = 255; }
+        else if (x < cx && y >= MH - cy)           { b = 255; }
+        else if (x >= MW - cx && y >= MH - cy)     { r = 255; g = 220; }
+        else if (MH > 4 && y == 1 && x > cx && x < MW - cx - 1) { r = 180; g = 180; b = 180; }
+        else if (MW > 4 && x == 1 && y > cy && y < MH - cy - 1) { g = 160; b = 200; }
+        else if (((x + y) & 3) == 0)               { r = 12; g = 12; b = 18; }
         int idx = y * MW + x;
         int p3 = idx * 3;
         previewRgb[p3] = r; previewRgb[p3 + 1] = g; previewRgb[p3 + 2] = b;
@@ -796,13 +847,30 @@ public:
     }
   }
 
+  // OTA progress bar over the whole field in logical order (rows top-down; a strip fills left to right).
+  void renderProgress(CRGB* leds, uint8_t pct) {
+    int lit = (int)((uint32_t)NUM_LEDS * pct / 100u);
+    for (int idx = 0; idx < NUM_LEDS; idx++) {
+      uint8_t r = 0, g = 0, b = 0;
+      if (idx < lit) { g = 150; b = 255; }
+      else if ((idx & 3) == 0) { r = 6; g = 6; b = 10; }
+      int p3 = idx * 3;
+      previewRgb[p3] = r; previewRgb[p3 + 1] = g; previewRgb[p3 + 2] = b;
+      writeLedOrdered(leds[_xyToLed[idx]], r, g, b);
+    }
+  }
+
   void step(float dt, CRGB* leds) {
     _simTime += dt;
-    if (testPatternOn) {
-      renderTestPattern(leds);
-      return;
+    if (testPatternOn) renderTestPattern(leds);
+    else               stepField(dt, leds);
+    if (_rainbowLeft > 0.0f) {
+      _rainbowLeft -= dt;
+      overlayRainbow(leds);
     }
+  }
 
+  void stepField(float dt, CRGB* leds) {
     stepBuiltInGenerators(dt);
     bg.stepGlide(dt);
 
@@ -914,16 +982,17 @@ public:
       e.age += dt;
       const float* ep = (autoMode && e.channel < 16) ? ch[e.channel].p : p;
       if (e.kind == ENT_ROCKET) {
-        e.x += e.vx * dt; e.y += e.vy * dt; e.vy += ep[FG_GRAVITY] * 5.0f * dt;
+        e.x += e.vx * dt; e.y += e.vy * dt;
+        if (HAS_Y) e.vy += ep[FG_GRAVITY] * 5.0f * SPAN_UNIT * dt;
         splat(e.x, e.y, e.rgb, 0.72f * stepScale, 0.95f, ep[FG_RIPPLE] * 0.14f * stepScale);
-        if (e.age >= e.maxAge || e.y <= 1.0f) {
-          triggerBurst(clampf(e.x, 1.0f, MW - 2.0f), clampf(e.y, 1.0f, MH - 2.0f), e.note, e.channel, e.vel, e.rgb, ep);
+        if (e.age >= e.maxAge || (MH > 4 && e.y <= 1.0f)) {
+          triggerBurst(clampInner(e.x, MW), clampInner(e.y, MH), e.note, e.channel, e.vel, e.rgb, ep);
           e.kind = ENT_NONE;
         }
       } else if (e.kind == ENT_SPARK) {
         e.x += e.vx * dt; e.y += e.vy * dt;
         e.vx *= powf(0.28f, dt);
-        e.vy = e.vy * powf(0.32f, dt) + ep[FG_GRAVITY] * 14.0f * dt;
+        e.vy = HAS_Y ? e.vy * powf(0.32f, dt) + ep[FG_GRAVITY] * 14.0f * SPAN_UNIT * dt : 0.0f;
         float lf = fmaxf(0.0f, 1.0f - e.age / e.maxAge);
         splat(e.x, e.y, e.rgb, 0.65f * lf * stepScale, 0.85f, ep[FG_RIPPLE] * 0.25f * lf * stepScale);
         if (e.age >= e.maxAge || e.x < -1 || e.x > MW || e.y < -1 || e.y > MH) {
@@ -960,10 +1029,13 @@ public:
     float originX = gridCx * (1.0f - p[FG_TRIGGER_ORIGIN]) + _trigX * p[FG_TRIGGER_ORIGIN];
     float originY = gridCy * (1.0f - p[FG_TRIGGER_ORIGIN]) + _trigY * p[FG_TRIGGER_ORIGIN];
 
-    float linX = p[FG_FLOW_X] * 0.85f * stepScale;
-    float linY = -p[FG_FLOW_Y] * 0.85f * stepScale;
-    float radK = (p[FG_RADIAL_FLOW] * 0.80f + shockNow * 0.88f) * stepScale;
-    float swrK = (p[FG_SWIRL] + _pitchBend * 0.35f) * 0.80f * stepScale;
+    // Velocities in cells/frame, scaled so motion crosses the field at the same rate at any size;
+    // a collapsed axis (strip) has no motion along it.
+    float flowK = 0.85f * SPAN_UNIT * stepScale;
+    float linX = HAS_X ? p[FG_FLOW_X] * flowK : 0.0f;
+    float linY = HAS_Y ? -p[FG_FLOW_Y] * flowK : 0.0f;
+    float radK = (p[FG_RADIAL_FLOW] * 0.80f + shockNow * 0.88f) * SPAN_UNIT * stepScale;
+    float swrK = HAS_Y ? (p[FG_SWIRL] + _pitchBend * 0.35f) * 0.80f * SPAN_UNIT * stepScale : 0.0f;
     float diffK = fminf(0.35f, p[FG_DIFFUSION] * 0.22f * stepScale);
     float damp = powf(p[FG_DECAY], stepScale);
 
@@ -990,13 +1062,14 @@ public:
       waveMean *= (1.0f / NUM_LEDS);
     }
 
+    constexpr float invSpan = 1.0f / SPAN_UNIT;
     for (int y = 0; y < MH; y++) {
       int row = y * MW;
       int rowUp = (y > 0 ? y - 1 : 0) * MW;
       int rowDn = (y + 1 < MH ? y + 1 : MH - 1) * MW;
-      bool yEdge = (y == 0 || y == MH - 1);
+      bool yEdge = HAS_Y && (y == 0 || y == MH - 1);
       float dyO = (float)y - originY;
-      float hCool = 1.0f - p[FG_TURBULENCE] * 0.055f * (1.0f - (float)y / (MH - 1)) * stepScale;
+      float hCool = 1.0f - p[FG_TURBULENCE] * 0.055f * (1.0f - (float)y * INV_H1) * stepScale;
       float d = damp * fmaxf(0.5f, hCool);
 
       for (int x = 0; x < MW; x++) {
@@ -1017,11 +1090,14 @@ public:
             }
           }
           if (p[FG_TURBULENCE] > 0.01f) {
-            float cnX = fastSin(x * 0.44f + _simTime * 2.4f) * fastCos(y * 0.39f - _simTime * 1.9f);
-            float cnY = fastCos(x * 0.35f - _simTime * 1.7f) * fastSin(y * 0.48f + _simTime * 2.8f);
-            vx -= cnX * p[FG_TURBULENCE] * 0.80f * stepScale;
-            vy -= (cnY * 0.55f + 0.22f) * p[FG_TURBULENCE] * 0.68f * stepScale;
+            float tx = x * invSpan, ty = y * invSpan;
+            float cnX = fastSin(tx * 0.44f + _simTime * 2.4f) * fastCos(ty * 0.39f - _simTime * 1.9f);
+            float cnY = fastCos(tx * 0.35f - _simTime * 1.7f) * fastSin(ty * 0.48f + _simTime * 2.8f);
+            vx -= cnX * p[FG_TURBULENCE] * 0.80f * SPAN_UNIT * stepScale;
+            vy -= (cnY * 0.55f + 0.22f) * p[FG_TURBULENCE] * 0.68f * SPAN_UNIT * stepScale;
           }
+          if (!HAS_X) vx = 0.0f;
+          if (!HAS_Y) vy = 0.0f;
           sx = x - vx; sy = y - vy;
           r = sampleBilinear(_fR, sx, sy);
           g = sampleBilinear(_fG, sx, sy);
@@ -1031,9 +1107,9 @@ public:
         }
 
         if (diffK > 0.002f) {
-          r += ((_fR[rowUp + x] + _fR[rowDn + x] + _fR[row + xLt] + _fR[row + xRt]) * 0.25f - _fR[idx]) * diffK;
-          g += ((_fG[rowUp + x] + _fG[rowDn + x] + _fG[row + xLt] + _fG[row + xRt]) * 0.25f - _fG[idx]) * diffK;
-          b += ((_fB[rowUp + x] + _fB[rowDn + x] + _fB[row + xLt] + _fB[row + xRt]) * 0.25f - _fB[idx]) * diffK;
+          r += (lap(_fR, idx, rowUp + x, rowDn + x, row + xLt, row + xRt)) * diffK;
+          g += (lap(_fG, idx, rowUp + x, rowDn + x, row + xLt, row + xRt)) * diffK;
+          b += (lap(_fB, idx, rowUp + x, rowDn + x, row + xLt, row + xRt)) * diffK;
         }
         _nR[idx] = clampf(r * d, 0.0f, 1.8f);
         _nG[idx] = clampf(g * d, 0.0f, 1.8f);
@@ -1041,16 +1117,16 @@ public:
 
         if (waveOn) {
           float h0 = _wH[idx] - waveMean * 0.12f;
-          float lapH = (_wH[rowUp + x] + _wH[rowDn + x] + _wH[row + xLt] + _wH[row + xRt]) * 0.25f - _wH[idx];
-          bool isBorder = yEdge || (x == 0 || x == MW - 1);
+          float lapH = lap(_wH, idx, rowUp + x, rowDn + x, row + xLt, row + xRt);
+          bool isBorder = yEdge || (HAS_X && (x == 0 || x == MW - 1));
           float wd = isBorder ? (waveDamp * edgeAbsorb) : waveDamp;
           float nv = (_wV[idx] + lapH * waveC2) * wd;
           float baseH = hasFlow ? (h0 * 0.65f + sampleBilinear(_wH, sx, sy) * 0.35f) : h0;
           _nwV[idx] = clampf(nv, -1.6f, 1.6f);
           _nwH[idx] = clampf((baseH + nv) * (isBorder ? (waveBleed * edgeAbsorb) : waveBleed), -1.6f, 1.6f);
-          _nwR[idx] = _wR[idx] * 0.64f + (_wR[rowUp + x] + _wR[rowDn + x] + _wR[row + xLt] + _wR[row + xRt]) * 0.09f;
-          _nwG[idx] = _wG[idx] * 0.64f + (_wG[rowUp + x] + _wG[rowDn + x] + _wG[row + xLt] + _wG[row + xRt]) * 0.09f;
-          _nwB[idx] = _wB[idx] * 0.64f + (_wB[rowUp + x] + _wB[rowDn + x] + _wB[row + xLt] + _wB[row + xRt]) * 0.09f;
+          _nwR[idx] = _wR[idx] + lap(_wR, idx, rowUp + x, rowDn + x, row + xLt, row + xRt) * 0.36f;
+          _nwG[idx] = _wG[idx] + lap(_wG, idx, rowUp + x, rowDn + x, row + xLt, row + xRt) * 0.36f;
+          _nwB[idx] = _wB[idx] + lap(_wB, idx, rowUp + x, rowDn + x, row + xLt, row + xRt) * 0.36f;
         } else {
           _nwH[idx] = 0.0f; _nwV[idx] = 0.0f;
         }
@@ -1231,7 +1307,8 @@ private:
   BgRing _rings[MAX_RINGS];
 
   float _simTime = 0.0f;
-  float _trigX = MW * 0.5f, _trigY = MH * 0.5f;
+  float _rainbowLeft = 0.0f, _rainbowTotal = 0.0f;
+  float _trigX = (MW - 1) * 0.5f, _trigY = (MH - 1) * 0.5f;
   float _rootHue = 0.0f, _targetRootHue = 0.0f;
   float _shockImpulse = 0.0f, _bgDriftPhase = 0.0f;
   float _pitchBend = 0.0f, _aftertouch = 0.0f;
@@ -1267,6 +1344,41 @@ private:
     m[6] = k - sq; m[7] = k + sq; m[8] = c + k;
   }
 
+  // Discrete Laplacian (neighbour mean minus centre); weights fold to 2 neighbours on a strip.
+  static inline float lap(const float* a, int idx, int up, int dn, int lt, int rt) {
+    return (a[up] + a[dn]) * LAP_V + (a[lt] + a[rt]) * LAP_H - a[idx];
+  }
+
+  // Clamp a coordinate one cell inside the field where there is room, else onto it.
+  static inline float clampInner(float v, int n) {
+    return n > 2 ? clampf(v, 1.0f, n - 2.0f) : clampf(v, 0.0f, n - 1.0f);
+  }
+
+  void overlayRainbow(CRGB* leds) {
+    float fadeSec = 0.7f;
+    float alpha = _rainbowLeft >= fadeSec ? 1.0f : fmaxf(0.0f, _rainbowLeft / fadeSec);
+    uint8_t a8 = (uint8_t)(alpha * 255.0f + 0.5f);
+    float t = _rainbowTotal - _rainbowLeft;
+    // Diagonal sweep: full spectrum along X, a third along Y, scrolling one full cycle every 1.4 s
+    float phase = t * (360.0f / 1.4f);
+    for (int y = 0; y < MH; y++) {
+      for (int x = 0; x < MW; x++) {
+        int idx = y * MW + x;
+        float hue = (float)x * INV_W1 * 300.0f + (float)y * INV_H1 * 120.0f - phase;
+        hue = fmodf(hue, 360.0f);
+        if (hue < 0.0f) hue += 360.0f;
+        CRGB c = CHSV((uint8_t)(hue * (256.0f / 360.0f)), 255, RAINBOW_LEVEL);
+        int p3 = idx * 3;
+        previewRgb[p3]     = lerp8by8(previewRgb[p3],     c.r, a8);
+        previewRgb[p3 + 1] = lerp8by8(previewRgb[p3 + 1], c.g, a8);
+        previewRgb[p3 + 2] = lerp8by8(previewRgb[p3 + 2], c.b, a8);
+        CRGB ordered;
+        writeLedOrdered(ordered, c.r, c.g, c.b);
+        nblend(leds[_xyToLed[idx]], ordered, a8);
+      }
+    }
+  }
+
   float sampleBilinear(const float* arr, float x, float y) const {
     if (x < 0.0f || x > (MW - 1) || y < 0.0f || y > (MH - 1)) return 0.0f;
     int x0 = (int)x, y0 = (int)y;
@@ -1281,6 +1393,11 @@ private:
   }
 
   void splat(float cx, float cy, const Color3f& rgb, float strength, float radius, float rippleKick) {
+    if (!HAS_X) cx = 0.0f;
+    if (!HAS_Y) cy = 0.0f;
+    radius *= BLOB_SCALE;
+    strength *= DEPOSIT_GAIN;
+    rippleKick *= DEPOSIT_GAIN;
     int rCeil = (int)ceilf(radius * 1.45f);
     int ix = (int)roundf(cx), iy = (int)roundf(cy);
     float invDenom = 1.0f / fmaxf(0.25f, radius * radius * 0.62f);
@@ -1341,7 +1458,7 @@ private:
       float halfSpan = fmaxf(1.5f, p[FG_WAVE_EXTENT] * MW * 0.55f);
       int xStart = max(0, (int)floorf(cx - halfSpan));
       int xEnd = min(MW - 1, (int)ceilf(cx + halfSpan));
-      float freq = 0.24f + ((float)v.note - 36.0f) * (0.50f / 48.0f) + _pitchBend * 0.08f;
+      float freq = (0.24f + ((float)v.note - 36.0f) * (0.50f / 48.0f) + _pitchBend * 0.08f) / SPAN_UNIT;
       float kickBoost = 1.0f + kickEnv * bg.p[BG_SHOCK_PUSH] * 0.35f;
       float amp = (MH * 0.34f) * p[FG_WAVE_EXTENT] * (0.45f + 0.55f * v.vel + _aftertouch * 0.25f) * kickBoost;
       float speed = 3.8f + (v.note % 12) * 0.38f;
@@ -1349,13 +1466,25 @@ private:
       for (int x = xStart; x <= xEnd; x++) {
         float dist = fabsf(x - cx) / halfSpan;
         float env = p[FG_WAVE_EXTENT] >= 0.96f ? 1.0f : fmaxf(0.0f, fastCos(dist * 1.570796f));
-        float wy = cy + fastSin(x * freq - _simTime * speed + v.phaseX) * amp * env;
+        float ph = fastSin(x * freq - _simTime * speed + v.phaseX);
+        if (!HAS_Y) {
+          // Strip: no room for a vertical trace, so the wave runs as a travelling brightness pattern
+          float crest = 0.5f + 0.5f * ph;
+          crest *= crest; crest *= crest; // sharp travelling crests, dark troughs
+          float beam = crest * strength * env * CF_STRIP_GAIN * 2.8f; // per LED, no blob coverage
+          if (beam < 0.02f) continue;
+          _fR[x] += v.rgb.r * beam; _fG[x] += v.rgb.g * beam; _fB[x] += v.rgb.b * beam;
+          continue;
+        }
+        float wy = cy + ph * amp * env;
         int yc = (int)roundf(wy);
-        for (int dy = -2; dy <= 2; dy++) {
+        constexpr int beamR = (int)(2.0f * BLOB_SCALE + 0.99f);
+        constexpr float beamK = 1.25f / (BLOB_SCALE * BLOB_SCALE); // beam thickness scales with blob size
+        for (int dy = -beamR; dy <= beamR; dy++) {
           int yy = yc + dy;
           if (yy < 0 || yy >= MH) continue;
           float d = yy - wy;
-          float beam = expf(-d * d * 1.25f) * strength * env * 1.10f;
+          float beam = expf(-d * d * beamK) * strength * env * 1.10f * DEPOSIT_GAIN;
           if (beam < 0.02f) continue;
           int idx = yy * MW + x;
           _fR[idx] += v.rgb.r * beam; _fG[idx] += v.rgb.g * beam; _fB[idx] += v.rgb.b * beam;
@@ -1410,8 +1539,8 @@ private:
         float wx = 5.5f + ((float)note - 36.0f) * (8.0f / 60.0f);
         hb->kind = ENT_HARM; hb->x = bx; hb->y = by; hb->rgb = rgb; hb->vel = vel; hb->channel = chIdx;
         hb->age = 0; hb->maxAge = 0.85f + p[FG_DECAY] * 1.15f;
-        hb->ampX = (2.8f + MW * 0.20f) * p[FG_HARM_AMOUNT] * (0.5f + 0.5f * vel);
-        hb->ampY = (2.8f + MH * 0.22f) * p[FG_HARM_AMOUNT] * (0.5f + 0.5f * vel);
+        hb->ampX = (2.8f * SPAN_UNIT + MW * 0.20f) * p[FG_HARM_AMOUNT] * (0.5f + 0.5f * vel);
+        hb->ampY = HAS_Y ? (2.8f * SPAN_UNIT + MH * 0.22f) * p[FG_HARM_AMOUNT] * (0.5f + 0.5f * vel) : 0.0f;
         hb->wx = wx; hb->wy = wx * p[FG_HARM_RATIO];
         hb->phaseX = rand01() * 6.283f; hb->phaseY = rand01() * 6.283f;
       }
@@ -1423,11 +1552,16 @@ private:
       Entity* sp = allocEntity();
       if (!sp) break;
       float ang = ((float)i / max(1, count)) * 6.283185f + (rand01() - 0.5f) * 0.35f;
-      float spd = (5.0f + rand01() * 7.5f) * (0.55f + 0.55f * vel);
+      float spd = (5.0f + rand01() * 7.5f) * (0.55f + 0.55f * vel) * SPAN_UNIT;
       Color3f sRgb = (p[FG_HARMONIC_GLOW] > 0.12f && (i % 3 == 1))
         ? noteToChromaticRgb((uint8_t)min(118, (int)note + hOff[i % 5])) : rgb;
       sp->kind = ENT_SPARK; sp->x = bx; sp->y = by;
-      sp->vx = cosf(ang) * spd; sp->vy = sinf(ang) * spd;
+      if (HAS_Y) {
+        sp->vx = cosf(ang) * spd; sp->vy = sinf(ang) * spd;
+      } else {
+        // Strip: sparks split both ways along the line at varied speeds
+        sp->vx = ((i & 1) ? spd : -spd) * (0.35f + 0.65f * rand01()); sp->vy = 0.0f;
+      }
       sp->rgb = sRgb; sp->age = 0; sp->maxAge = 0.50f + rand01() * 0.50f;
       sp->note = note; sp->channel = chIdx; sp->vel = vel;
     }

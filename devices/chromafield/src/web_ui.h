@@ -7,7 +7,7 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>ChromaField ESP32 v3 — Multichannel Auto-Space</title>
+<title>ChromaField — Multichannel Auto-Space</title>
 <style>
 :root{--bg:#07090e;--p:#10141f;--p2:#171c2b;--b:#252e45;--t:#eef1f8;--m:#8490ab;--a:#6366f1;--a2:#38bdf8;--o:#f97316;--g:#10b981;--r:#ef4444}
 *{box-sizing:border-box}
@@ -29,7 +29,7 @@ button.learn{background:#f59e0b;border-color:#f59e0b;color:#111;font-weight:700}
 .muted{color:var(--m);font-size:.75rem}
 .stage{display:grid;grid-template-columns:220px 1fr;gap:12px;align-items:center}
 @media(max-width:720px){.stage{grid-template-columns:1fr}}
-#cv{width:210px;height:210px;border-radius:8px;background:#040508;border:1px solid #20283d;display:block;margin:0 auto;image-rendering:pixelated}
+#cv{width:210px;height:210px;max-width:100%;border-radius:8px;background:#040508;border:1px solid #20283d;display:block;margin:0 auto;image-rendering:pixelated}
 .deck{display:grid;grid-template-columns:1fr 1fr 235px;gap:11px}
 @media(max-width:960px){.deck{grid-template-columns:1fr 1fr}}
 @media(max-width:640px){.deck{grid-template-columns:1fr}}
@@ -84,7 +84,7 @@ details.drw>summary::-webkit-details-marker{display:none}
 
 <div class="wrap">
   <section class="card stage">
-    <canvas id="cv" width="20" height="20"></canvas>
+    <canvas id="cv" width="1" height="1"></canvas>
     <div>
       <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
         <div class="pbox"><div class="ph"><span>Brightness</span><span id="vBri" class="v">160</span></div><input id="sBri" type="range" min="10" max="255" value="160"/></div>
@@ -102,7 +102,7 @@ details.drw>summary::-webkit-details-marker{display:none}
       </div>
       <div class="row" style="margin-top:6px;justify-content:space-between;flex-wrap:wrap">
         <label class="muted" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;flex:0 0 auto">
-          <input id="chkMirror" type="checkbox" checked/> Live 20×20 Mirror (12 fps)
+          <input id="chkMirror" type="checkbox" checked/> Live <span id="dimLbl">--</span> Mirror (12 fps)
         </label>
         <span id="wmStat" class="mono">WebMIDI: ready</span>
       </div>
@@ -150,12 +150,12 @@ details.drw>summary::-webkit-details-marker{display:none}
   </details>
 
   <details class="drw">
-    <summary><span>▶ Melodic Foreground Space (21 Physics Params)</span><span class="muted">20×20 Field + Wave</span></summary>
+    <summary><span>▶ Melodic Foreground Space (21 Physics Params)</span><span class="muted">Field + Wave</span></summary>
     <div class="db"><div id="fgSliders" class="sgrid"></div></div>
   </details>
 
   <details class="drw">
-    <summary><span>▶ Matrix Layout, Color Order, GPIO Pins, CC Learn &amp; Wi-Fi</span><span id="netBadge" class="muted">GPIO 13</span></summary>
+    <summary><span>▶ Matrix Layout, Color Order, GPIO Pins, CC Learn, Wi-Fi &amp; Firmware</span><span id="netBadge" class="muted">GPIO 13</span></summary>
     <div class="db">
       <div class="shd"><h2>Matrix Wiring &amp; Color Order (Instant)</h2></div>
       <div class="fgrid" style="margin-bottom:10px">
@@ -184,6 +184,14 @@ details.drw>summary::-webkit-details-marker{display:none}
         <input id="wSsid" placeholder="Wi-Fi SSID"/><input id="wPass" type="password" placeholder="Password"/>
         <button id="btnWifi" class="pri">Save Wi-Fi &amp; Reboot</button>
       </div>
+
+      <div class="shd" style="margin-top:10px"><h2>Firmware Update (OTA .bin)</h2></div>
+      <div class="row">
+        <input id="fw" type="file" accept=".bin"/>
+        <button id="upBtn" class="pri">Upload &amp; Flash</button>
+      </div>
+      <div style="height:8px;background:#0d1016;border:1px solid var(--b);border-radius:6px;overflow:hidden;margin-top:8px"><div id="otaBar" style="height:100%;width:0%;background:var(--g);transition:width .15s"></div></div>
+      <div id="otaMsg" class="muted" style="margin-top:5px"></div>
     </div>
   </details>
 
@@ -203,7 +211,15 @@ const CC_L=["FG Morph X","FG Morph Y","BG Morph X","BG Morph Y","BG Intensity","
 const CH_COLS=["#38bdf8","#fb923c","#34d399","#c084fc","#f472b6","#facc15","#22d3ee","#a3e635","#fb7185","#f97316","#60a5fa","#e879f9","#4ade80","#fbbf24","#818cf8","#2dd4bf"];
 
 let ws,st=null,lastSend=0,wmSelected="all";
-const cv=document.getElementById("cv"),ctx=cv.getContext("2d"),img=ctx.createImageData(20,20);
+const cv=document.getElementById("cv"),ctx=cv.getContext("2d");
+let img=null,mw=0,mh=0;
+function setDims(w,h){
+  if(w===mw&&h===mh)return;
+  mw=w;mh=h;cv.width=w;cv.height=h;img=ctx.createImageData(w,h);
+  // Longest side 210px; a strip stays visible as a bar at least 14px tall
+  const s=210/Math.max(w,h);cv.style.width=Math.max(14,w*s)+"px";cv.style.height=Math.max(14,h*s)+"px";
+  el("dimLbl").textContent=h===1?`${w}-LED strip`:`${w}×${h}`;
+}
 const el=id=>document.getElementById(id);
 
 function send(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o));}
@@ -270,12 +286,13 @@ function connect(){
   ws.onclose=()=>{el("wsDot").classList.remove("ok");setTimeout(connect,1500);};
   ws.onmessage=e=>{
     if(e.data instanceof ArrayBuffer){
+      if(!img)return;
       const b=new Uint8Array(e.data),d=img.data;
-      if(b.length===1200){for(let i=0,j=0;i<1200;i+=3,j+=4){d[j]=b[i];d[j+1]=b[i+1];d[j+2]=b[i+2];d[j+3]=255;}ctx.putImageData(img,0,0);}
+      if(img&&b.length===mw*mh*3){for(let i=0,j=0;i<b.length;i+=3,j+=4){d[j]=b[i];d[j+1]=b[i+1];d[j+2]=b[i+2];d[j+3]=255;}ctx.putImageData(img,0,0);}
       return;
     }
     const m=JSON.parse(e.data);
-    if(m.type==="state"){st=m;syncUI();}
+    if(m.type==="state"){st=m;if(m.cfg&&m.cfg.w)setDims(m.cfg.w,m.cfg.h);syncUI();}
     else if(m.type==="stat"){
       el("stFps").textContent=`FPS: ${m.fps}`;
       el("stSim").textContent=`Sim: ${m.simUs} µs`;
@@ -393,6 +410,17 @@ el("cGam").oninput=()=>{el("vGam").textContent=(+el("cGam").value).toFixed(1);se
 el("cBpm").oninput=()=>{el("vBpm").textContent=el("cBpm").value;sendThrot({cmd:"cfg",bpm:+el("cBpm").value});};
 el("btnPins").onclick=()=>{if(confirm("Save new GPIO pins and reboot ESP32?"))send({cmd:"pins",led:+el("pLed").value,rx:+el("pRx").value,tx:+el("pTx").value});};
 el("btnWifi").onclick=()=>send({cmd:"wifi",ssid:el("wSsid").value,pass:el("wPass").value});
+el("upBtn").onclick=()=>{
+  const f=el("fw").files[0];
+  if(!f){el("otaMsg").textContent="Select a .bin file first.";return;}
+  el("upBtn").disabled=true;
+  const x=new XMLHttpRequest();
+  x.open("POST","/update",true);
+  x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded*100/e.total);el("otaBar").style.width=p+"%";el("otaMsg").textContent=`Uploading ${p}%...`;}};
+  x.onload=()=>{el("upBtn").disabled=false;el("otaMsg").textContent=x.status===200?"Flash OK! Rebooting...":("Flash failed: "+x.responseText);};
+  x.onerror=()=>{el("upBtn").disabled=false;el("otaMsg").textContent="Upload error";};
+  const fd=new FormData();fd.append("update",f,f.name);x.send(fd);
+};
 
 connect();
 })();

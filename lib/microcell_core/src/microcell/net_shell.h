@@ -34,6 +34,7 @@ struct NetShellConfig {
   UBaseType_t taskPrio             = 1;
   BaseType_t  taskCore             = 0;     // Pin control plane to Core 0 so Core 1 stays dedicated to RT MIDI/UI
   bool        disableWifiPowerSave = false; // Set true for low-latency WebSocket streaming
+  uint32_t    staRetryMs           = 30000; // While on the fallback SoftAP, retry the configured STA network this often (0 = never)
 };
 
 // Reusable on-demand Wi-Fi / SoftAP / mDNS / ArduinoOTA / UDP-Log control plane.
@@ -224,6 +225,8 @@ private:
   volatile uint8_t otaPercent = 0;
 
   uint32_t connectStartMs = 0;
+  uint32_t lastStaRetryMs = 0;
+  bool staRetryActive = false;
   uint32_t pendingStopMs = 0;
   uint32_t pendingReconnectMs = 0;
   uint32_t pendingRebootMs = 0;
@@ -327,6 +330,45 @@ private:
     logPrintf("SoftAP up: %s (%s)", activeSsidBuf, ipBuf);
     stateDirty = true;
     ipPopupPending = true;
+    lastStaRetryMs = millis();
+    staRetryActive = false;
+  }
+
+  // While on the fallback SoftAP, periodically try the configured STA network again (AP stays
+  // up in AP+STA mode during the attempt). On success the AP is dropped and services move to STA.
+  void serviceStaRetry(uint32_t nowMs) {
+    if (cfg.staRetryMs == 0 || staSsid.length() == 0) return;
+    if (!staRetryActive) {
+      if (nowMs - lastStaRetryMs < cfg.staRetryMs) return;
+      staRetryActive = true;
+      connectStartMs = nowMs;
+      WiFi.mode(WIFI_AP_STA);
+      if (cfg.disableWifiPowerSave) esp_wifi_set_ps(WIFI_PS_NONE);
+      WiFi.setHostname(hostname.c_str());
+      WiFi.begin(staSsid.c_str(), staPass.c_str());
+      logPrintf("Retrying Wi-Fi STA: %s", staSsidBuf);
+      return;
+    }
+    if (WiFi.status() == WL_CONNECTED) {
+      staRetryActive = false;
+      WiFi.softAPdisconnect(true);
+      WiFi.mode(WIFI_STA);
+      state = State::RunningSta;
+      String ip = WiFi.localIP().toString();
+      copyStr(ipBuf, sizeof(ipBuf), ip.c_str());
+      copyStr(activeSsidBuf, sizeof(activeSsidBuf), staSsid.c_str());
+      // Re-announce mDNS on the new interface
+      MDNS.end();
+      if (MDNS.begin(hostname.c_str())) MDNS.addService("http", "tcp", 80);
+      logPrintf("Wi-Fi STA up after retry: %s (%s.local)", ipBuf, hostBuf);
+      stateDirty = true;
+      ipPopupPending = true;
+    } else if (nowMs - connectStartMs >= cfg.staTimeoutMs) {
+      staRetryActive = false;
+      lastStaRetryMs = nowMs;
+      WiFi.disconnect(false); // keep the AP
+      logPrintf("STA retry failed, staying on SoftAP");
+    }
   }
 
   void startServices() {
@@ -410,6 +452,7 @@ private:
           startSoftAp();
         }
       } else if (servicesStarted) {
+        if (state == State::RunningAp) serviceStaRetry(nowMs);
         if (httpAdapter) httpAdapter->onLoop(*this);
         ArduinoOTA.handle();
       }

@@ -4,6 +4,7 @@
 #include <AsyncTCP.h>
 #include <ESPAsyncWebServer.h>
 #include <FastLED.h>
+#include <Update.h>
 #include <microcell/log.h>
 #include <microcell/midi.h>
 #include <microcell/net_shell.h>
@@ -41,7 +42,7 @@ struct CfgPatch {
 };
 
 // ============================================================================
-// Declarative microcell-style Wiring Manifest for ChromaField 20x20
+// Declarative microcell-style Wiring Manifest for ChromaField
 // ============================================================================
 
 // 1. Board Topology & Core Transports
@@ -299,6 +300,8 @@ static String buildStateJson() {
   c["pLed"] = engine.cfg.ledPin;
   c["pRx"]  = engine.cfg.midiRxPin;
   c["pTx"]  = engine.cfg.midiTxPin;
+  c["w"]    = MW;
+  c["h"]    = MH;
 
   String out;
   serializeJson(doc, out);
@@ -461,6 +464,53 @@ static void setupAsyncWebServer() {
     req->send(200, "text/plain", "OK");
   });
 
+  // HTTP firmware upload (same contract as the companion / mc::NetHttpSync: multipart field
+  // "update" -> POST /update). Used by the Web UI and `pio run -e ota -t upload` (curl).
+  server.on("/update", HTTP_POST,
+    [](AsyncWebServerRequest* req) {
+      bool ok = !Update.hasError();
+      AsyncWebServerResponse* res = req->beginResponse(ok ? 200 : 500, "text/plain", ok ? "OK" : Update.errorString());
+      res->addHeader("Connection", "close");
+      req->send(res);
+      if (ok) {
+        net.setOtaProgress(true, 100);
+        mc::logPrintf("Web OTA success, rebooting");
+        net.requestReboot(800);
+      } else {
+        net.setOtaProgress(false, 0);
+        mc::logPrintf("Web OTA error: %s", Update.errorString());
+      }
+    },
+    [](AsyncWebServerRequest* req, const String& filename, size_t index, uint8_t* data, size_t len, bool final) {
+      if (index == 0) {
+        // A previous upload that died mid-way leaves the updater open; clear it so this one can begin.
+        if (Update.isRunning()) Update.abort();
+        req->onDisconnect([]() {
+          if (Update.isRunning()) {
+            Update.abort();
+            net.setOtaProgress(false, 0);
+            mc::logPrintf("Web OTA aborted (client disconnected)");
+          }
+        });
+        net.setOtaProgress(true, 0);
+        mc::logPrintf("Web OTA start: %s", filename.c_str());
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+          mc::logPrintf("Update.begin failed: %s", Update.errorString());
+        }
+      }
+      if (len && Update.isRunning() && Update.write(data, len) != len) {
+        mc::logPrintf("Update.write failed: %s", Update.errorString());
+      }
+      size_t total = req->contentLength();
+      if (total > 0) {
+        uint8_t pct = static_cast<uint8_t>(min<size_t>(99, ((index + len) * 100ULL) / total));
+        if (pct != net.otaProgress()) net.setOtaProgress(true, pct);
+      }
+      if (final && Update.isRunning() && !Update.end(true)) {
+        mc::logPrintf("Update.end failed: %s", Update.errorString());
+      }
+    });
+
   server.begin();
   httpStarted = true;
 }
@@ -597,7 +647,8 @@ static void renderTask(void*) {
       params.handleMidiCc(m);
     });
 
-    engine.step(dt, leds);
+    if (net.isOtaActive()) engine.renderProgress(leds, net.otaProgress());
+    else                   engine.step(dt, leds);
     uint32_t t1 = micros();
 
     if (prevLearn >= 0 && engine.learningCcSlot < 0) pendingBroadcastState = true;
@@ -667,7 +718,7 @@ void setup() {
   xTaskCreatePinnedToCore(renderTask, "ChromaRender", 8192, nullptr, 3, nullptr, 1);
 #endif
 
-  mc::logPrintf("ChromaField 20x20 boot complete (LED:G%u RX:G%u USB:%s)",
+  mc::logPrintf("ChromaField %dx%d boot complete (LED:G%u RX:G%u USB:%s)", MW, MH,
                 engine.cfg.ledPin, engine.cfg.midiRxPin,
                 midiUsb.isSupported() ? "ON" : "OFF");
 }
