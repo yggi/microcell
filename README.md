@@ -15,6 +15,8 @@ devices/
   companion/              AtomS3R + Launchkey Mini MK4 + SAM2695 suitcase companion
   chromafield/            ESP32-S3/C3 LED matrix / strip MIDI visualizer (any WxH, down to 1D)
   chipcell/               ESP32-S3/C3 four-voice retro chip synth: MIDI in, 1-bit PDM line out or piezo
+examples/
+  input_monitor/          the input modules on real pins, printed over USB serial (bring-up of a device's controls)
 ```
 
 Each `devices/<name>/` is a standalone PlatformIO project that pulls in the library via `lib_extra_dirs = ../../lib`.
@@ -35,6 +37,8 @@ Each `devices/<name>/` is a standalone PlatformIO project that pulls in the libr
 | `net_shell.h`, `net_http_sync.h` | on-demand Core-0 Wi-Fi/HTTP/OTA shell, `/api/params` |
 | `log.h` | `mc::RemoteLog` (UDP :5555) |
 | `chip/osc.h`, `chip/kits.h`, `chip/chip.h` | `mc::chip::Chip`: four chip voices (pulse, 4-bit triangle, saw, wavetable, pitched LFSR noise; ring, sync, xor), a frame clock stepping envelopes, arps and sweeps, a melody and a rhythm engine, filter and crush; pure, integer at audio rate |
+| `sig/` (`sig.h`) | the signal layer, pure: `Calibration` and `RangeLearner` (unipolar or centred, deadzone), `OnePole` and `OneEuro` smoothing, response curves, `Steps` with hysteresis and `degreeNote` (scale degrees to notes), `Hysteresis`, `Debounce` and `Gestures` (tap, double, hold, long), `TouchSignal` (a pad's baseline, gate, strike velocity and pressure), encoder `Quadrature`, `Detents` and `Acceleration`, `Axis` (one continuous input's whole chain) and `Ribbon` |
+| `in/touch.h`, `in/analog.h`, `in/encoder.h`, `in/button.h` | input drivers, thin: touch pads (S2/S3 touch channels), oversampled ADC reads in millivolts, an encoder by the pulse counter (by interrupt where there is none, as on the C3), a button with gestures |
 
 ## Develop
 
@@ -42,6 +46,9 @@ Each `devices/<name>/` is a standalone PlatformIO project that pulls in the libr
 nix-shell                          # at the repo root; first run creates .pio-venv with PlatformIO
 
 pio test -e native                 # library tests
+
+cd examples/input_monitor
+pio run -t upload -t monitor       # watch a device's touch pads, joystick and encoder over serial
 
 cd devices/companion
 pio run                            # AtomS3R firmware (see devices/companion/README.md for flashing/OTA)
