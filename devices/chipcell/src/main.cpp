@@ -16,11 +16,11 @@
 #include <microcell/log.h>
 #include <microcell/net_http_sync.h>
 #include <microcell/net_shell.h>
+#include <microcell/out/audio_pdm.h>
 #include <microcell/storage.h>
 #include <microcell/uart_midi.h>
 #include <microcell/usb_device_midi.h>
 
-#include "audio_out.h"
 #include "board_chipcell.h"
 #include "controls.h"
 #include "web_ui.h"
@@ -33,6 +33,7 @@ static mc::UartMidiIn midiUart;
 static mc::UsbDeviceMidi midiUsb;
 static mc::NetShell net(wifiStore, nullptr, board::chipcell::NET_CONFIG);
 static mc::NetHttpSync http(80);
+using AudioOut = mc::out::AudioPdm;
 static AudioOut audio;
 static Chip chip;
 

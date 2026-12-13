@@ -17,6 +17,9 @@ devices/
   chipcell/               ESP32-S3/C3 four-voice retro chip synth: MIDI in, 1-bit PDM line out or piezo
 examples/
   input_monitor/          the input modules on real pins, printed over USB serial (bring-up of a device's controls)
+  light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)
+tools/
+  chroma_golden/          replays one session on ChromaField's engine at a commit and now, compares every frame
 ```
 
 Each `devices/<name>/` is a standalone PlatformIO project that pulls in the library via `lib_extra_dirs = ../../lib`.
@@ -40,6 +43,9 @@ Each `devices/<name>/` is a standalone PlatformIO project that pulls in the libr
 | `sig/` (`sig.h`) | the signal layer, pure: `Calibration` and `RangeLearner` (unipolar or centred, deadzone), `OnePole` and `OneEuro` smoothing, response curves, `Steps` with hysteresis and `degreeNote` (scale degrees to notes), `Hysteresis`, `Debounce` and `Gestures` (tap, double, hold, long), `TouchSignal` (a pad's baseline, gate, strike velocity and pressure), encoder `Quadrature`, `Detents` and `Acceleration`, `Axis` (one continuous input's whole chain) and `Ribbon` |
 | `in/touch.h`, `in/analog.h`, `in/encoder.h`, `in/button.h` | input drivers, thin: touch pads (S2/S3 touch channels), oversampled ADC reads in millivolts, an encoder by the pulse counter (by interrupt where there is none, as on the C3), a button with gestures |
 | `route/decl.h`, `route/bus.h`, `route/router.h` | inputs and routes, pure: a device's declared inputs (`InputDecl`) publish on a `Bus`; a `RouteTable` (defaults, edited over SysEx, saved for NVS) sends them through a `Router` to controls (set, stepped, modulated with the sum over routes) or to MIDI out (note, CC, relative CC, NRPN, bend, poly and channel pressure) |
+| `out/light.h` | the light output, pure: a frame in logical order to the LEDs as wired (serpentine, origin, rows or columns), colour order, gamma with the pushes layers send each frame, brightness and a current cap; a test pattern and a progress bar |
+| `out/ws2812.h`, `out/audio_pdm.h`, `out/digital.h` | output drivers: WS2812 by RMT (no FastLED), the 1-bit PDM audio out (from ChipCell), a status LED, sync pulses (`Pulse`, `Blink`) and PWM |
+| `chroma/field.h` | `mc::chroma::Field`: ChromaField's engine (`chroma_melody` and `chroma_rhythm` over one frame), pure, any WxH at run time up to its capacity; its rhythm pushes the light output's gamma (`gammaPush`) |
 
 ## Develop
 

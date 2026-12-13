@@ -1,17 +1,18 @@
 #pragma once
-// The audio out: one GPIO carrying the mix as a 1-bit PDM stream (I2S PDM TX in DAC line mode,
+// The audio output's driver: one GPIO carrying the mix as a 1-bit PDM stream (I2S PDM TX in DAC line mode,
 // fed by DMA), for an RC low-pass to line level or a piezo through a resistor. A second GPIO can
 // carry the same stream inverted (routed in the GPIO matrix, no extra peripheral) to drive a piezo
 // bridged across the two pins, twice the swing.
 // Read from ESP-IDF 5.3's driver/i2s_pdm.h (PDM TX and its DAC line mode on the S3 and C3), not
-// yet run on hardware.
+// yet run on hardware. Moved from devices/chipcell/src/audio_out.h; wiring in that device's README.
+#ifdef ARDUINO
 #include <Arduino.h>
 #include <driver/gpio.h>
 #include <driver/i2s_pdm.h>
 #include <esp_rom_gpio.h>
 #include <soc/gpio_sig_map.h>
 
-namespace chipcell {
+namespace mc::out {
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 static constexpr uint32_t PDM_OUT_SIGNAL = I2S0O_SD_OUT_IDX;
@@ -19,7 +20,7 @@ static constexpr uint32_t PDM_OUT_SIGNAL = I2S0O_SD_OUT_IDX;
 static constexpr uint32_t PDM_OUT_SIGNAL = I2SO_SD_OUT_IDX;
 #endif
 
-class AudioOut {
+class AudioPdm {
 public:
   static constexpr size_t BLOCK = 64; // samples a DMA buffer: 2 ms at 32 kHz
 
@@ -78,4 +79,5 @@ private:
   bool ok = false;
 };
 
-} // namespace chipcell
+}  // namespace mc::out
+#endif  // ARDUINO
