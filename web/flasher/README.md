@@ -9,9 +9,10 @@ Firmware for microcell devices from a browser, and the module cell-universe lift
 | `src/flow.ts` | `updateAndKeep`: status, update, the reboot waited for, the new version confirmed and its checks waited for; says when it came back on the old one |
 | `src/release.ts` | `Releases`: the index, a release, its files, each checked against its SHA-256 and an app against its signature (WebCrypto) |
 | `src/keys.ts` | the keys a firmware may be signed by, written by `tools/release/release.py keys-header` |
+| `src/discover.ts` | every MIDI port greeted (hello, `01`) and asked for its update status: a device with updates, one from before them, or one guessed from its port's name; what the page offers each |
 | `src/midi.ts` | Web MIDI as a `Link`: configuration ports, and a port coming back after a reboot |
 | `src/serial.ts`, `src/md5.ts` | a full flash over Web Serial with esptool-js (Apache-2.0): settings and partition table read first, each region checked by MD5 |
-| `src/page.ts`, `index.html` | the standalone page |
+| `src/page.ts`, `index.html` | the standalone page: finds the device by itself, picks its builds, updates it over MIDI, else walks through a full flash over USB (download mode by `48` where its firmware has updates, else BOOT and RESET by hand) |
 
 ```bash
 npm ci

@@ -148,3 +148,19 @@ export function parse(m: ArrayLike<number>): Reply | null {
       return null;
   }
 }
+
+/** The protocol's hello (01) and its reply (02): who a device is and what it runs, with or without updates. */
+export const HELLO = 0x01;
+export const HELLO_REPLY = 0x02;
+
+export interface Hello {
+  readonly device: string;
+  readonly version: string;
+}
+
+/** A hello reply's device and firmware version (docs/control-protocol.md), or null for any other message. */
+export function parseHello(m: ArrayLike<number>): Hello | null {
+  if (m.length < 17 || HEADER.some((b, i) => m[i] !== b) || m[4] !== HELLO_REPLY || m[m.length - 1] !== 0xf7) return null;
+  const [device = '', version = ''] = strings(Array.from(m).slice(15, m.length - 1), 0, 2);
+  return device ? { device, version } : null;
+}
