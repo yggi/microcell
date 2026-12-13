@@ -2,21 +2,12 @@
 #include <Arduino.h>
 #include <microcell/net_shell.h>
 #include <microcell/uart_midi.h>
+#include "pins.h"
 
 // Compile-time board topology for ChromaField (ESP32-S3 & ESP32-C3). Matrix geometry
 // (MATRIX_W / MATRIX_H) is an engine concern, see engine.h.
 // Hardware defaults remain overridable via platformio.ini build_flags and runtime NVS config.
 namespace board::chromafield {
-
-#ifndef LED_DATA_PIN
-  #define LED_DATA_PIN 13
-#endif
-#ifndef MIDI_RX_PIN
-  #define MIDI_RX_PIN 11
-#endif
-#ifndef MIDI_TX_PIN
-  #define MIDI_TX_PIN 12
-#endif
 
 constexpr uint8_t  DEFAULT_LED_PIN     = LED_DATA_PIN;
 constexpr int      DEFAULT_MIDI_RX_PIN = MIDI_RX_PIN;
