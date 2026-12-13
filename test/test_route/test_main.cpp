@@ -385,6 +385,81 @@ void test_routes_list_in_parts() {
   for (auto& m : out.msgs) TEST_ASSERT_TRUE(m.size() <= SysExWriter::CAP);
 }
 
+
+// ---------------------------------------------------------------- the light's frame (FRAME?, 50)
+
+struct Frames : FrameSource {
+  int w, h;
+  std::vector<uint8_t> px;
+  uint32_t t = 1000;
+  Frames(int w_, int h_) : w(w_), h(h_), px(static_cast<size_t>(w_ * h_ * 3)) {
+    for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint8_t>(i * 37 + 200);
+  }
+  int width() const override { return w; }
+  int height() const override { return h; }
+  const uint8_t* rgb() const override { return px.data(); }
+  uint32_t nowMs() const override { return t; }
+};
+
+// What a FRAME reply's packed bytes hold.
+static std::vector<uint8_t> unpacked(const std::vector<uint8_t>& m, size_t from) {
+  std::vector<uint8_t> out;
+  for (size_t i = from; i < m.size() - 1;) {
+    const uint8_t top = m[i++];
+    for (int j = 0; j < 7 && i < m.size() - 1; ++j) out.push_back(static_cast<uint8_t>(m[i++] | (((top >> j) & 1) << 7)));
+  }
+  return out;
+}
+
+void test_frame_read_in_parts_on_the_config_port_only() {
+  ControlTable t(DEV);
+  Host h;
+  ControlProtocol p(t, h);
+  Out out;
+  auto q = sx(proto::FRAME_REQ);
+  p.setConfigPort(1);
+  p.handleSysEx(q.data(), q.size(), out, 1);
+  TEST_ASSERT_EQUAL_HEX8(proto::NAK, out.msgs.back()[4]);  // no light handed over
+  TEST_ASSERT_EQUAL_UINT8(proto::NAK_UNKNOWN, out.msgs.back()[6]);
+
+  Frames f(16, 16);
+  p.setFrames(&f);
+  out.msgs.clear();
+  p.handleSysEx(q.data(), q.size(), out, 0);  // the music port
+  TEST_ASSERT_EQUAL_UINT8(proto::NAK_PORT, out.msgs.back()[6]);
+
+  out.msgs.clear();
+  p.handleSysEx(q.data(), q.size(), out, 1);
+  TEST_ASSERT_EQUAL(6, out.msgs.size());  // 16 rows of 48 bytes, 3 to a part
+  std::vector<uint8_t> all;
+  for (size_t k = 0; k < out.msgs.size(); ++k) {
+    const auto& m = out.msgs[k];
+    TEST_ASSERT_TRUE(m.size() <= 256);
+    TEST_ASSERT_EQUAL_HEX8(proto::FRAME, m[4]);
+    TEST_ASSERT_EQUAL_UINT16(16, rd14(&m[5]));
+    TEST_ASSERT_EQUAL_UINT16(16, rd14(&m[7]));
+    TEST_ASSERT_EQUAL_UINT16(k * 3, rd14(&m[9]));
+    TEST_ASSERT_EQUAL_UINT8(k == 5 ? 1 : 3, m[11]);
+    TEST_ASSERT_EQUAL_UINT8(k == 5 ? 1 : 0, m[12]);
+    for (size_t i = 5; i < m.size() - 1; ++i) TEST_ASSERT_EQUAL_UINT8(0, m[i] & 0x80);
+    auto b = unpacked(m, 13);
+    all.insert(all.end(), b.begin(), b.end());
+  }
+  TEST_ASSERT_EQUAL(f.px.size(), all.size());
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(f.px.data(), all.data(), all.size());
+
+  // at most 15 a second
+  out.msgs.clear();
+  f.t += 30;
+  p.handleSysEx(q.data(), q.size(), out, 1);
+  TEST_ASSERT_EQUAL(1, out.msgs.size());
+  TEST_ASSERT_EQUAL_UINT8(proto::NAK_BUSY, out.msgs.back()[6]);
+  f.t += 40;
+  out.msgs.clear();
+  p.handleSysEx(q.data(), q.size(), out, 1);
+  TEST_ASSERT_EQUAL_HEX8(proto::FRAME, out.msgs[0][4]);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_map_value_and_curves);
@@ -400,5 +475,6 @@ int main(int, char**) {
   RUN_TEST(test_manifest_has_inputs_and_routes);
   RUN_TEST(test_sysex_routes);
   RUN_TEST(test_routes_list_in_parts);
+  RUN_TEST(test_frame_read_in_parts_on_the_config_port_only);
   return UNITY_END();
 }

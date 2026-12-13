@@ -49,8 +49,10 @@ Numbers are 7-bit groups, most significant first: u14 two bytes, u21 three, u32 
 | `32` set route, index, route (12 bytes) | `7F` ack or `7E` nak (2: index past the end, an unknown input or target, a CC or note over 127); index = count appends, an empty route (source 7F) removes the one at index |
 | `34` store routes | `7F` ack or `7E` nak (4: not kept) |
 | `35` default routes | `7F` ack: the firmware's routes again (live, not yet stored) |
+| `50` frame | `51` width (u14), height (u14), first row (u14), rows, last (0/1), the rows' RGB packed 8-to-7, in parts of whole rows of up to 168 bytes |
 
 The route commands answer `7E` nak 1 on a device without inputs.
+The frame is what a device with light shows, for a preview: its LEDs in logical order (rows top-down, left to right), RGB before gamma, read as it stands (a frame drawn meanwhile may show in part). Only on the configuration port (elsewhere `7E` nak 13), at most 15 a second (sooner, `7E` nak 5); a device without light answers nak 1. ChromaField and SoundPal Color answer it.
 A route is 12 bytes: source (the input's index), target, number (u14), channel (1..16), lo (u14), hi (u14), curve, curve amount (0..127 for 0..1), flags (bit 0 on).
 lo and hi are -1..1 as 8192 ± 8191 (so 0 is exact).
 Targets: 1 control (number: its NRPN; set to lo..hi of its range, stepped by a relative input), 2 mod (lo..hi of the control's range added to its value, summed over routes), 3 CC, 4 relative CC (64 ± steps), 5 NRPN (14-bit), 6 pitch bend, 7 note (by the input's gate; number 16383: the note the device gave the input), 8 poly pressure, 9 channel pressure.

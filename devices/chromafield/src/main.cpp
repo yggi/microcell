@@ -380,6 +380,15 @@ private:
 static ChromaHost chromaHost;
 mc::ControlProtocol protocol(controlTable, chromaHost);
 
+// Its frame for a preview over SysEx (FRAME?, 50), read where Core 1 draws it.
+struct EngineFrames : mc::FrameSource {
+  int width() const override { return engine.MW; }
+  int height() const override { return engine.MH; }
+  const uint8_t* rgb() const override { return engine.previewRgb; }
+  uint32_t nowMs() const override { return millis(); }
+};
+static EngineFrames engineFrames;
+
 // A control set from Core 0 (HTTP, WebSocket): by id, queued to the render core. Restart-only
 // controls are refused here; the web UI's pin form keeps its own Save & Reboot path.
 static bool requestControl(const char* id, float v) {
@@ -925,6 +934,7 @@ void setup() {
                 midiUsb.isSupported() ? "ON" : "OFF");
   updates.setVersion(CHROMAFIELD_VERSION);
   protocol.setExtension(&updates);
+  protocol.setFrames(&engineFrames);
   health.pass(mc::ota::CHECK_SETUP);
 }
 

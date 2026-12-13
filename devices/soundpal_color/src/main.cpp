@@ -295,6 +295,15 @@ private:
 
 static Host host;
 static mc::ControlProtocol protocol(controlTable, host);
+
+// Its matrix's frame for a preview over SysEx (FRAME?, 50), read where the light task draws it.
+struct FieldFrames : mc::FrameSource {
+  int width() const override { return field.MW; }
+  int height() const override { return field.MH; }
+  const uint8_t* rgb() const override { return field.previewRgb; }
+  uint32_t nowMs() const override { return millis(); }
+};
+static FieldFrames fieldFrames;
 uint8_t Host::protocolMgmt() { return protocol.managementChannel(); }
 void Host::setProtocolMgmt(uint8_t ch) { protocol.setManagementChannel(ch); }
 
@@ -610,7 +619,7 @@ static void controlTask(void*) {
     SysExReq rq;
     while (xQueueReceive(sysexQueue, &rq, 0) == pdTRUE) {
       replyOut.src = rq.src;
-      protocol.handleSysEx(rq.data, rq.len, replyOut);
+      protocol.handleSysEx(rq.data, rq.len, replyOut, rq.src);
     }
 
     if (now - lastBattery >= 200) {
@@ -729,6 +738,7 @@ void setup() {
   const int bad = controlTable.firstProblem();
   if (bad >= 0) mc::logPrintf("controls.h: control %d (%s) is malformed", bad, controlTable.at(bad).id);
   protocol.setRoutes(&routeTable);
+  protocol.setFrames(&fieldFrames);
   loadState();
 
   midiUsb.begin(bsp::USB_PRODUCT_NAME, bsp::USB_MANUFACTURER, 2, bsp::USB_CABLE_NAMES);
