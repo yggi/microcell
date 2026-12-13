@@ -30,13 +30,18 @@ The version is compiled in through each device's version macro (`CHIPCELL_VERSIO
 
 - whose bootloader or app is not an ESP image for the target's chip (the image header's chip id);
 - whose partition table lacks two OTA slots and otadata;
-- whose app is bigger than its smallest OTA slot (1.25 MB with `default.csv`).
+- whose app is bigger than its smallest OTA slot.
 
 It records the flash size from the bootloader's header, the app's ESP-IDF version and its headroom, and the manifest the controls produce with the env's own `-D` flags (compiled natively, so it is the firmware's byte for byte).
 
 ## The partition table
 
-Pinned to Arduino's `default.csv` in each device's `platformio.ini`, the table every unit has had so far: nvs, otadata, two 1.25 MB app slots, SPIFFS, coredump. An update writes only the spare app slot; the table, the bootloader and nvs change only by a full flash over USB.
+Pinned in each device's `platformio.ini`, from Arduino's tables:
+
+- **ChipCell:** `default.csv`, the table every unit has had so far: nvs, otadata, two 1.25 MB app slots, SPIFFS, coredump.
+- **ChromaField:** `min_spiffs.csv`: two 1.875 MB app slots and a 128 KB SPIFFS it doesn't use. Its app (about 1.32 MB) outgrew `default.csv`'s slots. nvs sits where it did, so a unit moving over keeps its settings, but the move is a full flash over USB.
+
+An update writes only the spare app slot; the table, the bootloader and nvs change only by a full flash over USB.
 
 ## `release.json`
 
