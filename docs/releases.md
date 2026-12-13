@@ -43,6 +43,27 @@ Pinned in each device's `platformio.ini`, from Arduino's tables:
 
 An update writes only the spare app slot; the table, the bootloader and nvs change only by a full flash over USB.
 
+## Rollback
+
+A new firmware proves itself before it is kept (`lib/microcell_core/src/microcell/ota/health.h`). After an update (Wi-Fi `/update` or ArduinoOTA today, SysEx next), the bootloader starts the new app as *pending verify*. Until the app marks itself valid, any reset (a crash, the watchdog, a power cut) boots the previous app again.
+
+- The Arduino core would mark it valid during init; `MC_OTA_HEALTH()` stops that (`verifyRollbackLater()`), and the device decides instead.
+- **Kept** when `setup()` returned, the controls table is sound, `loop()` runs, every check the device added passed, and 10 s have gone by.
+- **Rolled back** at once when a check fails, or 60 s after boot when one is still outstanding.
+- A host's confirmation (`CHECK_HOST`) joins the required checks when updates arrive over SysEx.
+- A full flash over USB leaves nothing pending, so it is never rolled back: it is the way back when all else fails.
+- The prebuilt Arduino libraries enable rollback (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` in esp32-arduino-lib-builder's `configs/defconfig.common`, release/v5.3, read 2026-12-13). `ota/health_esp.h` refuses to build without it, so every CI build proves it.
+
+### Proving it on a unit
+
+Every device has two builds that must be rolled back, `selftest-stall` (never reports `setup()`, so the deadline passes) and `selftest-crash` (aborts 5 s after boot). CI keeps them as artifacts. On a unit with Wi-Fi:
+
+1. Flash a good build over USB and note its version (the web page or the identity reply).
+2. Send `selftest-stall` as an update: `curl -F update=@firmware.bin http://chipcell.local/update`.
+3. The serial log says `ota: new firmware … pending verify`; after 60 s, `rolling back`; the unit comes back on the version from step 1.
+4. The same with `selftest-crash`: it aborts once, and the next boot is the previous version.
+5. Send a good build: after 10 s, `ota: checks passed, firmware kept`; reset it and it stays.
+
 ## `release.json`
 
 ```json
@@ -84,4 +105,4 @@ python3 tools/release/release.py manifest --target chipcell/s3-supermini --versi
 
 ## Next
 
-Signing each app, rollback with a self-test, updates over the SysEx config port and a web flasher follow, in that order; see the proposal linked from [yggi/cell-universe#180](https://github.com/yggi/cell-universe/issues/180).
+Signing each app with updates over the SysEx config port, then a web flasher, follow; see the proposal linked from [yggi/cell-universe#180](https://github.com/yggi/cell-universe/issues/180).
