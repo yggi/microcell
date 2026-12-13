@@ -22,6 +22,8 @@ examples/
 tools/
   chroma_golden/          replays one session on ChromaField's engine at a commit and now, compares every frame
   release/                what CI builds, checks and publishes as a release (docs/releases.md)
+web/
+  flasher/                updates over USB MIDI and full flashes over USB serial, from a browser (on Pages at /flasher/)
 ```
 
 Each `devices/<name>/` is a standalone PlatformIO project that pulls in the library via `lib_extra_dirs = ../../lib`.

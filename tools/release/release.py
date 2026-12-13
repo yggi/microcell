@@ -6,7 +6,7 @@ Standard library only. Subcommands:
   flags DEVICE ENV                the -D flags an env's build_flags resolve to (platformio.ini)
   manifest  --target D/B ...      the controls manifest a build carries, by the native compiler
   collect   --target D/B ...      a build's images checked, signed and described (target.json)
-  keys-header [--check]           ota/keys.h from tools/release/keys/*.pub.pem
+  keys-header [--check]           ota/keys.h and the flasher's keys.ts from tools/release/keys/*.pub.pem
   assemble  --version V ...       every target into one release: release.json and flat assets
   site      --release DIR ...     the Pages tree firmware/: each release, index.json
 """
@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGETS = Path(__file__).resolve().parent / "targets.json"
 KEYS = Path(__file__).resolve().parent / "keys"
 KEYS_HEADER = ROOT / "lib/microcell_core/src/microcell/ota/keys.h"
+KEYS_TS = ROOT / "web/flasher/src/keys.ts"
 # SubjectPublicKeyInfo of a P-256 key, before its 65-byte uncompressed point.
 P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 SCHEMA = 1
@@ -201,6 +202,21 @@ def keys_header(keys_dir: Path = KEYS) -> str:
         "} // namespace mc::ota::keys",
         "",
     ]
+    return "\n".join(lines)
+
+
+def keys_ts(keys_dir: Path = KEYS) -> str:
+    """web/flasher/src/keys.ts: the same keys, for the flasher to check a release before sending it."""
+    lines = [
+        "// The keys a firmware may be signed by (docs/releases.md, \"Signing\"). Written by",
+        "// tools/release/release.py keys-header from tools/release/keys/*.pub.pem; never edit by hand.",
+        "",
+        "/** Each key's uncompressed P-256 point, in hex. */",
+        "export const KEYS: Record<string, string> = {",
+    ]
+    for p in sorted(keys_dir.glob("*.pub.pem")):
+        lines.append(f"  {p.name[: -len('.pub.pem')]}: '{public_point(p.read_text()).hex()}',")
+    lines += ["};", ""]
     return "\n".join(lines)
 
 
@@ -504,13 +520,13 @@ def main(argv: list[str] | None = None) -> int:
                          args.notes, load_targets()["family"])
             print(f"{r['version']}: {len(r['targets'])} targets")
         elif args.cmd == "keys-header":
-            text = keys_header()
-            if args.check:
-                if KEYS_HEADER.read_text() != text:
-                    raise ReleaseError("ota/keys.h is not what tools/release/keys/ says: run keys-header")
-            else:
-                KEYS_HEADER.write_text(text)
-            print(KEYS_HEADER.relative_to(ROOT))
+            for path, text in ((KEYS_HEADER, keys_header()), (KEYS_TS, keys_ts())):
+                if args.check:
+                    if not path.exists() or path.read_text() != text:
+                        raise ReleaseError(f"{path.relative_to(ROOT)} is not what tools/release/keys/ says: run keys-header")
+                else:
+                    path.write_text(text)
+                print(path.relative_to(ROOT))
         elif args.cmd == "site":
             i = site(args.release, args.next, args.out, load_targets()["family"])
             print(f"latest {i['latest']}, {len(i['releases'])} releases" + (", next" if "next" in i else ""))
