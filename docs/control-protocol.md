@@ -44,6 +44,16 @@ Numbers are 7-bit groups, most significant first: u14 two bytes, u21 three, u32 
 | `20` names, bank | `21` bank, count, count × (name, 00) |
 | `22` dump, bank, slot | `23` bank, slot, last, count, pairs as `13`, in parts |
 | `24` store, bank, slot | `7F` ack, cmd, or `7E` nak, cmd, reason (1 unknown, 2 range, 3 read-only, 4 failed) |
+| `30` routes | `31` first, last (0/1), count, count × route (12 bytes), in parts of up to 16 |
+| `32` set route, index, route (12 bytes) | `7F` ack or `7E` nak (2: index past the end, an unknown input or target, a CC or note over 127); index = count appends, an empty route (source 7F) removes the one at index |
+| `34` store routes | `7F` ack or `7E` nak (4: not kept) |
+| `35` default routes | `7F` ack: the firmware's routes again (live, not yet stored) |
+
+The route commands answer `7E` nak 1 on a device without inputs.
+A route is 12 bytes: source (the input's index), target, number (u14), channel (1..16), lo (u14), hi (u14), curve, curve amount (0..127 for 0..1), flags (bit 0 on).
+lo and hi are -1..1 as 8192 ± 8191 (so 0 is exact).
+Targets: 1 control (number: its NRPN; set to lo..hi of its range, stepped by a relative input), 2 mod (lo..hi of the control's range added to its value, summed over routes), 3 CC, 4 relative CC (64 ± steps), 5 NRPN (14-bit), 6 pitch bend, 7 note (by the input's gate; number 16383: the note the device gave the input), 8 poly pressure, 9 channel pressure.
+Curves: 0 lin, 1 exp, 2 log, 3 s.
 
 A request longer than 128 bytes is dropped. Replies leave by the port the request came on.
 
@@ -62,4 +72,7 @@ JSON, ASCII, served at `/api/manifest` and by SysEx `03`:
 ```
 
 A control may also carry `cc` (its default performance CC), `unit`, `options` (an enum's labels, from `lo`), `persist` (kept in flash), `reboot` (applied after a restart) and `hidden`.
+A device with input modules adds `inputs` (each `id`, `label` and `kind`: `unipolar`, `bipolar`, `gate`, `relative` or `pad`) and `routes`, its default routes (`source` and `control` by id, `target`, `channel`, `number`, `lo`, `hi`, and `curve`, `amount`, `on` where they aren't the default); a device without them has the manifest it always had.
+The live routes, which a host may have edited, are read with `30`.
+
 A host keeps the manifest it was built against and compares the hash `hello` returns; a different hash means the device runs other controls, and its manifest can be read over SysEx.
