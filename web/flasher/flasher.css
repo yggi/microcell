@@ -13,3 +13,11 @@ button:disabled { opacity: .4; cursor: default; }
 progress { width: 100%; height: .6rem; }
 pre { white-space: pre-wrap; background: color-mix(in srgb, var(--line) 35%, transparent); padding: .75rem; border-radius: 6px; min-height: 4rem; font-size: 13px; }
 a { color: var(--accent); }
+.status { font-size: 1.05rem; margin: .25rem 0 .5rem; }
+button.primary { background: var(--accent); color: var(--bg); }
+button.quiet { border-color: var(--line); color: var(--muted); }
+summary { cursor: pointer; }
+summary h2 { display: inline; }
+ol { padding-left: 1.25rem; }
+li { margin: .5rem 0; }
+[hidden] { display: none !important; }
