@@ -30,7 +30,8 @@ The version is compiled in through each device's version macro (`CHIPCELL_VERSIO
 
 - whose bootloader or app is not an ESP image for the target's chip (the image header's chip id);
 - whose partition table lacks two OTA slots and otadata;
-- whose app is bigger than its smallest OTA slot.
+- whose app is bigger than its smallest OTA slot;
+- whose app carries no tag for its device (`MCIMG1:<device>`, written by `MC_OTA_UPDATES()`), the tag an update over SysEx is checked against.
 
 It records the flash size from the bootloader's header, the app's ESP-IDF version and its headroom, and the manifest the controls produce with the env's own `-D` flags (compiled natively, so it is the firmware's byte for byte).
 
@@ -45,12 +46,12 @@ An update writes only the spare app slot; the table, the bootloader and nvs chan
 
 ## Rollback
 
-A new firmware proves itself before it is kept (`lib/microcell_core/src/microcell/ota/health.h`). After an update (Wi-Fi `/update` or ArduinoOTA today, SysEx next), the bootloader starts the new app as *pending verify*. Until the app marks itself valid, any reset (a crash, the watchdog, a power cut) boots the previous app again.
+A new firmware proves itself before it is kept (`lib/microcell_core/src/microcell/ota/health.h`). After an update (over SysEx, or Wi-Fi `/update` and ArduinoOTA in development builds), the bootloader starts the new app as *pending verify*. Until the app marks itself valid, any reset (a crash, the watchdog, a power cut) boots the previous app again.
 
 - The Arduino core would mark it valid during init; `MC_OTA_HEALTH()` stops that (`verifyRollbackLater()`), and the device decides instead.
 - **Kept** when `setup()` returned, the controls table is sound, `loop()` runs, every check the device added passed, and 10 s have gone by.
 - **Rolled back** at once when a check fails, or 60 s after boot when one is still outstanding.
-- A host's confirmation (`CHECK_HOST`) joins the required checks when updates arrive over SysEx.
+- An update over SysEx is kept only once the host that sent it confirms it (`45`, [control-protocol.md](control-protocol.md)): the device notes it in NVS before rebooting, and `CHECK_HOST` joins the required checks.
 - A full flash over USB leaves nothing pending, so it is never rolled back: it is the way back when all else fails.
 - The prebuilt Arduino libraries enable rollback (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` in esp32-arduino-lib-builder's `configs/defconfig.common`, release/v5.3, read 2026-12-13). `ota/health_esp.h` refuses to build without it, so every CI build proves it.
 
@@ -64,6 +65,25 @@ Every device has two builds that must be rolled back, `selftest-stall` (never re
 4. The same with `selftest-crash`: it aborts once, and the next boot is the previous version.
 5. Send a good build: after 10 s, `ota: checks passed, firmware kept`; reset it and it stays.
 
+## Signing
+
+Every app is signed: ECDSA P-256 over its SHA-256, the signature in `release.json` beside the app (`signature`: `key`, `ecdsa_p256` as r || s in hex). An update over SysEx is refused unless its signature verifies against a key the running firmware trusts (`ota/keys.h`).
+
+- **The release key** signs tags. Its private half is the repository secret `MICROCELL_SIGNING_KEY` and nowhere else; its public half is `tools/release/keys/release.pub.pem`. A release build trusts it alone (`MC_OTA_TRUST_DEV=0`) and has updates over Wi-Fi off (`MC_OTA_WIFI=0`).
+- **The dev key** signs everything else (pull requests, `next`, your own builds). Its private half is committed (`tools/release/keys/dev-signing-key.pem`): anyone can sign with it, so only development firmware trusts it.
+- No eFuses are burnt: no Secure Boot, no flash encryption. A full flash over USB is always the way back, and it ignores signatures.
+
+Making the release key, once, on a computer you trust:
+
+```bash
+openssl ecparam -name prime256v1 -genkey -noout -out microcell-release.pem   # keep it offline
+openssl ec -in microcell-release.pem -pubout -out tools/release/keys/release.pub.pem
+python3 tools/release/release.py keys-header                                # rewrites ota/keys.h
+# commit both; paste microcell-release.pem into Settings, Secrets, Actions, MICROCELL_SIGNING_KEY
+```
+
+A tag fails to build until both are in place.
+
 ## `release.json`
 
 ```json
@@ -76,13 +96,14 @@ Every device has two builds that must be rolled back, `selftest-stall` (never re
     "app": {"project": "…", "idf": "…", "built": "…", "slot_size": 1310720, "headroom": 0},
     "partitions": [{"label": "nvs", "type": 1, "subtype": 2, "offset": 36864, "size": 20480}],
     "files": [{"role": "bootloader|partitions|otadata|app", "path": "chipcell/s3-supermini/app.bin",
-               "asset": "chipcell-s3-supermini-app.bin", "offset": 65536, "size": 0, "sha256": "…"}],
+               "asset": "chipcell-s3-supermini-app.bin", "offset": 65536, "size": 0, "sha256": "…",
+               "signature": {"key": "release", "ecdsa_p256": "<r || s, hex>"}}],
     "manifest": {"hash": "a41b57c8", "path": "…/manifest.json", "asset": "…", "size": 0, "sha256": "…"}
   }]
 }
 ```
 
-`path` is where a file sits on Pages, under the release's folder; `asset` its name among the GitHub Release's assets. A full flash writes every file at its `offset`; an update sends `app` alone.
+`path` is where a file sits on Pages, under the release's folder; `asset` its name among the GitHub Release's assets. A full flash writes every file at its `offset`; an update sends `app` alone, with its signature (only the app carries one).
 
 ## Pages
 
@@ -105,4 +126,4 @@ python3 tools/release/release.py manifest --target chipcell/s3-supermini --versi
 
 ## Next
 
-Signing each app with updates over the SysEx config port, then a web flasher, follow; see the proposal linked from [yggi/cell-universe#180](https://github.com/yggi/cell-universe/issues/180).
+A web flasher (`web/flasher/`) and cell-universe's use of it follow; see the proposal linked from [yggi/cell-universe#180](https://github.com/yggi/cell-universe/issues/180).

@@ -9,6 +9,7 @@
 // builder configs/defconfig.common, release/v5.3, read 2026-12-13); a build without it stops here.
 #include <Arduino.h>
 #include <esp_ota_ops.h>
+#include <nvs.h>
 #include <microcell/log.h>
 #include "health.h"
 
@@ -30,6 +31,28 @@
 
 namespace mc::ota {
 
+// Kept in NVS across the reboot into a new app: whether the host that sent it must confirm it.
+inline bool hostFlag(bool clear) {
+  nvs_handle_t h;
+  if (nvs_open("mc_ota", NVS_READWRITE, &h) != ESP_OK) return false;
+  uint8_t v = 0;
+  nvs_get_u8(h, "host", &v);
+  if (clear && v) {
+    nvs_erase_key(h, "host");
+    nvs_commit(h);
+  }
+  nvs_close(h);
+  return v != 0;
+}
+
+inline void requireHostAfterReboot() {
+  nvs_handle_t h;
+  if (nvs_open("mc_ota", NVS_READWRITE, &h) != ESP_OK) return;
+  nvs_set_u8(h, "host", 1);
+  nvs_commit(h);
+  nvs_close(h);
+}
+
 class Health {
 public:
   HealthPolicy policy;
@@ -40,6 +63,8 @@ public:
     const esp_partition_t* running = esp_ota_get_running_partition();
     const bool pending = running && esp_ota_get_state_partition(running, &state) == ESP_OK &&
                          state == ESP_OTA_IMG_PENDING_VERIFY;
+    // An update over SysEx is kept only once its host confirms it (ota/receiver_esp.h).
+    if (hostFlag(true) && pending) requiredChecks |= checkBit(CHECK_HOST);
     policy.begin(pending, requiredChecks, millis());
     if (pending) {
       logPrintf("ota: new firmware on %s, pending verify: %lu s to pass checks 0x%08lx", running->label,

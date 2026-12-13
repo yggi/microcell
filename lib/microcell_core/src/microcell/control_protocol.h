@@ -37,6 +37,7 @@ namespace mc {
 //   32 ROUTE_SET index route           -> 7F ACK 32 | 7E NAK 32 reason (an empty route removes)
 //   34 ROUTES_STORE                    -> 7F ACK 34 | 7E NAK 34 reason (kept in NVS)
 //   35 ROUTES_DEFAULT                  -> 7F ACK 35 (the firmware's routes again, not yet stored)
+//   40..48 updates                     the configuration port only (ota/receiver.h, docs)
 //   any unknown command                -> 7E NAK cmd 01
 //
 // The Universal Device Inquiry (F0 7E <ch> 06 01 F7) is answered as MIDI 1.0 says, manufacturer
@@ -66,6 +67,15 @@ static constexpr size_t MANIFEST_CHUNK = 192; // ASCII bytes a MANIFEST message 
 static constexpr uint8_t PAIRS_PER_MSG = 32;   // value pairs a VALUES or DUMP message carries
 static constexpr uint8_t ROUTES_PER_MSG = 16;  // routes (12 bytes each) a ROUTES message carries
 } // namespace proto
+
+// Commands a part of the device answers itself (updates: ota/receiver.h), handed the payload
+// between the command and F7, and whether it came on the configuration port.
+class SysExExtension {
+public:
+  virtual ~SysExExtension() = default;
+  virtual bool owns(uint8_t cmd) const = 0;
+  virtual void handle(uint8_t cmd, const uint8_t* p, size_t plen, MidiOut& out, bool fromConfigPort) = 0;
+};
 
 // What a device gives the protocol: its values, and its programs.
 class ControlHost {
@@ -127,6 +137,8 @@ public:
   uint8_t configPortId() const { return configPort; }
   // A device with routes hands over its live table; without one, the route commands are unknown.
   void setRoutes(route::RouteTable* t) { routes = t; }
+  // Updates over SysEx (ota/receiver.h); without one, their commands are unknown.
+  void setExtension(SysExExtension* e) { extension = e; }
 
   bool isControl(const MidiMsg& m) const {
     if (m.isRealtime()) return false;
@@ -164,8 +176,9 @@ public:
     return true; // notes and the rest on a control channel are not content either
   }
 
-  // A complete SysEx message from any port; replies go to `out`. True when it was ours.
-  bool handleSysEx(const uint8_t* d, size_t len, MidiOut& out) {
+  // A complete SysEx message from any port (`port` as MidiMsg::port says it, 0xFF unknown);
+  // replies go to `out`. True when it was ours.
+  bool handleSysEx(const uint8_t* d, size_t len, MidiOut& out, uint8_t port = 0xFF) {
     if (len >= 6 && d[0] == 0xF0 && d[1] == 0x7E && d[3] == 0x06 && d[4] == 0x01) {
       identity(out);
       return true;
@@ -174,6 +187,10 @@ public:
     const uint8_t cmd = d[4];
     const uint8_t* p = d + 5;
     const size_t plen = len - 6; // between cmd and F7
+    if (extension && extension->owns(cmd)) {
+      extension->handle(cmd, p, plen, out, configPort != 0xFF && port == configPort);
+      return true;
+    }
     switch (cmd) {
       case proto::HELLO_REQ: hello(out); break;
       case proto::MANIFEST_REQ:
@@ -265,6 +282,7 @@ private:
   Sel sel[16];
   uint8_t bank[16] = {};
   route::RouteTable* routes = nullptr;
+  SysExExtension* extension = nullptr;
   SysExWriter w;
 
   // The live routes, in parts (an empty table is one part with count 0).

@@ -389,7 +389,11 @@ private:
     }
   }
 
+  // Unsigned, for development; release builds turn it off (MC_OTA_WIFI=0, docs/releases.md).
   void setupArduinoOta() {
+#if defined(MC_OTA_WIFI) && !MC_OTA_WIFI
+    return;
+#endif
     ArduinoOTA.setHostname(hostname.c_str());
     ArduinoOTA.onStart([this]() {
       setOtaProgress(true, 0);

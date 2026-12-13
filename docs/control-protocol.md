@@ -60,6 +60,23 @@ A request longer than 128 bytes is dropped. Replies leave by the port the reques
 
 The Universal Device Inquiry (`F0 7E <ch> 06 01 F7`) is answered: manufacturer 7D, family `01 00` (microcell), model (ChromaField `01 00`, ChipCell `02 00`, SoundPal Color `03 00`), version as four bytes (major, minor, patch, 0).
 
+## Updates
+
+A new app streamed into the device's spare OTA slot (`ota/receiver.h`), on the configuration port alone; on any other port, or DIN, every command is answered `7E` nak 13. Numbers as above; u32 is five bytes (4 + 7 + 7 + 7 + 7 bits). Bytes with their top bit set are packed 8-to-7: each group of up to 7 bytes goes as one byte of their top bits (bit *i* for byte *i*), then their low 7 bits.
+
+| Command | Payload | Answer |
+|---|---|---|
+| `40` begin | size (u32), model, SHA-256 of the image (32 bytes packed: 37) | `7F` ack, or `7E` nak: 5 busy, 6 bigger than the spare slot, 7 another model, 9 the flash refused (as when the running app is still pending verify) |
+| `41` data | sequence (u21, from 0), up to 98 bytes of the image packed (112) | `42` next sequence (u21), or `7E` nak 8 with the sequence expected (u21): resend from there; nak 10 when the first chunk is not an app image for this chip |
+| `43` end | the signature: ECDSA P-256 over the image's SHA-256, r and s (64 bytes packed: 74) | `7F` ack, then the device reboots into the new app; or `7E` nak: 6 short, 11 not the SHA-256 announced, 14 not this device's firmware, 12 signed by no trusted key, 9 the image failed ESP-IDF's own checks |
+| `44` abort | | `7F` ack: the spare slot is left as it was before begin |
+| `45` confirm | | `7F` ack: the new app, pending verify, is kept once its own checks pass too |
+| `46` status | | `47` state (0 idle, 1 receiving, 2 written), pending (1 when the running app awaits its checks), model, received (u32), size (u32), spare slot size (u32), next sequence (u21), device id, version (each a 0-ended string) |
+| `48` bootloader | | `7F` ack, then the device reboots into the ROM's download mode for a full flash over USB (refused while receiving) |
+
+A host may send up to 4 data messages before their answers. A failed data or end leaves the spare slot as it was; an update with no message for 10 s is abandoned.
+After `43`, the device reboots into the new app pending verify (see [releases.md](releases.md), "Rollback"). An app that came this way is kept only after the host sends `45` within 60 s of its boot; otherwise the previous app boots again.
+
 ## The manifest
 
 JSON, ASCII, served at `/api/manifest` and by SysEx `03`:
