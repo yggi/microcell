@@ -38,6 +38,9 @@ namespace mc {
 //   34 ROUTES_STORE                    -> 7F ACK 34 | 7E NAK 34 reason (kept in NVS)
 //   35 ROUTES_DEFAULT                  -> 7F ACK 35 (the firmware's routes again, not yet stored)
 //   40..48 updates                     the configuration port only (ota/receiver.h, docs)
+//   50 FRAME?                          -> 51 FRAME w(u14) h(u14) row(u14) rows last <rgb packed 8-to-7>,
+//                                         in parts of whole rows; the configuration port only (else
+//                                         NAK 50 13), at most 15 a second (else NAK 50 05)
 //   any unknown command                -> 7E NAK cmd 01
 //
 // The Universal Device Inquiry (F0 7E <ch> 06 01 F7) is answered as MIDI 1.0 says, manufacturer
@@ -58,15 +61,30 @@ enum Cmd : uint8_t {
   GET = 0x10, VALUE = 0x11, GET_ALL = 0x12, VALUES = 0x13,
   NAMES_REQ = 0x20, NAMES = 0x21, DUMP_REQ = 0x22, DUMP = 0x23, STORE = 0x24,
   ROUTES_REQ = 0x30, ROUTES = 0x31, ROUTE_SET = 0x32, ROUTES_STORE = 0x34, ROUTES_DEFAULT = 0x35,
+  FRAME_REQ = 0x50, FRAME = 0x51,
   NAK = 0x7E, ACK = 0x7F,
 };
 
-enum Nak : uint8_t { NAK_UNKNOWN = 1, NAK_RANGE = 2, NAK_READONLY = 3, NAK_FAILED = 4 };
+enum Nak : uint8_t { NAK_UNKNOWN = 1, NAK_RANGE = 2, NAK_READONLY = 3, NAK_FAILED = 4, NAK_BUSY = 5, NAK_PORT = 13 };
 
 static constexpr size_t MANIFEST_CHUNK = 192; // ASCII bytes a MANIFEST message carries
 static constexpr uint8_t PAIRS_PER_MSG = 32;   // value pairs a VALUES or DUMP message carries
 static constexpr uint8_t ROUTES_PER_MSG = 16;  // routes (12 bytes each) a ROUTES message carries
+static constexpr size_t FRAME_BYTES = 168;     // RGB bytes a FRAME message carries at most (192 packed)
+static constexpr uint32_t FRAME_GAP_MS = 66;   // at most 15 frames a second
 } // namespace proto
+
+// What a device with light shows (out/light.h): its frame in logical order (rows top-down, left to
+// right, RGB, before gamma), and a clock for the rate. A preview, read as it stands: a frame drawn
+// meanwhile may show in part.
+class FrameSource {
+public:
+  virtual ~FrameSource() = default;
+  virtual int width() const = 0;
+  virtual int height() const = 0;
+  virtual const uint8_t* rgb() const = 0;
+  virtual uint32_t nowMs() const = 0;
+};
 
 // Commands a part of the device answers itself (updates: ota/receiver.h), handed the payload
 // between the command and F7, and whether it came on the configuration port.
@@ -139,6 +157,8 @@ public:
   void setRoutes(route::RouteTable* t) { routes = t; }
   // Updates over SysEx (ota/receiver.h); without one, their commands are unknown.
   void setExtension(SysExExtension* e) { extension = e; }
+  // A device with light hands over its frame; without one, FRAME? is unknown.
+  void setFrames(FrameSource* f) { frames = f; }
 
   bool isControl(const MidiMsg& m) const {
     if (m.isRealtime()) return false;
@@ -256,6 +276,11 @@ public:
         routes->reset();
         ack(out, cmd);
         break;
+      case proto::FRAME_REQ:
+        if (!frames) { nak(out, cmd, proto::NAK_UNKNOWN); break; }
+        if (configPort == 0xFF || port != configPort) { nak(out, cmd, proto::NAK_PORT); break; }
+        frame(out);
+        break;
       default:
         nak(out, cmd, proto::NAK_UNKNOWN);
         break;
@@ -283,7 +308,49 @@ private:
   uint8_t bank[16] = {};
   route::RouteTable* routes = nullptr;
   SysExExtension* extension = nullptr;
+  FrameSource* frames = nullptr;
+  bool framed = false;
+  uint32_t lastFrameMs = 0;
   SysExWriter w;
+
+  // The frame, a part for each run of whole rows that fits (a row wider than a part is cut to it).
+  void frame(MidiOut& out) {
+    const uint32_t now = frames->nowMs();
+    if (framed && now - lastFrameMs < proto::FRAME_GAP_MS) { nak(out, proto::FRAME_REQ, proto::NAK_BUSY); return; }
+    framed = true;
+    lastFrameMs = now;
+    const int W = frames->width(), H = frames->height();
+    const uint8_t* rgb = frames->rgb();
+    const size_t row = static_cast<size_t>(W) * 3;
+    int per = row ? static_cast<int>(proto::FRAME_BYTES / row) : 1;
+    if (per < 1) per = 1;
+    for (int y = 0; y < H; y += per) {
+      const int rows = y + per > H ? H - y : per;
+      size_t n = static_cast<size_t>(rows) * row;
+      if (n > proto::FRAME_BYTES) n = proto::FRAME_BYTES;
+      w.begin(proto::FRAME);
+      w.u14(static_cast<uint16_t>(W));
+      w.u14(static_cast<uint16_t>(H));
+      w.u14(static_cast<uint16_t>(y));
+      w.u7(static_cast<uint8_t>(rows));
+      w.u7(y + rows >= H ? 1 : 0);
+      packInto(w, rgb + static_cast<size_t>(y) * row, n);
+      w.end();
+      send(out);
+    }
+  }
+
+  // Bytes 8-to-7, as the updates pack them: for each group of up to 7, a byte of their top bits
+  // (bit i for byte i), then their low 7 bits.
+  static void packInto(SysExWriter& to, const uint8_t* b, size_t n) {
+    for (size_t i = 0; i < n; i += 7) {
+      const size_t k = n - i < 7 ? n - i : 7;
+      uint8_t top = 0;
+      for (size_t j = 0; j < k; ++j) top |= static_cast<uint8_t>((b[i + j] >> 7) << j);
+      to.put(top);
+      for (size_t j = 0; j < k; ++j) to.put(b[i + j] & 0x7F);
+    }
+  }
 
   // The live routes, in parts (an empty table is one part with count 0).
   void routeList(MidiOut& out) {
