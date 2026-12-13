@@ -61,6 +61,32 @@ jobs:
       - run: pip install platformio
       - run: pio test -e native
 
+  selftest:
+    # The builds that must be rolled back (docs/releases.md), kept so a unit can be tested with them.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [chipcell, chromafield]
+        env: [selftest-stall, selftest-crash]
+    name: ${{ matrix.device }} / ${{ matrix.env }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ matrix.device }}-${{ hashFiles(format('devices/{0}/platformio.ini', matrix.device)) }}
+      - run: pip install platformio
+      - run: pio run -d devices/${{ matrix.device }} -e ${{ matrix.env }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.device }}-${{ matrix.env }}
+          path: devices/${{ matrix.device }}/.pio/build/${{ matrix.env }}/firmware.bin
+          retention-days: 14
+
   build:
     needs: plan
     runs-on: ubuntu-latest

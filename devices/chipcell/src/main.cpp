@@ -16,6 +16,7 @@
 #include <microcell/log.h>
 #include <microcell/net_http_sync.h>
 #include <microcell/net_shell.h>
+#include <microcell/ota/health_esp.h>
 #include <microcell/out/audio_pdm.h>
 #include <microcell/storage.h>
 #include <microcell/uart_midi.h>
@@ -38,6 +39,9 @@ static AudioOut audio;
 static Chip chip;
 
 static const mc::ControlTable controlTable(CHIPCELL);
+
+// A new firmware proves itself before it is kept, else the previous one boots (ota/health.h).
+MC_OTA_HEALTH();
 
 // ---- device settings the chip doesn't hold -------------------------------------------------------
 static uint8_t melodyChannel = 1, rhythmChannel = 10;
@@ -417,12 +421,15 @@ static void mountRoutes(WebServer& s, mc::NetShell&, void*) {
 // setup and Core 0's loop
 // ============================================================================
 void setup() {
+  health.begin();
   delay(100);
   cmdQueue = xQueueCreate(32, sizeof(Cmd));
   sysexQueue = xQueueCreate(4, sizeof(SysExReq));
 
   const int bad = controlTable.firstProblem();
   if (bad >= 0) mc::logPrintf("controls.h: control %d (%s) is malformed", bad, controlTable.at(bad).id);
+  if (bad < 0) health.pass(mc::ota::CHECK_CONTROLS);
+  else health.fail(mc::ota::CHECK_CONTROLS);
   loadState();
 
   midiUsb.begin(board::chipcell::USB_PRODUCT_NAME, board::chipcell::USB_MANUFACTURER, 2, board::chipcell::USB_CABLE_NAMES);
@@ -450,9 +457,11 @@ void setup() {
   mc::logPrintf("ChipCell %s: audio %s on GPIO %d (B %d), MIDI RX %d TX %d, USB %s", CHIPCELL_VERSION,
                 audioOk ? "PDM" : "FAILED", static_cast<int>(pins[0]), static_cast<int>(pins[1]),
                 static_cast<int>(pins[2]), static_cast<int>(pins[3]), midiUsb.isSupported() ? "on" : "off");
+  health.pass(mc::ota::CHECK_SETUP);
 }
 
 void loop() {
+  health.step();
   SysExReq rq;
   while (sysexQueue && xQueueReceive(sysexQueue, &rq, 0) == pdTRUE) {
     replyOut.src = rq.src;

@@ -8,6 +8,7 @@
 #include <microcell/log.h>
 #include <microcell/midi.h>
 #include <microcell/net_shell.h>
+#include <microcell/ota/health_esp.h>
 #include <microcell/control_protocol.h>
 #include <microcell/controls.h>
 #include <microcell/storage.h>
@@ -199,6 +200,9 @@ static inline void enqueueCmd(const UiCommand& c) {
 // go through requestControl(), which queues. SysEx is answered on Core 0 and only reads.
 // ============================================================================
 static const mc::ControlTable controlTable(chroma::CHROMAFIELD);
+
+// A new firmware proves itself before it is kept, else the previous one boots (ota/health.h).
+MC_OTA_HEALTH();
 static volatile uint32_t persistDirtyAtMs = 0;
 
 class ChromaHost : public mc::ControlHost {
@@ -865,6 +869,7 @@ static void renderTask(void*) {
 // SETUP & HOUSEKEEPING LOOP (Core 0: Mirror, NVS Save, Telemetry)
 // ============================================================================
 void setup() {
+  health.begin();
   delay(150);
   cmdQueue = xQueueCreate(48, sizeof(UiCommand));
 
@@ -881,6 +886,8 @@ void setup() {
   protocol.setManagementChannel(loadedMgmtChannel);
   int bad = controlTable.firstProblem();
   if (bad >= 0) mc::logPrintf("controls.h: control %d (%s) is malformed", bad, controlTable.at(bad).id);
+  if (bad < 0) health.pass(mc::ota::CHECK_CONTROLS);
+  else health.fail(mc::ota::CHECK_CONTROLS);
 
   initFastLedRuntimePin(engine.cfg.ledPin);
   FastLED.setCorrection(TypicalLEDStrip);
@@ -907,12 +914,14 @@ void setup() {
   mc::logPrintf("ChromaField %dx%d boot complete (LED:G%u RX:G%u USB:%s)", MW, MH,
                 engine.cfg.ledPin, engine.cfg.midiRxPin,
                 midiUsb.isSupported() ? "ON" : "OFF");
+  health.pass(mc::ota::CHECK_SETUP);
 }
 
 static uint32_t lastMirrorMs = 0;
 static uint32_t lastStatMs   = 0;
 
 void loop() {
+  health.step();
   if (httpStarted) ws.cleanupClients(4);
   uint32_t now = millis();
 

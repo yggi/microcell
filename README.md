@@ -51,6 +51,7 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `out/light.h` | the light output, pure: a frame in logical order to the LEDs as wired (serpentine, origin, rows or columns), colour order, gamma with the pushes layers send each frame, brightness and a current cap; a test pattern and a progress bar |
 | `out/ws2812.h`, `out/audio_pdm.h`, `out/digital.h` | output drivers: WS2812 by RMT (no FastLED), the 1-bit PDM audio out (from ChipCell), a status LED, sync pulses (`Pulse`, `Blink`) and PWM |
 | `chroma/field.h` | `mc::chroma::Field`: ChromaField's engine (`chroma_melody` and `chroma_rhythm` over one frame), pure, any WxH at run time up to its capacity; its rhythm pushes the light output's gamma (`gammaPush`) |
+| `ota/health.h`, `ota/health_esp.h` | a new firmware proves itself before it is kept: its checks, a settle time and a deadline, else the bootloader rolls back to the previous one ([docs/releases.md](docs/releases.md)) |
 
 ## Develop
 
