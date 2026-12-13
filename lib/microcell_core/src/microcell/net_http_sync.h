@@ -104,6 +104,8 @@ public:
         server.send(200, "text/plain", "OK");
       });
 
+#if !defined(MC_OTA_WIFI) || MC_OTA_WIFI
+      // Unsigned, for development; release builds turn it off (MC_OTA_WIFI=0, docs/releases.md).
       server.on(
         "/update", HTTP_POST,
         [this, &shell]() {
@@ -147,6 +149,11 @@ public:
             logPrintf("Web OTA aborted");
           }
         });
+#else
+      server.on("/update", HTTP_POST, [this]() {
+        server.send(403, "text/plain", "updates over Wi-Fi are off in this build (MC_OTA_WIFI=0): update over USB with cell-universe or a full flash");
+      });
+#endif
 
       if (mountFn) {
         mountFn(server, shell, mountCtx);

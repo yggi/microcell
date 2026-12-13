@@ -5,13 +5,15 @@ Standard library only. Subcommands:
   matrix                          the build matrix (targets.json) for GitHub Actions
   flags DEVICE ENV                the -D flags an env's build_flags resolve to (platformio.ini)
   manifest  --target D/B ...      the controls manifest a build carries, by the native compiler
-  collect   --target D/B ...      a build's images checked and described (target.json)
+  collect   --target D/B ...      a build's images checked, signed and described (target.json)
+  keys-header [--check]           ota/keys.h from tools/release/keys/*.pub.pem
   assemble  --version V ...       every target into one release: release.json and flat assets
   site      --release DIR ...     the Pages tree firmware/: each release, index.json
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import configparser
 import hashlib
 import json
@@ -25,6 +27,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = Path(__file__).resolve().parent / "targets.json"
+KEYS = Path(__file__).resolve().parent / "keys"
+KEYS_HEADER = ROOT / "lib/microcell_core/src/microcell/ota/keys.h"
+# SubjectPublicKeyInfo of a P-256 key, before its 65-byte uncompressed point.
+P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 SCHEMA = 1
 
 # Where the ROM loads the second-stage bootloader, by chip; the partition table's offset (Arduino's).
@@ -142,6 +148,108 @@ def manifest(target: dict, version: str, root: Path = ROOT, cxx: str = "g++") ->
     return h, text
 
 
+# ---------------------------------------------------------------- signing
+
+
+def public_point(pem: str) -> bytes:
+    """The uncompressed point (65 bytes) of a P-256 public key in PEM."""
+    body = "".join(l for l in pem.strip().splitlines() if not l.startswith("-----"))
+    der = base64.b64decode(body)
+    if len(der) != len(P256_SPKI) + 65 or not der.startswith(P256_SPKI) or der[len(P256_SPKI)] != 4:
+        raise ReleaseError("not a P-256 public key")
+    return der[len(P256_SPKI):]
+
+
+def keys_header(keys_dir: Path = KEYS) -> str:
+    """ota/keys.h: every <name>.pub.pem in keys_dir, the dev key trusted only where MC_OTA_TRUST_DEV."""
+    pems = sorted(keys_dir.glob("*.pub.pem"))
+    names = [p.name[: -len(".pub.pem")] for p in pems]
+    if "dev" not in names:
+        raise ReleaseError("keys: no dev.pub.pem")
+    lines = [
+        "#pragma once",
+        "// The keys an update may be signed by (docs/releases.md, \"Signing\"). Written by",
+        "// tools/release/release.py keys-header from tools/release/keys/*.pub.pem; never edit by hand.",
+        "#include <cstdint>",
+        "",
+        "#ifndef MC_OTA_TRUST_DEV",
+        "#define MC_OTA_TRUST_DEV 1 // release builds (a tag) say 0: only the release key",
+        "#endif",
+        "",
+        "namespace mc::ota::keys {",
+        "",
+        "struct Key {",
+        "  const char* name;",
+        "  uint8_t point[65]; // uncompressed P-256",
+        "};",
+        "",
+        "static const Key TRUSTED[] = {",
+    ]
+    for name, pem in zip(names, pems):
+        pt = public_point(pem.read_text())
+        rows = [", ".join(f"0x{b:02x}" for b in pt[i:i + 13]) for i in range(0, 65, 13)]
+        body = ",\n     ".join(rows)
+        entry = f'    {{"{name}",\n     {{{body}}}}},'
+        if name == "dev":
+            lines += ["#if MC_OTA_TRUST_DEV", entry, "#endif"]
+        else:
+            lines.append(entry)
+    lines += [
+        "    {nullptr, {}},",
+        "};",
+        "",
+        "} // namespace mc::ota::keys",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _der_signature_to_raw(der: bytes) -> bytes:
+    """An ECDSA signature's DER (SEQUENCE of r, s) as r || s, 32 bytes each."""
+    if len(der) < 8 or der[0] != 0x30 or der[2] != 0x02:
+        raise ReleaseError("signature: not DER")
+    i, out = 2, b""
+    for _ in range(2):
+        if der[i] != 0x02:
+            raise ReleaseError("signature: not DER")
+        n = der[i + 1]
+        v = der[i + 2:i + 2 + n].lstrip(b"\0")
+        if len(v) > 32:
+            raise ReleaseError("signature: not P-256")
+        out += v.rjust(32, b"\0")
+        i += 2 + n
+    return out
+
+
+def sign(app: Path, key: Path) -> bytes:
+    """r || s of ECDSA P-256 over the app's SHA-256, by openssl; checked against the key's public half."""
+    with tempfile.TemporaryDirectory() as tmp:
+        der, pub = Path(tmp) / "sig.der", Path(tmp) / "pub.pem"
+        subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key), "-out", str(der), str(app)], check=True)
+        subprocess.run(["openssl", "ec", "-in", str(key), "-pubout", "-out", str(pub)], check=True,
+                       capture_output=True)
+        subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(pub), "-signature", str(der), str(app)],
+                       check=True, capture_output=True)
+        return _der_signature_to_raw(der.read_bytes())
+
+
+def key_name(key: Path, keys_dir: Path = KEYS) -> str:
+    """Which trusted key a private key is, by its public point."""
+    pub = subprocess.run(["openssl", "ec", "-in", str(key), "-pubout"], check=True, capture_output=True,
+                         text=True).stdout
+    pt = public_point(pub)
+    for p in keys_dir.glob("*.pub.pem"):
+        if public_point(p.read_text()) == pt:
+            return p.name[: -len(".pub.pem")]
+    raise ReleaseError("signing key: its public half is not in tools/release/keys/")
+
+
+def image_tag(app: bytes) -> str | None:
+    """The device id MC_OTA_UPDATES() tags a firmware with ("MCIMG1:<id>"), if one is there."""
+    m = re.search(rb"MCIMG1:([a-z0-9_]{1,24})\0", app)
+    return m.group(1).decode() if m else None
+
+
 # ---------------------------------------------------------------- images
 
 
@@ -188,7 +296,8 @@ def app_description(data: bytes) -> dict:
 
 
 def collect(target: dict, version: str, build_dir: Path, boot_app0: Path, out_dir: Path,
-            manifest_hash: str | None = None, manifest_text: str | None = None) -> dict:
+            manifest_hash: str | None = None, manifest_text: str | None = None,
+            key: Path | None = None, require_tag: bool = True) -> dict:
     """A build's images checked against its target and each other, copied to out_dir/<device>/<board>/."""
     names = {"bootloader": "bootloader.bin", "partitions": "partitions.bin", "app": "firmware.bin"}
     raw = {role: (build_dir / n).read_bytes() for role, n in names.items()}
@@ -199,6 +308,10 @@ def collect(target: dict, version: str, build_dir: Path, boot_app0: Path, out_di
     for what, h in (("bootloader", boot), ("app", app)):
         if h["chip_id"] != CHIP_ID[chip]:
             raise ReleaseError(f"{what}: built for chip id {h['chip_id']}, target is {chip}")
+
+    tag = image_tag(raw["app"])
+    if require_tag and tag != target["device"]:
+        raise ReleaseError(f"app: tagged {tag!r}, target is {target['device']} (MC_OTA_UPDATES)")
 
     table = parse_partitions(raw["partitions"])
     slots = [p for p in table if p["type"] == 0]
@@ -225,6 +338,10 @@ def collect(target: dict, version: str, build_dir: Path, boot_app0: Path, out_di
             "asset": f"{target['device']}-{target['board']}-{name}",
             "offset": offsets[role], "size": len(raw[role]), "sha256": sha256(raw[role]),
         })
+
+    if key is not None:
+        app_file = next(f for f in files if f["role"] == "app")
+        app_file["signature"] = {"key": key_name(key), "ecdsa_p256": sign(dest / "app.bin", key).hex()}
 
     entry = {
         "device": target["device"], "name": target["name"], "model": target["model"],
@@ -349,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--boot-app0", type=Path, required=True)
     c.add_argument("--out", type=Path, required=True)
     c.add_argument("--no-manifest", action="store_true")
+    c.add_argument("--key", type=Path, help="the private key to sign the app with")
     a = sub.add_parser("assemble")
     a.add_argument("--version", required=True)
     a.add_argument("--channel", choices=("release", "next", "pr"), required=True)
@@ -357,6 +475,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--targets-dir", type=Path, required=True)
     a.add_argument("--out", type=Path, required=True)
     a.add_argument("--notes")
+    k = sub.add_parser("keys-header")
+    k.add_argument("--check", action="store_true", help="fail where ota/keys.h is not what the keys say")
     s = sub.add_parser("site")
     s.add_argument("--release", type=Path, action="append", default=[])
     s.add_argument("--next", type=Path)
@@ -376,13 +496,21 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "collect":
             t = find_target(args.target)
             h, text = (None, None) if args.no_manifest else manifest(t, args.version)
-            e = collect(t, args.version, args.build_dir, args.boot_app0, args.out, h, text)
+            e = collect(t, args.version, args.build_dir, args.boot_app0, args.out, h, text, args.key)
             print(f"{t['device']}/{t['board']}: app {e['files'][-1]['size']} bytes, "
                   f"{e['app']['headroom']} to spare; manifest {h}")
         elif args.cmd == "assemble":
             r = assemble(args.version, args.channel, args.commit, args.date, args.targets_dir, args.out,
                          args.notes, load_targets()["family"])
             print(f"{r['version']}: {len(r['targets'])} targets")
+        elif args.cmd == "keys-header":
+            text = keys_header()
+            if args.check:
+                if KEYS_HEADER.read_text() != text:
+                    raise ReleaseError("ota/keys.h is not what tools/release/keys/ says: run keys-header")
+            else:
+                KEYS_HEADER.write_text(text)
+            print(KEYS_HEADER.relative_to(ROOT))
         elif args.cmd == "site":
             i = site(args.release, args.next, args.out, load_targets()["family"])
             print(f"latest {i['latest']}, {len(i['releases'])} releases" + (", next" if "next" in i else ""))

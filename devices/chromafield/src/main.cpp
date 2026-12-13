@@ -9,6 +9,7 @@
 #include <microcell/midi.h>
 #include <microcell/net_shell.h>
 #include <microcell/ota/health_esp.h>
+#include <microcell/ota/receiver_esp.h>
 #include <microcell/control_protocol.h>
 #include <microcell/controls.h>
 #include <microcell/storage.h>
@@ -203,6 +204,8 @@ static const mc::ControlTable controlTable(chroma::CHROMAFIELD);
 
 // A new firmware proves itself before it is kept, else the previous one boots (ota/health.h).
 MC_OTA_HEALTH();
+// Updates over SysEx on the configuration port (ota/receiver.h), signed, checked, then confirmed.
+MC_OTA_UPDATES("chromafield", 1);
 static volatile uint32_t persistDirtyAtMs = 0;
 
 class ChromaHost : public mc::ControlHost {
@@ -646,6 +649,7 @@ static void setupAsyncWebServer() {
     req->send(200, "text/plain", "OK");
   });
 
+#if !defined(MC_OTA_WIFI) || MC_OTA_WIFI
   // HTTP firmware upload (same contract as the companion / mc::NetHttpSync: multipart field
   // "update" -> POST /update). Used by the Web UI and `pio run -e ota -t upload` (curl).
   server.on("/update", HTTP_POST,
@@ -692,6 +696,11 @@ static void setupAsyncWebServer() {
         mc::logPrintf("Update.end failed: %s", Update.errorString());
       }
     });
+#else
+  server.on("/update", HTTP_POST, [](AsyncWebServerRequest* req) {
+    req->send(403, "text/plain", "updates over Wi-Fi are off in this build (MC_OTA_WIFI=0): update over USB with cell-universe or a full flash");
+  });
+#endif
 
   server.begin();
   httpStarted = true;
@@ -873,7 +882,7 @@ void setup() {
   delay(150);
   cmdQueue = xQueueCreate(48, sizeof(UiCommand));
 
-  sysexQueue = xQueueCreate(4, sizeof(SysExReq));
+  sysexQueue = xQueueCreate(8, sizeof(SysExReq));
   // cable 0 the main port, cable 1 the configuration port (every channel is control there)
   midiUsb.begin(board::chromafield::USB_PRODUCT_NAME, board::chromafield::USB_MANUFACTURER, 2,
                 board::chromafield::USB_CABLE_NAMES);
@@ -914,6 +923,8 @@ void setup() {
   mc::logPrintf("ChromaField %dx%d boot complete (LED:G%u RX:G%u USB:%s)", MW, MH,
                 engine.cfg.ledPin, engine.cfg.midiRxPin,
                 midiUsb.isSupported() ? "ON" : "OFF");
+  updates.setVersion(CHROMAFIELD_VERSION);
+  protocol.setExtension(&updates);
   health.pass(mc::ota::CHECK_SETUP);
 }
 
@@ -922,6 +933,7 @@ static uint32_t lastStatMs   = 0;
 
 void loop() {
   health.step();
+  mc::ota::serviceUpdates(updates, health);
   if (httpStarted) ws.cleanupClients(4);
   uint32_t now = millis();
 
@@ -929,7 +941,7 @@ void loop() {
   SysExReq rq;
   while (sysexQueue && xQueueReceive(sysexQueue, &rq, 0) == pdTRUE) {
     replyOut.src = rq.src;
-    protocol.handleSysEx(rq.data, rq.len, replyOut);
+    protocol.handleSysEx(rq.data, rq.len, replyOut, rq.src);
   }
   // a device setting changed by the protocol is kept 2 s after the last change
   if (persistDirtyAtMs && now - persistDirtyAtMs > 2000) {

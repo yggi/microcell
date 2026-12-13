@@ -32,6 +32,8 @@ jobs:
           python-version: '3.12'
       - name: The release tool's tests
         run: python -m unittest discover -s tools/release -v
+      - name: ota/keys.h matches tools/release/keys/
+        run: python tools/release/release.py keys-header --check
       - id: m
         run: echo "matrix=$(python tools/release/release.py matrix)" >> "$GITHUB_OUTPUT"
       - id: v
@@ -104,12 +106,28 @@ jobs:
           path: ~/.platformio
           key: pio-${{ matrix.device }}-${{ hashFiles(format('devices/{0}/platformio.ini', matrix.device)) }}
       - run: pip install platformio
+      - name: The signing key
+        # A release is signed by the release key (the repository secret MICROCELL_SIGNING_KEY) and
+        # trusts it alone, with Wi-Fi updates off; everything else by the dev key in the repository.
+        env:
+          RELEASE_KEY: ${{ secrets.MICROCELL_SIGNING_KEY }}
+        run: |
+          if [ "${{ needs.plan.outputs.channel }}" = release ]; then
+            test -n "$RELEASE_KEY" || { echo "a release needs the MICROCELL_SIGNING_KEY secret (docs/releases.md)"; exit 1; }
+            test -f tools/release/keys/release.pub.pem || { echo "a release needs tools/release/keys/release.pub.pem"; exit 1; }
+            umask 077; printf '%s\n' "$RELEASE_KEY" > "$RUNNER_TEMP/signing.pem"
+            echo "SIGNING_KEY=$RUNNER_TEMP/signing.pem" >> "$GITHUB_ENV"
+            echo "EXTRA_FLAGS=-DMC_OTA_TRUST_DEV=0 -DMC_OTA_WIFI=0" >> "$GITHUB_ENV"
+          else
+            echo "SIGNING_KEY=tools/release/keys/dev-signing-key.pem" >> "$GITHUB_ENV"
+            echo "EXTRA_FLAGS=" >> "$GITHUB_ENV"
+          fi
       - name: Build
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           macro=$(python -c "import json,sys;t=[t for t in json.load(open('tools/release/targets.json'))['targets'] if t['device']=='${{ matrix.device }}'][0];print(t['version_macro'])")
-          export PLATFORMIO_BUILD_FLAGS="-D${macro}=\\\"${VERSION}\\\""
+          export PLATFORMIO_BUILD_FLAGS="-D${macro}=\\\"${VERSION}\\\" ${EXTRA_FLAGS}"
           pio run -d devices/${{ matrix.device }} -e ${{ matrix.env }}
       - name: Check and describe
         run: |
@@ -119,7 +137,7 @@ jobs:
             --target ${{ matrix.device }}/${{ matrix.board }} \
             --version '${{ needs.plan.outputs.version }}' \
             --build-dir devices/${{ matrix.device }}/.pio/build/${{ matrix.env }} \
-            --boot-app0 "$boot_app0" --out collected >> "$GITHUB_STEP_SUMMARY"
+            --boot-app0 "$boot_app0" --key "$SIGNING_KEY" --out collected >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: target-${{ matrix.device }}-${{ matrix.board }}
