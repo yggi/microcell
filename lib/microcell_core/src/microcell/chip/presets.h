@@ -1,16 +1,15 @@
 #pragma once
-// ChipCell's factory programs: chip_melody's twelve patches and chip_rhythm's six kits. Each is
+// The chip engines' factory programs: chip_melody's twelve patches and chip_rhythm's six kits. Each is
 // the engine's defaults with a few parameters changed, so a patch reads as what makes it itself.
-// Pure: the native tests and the demo renderer include it.
-#include <microcell/chip/chip.h>
+// Shared by every device that carries the chip (ChipCell, SoundPal Color); moved here from
+// devices/chipcell/src/presets.h unchanged. Pure.
+#include "chip.h"
 
-namespace chipcell {
-
-using namespace mc::chip;
+namespace mc::chip {
 
 // A parameter a preset sets; unused entries keep the 0xFF that marks them so.
-struct Set { uint8_t param = 0xFF; float value = 0; };
-struct Preset { const char* name; Set sets[16]; };
+struct PresetSet { uint8_t param = 0xFF; float value = 0; };
+struct Preset { const char* name; PresetSet sets[16]; };
 
 #define P(name, ...) {name, {__VA_ARGS__}}
 
@@ -71,14 +70,14 @@ inline float melodyPresetValue(uint8_t slot, uint8_t param) {
   float v = MELODY_RANGES[param].def;
   if (slot >= MELODY_PRESET_COUNT) return v;
   const Preset& p = MELODY_PRESETS[slot];
-  for (const Set& s : p.sets) if (s.param == param) v = s.value;
+  for (const PresetSet& s : p.sets) if (s.param == param) v = s.value;
   return v;
 }
 inline float rhythmPresetValue(uint8_t slot, uint8_t param) {
   float v = RHYTHM_RANGES[param].def;
   if (slot >= RHYTHM_PRESET_COUNT) return v;
   const Preset& p = RHYTHM_PRESETS[slot];
-  for (const Set& s : p.sets) if (s.param == param) v = s.value;
+  for (const PresetSet& s : p.sets) if (s.param == param) v = s.value;
   return v;
 }
 
@@ -89,4 +88,4 @@ inline void applyRhythmPreset(Chip& c, uint8_t slot) {
   for (uint8_t i = 0; i < RP_COUNT; ++i) c.setRhythmParam(i, rhythmPresetValue(slot, i));
 }
 
-} // namespace chipcell
+} // namespace mc::chip

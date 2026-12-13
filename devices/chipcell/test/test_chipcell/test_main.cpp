@@ -45,7 +45,7 @@ void test_every_parameter_has_its_control_with_the_cores_range() {
 void test_presets_stay_in_range_and_differ() {
   for (uint8_t s = 0; s < MELODY_PRESET_COUNT; ++s) {
     int changed = 0;
-    for (const Set& set : MELODY_PRESETS[s].sets) {
+    for (const PresetSet& set : MELODY_PRESETS[s].sets) {
       if (set.param == 0xFF) continue;
       TEST_ASSERT_TRUE(set.param < MP_COUNT);
       TEST_ASSERT_TRUE(set.value >= MELODY_RANGES[set.param].lo && set.value <= MELODY_RANGES[set.param].hi);
@@ -54,7 +54,7 @@ void test_presets_stay_in_range_and_differ() {
     TEST_ASSERT_TRUE(changed > 0);
   }
   for (uint8_t s = 0; s < RHYTHM_PRESET_COUNT; ++s) {
-    for (const Set& set : RHYTHM_PRESETS[s].sets) {
+    for (const PresetSet& set : RHYTHM_PRESETS[s].sets) {
       if (set.param == 0xFF) continue;
       TEST_ASSERT_TRUE(set.param < RP_COUNT);
       TEST_ASSERT_TRUE(set.value >= RHYTHM_RANGES[set.param].lo && set.value <= RHYTHM_RANGES[set.param].hi);

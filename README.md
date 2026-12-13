@@ -15,6 +15,7 @@ devices/
   companion/              AtomS3R + Launchkey Mini MK4 + SAM2695 suitcase companion
   chromafield/            ESP32-S3/C3 LED matrix / strip MIDI visualizer (any WxH, down to 1D)
   chipcell/               ESP32-S3/C3 four-voice retro chip synth: MIDI in, 1-bit PDM line out or piezo
+  soundpal_color/         ESP32-S3 Super Mini handheld: touch pads, joystick, encoder; the chip synth and an 8x8 chroma field
 examples/
   input_monitor/          the input modules on real pins, printed over USB serial (bring-up of a device's controls)
   light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)
@@ -40,6 +41,7 @@ Each `devices/<name>/` is a standalone PlatformIO project that pulls in the libr
 | `net_shell.h`, `net_http_sync.h` | on-demand Core-0 Wi-Fi/HTTP/OTA shell, `/api/params` |
 | `log.h` | `mc::RemoteLog` (UDP :5555) |
 | `chip/osc.h`, `chip/kits.h`, `chip/chip.h` | `mc::chip::Chip`: four chip voices (pulse, 4-bit triangle, saw, wavetable, pitched LFSR noise; ring, sync, xor), a frame clock stepping envelopes, arps and sweeps, a melody and a rhythm engine, filter and crush; pure, integer at audio rate |
+| `chip/controls.h`, `chip/presets.h` | the chip engines' control rows (`MC_CHIP_ENGINE_CONTROLS`, pinned NRPN 0x100-0x2FF), their engine declarations and factory patches and kits, shared by every device that carries the chip |
 | `sig/` (`sig.h`) | the signal layer, pure: `Calibration` and `RangeLearner` (unipolar or centred, deadzone), `OnePole` and `OneEuro` smoothing, response curves, `Steps` with hysteresis and `degreeNote` (scale degrees to notes), `Hysteresis`, `Debounce` and `Gestures` (tap, double, hold, long), `TouchSignal` (a pad's baseline, gate, strike velocity and pressure), encoder `Quadrature`, `Detents` and `Acceleration`, `Axis` (one continuous input's whole chain) and `Ribbon` |
 | `in/touch.h`, `in/analog.h`, `in/encoder.h`, `in/button.h` | input drivers, thin: touch pads (S2/S3 touch channels), oversampled ADC reads in millivolts, an encoder by the pulse counter (by interrupt where there is none, as on the C3), a button with gestures |
 | `route/decl.h`, `route/bus.h`, `route/router.h` | inputs and routes, pure: a device's declared inputs (`InputDecl`) publish on a `Bus`; a `RouteTable` (defaults, edited over SysEx, saved for NVS) sends them through a `Router` to controls (set, stepped, modulated with the sum over routes) or to MIDI out (note, CC, relative CC, NRPN, bend, poly and channel pressure) |
@@ -66,6 +68,10 @@ pio run -e esp32-s3                # or -e esp32-c3
 
 cd ../chipcell
 pio run -e esp32-s3                # or -e esp32-c3; see devices/chipcell/README.md for wiring
+pio test -e native
+
+cd ../soundpal_color
+pio run -e esp32-s3                # see devices/soundpal_color/README.md for wiring
 pio test -e native
 ```
 
