@@ -21,9 +21,12 @@ examples/
   light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)
 tools/
   chroma_golden/          replays one session on ChromaField's engine at a commit and now, compares every frame
+  release/                what CI builds, checks and publishes as a release (docs/releases.md)
 ```
 
 Each `devices/<name>/` is a standalone PlatformIO project that pulls in the library via `lib_extra_dirs = ../../lib`.
+
+Built firmware is never committed: CI builds every device for every board, a tag `vX.Y.Z` makes a GitHub Release, and Pages serves the files to browsers ([docs/releases.md](docs/releases.md)).
 
 ## Library modules (`lib/microcell_core/src/microcell/`)
 

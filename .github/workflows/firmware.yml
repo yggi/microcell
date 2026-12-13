@@ -1,0 +1,179 @@
+# Firmware for the microcell family (docs/releases.md): every target in tools/release/targets.json
+# built, checked and described. A pull request keeps its builds as artifacts for 14 days; a push to
+# main publishes them to Pages as the `next` channel; a tag vX.Y.Z makes a GitHub Release (the
+# record) and republishes Pages from every release (the copy browsers fetch).
+name: firmware
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      version: ${{ steps.v.outputs.version }}
+      channel: ${{ steps.v.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The release tool's tests
+        run: python -m unittest discover -s tools/release -v
+      - id: m
+        run: echo "matrix=$(python tools/release/release.py matrix)" >> "$GITHUB_OUTPUT"
+      - id: v
+        name: The version this run builds
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) v="${GITHUB_REF#refs/tags/v}"; c=release
+              echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "tag must be vX.Y.Z"; exit 1; } ;;
+            refs/heads/main) v="0.0.0-next.${GITHUB_RUN_NUMBER}"; c=next ;;
+            *) v="0.0.0-pr.${GITHUB_RUN_NUMBER}"; c=pr ;;
+          esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "channel=$c" >> "$GITHUB_OUTPUT"
+          echo "Building $v ($c)"
+
+  library-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-native-${{ hashFiles('platformio.ini') }}
+      - run: pip install platformio
+      - run: pio test -e native
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    name: ${{ matrix.device }} / ${{ matrix.board }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ matrix.device }}-${{ hashFiles(format('devices/{0}/platformio.ini', matrix.device)) }}
+      - run: pip install platformio
+      - name: Build
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          macro=$(python -c "import json,sys;t=[t for t in json.load(open('tools/release/targets.json'))['targets'] if t['device']=='${{ matrix.device }}'][0];print(t['version_macro'])")
+          export PLATFORMIO_BUILD_FLAGS="-D${macro}=\\\"${VERSION}\\\""
+          pio run -d devices/${{ matrix.device }} -e ${{ matrix.env }}
+      - name: Check and describe
+        run: |
+          boot_app0=$(find ~/.platformio/packages -path '*tools/partitions/boot_app0.bin' | head -1)
+          test -n "$boot_app0" || { echo "boot_app0.bin not found"; exit 1; }
+          python tools/release/release.py collect \
+            --target ${{ matrix.device }}/${{ matrix.board }} \
+            --version '${{ needs.plan.outputs.version }}' \
+            --build-dir devices/${{ matrix.device }}/.pio/build/${{ matrix.env }} \
+            --boot-app0 "$boot_app0" --out collected >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: target-${{ matrix.device }}-${{ matrix.board }}
+          path: collected
+          retention-days: 14
+
+  assemble:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: target-*
+          path: collected
+          merge-multiple: true
+      - name: release.json and its assets
+        run: |
+          notes=""
+          [ "${{ needs.plan.outputs.channel }}" = release ] && notes="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
+          python tools/release/release.py assemble \
+            --version '${{ needs.plan.outputs.version }}' --channel ${{ needs.plan.outputs.channel }} \
+            --commit "$GITHUB_SHA" --date "$(git log -1 --format=%cI)" \
+            --targets-dir collected --out assets ${notes:+--notes "$notes"}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ needs.plan.outputs.version }}
+          path: assets
+          retention-days: 14
+
+  release:
+    if: needs.plan.outputs.channel == 'release'
+    needs: [plan, assemble]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.plan.outputs.version }}
+          path: assets
+      - name: The GitHub Release, its files as assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" assets/* --repo "$GITHUB_REPOSITORY" \
+            --title "microcell $GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  pages:
+    needs: [plan, assemble, release]
+    # The release job is skipped on main; run anyway, unless something before failed.
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.channel != 'pr' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}firmware/index.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.plan.outputs.version }}
+          path: this
+      - name: Every release, from its GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p releases
+          for tag in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName,isDraft \
+                         --jq '.[] | select(.isDraft | not) | .tagName'); do
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" -D "releases/$tag" || exit 1
+          done
+          args=()
+          for d in releases/*/; do [ -f "$d/release.json" ] && args+=(--release "$d"); done
+          python tools/release/release.py site "${args[@]}" --next this --out site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

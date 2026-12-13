@@ -9,21 +9,7 @@
 #include <microcell/midi.h>
 #include <microcell/out/light.h>
 
-#ifndef MATRIX_W
-#define MATRIX_W 20 // default geometry; override with -DMATRIX_W / -DMATRIX_H build flags
-#endif
-#ifndef MATRIX_H
-#define MATRIX_H 20
-#endif
-#ifndef LED_DATA_PIN
-#define LED_DATA_PIN 13
-#endif
-#ifndef MIDI_RX_PIN
-#define MIDI_RX_PIN 11
-#endif
-#ifndef MIDI_TX_PIN
-#define MIDI_TX_PIN 12
-#endif
+#include "pins.h"
 
 static constexpr int MW = MATRIX_W;
 static constexpr int MH = MATRIX_H;

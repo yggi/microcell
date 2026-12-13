@@ -5,7 +5,8 @@
 // preset holds. NRPN numbers are pinned: never renumber or reuse one; add new ones at the end of
 // their block (device 0x000-0x0FF, chroma_melody 0x100-0x1FF, chroma_rhythm 0x200-0x2FF).
 #include <microcell/controls.h>
-#include "engine.h"
+#include <microcell/chroma/field.h>
+#include "pins.h"
 
 namespace chroma {
 

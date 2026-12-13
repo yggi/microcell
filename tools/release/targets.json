@@ -1,0 +1,71 @@
+{
+  "family": "microcell",
+  "targets": [
+    {
+      "device": "chipcell",
+      "name": "ChipCell",
+      "model": 2,
+      "env": "esp32-s3",
+      "board": "s3-devkitc",
+      "chip": "esp32s3",
+      "controls": "src/controls.h",
+      "decl": "chipcell::CHIPCELL",
+      "version_macro": "CHIPCELL_VERSION"
+    },
+    {
+      "device": "chipcell",
+      "name": "ChipCell",
+      "model": 2,
+      "env": "s3-supermini",
+      "board": "s3-supermini",
+      "chip": "esp32s3",
+      "controls": "src/controls.h",
+      "decl": "chipcell::CHIPCELL",
+      "version_macro": "CHIPCELL_VERSION"
+    },
+    {
+      "device": "chipcell",
+      "name": "ChipCell",
+      "model": 2,
+      "env": "esp32-c3",
+      "board": "c3-devkitm",
+      "chip": "esp32c3",
+      "controls": "src/controls.h",
+      "decl": "chipcell::CHIPCELL",
+      "version_macro": "CHIPCELL_VERSION"
+    },
+    {
+      "device": "chromafield",
+      "name": "ChromaField",
+      "model": 1,
+      "env": "esp32-s3",
+      "board": "s3-devkitc",
+      "chip": "esp32s3",
+      "controls": "src/controls.h",
+      "decl": "chroma::CHROMAFIELD",
+      "version_macro": "CHROMAFIELD_VERSION"
+    },
+    {
+      "device": "chromafield",
+      "name": "ChromaField",
+      "model": 1,
+      "env": "s3-supermini",
+      "board": "s3-supermini",
+      "chip": "esp32s3",
+      "controls": "src/controls.h",
+      "decl": "chroma::CHROMAFIELD",
+      "version_macro": "CHROMAFIELD_VERSION"
+    },
+    {
+      "device": "chromafield",
+      "name": "ChromaField",
+      "model": 1,
+      "env": "esp32-c3",
+      "board": "c3-devkitm",
+      "chip": "esp32c3",
+      "controls": "src/controls.h",
+      "decl": "chroma::CHROMAFIELD",
+      "version_macro": "CHROMAFIELD_VERSION"
+    }
+  ]
+}
