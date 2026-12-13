@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "route/decl.h"
+
 namespace mc {
 
 // ============================================================================
@@ -69,6 +71,12 @@ struct DeviceDecl {
   const EngineDecl* engines;
   uint8_t           engineCount;
   ProgramBankDecl   snapshots;
+  // Optional (route/decl.h): the signals its inputs publish and the default routes. A device
+  // without them has the manifest it always had.
+  const route::InputDecl* inputs = nullptr;
+  uint8_t           inputCount = 0;
+  const route::Route* routes = nullptr;
+  uint8_t           routeCount = 0;
 };
 
 static constexpr uint16_t WIRE_MAX = 16383;
@@ -215,7 +223,56 @@ public:
       }
       out += '}';
     }
-    out += "]}";
+    out += ']';
+    if (dev.inputCount && dev.inputs) {
+      out += ",\"inputs\":[";
+      for (uint8_t i = 0; i < dev.inputCount; ++i) {
+        const route::InputDecl& in = dev.inputs[i];
+        if (i) out += ',';
+        out += "{\"id\":\""; esc(out, in.id);
+        out += "\",\"label\":\""; esc(out, in.label);
+        out += "\",\"kind\":\""; out += route::kindName(in.kind);
+        out += "\"}";
+      }
+      out += ']';
+    }
+    if (dev.routeCount && dev.routes) {
+      out += ",\"routes\":[";
+      for (uint8_t i = 0; i < dev.routeCount; ++i) {
+        if (i) out += ',';
+        appendRoute(out, dev.routes[i]);
+      }
+      out += ']';
+    }
+    out += '}';
+  }
+
+  // One route as JSON, its source and control named by id: the manifest's form, and the web's.
+  template <typename Str>
+  void appendRoute(Str& out, const route::Route& r) const {
+    using namespace route;
+    out += "{\"source\":\"";
+    if (r.source < dev.inputCount && dev.inputs) esc(out, dev.inputs[r.source].id);
+    out += "\",\"target\":\""; out += targetName(r.target);
+    out += '"';
+    if (r.target == T_CONTROL || r.target == T_MOD) {
+      int c = indexOfNrpn(r.number);
+      out += ",\"control\":\""; if (c >= 0) esc(out, dev.controls[c].id); out += '"';
+    } else {
+      out += ",\"channel\":"; num(out, r.channel);
+    }
+    if (r.target != T_BEND && r.target != T_CHANNEL_PRESSURE) {
+      if ((r.target == T_NOTE || r.target == T_POLY_PRESSURE) && r.number == NOTE_FROM_SIGNAL) out += ",\"number\":\"signal\"";
+      else { out += ",\"number\":"; num(out, r.number); }
+    }
+    out += ",\"lo\":"; flt(out, r.lo);
+    out += ",\"hi\":"; flt(out, r.hi);
+    if (r.curve != sig::CURVE_LIN) {
+      out += ",\"curve\":\""; out += curveName(r.curve);
+      out += "\",\"amount\":"; flt(out, r.amount);
+    }
+    if (!(r.flags & ROUTE_ON)) out += ",\"on\":false";
+    out += '}';
   }
 
   // FNV-1a over the manifest: a host compares it with the manifest it holds.

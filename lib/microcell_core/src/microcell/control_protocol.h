@@ -5,6 +5,7 @@
 
 #include "controls.h"
 #include "midi.h"
+#include "route/router.h"
 
 namespace mc {
 
@@ -32,6 +33,10 @@ namespace mc {
 //   20 NAMES? bank                     -> 21 NAMES bank count (name 00)*count
 //   22 DUMP? bank slot                 -> 23 DUMP bank slot last count (nrpn value)*count, in parts
 //   24 STORE bank slot                 -> 7F ACK 24 | 7E NAK 24 reason
+//   30 ROUTES?                         -> 31 ROUTES first last count (route)*count, in parts
+//   32 ROUTE_SET index route           -> 7F ACK 32 | 7E NAK 32 reason (an empty route removes)
+//   34 ROUTES_STORE                    -> 7F ACK 34 | 7E NAK 34 reason (kept in NVS)
+//   35 ROUTES_DEFAULT                  -> 7F ACK 35 (the firmware's routes again, not yet stored)
 //   any unknown command                -> 7E NAK cmd 01
 //
 // The Universal Device Inquiry (F0 7E <ch> 06 01 F7) is answered as MIDI 1.0 says, manufacturer
@@ -51,6 +56,7 @@ enum Cmd : uint8_t {
   MANIFEST_REQ = 0x03, MANIFEST = 0x04,
   GET = 0x10, VALUE = 0x11, GET_ALL = 0x12, VALUES = 0x13,
   NAMES_REQ = 0x20, NAMES = 0x21, DUMP_REQ = 0x22, DUMP = 0x23, STORE = 0x24,
+  ROUTES_REQ = 0x30, ROUTES = 0x31, ROUTE_SET = 0x32, ROUTES_STORE = 0x34, ROUTES_DEFAULT = 0x35,
   NAK = 0x7E, ACK = 0x7F,
 };
 
@@ -58,6 +64,7 @@ enum Nak : uint8_t { NAK_UNKNOWN = 1, NAK_RANGE = 2, NAK_READONLY = 3, NAK_FAILE
 
 static constexpr size_t MANIFEST_CHUNK = 192; // ASCII bytes a MANIFEST message carries
 static constexpr uint8_t PAIRS_PER_MSG = 32;   // value pairs a VALUES or DUMP message carries
+static constexpr uint8_t ROUTES_PER_MSG = 16;  // routes (12 bytes each) a ROUTES message carries
 } // namespace proto
 
 // What a device gives the protocol: its values, and its programs.
@@ -69,6 +76,8 @@ public:
   // A program recalled by bank and slot; false where there is none.
   virtual bool recall(uint8_t bank, uint8_t slot) = 0;
   virtual bool store(uint8_t bank, uint8_t slot) { (void)bank; (void)slot; return false; }
+  // The live route table kept (NVS); false where it can't be.
+  virtual bool storeRoutes() { return false; }
   virtual uint8_t slotCount(uint8_t bank) = 0;
   virtual const char* slotName(uint8_t bank, uint8_t slot) = 0;
   // A preset control's value in a stored program; false where the slot doesn't hold it.
@@ -116,6 +125,8 @@ public:
   uint8_t managementChannel() const { return mgmtCh; }
   void setConfigPort(uint8_t port) { configPort = port; }
   uint8_t configPortId() const { return configPort; }
+  // A device with routes hands over its live table; without one, the route commands are unknown.
+  void setRoutes(route::RouteTable* t) { routes = t; }
 
   bool isControl(const MidiMsg& m) const {
     if (m.isRealtime()) return false;
@@ -204,6 +215,30 @@ public:
         if (host.store(p[0], p[1])) ack(out, cmd);
         else nak(out, cmd, proto::NAK_READONLY);
         break;
+      case proto::ROUTES_REQ:
+        if (!routes) { nak(out, cmd, proto::NAK_UNKNOWN); break; }
+        routeList(out);
+        break;
+      case proto::ROUTE_SET: {
+        if (!routes) { nak(out, cmd, proto::NAK_UNKNOWN); break; }
+        route::Route r;
+        if (plen < 1 + route::ROUTE_BYTES || !route::decode(p + 1, r) || !routes->set(p[0], r)) {
+          nak(out, cmd, proto::NAK_RANGE);
+          break;
+        }
+        ack(out, cmd);
+        break;
+      }
+      case proto::ROUTES_STORE:
+        if (!routes) { nak(out, cmd, proto::NAK_UNKNOWN); break; }
+        if (host.storeRoutes()) ack(out, cmd);
+        else nak(out, cmd, proto::NAK_FAILED);
+        break;
+      case proto::ROUTES_DEFAULT:
+        if (!routes) { nak(out, cmd, proto::NAK_UNKNOWN); break; }
+        routes->reset();
+        ack(out, cmd);
+        break;
       default:
         nak(out, cmd, proto::NAK_UNKNOWN);
         break;
@@ -229,7 +264,30 @@ private:
   uint8_t configPort = 0xFF;
   Sel sel[16];
   uint8_t bank[16] = {};
+  route::RouteTable* routes = nullptr;
   SysExWriter w;
+
+  // The live routes, in parts (an empty table is one part with count 0).
+  void routeList(MidiOut& out) {
+    uint8_t total = routes->size(), first = 0;
+    do {
+      uint8_t count = static_cast<uint8_t>(total - first);
+      if (count > proto::ROUTES_PER_MSG) count = proto::ROUTES_PER_MSG;
+      bool last = first + count >= total;
+      w.begin(proto::ROUTES);
+      w.u7(first);
+      w.u7(last ? 1 : 0);
+      w.u7(count);
+      uint8_t b[route::ROUTE_BYTES];
+      for (uint8_t i = 0; i < count; ++i) {
+        route::encode(routes->at(static_cast<uint8_t>(first + i)), b);
+        for (uint8_t k = 0; k < route::ROUTE_BYTES; ++k) w.put(b[k]);
+      }
+      w.end();
+      send(out);
+      first = static_cast<uint8_t>(first + count);
+    } while (first < total);
+  }
 
   // Takes bytes [from, from+cap) of the manifest as it is written: a chunk with no heap.
   struct Window {
