@@ -40,7 +40,7 @@ void test_waits_on_an_outstanding_check_then_rolls_back_at_the_deadline() {
   p.pass(CHECK_CONTROLS);
   p.pass(CHECK_LOOP);
   TEST_ASSERT_EQUAL(Verdict::Waiting, p.step(p.settleMs));
-  TEST_ASSERT_EQUAL_UINT32(bit(CHECK_SETUP), p.outstanding());
+  TEST_ASSERT_EQUAL_UINT32(checkBit(CHECK_SETUP), p.outstanding());
   TEST_ASSERT_EQUAL(Verdict::Waiting, p.step(p.deadlineMs - 1));
   TEST_ASSERT_EQUAL(Verdict::RollBack, p.step(p.deadlineMs));
   TEST_ASSERT_EQUAL(Verdict::NotPending, p.step(p.deadlineMs + 1));
@@ -64,7 +64,7 @@ void test_a_required_host_confirmation_holds_the_verdict() {
 
 void test_device_checks_count_like_the_base_ones() {
   HealthPolicy p;
-  p.begin(true, BASE_CHECKS | bit(DEVICE_CHECKS + 2), 0);
+  p.begin(true, BASE_CHECKS | checkBit(DEVICE_CHECKS + 2), 0);
   passAll(p);
   TEST_ASSERT_EQUAL(Verdict::Waiting, p.step(p.settleMs));
   p.pass(DEVICE_CHECKS + 2);

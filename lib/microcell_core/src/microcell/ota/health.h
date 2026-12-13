@@ -17,10 +17,10 @@ enum Check : uint8_t {
   DEVICE_CHECKS = 8,
 };
 
-constexpr uint32_t bit(uint8_t check) { return 1u << check; }
+constexpr uint32_t checkBit(uint8_t check) { return 1u << check; }
 
 // What every device requires by default.
-constexpr uint32_t BASE_CHECKS = bit(CHECK_SETUP) | bit(CHECK_CONTROLS) | bit(CHECK_LOOP);
+constexpr uint32_t BASE_CHECKS = checkBit(CHECK_SETUP) | checkBit(CHECK_CONTROLS) | checkBit(CHECK_LOOP);
 
 enum class Verdict : uint8_t {
   NotPending,  // this app was not just updated (or was already decided): nothing to do
@@ -43,10 +43,10 @@ struct HealthPolicy {
     decided = false;
   }
 
-  void pass(uint8_t check) { passed |= bit(check); }
+  void pass(uint8_t check) { passed |= checkBit(check); }
   // A failed check rolls back at the next step, whatever else passed.
-  void fail(uint8_t check) { failed |= bit(check); }
-  void require(uint8_t check) { required |= bit(check); }
+  void fail(uint8_t check) { failed |= checkBit(check); }
+  void require(uint8_t check) { required |= checkBit(check); }
 
   // Called from loop(): Keep or RollBack exactly once, else Waiting or NotPending.
   Verdict step(uint32_t nowMs) {
