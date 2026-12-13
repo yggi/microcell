@@ -162,6 +162,7 @@ class TestSigning(unittest.TestCase):
 class TestKeys(unittest.TestCase):
     def test_keys_header_is_what_the_keys_say(self):
         self.assertEqual(R.KEYS_HEADER.read_text(), R.keys_header())
+        self.assertEqual(R.KEYS_TS.read_text(), R.keys_ts())
 
     def test_the_dev_key_is_trusted_only_where_dev_builds_say(self):
         text = R.keys_header()

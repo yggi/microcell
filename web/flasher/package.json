@@ -1,0 +1,22 @@
+{
+  "name": "@microcell/flasher",
+  "private": true,
+  "version": "0.1.0",
+  "description": "microcell's firmware updates and full flashes from a browser: releases, the SysEx updater, esptool-js",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "esptool-js": "0.7.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/w3c-web-serial": "1.0.9",
+    "esbuild": "0.28.2",
+    "typescript": "^5.9",
+    "vitest": "^3"
+  }
+}

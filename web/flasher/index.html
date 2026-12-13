@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>microcell flasher</title>
+  <link rel="stylesheet" href="flasher.css">
+</head>
+<body>
+  <main>
+    <h1>microcell flasher</h1>
+    <p class="lead">Update a microcell device over USB MIDI, or flash it whole over USB serial. Chrome or Edge on a computer.</p>
+
+    <section>
+      <h2>1 · Firmware</h2>
+      <label>Release <select id="release"></select></label>
+      <p id="release-info" class="info"></p>
+    </section>
+
+    <section>
+      <h2>2 · Device</h2>
+      <button id="connect">Connect over MIDI</button>
+      <label>Configuration port <select id="port" disabled></select></label>
+      <p id="device-info" class="info">Plug the device in by USB; its configuration port is the one named “… Config”.</p>
+    </section>
+
+    <section>
+      <h2>3 · Update</h2>
+      <p class="info">Writes the new firmware beside the running one. The device checks it, boots it, and keeps it only once it starts properly and this page confirms it; otherwise it goes back to the firmware it has now.</p>
+      <button id="update" disabled>Update</button>
+      <button id="confirm" disabled>Keep the running firmware</button>
+      <progress id="progress" max="1" value="0" hidden></progress>
+    </section>
+
+    <section>
+      <h2>4 · Full flash (recovery)</h2>
+      <p class="info">Rewrites everything over USB serial: bootloader, partition table and firmware. Use it when an update can't help. The device's settings are read first and offered for download.</p>
+      <label>Board <select id="board"></select></label>
+      <button id="bootloader" disabled>Reboot into download mode</button>
+      <button id="flash">Connect serial and flash</button>
+      <p class="info">Without MIDI: hold BOOT, tap RESET, release BOOT, then connect.</p>
+      <a id="nvs" hidden download>Download the settings read before flashing</a>
+    </section>
+
+    <pre id="log" aria-live="polite"></pre>
+  </main>
+  <script type="module" src="flasher.js"></script>
+</body>
+</html>

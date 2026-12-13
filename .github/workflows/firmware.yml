@@ -63,6 +63,30 @@ jobs:
       - run: pip install platformio
       - run: pio test -e native
 
+  flasher:
+    # The web flasher (web/flasher): its types, its tests against the firmware's own receiver
+    # compiled natively, and its page, kept for Pages.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web/flasher
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/flasher/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flasher
+          path: web/flasher/dist
+          retention-days: 14
+
   selftest:
     # The builds that must be rolled back (docs/releases.md), kept so a unit can be tested with them.
     runs-on: ubuntu-latest
@@ -187,7 +211,7 @@ jobs:
             --title "microcell $GITHUB_REF_NAME" --generate-notes --verify-tag
 
   pages:
-    needs: [plan, assemble, release]
+    needs: [plan, assemble, release, flasher]
     # The release job is skipped on main; run anyway, unless something before failed.
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.channel != 'pr' }}
     runs-on: ubuntu-latest
@@ -197,7 +221,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}firmware/index.json
+      url: ${{ steps.deploy.outputs.page_url }}flasher/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -216,6 +240,10 @@ jobs:
           args=()
           for d in releases/*/; do [ -f "$d/release.json" ] && args+=(--release "$d"); done
           python tools/release/release.py site "${args[@]}" --next this --out site
+      - uses: actions/download-artifact@v4
+        with:
+          name: flasher
+          path: site/flasher
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

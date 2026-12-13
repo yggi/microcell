@@ -124,6 +124,13 @@ python3 tools/release/release.py flags chipcell s3-supermini
 python3 tools/release/release.py manifest --target chipcell/s3-supermini --version 0.1.0
 ```
 
+## The flasher
+
+`web/flasher/` ([its README](../web/flasher/README.md)), on Pages at `/flasher/`, reads `firmware/index.json` beside it.
+
+- **Update** (Web MIDI, the configuration port): the device's status, the app fetched and checked (SHA-256 and signature, in the browser), sent, the reboot waited for, the new version confirmed, its own checks waited for. If the device comes back on the old version, it says so.
+- **Full flash** (Web Serial, esptool-js): the ROM's download mode reached by `48` or the BOOT button; nvs and the partition table read first, nvs offered for download; every file written at its offset, each checked by MD5; a changed partition table said.
+
 ## Next
 
-A web flasher (`web/flasher/`) and cell-universe's use of it follow; see the proposal linked from [yggi/cell-universe#180](https://github.com/yggi/cell-universe/issues/180).
+cell-universe lifts `web/flasher/` to realize [yggi/cell-universe#180](https://github.com/yggi/cell-universe/issues/180) for the microcell family.
