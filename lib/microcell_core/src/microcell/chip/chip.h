@@ -635,6 +635,19 @@ private:
 
   static int32_t sat(int32_t v, int32_t lim) { return v > lim ? lim : (v < -lim ? -lim : v); }
 
+  // The output's gain: the sum of the voices sits near -20 dBFS (one voice at full level is a quarter of full scale), so
+  // it is raised and its peaks bent under full scale rather than clipped. A piezo is driven harder: only its swing
+  // makes it loud, and a chip's squares lose little by flattening. Measured with tools/render_demos.cpp.
+  static constexpr int32_t LINE_GAIN = 2, PIEZO_GAIN = 8, KNEE = 16384;
+  // Linear to the knee (-6 dBFS), then bending toward full scale, never past it.
+  static int32_t soft(int32_t x) {
+    const int64_t a = x < 0 ? -static_cast<int64_t>(x) : x;
+    if (a <= KNEE) return x;
+    const int64_t e = a - KNEE, r = 32767 - KNEE;
+    const int32_t y = KNEE + static_cast<int32_t>(e * r / (e + r));
+    return x < 0 ? -y : y;
+  }
+
   int16_t sample() {
     int32_t mel = 0, rhy = 0;
     for (uint8_t i = 0; i < VOICES; ++i) {
@@ -659,11 +672,12 @@ private:
       mel = fMode == FILTER_BP ? bp : (fMode == FILTER_HP ? hp : lp);
     }
     int32_t mix = (mel + rhy) * 4;                       // four voices of 12 bits: about 16 bits
-    mix = static_cast<int32_t>(mix * volume);
-    mix = sat(mix, 32767);
-    if (output != OUT_LINE) {                            // a piezo has no bass: high-pass at ~250 Hz, then drive
+    mix = sat(static_cast<int32_t>(mix * volume), 65535);
+    if (output == OUT_LINE) {
+      mix = soft(mix * LINE_GAIN);
+    } else {                                             // a piezo has no bass: high-pass at ~250 Hz, then drive hard
       hpState += ((mix - hpState) * 1608) >> 15;
-      mix = sat((mix - hpState) * 2, 32767);
+      mix = soft((mix - hpState) * PIEZO_GAIN);
     }
     if (crushHold > 1) {
       if (holdLeft == 0) { holdValue = static_cast<int16_t>(mix); holdLeft = crushHold; }

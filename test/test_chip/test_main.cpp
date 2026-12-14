@@ -228,6 +228,23 @@ void test_worst_case_stays_in_range() {
   TEST_ASSERT_TRUE(peak <= 32767 && peak > 10000);
 }
 
+// One voice at its default level: the line out near -14 dBFS RMS, a piezo near -6 dBFS.
+static double rmsOf(uint8_t output) {
+  Chip c;
+  c.setOutput(output);
+  c.noteOn(69, 127);
+  auto b = render(c, SAMPLE_RATE / 2);
+  double sum = 0;
+  for (int16_t s : b) sum += static_cast<double>(s) * s;
+  return std::sqrt(sum / b.size()) / 32767.0;
+}
+
+void test_piezo_is_driven_harder_than_the_line_out() {
+  const double line = rmsOf(OUT_LINE), piezo = rmsOf(OUT_PIEZO);
+  TEST_ASSERT_TRUE_MESSAGE(line > 0.15, "line out too quiet");
+  TEST_ASSERT_TRUE_MESSAGE(piezo > line * 1.8, "piezo not louder than line");
+}
+
 void test_one_bit_crush_has_three_states() {
   Chip c;
   c.setCrush(1, 1);
@@ -265,6 +282,7 @@ int main(int, char**) {
   RUN_TEST(test_every_kit_and_effect_sounds_then_ends);
   RUN_TEST(test_render_is_deterministic);
   RUN_TEST(test_worst_case_stays_in_range);
+  RUN_TEST(test_piezo_is_driven_harder_than_the_line_out);
   RUN_TEST(test_one_bit_crush_has_three_states);
   RUN_TEST(test_play_mode_change_silences_held_notes);
   return UNITY_END();
