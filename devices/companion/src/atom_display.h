@@ -2,10 +2,12 @@
 #include <Arduino.h>
 #include <M5Unified.h>
 #include <microcell/net_shell.h>
-#include "surface.h"
-#include "routes.h"
-#include "tracks.h"
+#include <microcell/brain/routes.h>
+#include <microcell/brain/surface.h>
+#include <microcell/brain/tracks.h>
 #include <microcell/ui/widgets.h>
+
+using namespace mc::brain;  // companion is the brain on an AtomS3R: its names are companion's
 
 // Flicker-free PSRAM-buffered 128x128 IPS display renderer built on reusable mc::ui:: widgets.
 class AtomDisplay {

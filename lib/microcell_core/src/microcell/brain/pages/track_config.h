@@ -2,6 +2,9 @@
 #include <microcell/surface/page.h>
 #include "../surface_core.h"
 
+namespace mc {
+namespace brain {
+
 class TrackConfigPage : public mc::surface::Page {
 public:
   using Mode = ux::Mode;
@@ -124,3 +127,6 @@ public:
 private:
   Core& ctx;
 };
+
+}  // namespace brain
+}  // namespace mc

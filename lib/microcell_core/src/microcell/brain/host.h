@@ -1,5 +1,5 @@
 #pragma once
-// Companion's controls (controls.h) read and set by number: what the configuration port's NRPN and
+// The brain's controls (controls.h) read and set by number: what the configuration port's NRPN and
 // SysEx reach (mc::ControlProtocol). A set sends what the surface's encoder for the same thing sends
 // (the pages' apply*Encoder, pages/), through the same voices and gear, so a value set from cell-universe
 // and one turned on the Launchkey sound alike. No program banks: recall and slots answer none.
@@ -12,7 +12,8 @@
 #include "routes.h"
 #include "tracks.h"
 
-namespace companion {
+namespace mc {
+namespace brain {
 
 // The lists the controls index are the firmware's own: same count, same order.
 constexpr bool sameName(const char* a, const char* b) { return *a == *b && (*a == 0 || sameName(a + 1, b + 1)); }
@@ -210,4 +211,5 @@ private:
   void* changedCtx = nullptr;
 };
 
-}  // namespace companion
+}  // namespace brain
+}  // namespace mc

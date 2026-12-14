@@ -1,6 +1,6 @@
 # Specification: AtomS3R + Launchkey Mini 25 MK4 UX, Mixer & Synth Engine
 
-> **Superseded (historical v2.0 design).** The current surface grammar lives in [`src/ux/surface_map.h`](src/ux/surface_map.h) and the README ("Launchkey Mini MK4 Controls"). The `>` workspace cycling, Drum Pads workspace and encoder-page layouts described below were replaced in the 3.0 milestone.
+> **Superseded (historical v2.0 design).** The current surface grammar lives in [`brain/ux/surface_map.h`](../../../lib/microcell_core/src/microcell/brain/ux/surface_map.h) and the README ("Launchkey Mini MK4 Controls"). The `>` workspace cycling, Drum Pads workspace and encoder-page layouts described below were replaced in the 3.0 milestone.
 
 **Version:** 2.0 (Milestone 2 Target)  
 **Hardware:** M5Stack AtomS3R + M5Stack Unit MIDI (SAM2695) + Novation Launchkey Mini 25 MK4 + Dual TRS Type-A MIDI Outs (`Bus B` / `Bus C`)

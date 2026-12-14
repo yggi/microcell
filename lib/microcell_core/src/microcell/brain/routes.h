@@ -6,6 +6,9 @@
 #include <microcell/gear/sam2695.h>
 #include <microcell/voice/voices.h>
 
+namespace mc {
+namespace brain {
+
 // Companion's outputs, declared: three UART ports, the gear on them, and the routes a track, a Cells
 // loop's bus or the keys play on. Nothing here sends; mc::voice::Voices does, as each port's gear spells it.
 
@@ -38,3 +41,6 @@ struct Outputs {
   mc::gear::LiveTrakL6max& l6;
   mc::gear::CircuitTracks& circuit;
 };
+
+}  // namespace brain
+}  // namespace mc

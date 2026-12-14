@@ -120,8 +120,20 @@ public:
 
   void writeRaw(const uint8_t* data, size_t len, bool markActivity = true) override {
 #if MC_HAS_USB_DEVICE_MIDI
+    writeOn(txCable, data, len, markActivity);
+#else
+    (void)data;
+    (void)len;
+    (void)markActivity;
+#endif
+  }
+
+  // Bytes out on one cable, whatever setTxCable chose: for senders on other tasks (a clock on
+  // cable 0 while replies leave on cable 1).
+  void writeOn(uint8_t cable, const uint8_t* data, size_t len, bool markActivity = true) {
+#if MC_HAS_USB_DEVICE_MIDI
     if (!ready || !data || len == 0) return;
-    const uint8_t cn = static_cast<uint8_t>(txCable << 4);
+    const uint8_t cn = static_cast<uint8_t>((cable < nCables ? cable : 0) << 4);
     if (data[0] == 0xF0) {
       // SysEx in 3-byte packets, the last one CIN 5/6/7 by how many bytes it ends with
       size_t i = 0;
@@ -168,6 +180,7 @@ public:
       seenTx = true;
     }
 #else
+    (void)cable;
     (void)data;
     (void)len;
     (void)markActivity;
@@ -243,6 +256,17 @@ private:
     return static_cast<uint16_t>(p - dst);
   }
 #endif
+};
+
+// One cable of a UsbDeviceMidi as a port of its own (the music cable, the configuration cable).
+class UsbDeviceCable : public MidiOut {
+public:
+  UsbDeviceCable(UsbDeviceMidi& d, uint8_t c) : dev(d), cable(c) {}
+  void writeRaw(const uint8_t* data, size_t len, bool markActivity = true) override { dev.writeOn(cable, data, len, markActivity); }
+
+private:
+  UsbDeviceMidi& dev;
+  uint8_t cable;
 };
 
 } // namespace mc

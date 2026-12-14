@@ -31,13 +31,32 @@ public:
 
   static TinyHostProbe* self;
 
-  esp_err_t begin() {
+  // `ownTask`: TinyUSB runs in a task of its own (the hardware test); without one, whoever reads the
+  // MIDI pumps it (pump(), fifth's brain from its own task), so the callbacks, the reads and the
+  // writes all run on one task, as TinyUSB wants.
+  esp_err_t begin(bool ownTask = true) {
     self = this;
     const esp_err_t err = tinyusb_host_init();
     if (err != ESP_OK) return err;
-    xTaskCreatePinnedToCore(taskMain, "tuh", 6144, this, 5, &task, 0);
+    if (ownTask) xTaskCreatePinnedToCore(taskMain, "tuh", 6144, this, 5, &task, 0);
     installed = true;
     return ESP_OK;
+  }
+  void pump() { tuh_task_ext(0, false); }
+
+  // A MIDI device's state, by slot.
+  const Device& device(uint8_t i) const { return devs[i]; }
+
+  // Each packet a MIDI device sent, with the MIDI index it came from, in the order they came.
+  struct Packet {
+    uint8_t idx;
+    uint8_t p[4];
+  };
+  bool popPacket(Packet& out) {
+    if (rxTail == rxHead) return false;
+    out = rx[rxTail];
+    rxTail = (rxTail + 1) % RX_SIZE;
+    return true;
   }
 
   bool isInstalled() const override { return installed; }
@@ -140,6 +159,11 @@ public:
       if (!d || (p[0] & 0x0F) < 0x02) continue;  // padding and reserved
       d->midiMessages = d->midiMessages + 1;
       for (int k = 0; k < 4; ++k) d->last[k] = p[k];
+      const uint16_t next = (rxHead + 1) % RX_SIZE;
+      if (next == rxTail) continue;  // full: the reader is behind, drop the newest
+      rx[rxHead].idx = idx;
+      for (int k = 0; k < 4; ++k) rx[rxHead].p[k] = p[k];
+      rxHead = next;
     }
   }
 
@@ -149,6 +173,9 @@ private:
   volatile uint32_t mounts = 0, midiDescs = 0, midiMounts = 0;
   volatile uint8_t midiJacks = 0;
   Device devs[MAX_DEVICES];
+  static constexpr uint16_t RX_SIZE = 256;
+  Packet rx[RX_SIZE];
+  volatile uint16_t rxHead = 0, rxTail = 0;
 
   static void taskMain(void*) {
     for (;;) tuh_task_ext(UINT32_MAX, false);
