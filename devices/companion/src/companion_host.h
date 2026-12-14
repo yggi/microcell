@@ -1,7 +1,7 @@
 #pragma once
 // Companion's controls (controls.h) read and set by number: what the configuration port's NRPN and
 // SysEx reach (mc::ControlProtocol). A set sends what the surface's encoder for the same thing sends
-// (controller.h's apply*Encoder), through the same voices and gear, so a value set from cell-universe
+// (the pages' apply*Encoder, pages/), through the same voices and gear, so a value set from cell-universe
 // and one turned on the Launchkey sound alike. No program banks: recall and slots answer none.
 #include <cstdio>
 #include <microcell/cells/bridge.h>

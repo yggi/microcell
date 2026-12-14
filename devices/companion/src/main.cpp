@@ -16,8 +16,8 @@
 #include <microcell/cells/bridge.h>
 #include "companion_host.h"
 #include "companion_web.h"
-#include "controller.h"
-#include "devices/launchkey_mk4_card.h"
+#include "surface.h"
+#include <microcell/surface/launchkey_mk4.h>
 #include "routes.h"
 #include "tracks.h"
 
@@ -46,13 +46,13 @@ mc::gear::LiveTrakL6max l6Device(busB, storage);
 mc::gear::CircuitTracks circuit(busC);
 mc::voice::Voices       voices;
 Outputs                 outputs{voices, samDevice, l6Device, circuit};
-LaunchkeyMk4Card        launchkey(usbMidi);
+mc::surface::LaunchkeyMk4 launchkey(usbMidi);
 
 // 4. Companion Application Modules
 Sequencer       sequencer(masterClock, voices, transposeEngine, storage, TRACK_DEFAULTS);
 mc::cells::Bridge     cellsBridge(masterClock, voices, transposeEngine, params);
 CompanionWeb    companionWeb(outputs, sequencer, cellsBridge, params);
-SynthController controller(outputs, sequencer, launchkey);
+Surface         controller(outputs, sequencer, launchkey);
 AtomDisplay     display;
 
 // 5. Controls (controls.h): the configuration port is the Unit MIDI's DIN in (Bus A's RX, GPIO1).

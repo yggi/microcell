@@ -47,6 +47,9 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `seq/sequencer.h` | `mc::seq::Sequencer`: 8 tracks of up to 32 steps on the clock, chords from a note pool, p-locks, ties, ratchets, per-track length, rate, swing and probability bias, Euclidean lanes beside the pattern, roll, kill, mute and solo, recording; plays on `voice::Voices` by route; a device gives the tracks it starts with |
 | `cells/bridge.h` | `mc::cells::Bridge`: a Cells loop on a device: the loop player on its voices, `free()` bindings as parameters, one loop saved in LittleFS |
 | `mix/solo.h` | mute and solo as a mixer has them, over any strips; pure |
+| `keys/live.h` | `mc::keys::LiveKeys`: keys played live on voices, each release where its press went, the pedal and a pad held as a sustain lifted where they went down |
+| `surface/page.h`, `surface/nav.h`, `surface/pads.h` | a control surface's pages, pure: `Page` (what a bank's pads and encoders do, its pad colours and encoder values), `Nav` (modes and banks from a device's table, a bank remembered per mode), pad gestures (tap = latch, hold = momentary), activity decay and 7-bit colours |
+| `surface/launchkey_mk4.h` | `mc::surface::LaunchkeyMk4`: the Novation Launchkey Mini MK4 over a USB host as a surface: DAW mode, relative encoders, pads, buttons, OLED and pad colours as events |
 | `ui/widgets.h` | `mc::ui`: display-agnostic screen widgets (bars, meters, labels) and the dark palette, zero-heap |
 | `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks (the companion) |
 | `controls.h` | `mc::Control`, `mc::ControlTable`: a device's controls declared once, its manifest |

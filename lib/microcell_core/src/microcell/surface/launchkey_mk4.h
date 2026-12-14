@@ -5,6 +5,13 @@
 #include <microcell/midi.h>
 #include <microcell/usb_midi_host.h>
 
+// The Novation Launchkey Mini MK4 as a surface, over a USB MIDI host: DAW mode, relative encoders,
+// pads, buttons, its OLED and pad colours, turned into events for an Lk4Handler (Novation's MK4
+// Programmer's Reference, read; run on hardware with companion). Lifted from companion's
+// devices/launchkey_mk4_card.h (yggi/microcell f6fa047), names only changed.
+namespace mc {
+namespace surface {
+
 namespace lk4 {
 
 constexpr uint8_t DAW_PORT             = 1;
@@ -116,7 +123,7 @@ inline int8_t padIndexFromNote(uint8_t note) {
 
 } // namespace lk4
 
-// Semantic event callback interface emitted by LaunchkeyMk4Card.
+// Semantic event callback interface emitted by LaunchkeyMk4.
 class Lk4Handler {
 public:
   virtual ~Lk4Handler() = default;
@@ -136,9 +143,9 @@ public:
 // Reusable microcell hardware surface driver for the Novation Launchkey Mini MK4.
 // Wraps mc::UsbMidiHost and owns DAW handshake, relative encoder negotiation,
 // delta-cached 2x8 RGB pads + DAW button LEDs, and 0x20/0x21 OLED rendering.
-class LaunchkeyMk4Card {
+class LaunchkeyMk4 {
 public:
-  explicit LaunchkeyMk4Card(mc::UsbMidiHost& usbHost) : usb(usbHost) {}
+  explicit LaunchkeyMk4(mc::UsbMidiHost& usbHost) : usb(usbHost) {}
 
   bool isConnected() const { return wasConnected; }
   bool isDawActive() const { return dawActive; }
@@ -379,3 +386,6 @@ private:
     }
   }
 };
+
+}  // namespace surface
+}  // namespace mc

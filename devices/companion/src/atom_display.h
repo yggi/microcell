@@ -2,7 +2,7 @@
 #include <Arduino.h>
 #include <M5Unified.h>
 #include <microcell/net_shell.h>
-#include "controller.h"
+#include "surface.h"
 #include "routes.h"
 #include "tracks.h"
 #include <microcell/ui/widgets.h>
@@ -23,7 +23,7 @@ public:
     lcd.setTextWrap(false);
   }
 
-  void render(SynthController& ctrl, const Outputs& outputs, const Sequencer& seq,
+  void render(Surface& ctrl, const Outputs& outputs, const Sequencer& seq,
               mc::NetShell& net, uint32_t nowMs, bool force = false) {
     uint8_t dotMask = computeDotMask(ctrl, outputs, nowMs);
     bool dotsChanged = (dotMask != prevDotMask);
@@ -55,7 +55,7 @@ public:
     }
   }
 
-  void flushPending(SynthController& ctrl, const Outputs& outputs, const Sequencer& seq,
+  void flushPending(Surface& ctrl, const Outputs& outputs, const Sequencer& seq,
                     mc::NetShell& net, uint32_t nowMs) {
     if (pendingRedraw && (nowMs - lastDrawMs >= 50)) {
       render(ctrl, outputs, seq, net, nowMs, true);
@@ -70,7 +70,7 @@ private:
   bool prevBeatOn = false;
   uint32_t lastDrawMs = 0;
 
-  static uint8_t computeDotMask(const SynthController& ctrl, const Outputs& outputs, uint32_t nowMs) {
+  static uint8_t computeDotMask(const Surface& ctrl, const Outputs& outputs, uint32_t nowMs) {
     uint8_t m = 0;
     if (ctrl.surfaceActive(nowMs))  m |= 0x01;
     if (outputs.voices.portActive(ports::A, nowMs)) m |= 0x02;
@@ -101,7 +101,7 @@ private:
   }
 
   // Even banks use the mode color, odd banks a companion accent so bank flips are visible.
-  static uint16_t bankColor(const SynthController& ctrl) {
+  static uint16_t bankColor(const Surface& ctrl) {
     static const uint16_t ALT[ux::MODE_COUNT] = {mc::ui::pal::VIOLET, mc::ui::pal::MAGENTA, mc::ui::pal::TEAL, mc::ui::pal::VIOLET, mc::ui::pal::VIOLET};
     uint8_t b = ctrl.activeBankIndex();
     if (b == 2) return mc::ui::pal::MAGENTA;
@@ -109,7 +109,7 @@ private:
   }
 
   template <typename Gfx>
-  static void drawTopBar(Gfx& g, const SynthController& ctrl, const Sequencer& seq,
+  static void drawTopBar(Gfx& g, const Surface& ctrl, const Sequencer& seq,
                          const mc::NetShell& net, uint8_t dotMask) {
     // Transport glyph
     if (seq.isRecording()) {
@@ -163,7 +163,7 @@ private:
   }
 
   template <typename Gfx>
-  static void drawContextStrip(Gfx& g, const SynthController& ctrl, const Sequencer& seq) {
+  static void drawContextStrip(Gfx& g, const Surface& ctrl, const Sequencer& seq) {
     const uint8_t tIdx = ctrl.activeTrackIdx();
     const Track& tr = seq.track(tIdx);
     uint16_t wsCol = modeColor(ctrl.currentMode());
@@ -197,7 +197,7 @@ private:
   }
 
   template <typename Gfx>
-  static void drawWifiView(Gfx& g, const SynthController& ctrl, const mc::NetShell& net) {
+  static void drawWifiView(Gfx& g, const Surface& ctrl, const mc::NetShell& net) {
     uint16_t mCol = (net.currentState() == mc::NetShell::State::RunningSta) ? mc::ui::pal::GREEN
                   : (net.currentState() == mc::NetShell::State::RunningAp)  ? mc::ui::pal::ORANGE
                                                                             : mc::ui::pal::YELLOW;
@@ -242,7 +242,7 @@ private:
   }
 
   template <typename Gfx>
-  static void drawTrackMixView(Gfx& g, const SynthController& ctrl, const Outputs& outputs,
+  static void drawTrackMixView(Gfx& g, const Surface& ctrl, const Outputs& outputs,
                                const Sequencer& seq) {
     const uint8_t tIdx = ctrl.activeTrackIdx();
     const Track& tr = seq.track(tIdx);
@@ -291,7 +291,7 @@ private:
   }
 
   template <typename Gfx>
-  static void drawSequencerView(Gfx& g, const SynthController& ctrl, const Sequencer& seq) {
+  static void drawSequencerView(Gfx& g, const Surface& ctrl, const Sequencer& seq) {
     const uint8_t tIdx = ctrl.activeTrackIdx();
     const Track& tr = seq.track(tIdx);
     bool drumLane = ctrl.showsNoteLane(); // lane view: selected drum voice
@@ -371,7 +371,7 @@ private:
 
   // Euclid: the selected lane's steps, or every lane as one row (ratio, notes/voice, mute)
   template <typename Gfx>
-  static void drawEuclidView(Gfx& g, const SynthController& ctrl, const Sequencer& seq) {
+  static void drawEuclidView(Gfx& g, const Surface& ctrl, const Sequencer& seq) {
     const uint8_t tIdx = ctrl.activeTrackIdx();
     const mc::seq::EuclidGlobals& glob = seq.euclidGlobals();
     bool drums = ctrl.isDrumSeqTrack();
@@ -449,7 +449,7 @@ private:
 
   // Cells loop player: piece, bar strip mirroring the bottom pads, cue/loop state
   template <typename Gfx>
-  static void drawCellsView(Gfx& g, const SynthController& ctrl) {
+  static void drawCellsView(Gfx& g, const Surface& ctrl) {
     auto s = ctrl.cellsStatus();
     g.setTextSize(1);
     if (!s.loaded) {
@@ -491,7 +491,7 @@ private:
   }
 
   template <typename Gfx>
-  static void drawTo(Gfx& g, const SynthController& ctrl, const Outputs& outputs,
+  static void drawTo(Gfx& g, const Surface& ctrl, const Outputs& outputs,
                      const Sequencer& seq, const mc::NetShell& net, uint8_t dotMask, uint32_t nowMs) {
     g.fillScreen(mc::ui::pal::BG);
     drawTopBar(g, ctrl, seq, net, dotMask);
