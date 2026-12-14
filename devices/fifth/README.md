@@ -34,7 +34,7 @@ Tap a check on the left to open it. Checks marked *yours* wait for your **Pass**
 | IMU | the BMI270's acceleration | auto: 0.85 to 1.15 g at rest |
 | Clock (RTC) | the RX8130's date and time advancing | auto, within 3 s |
 | Power | the INA226: battery volts and current, level, charging, VBUS | auto: a plausible voltage |
-| microSD | a card mounts (SDMMC slot 0 4-bit, then 1-bit, both with the P4 LDO 4 on, then SPI on the same pins), 256 KB written and read back, both speeds; the way that worked | auto, at start; *Test again* |
+| microSD | a card mounts (SDMMC slot 0 with the P4 LDO 4 on: 4-bit 40 MHz, 4-bit 20 MHz, 1-bit; then SPI on the same pins), 256 KB written and read back, both speeds; the way that worked | auto, at start; *Test again* |
 | Wi-Fi (ESP32-C6) | a scan through ESP-Hosted over SDIO; the C6's firmware version, and whether it is older than the host's | auto; *Scan* |
 | USB-A host | every device that enumerates: address, VID:PID, speed, hub, MIDI, product; each MIDI device's message count and last message | auto: one device; *Try ...* restarts on the next host stack |
 | USB-C MIDI device | a computer sees **fifth** with two MIDI ports (fifth, fifth Config) and a serial port; what it sends is echoed back on the same port | auto: mounted and one message in |
