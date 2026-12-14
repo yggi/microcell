@@ -16,7 +16,7 @@ Firmware binaries never go in git. CI builds every target, checks it and describ
 | `fifth/tab5`, `fifth/tab5x` | `tab5` (ESP32-P4 v1.x), `tab5x` (v3.x) | 16 MB |
 | `pocketcell/cyd` | `cyd` (classic ESP32, the Cheap Yellow Display) | 4 MB |
 
-ChipCell, ChromaField and SoundPal Color take updates over MIDI. The companion (its configuration port is DIN), fifth and pocketcell (their hardware tests, no control protocol yet; pocketcell's USB is a CH340 serial bridge, so it never has USB MIDI) are flashed whole over USB; each still carries its tag (`MC_IMAGE_TAG`, `ota/tag.h`), so the flasher tells over serial which device a board runs. fifth and pocketcell declare no controls, so their builds carry no manifest, and their `model` is 0 (no identity yet). A classic ESP32's bootloader sits at 0x1000. An ESP32-P4's bootloader sits at 0x2000.
+ChipCell, ChromaField and SoundPal Color take updates over MIDI. The companion (its configuration port is DIN), fifth (no updates over MIDI yet) and pocketcell (its hardware test, no control protocol yet; its USB is a CH340 serial bridge, so it never has USB MIDI) are flashed whole over USB; each still carries its tag (`MC_IMAGE_TAG`, `ota/tag.h`), so the flasher tells over serial which device a board runs. pocketcell declares no controls, so its builds carry no manifest, and its `model` is 0 (no identity yet). A classic ESP32's bootloader sits at 0x1000. An ESP32-P4's bootloader sits at 0x2000.
 
 ## When
 
