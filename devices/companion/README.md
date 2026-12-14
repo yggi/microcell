@@ -139,7 +139,7 @@ The firmware is structured around a reusable, hard-real-time **`microcell_core`*
 * **Outputs (`src/routes.h`):** companion's three UART ports, the gear on them (`mc::gear::Sam2695`, `LiveTrakL6max`, `CircuitTracks`, from the library's `gear/`) and its four routes (SAM, L6M, EXT, A+C), played through `mc::voice::Voices`.
 * **`src/devices/`:** `launchkey_mk4_card.h` (the Launchkey Mini MK4's DAW mode).
 * **`src/ux/` (Pure, natively tested UX core):** `surface_map.h` (mode/bank/pad grammar table), `gestures.h` (tap/hold latch, activity decay, pad colors). Euclidean lanes, the Cells loop parser and the screen widgets moved to the library (`seq/euclid.h`, `cells/loop_json.h`, `ui/widgets.h`), the first steps of splitting companion into components (`tools/companion_golden/` checks it still sends the same bytes).
-* **`src/` (Companion App):** `sequencer.h`, `controller.h`, `companion_web.h`, `atom_display.h`, `main.cpp`.
+* **`src/` (Companion App):** `tracks.h` (its eight tracks on the library's `mc::seq::Sequencer`, and the SAM2695's parts set at boot), `controller.h`, `companion_web.h`, `atom_display.h`, `main.cpp`; the Cells loop is the library's `mc::cells::Bridge`.
 
 ## Troubleshooting
 * **Screen says `Waiting USB...`:** Check 5V VBUS voltage (>= 4.75V under load), verify `D+`/`D-` aren't swapped, and confirm Easy Start is disabled.

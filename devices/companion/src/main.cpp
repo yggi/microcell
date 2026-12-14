@@ -11,12 +11,12 @@
 #include <microcell/usb_midi_host.h>
 #include "atom_display.h"
 #include "board_atoms3r.h"
-#include "cells_bridge.h"
+#include <microcell/cells/bridge.h>
 #include "companion_web.h"
 #include "controller.h"
 #include "devices/launchkey_mk4_card.h"
 #include "routes.h"
-#include "sequencer.h"
+#include "tracks.h"
 
 // ============================================================================
 // Declarative microcell-style Wiring Manifest for AtomS3R KeyCompanion v2
@@ -46,8 +46,8 @@ Outputs                 outputs{voices, samDevice, l6Device, circuit};
 LaunchkeyMk4Card        launchkey(usbMidi);
 
 // 4. Companion Application Modules
-Sequencer       sequencer(masterClock, voices, transposeEngine, storage);
-CellsBridge     cellsBridge(masterClock, voices, transposeEngine, params);
+Sequencer       sequencer(masterClock, voices, transposeEngine, storage, TRACK_DEFAULTS);
+mc::cells::Bridge     cellsBridge(masterClock, voices, transposeEngine, params);
 CompanionWeb    companionWeb(outputs, sequencer, cellsBridge, params);
 SynthController controller(outputs, sequencer, launchkey);
 AtomDisplay     display;
@@ -108,6 +108,7 @@ void setup() {
   l6Device.begin();
   samDevice.begin();
   sequencer.begin();
+  applySamVoices(sequencer, voices);
   cellsBridge.begin();
 
   // 24 PPQN MasterClock fan-out: Hardware Clock Out -> Transpose -> Sequencer -> Cells Loop Player

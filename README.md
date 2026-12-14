@@ -44,6 +44,9 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `seq/euclid.h` | `mc::seq::EuclidLane`: Euclidean lanes, pure: pattern, rotation, accents, probability, mutation, ratchet and tie gates, per-lane rates, arpeggios |
 | `voice/gear.h`, `voice/voices.h` | `mc::voice::Voices`: where notes and sound go: output ports, each with the gear on it, and routes (named sets of ports) a track, a loop or the keys play on; a sound parameter (`Tone`) or a program goes out as each port's `Gear` spells it (General MIDI by default); note activity for pad flashes; pure |
 | `gear/` | external gear, in firmware: `gm.h` (GM names, GS kits), `sam2695.h` (the SAM2695: boot reset, master effects, a `voice::Gear` of GS NRPNs and its drum part), `livetrak_l6max.h` (the Zoom L6max's CC map and strips), `circuit_tracks.h` (its master filter) |
+| `seq/sequencer.h` | `mc::seq::Sequencer`: 8 tracks of up to 32 steps on the clock, chords from a note pool, p-locks, ties, ratchets, per-track length, rate, swing and probability bias, Euclidean lanes beside the pattern, roll, kill, mute and solo, recording; plays on `voice::Voices` by route; a device gives the tracks it starts with |
+| `cells/bridge.h` | `mc::cells::Bridge`: a Cells loop on a device: the loop player on its voices, `free()` bindings as parameters, one loop saved in LittleFS |
+| `mix/solo.h` | mute and solo as a mixer has them, over any strips; pure |
 | `ui/widgets.h` | `mc::ui`: display-agnostic screen widgets (bars, meters, labels) and the dark palette, zero-heap |
 | `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks (the companion) |
 | `controls.h` | `mc::Control`, `mc::ControlTable`: a device's controls declared once, its manifest |

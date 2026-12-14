@@ -7,10 +7,10 @@
 #include <microcell/params.h>
 #include <microcell/scales.h>
 #include <esp_heap_caps.h>
-#include "cells_bridge.h"
+#include <microcell/cells/bridge.h>
 #include <microcell/gear/gm.h>
 #include "routes.h"
-#include "sequencer.h"
+#include "tracks.h"
 
 static const char COMPANION_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html lang="en">
@@ -421,7 +421,7 @@ public:
   static constexpr size_t MAX_CELLS_UPLOAD = 160 * 1024; // 160 KB in PSRAM (>4096 events JSON)
 
   CompanionWeb(Outputs& outputsRef, Sequencer& seqRef,
-               CellsBridge& cellsRef, mc::ParamRegistry& paramsRef)
+               mc::cells::Bridge& cellsRef, mc::ParamRegistry& paramsRef)
       : outputs(outputsRef), seq(seqRef), cells(cellsRef), params(paramsRef) {}
 
   void attachTo(mc::NetHttpSync& http) {
@@ -438,7 +438,7 @@ public:
 private:
   Outputs& outputs;
   Sequencer& seq;
-  CellsBridge& cells;
+  mc::cells::Bridge& cells;
   mc::ParamRegistry& params;
   volatile bool usbConnected = false;
   volatile bool dawActive = false;

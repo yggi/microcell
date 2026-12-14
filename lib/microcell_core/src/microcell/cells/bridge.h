@@ -5,32 +5,35 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <microcell/clock.h>
-#include <microcell/event_loop.h>
-#include <microcell/params.h>
+#include "../clock.h"
+#include "../event_loop.h"
+#include "../params.h"
 
 #ifdef ARDUINO
   #include <Arduino.h>
   #include <LittleFS.h>
   #include <esp_heap_caps.h>
-  #include <microcell/log.h>
-  #include <microcell/gear/gm.h>
-  #include "routes.h"
+  #include "../log.h"
+  #include "../voice/voices.h"
 #endif
 
-#include <microcell/cells/loop_json.h>
+#include "loop_json.h"
 
 #ifdef ARDUINO
 
-// Connects mc::EventLoopPlayer to companion's voices (mc::voice::Voices), mc::ParamRegistry (free() slots),
-// and LittleFS persistence (/cells_loop.bin on the existing 1.5 MB spiffs partition).
-class CellsBridge : public mc::LoopMidiSink {
+// A Cells loop on a device: mc::EventLoopPlayer on the device's voices (mc::voice::Voices), its free()
+// bindings as mc::ParamRegistry slots, and one saved loop in LittleFS (/cells_loop.bin). Moved here from
+// companion (devices/companion/src/cells_bridge.h).
+
+namespace mc::cells {
+
+class Bridge : public mc::LoopMidiSink {
 public:
   static constexpr size_t MAX_DYNAMIC_FREES = 8;
   static constexpr const char* SAVE_PATH    = "/cells_loop.bin";
   static constexpr uint32_t FILE_MAGIC      = 0x31564C43UL; // "CLV1"
 
-  CellsBridge(mc::MasterClock& clockRef, mc::voice::Voices& voicesRef,
+  Bridge(mc::MasterClock& clockRef, mc::voice::Voices& voicesRef,
               mc::TransposeEngine& trRef, mc::ParamRegistry& paramsRef)
       : clock(clockRef), voices(voicesRef), params(paramsRef), player(*this, &trRef) {}
 
@@ -57,12 +60,12 @@ public:
   // Register cells.mute, cells.transpose, and 8 reusable dynamic CC free() param slots.
   void registerParams() {
     params.addBool("cells.mute", "Cells Loop Mute", "Cells", this,
-      [](void* c) -> int32_t { return static_cast<CellsBridge*>(c)->player.isMuted() ? 1 : 0; },
-      [](void* c, int32_t v) { static_cast<CellsBridge*>(c)->player.setMuted(v != 0); });
+      [](void* c) -> int32_t { return static_cast<Bridge*>(c)->player.isMuted() ? 1 : 0; },
+      [](void* c, int32_t v) { static_cast<Bridge*>(c)->player.setMuted(v != 0); });
 
     params.addBool("cells.transpose", "Cells Transpose", "Cells", this,
-      [](void* c) -> int32_t { return static_cast<CellsBridge*>(c)->player.isTransposeFollow() ? 1 : 0; },
-      [](void* c, int32_t v) { static_cast<CellsBridge*>(c)->player.setTransposeFollow(v != 0); });
+      [](void* c) -> int32_t { return static_cast<Bridge*>(c)->player.isTransposeFollow() ? 1 : 0; },
+      [](void* c, int32_t v) { static_cast<Bridge*>(c)->player.setTransposeFollow(v != 0); });
 
     static const char* const FREE_IDS[MAX_DYNAMIC_FREES] = {
       "cells.f0", "cells.f1", "cells.f2", "cells.f3",
@@ -86,10 +89,10 @@ public:
   }
 
   // mc::LoopMidiSink (called on RT 24 PPQN timer under MasterClock::clockMutex -> playerMutex).
-  // A loop's bus is one of companion's routes; the gear on each port applies its own rules (the
-  // SAM2695 never gets a Bank Select on its drum part, its kits are snapped to the ROM's).
+  // A loop's bus is one of the device's routes (route 0 when it has no such route); the gear on
+  // each port applies its own rules (a SAM2695 never gets a Bank Select on its drum part).
   void sendLoopMidi(uint8_t busRaw, const mc::MidiMsg& msg) override {
-    uint8_t bus = (busRaw < routes::COUNT) ? busRaw : routes::Sam;
+    uint8_t bus = (busRaw < voices.routeTotal()) ? busRaw : 0;
     switch (msg.type()) {
       case 0x80: case 0x90: case 0xB0: case 0xC0: case 0xD0: case 0xE0:
         voices.play(bus, msg);
@@ -313,7 +316,7 @@ public:
 
 private:
   struct DynamicFreeSlot {
-    CellsBridge* bridge    = nullptr;
+    Bridge* bridge    = nullptr;
     bool         active    = false;
     char         label[24] = "";
     uint8_t      bus       = 0;
@@ -377,7 +380,7 @@ private:
     uint8_t v7 = (span > 0)
         ? static_cast<uint8_t>(constrain(((slot.value - slot.minVal) * 127L + span / 2) / span, 0L, 127L))
         : static_cast<uint8_t>(constrain(slot.value, 0L, 127L));
-    uint8_t bus = (slot.bus < routes::COUNT) ? slot.bus : routes::Sam;
+    uint8_t bus = (slot.bus < voices.routeTotal()) ? slot.bus : 0;
     voices.cc(bus, slot.ch, slot.cc, v7);
   }
 
@@ -417,5 +420,7 @@ private:
     }
   }
 };
+
+}  // namespace mc::cells
 
 #endif // ARDUINO

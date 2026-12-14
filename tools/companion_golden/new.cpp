@@ -6,11 +6,11 @@
 #include <microcell/scales.h>
 #include <microcell/storage.h>
 #include <microcell/usb_midi_host.h>
-#include "cells_bridge.h"
+#include <microcell/cells/bridge.h>
 #include "controller.h"
 #include "devices/launchkey_mk4_card.h"
 #include "routes.h"
-#include "sequencer.h"
+#include "tracks.h"
 #include "session.h"
 
 namespace {
@@ -29,8 +29,8 @@ struct Rig {
   mc::voice::Voices voices;
   Outputs outputs{voices, samDevice, l6Device, circuit};
   LaunchkeyMk4Card launchkey{usbMidi};
-  Sequencer sequencer{masterClock, voices, transposeEngine, storage};
-  CellsBridge cellsBridge{masterClock, voices, transposeEngine, params};
+  Sequencer sequencer{masterClock, voices, transposeEngine, storage, TRACK_DEFAULTS};
+  mc::cells::Bridge cellsBridge{masterClock, voices, transposeEngine, params};
   SynthController controller{outputs, sequencer, launchkey};
 
   void boot() {
@@ -45,6 +45,7 @@ struct Rig {
     l6Device.begin();
     samDevice.begin();
     sequencer.begin();
+    applySamVoices(sequencer, voices);
     cellsBridge.begin();
     midiClockOut.addOutput(busB);
     midiClockOut.addOutput(busC);

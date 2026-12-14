@@ -3,6 +3,7 @@
 
 #include "../log.h"
 #include "../midi.h"
+#include "../mix/solo.h"
 #include "../storage.h"
 
 // The Zoom LiveTrak L6max mixer driven over its TRS MIDI IN: its factory CC map (editable, kept in
@@ -87,18 +88,8 @@ public:
     mc::logPrintf("Saved L6max CC map (Ch %d)", map.midiCh);
   }
 
-  bool anySolo() const {
-    for (uint8_t i = 0; i < 8; ++i) {
-      if (strips[i].solo) return true;
-    }
-    return false;
-  }
-
-  bool effectiveMuted(uint8_t idx) const {
-    const auto& s = strips[idx & 0x07];
-    if (anySolo()) return !s.solo;
-    return s.muted;
-  }
+  bool anySolo() const { return mc::mix::anySolo(strips); }
+  bool effectiveMuted(uint8_t idx) const { return mc::mix::effectiveMuted(strips, idx & 0x07); }
 
   void syncMutes() {
     for (uint8_t i = 0; i < 8; ++i) {

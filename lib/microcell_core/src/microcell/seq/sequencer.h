@@ -3,12 +3,25 @@
 #include <cstring>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
-#include <microcell/clock.h>
-#include <microcell/log.h>
-#include <microcell/scales.h>
-#include <microcell/storage.h>
-#include "routes.h"
-#include <microcell/seq/euclid.h>
+
+#include "../clock.h"
+#include "../gear/gm.h"
+#include "../log.h"
+#include "../mix/solo.h"
+#include "../scales.h"
+#include "../storage.h"
+#include "../voice/voices.h"
+#include "euclid.h"
+
+// ============================================================================
+// The step sequencer: 8 tracks of up to 32 steps on the 24 PPQN clock, each step a chord from a
+// shared note pool with p-locks (pitch, velocity, gate, ties, probability, cutoff, resonance, reverb
+// send, ratchets), per-track length, rate, swing and probability bias, Euclidean lanes next to the
+// pattern, beat-repeat roll and kill, mute and solo, recording. It plays on mc::voice::Voices by
+// route; a track's route, channel, program and flags are kept in NVS. A device gives the tracks it
+// starts with (TrackDefault). Moved here from companion (devices/companion/src/sequencer.h).
+// ============================================================================
+namespace mc::seq {
 
 struct StepNote {
   uint8_t note;
@@ -74,7 +87,7 @@ struct EuclidRig {
 
 struct Track {
   char         label[8]        = "TRK";
-  uint8_t     bus             = routes::Sam;
+  uint8_t     bus             = 0;  // the route it plays on (mc::voice::Voices)
   uint8_t      midiCh          = 1;
   uint8_t      program         = 0;
   uint8_t      bank            = 0;
@@ -117,6 +130,17 @@ struct Track {
   Step         steps[32];
 };
 
+// A track as the device starts it (before NVS).
+struct TrackDefault {
+  const char* label;
+  uint8_t route;
+  uint8_t channel;
+  uint8_t program;
+  uint8_t note;            // the note a new step gets
+  bool transposeFollow;
+  bool scaleLock;
+};
+
 class Sequencer : public mc::ClockListener {
 public:
   static constexpr size_t NUM_TRACKS    = 8;
@@ -126,16 +150,17 @@ public:
   static constexpr uint8_t DIV_TICKS[6]     = {24, 12, 6, 3, 8, 4};
   static constexpr const char* DIV_NAMES[6] = {"1/4", "1/8", "1/16", "1/32", "1/8T", "1/16T"};
 
-  Sequencer(mc::MasterClock& clk, mc::voice::Voices& v, mc::TransposeEngine& tr, const mc::Storage& storeRef)
+  Sequencer(mc::MasterClock& clk, mc::voice::Voices& v, mc::TransposeEngine& tr, const mc::Storage& storeRef,
+            const TrackDefault (&defaults)[NUM_TRACKS])
       : clock(clk), voices(v), transpose(tr), store(storeRef) {
     initPool();
-    initDefaultTracks();
+    initDefaultTracks(defaults);
   }
 
+  // The tracks as NVS kept them; the device then sends its voices' programs (it knows its gear).
   void begin() {
     seqMutex = xSemaphoreCreateRecursiveMutex();
     loadTrackConfigs();
-    applyInitialSamVoices();
   }
 
   Track& track(uint8_t idx) { return tracks[idx & 0x07]; }
@@ -197,18 +222,11 @@ public:
   }
 
   // --- Track Mute / Solo helpers ---
-  bool anyTrackSolo() const {
-    for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
-      if (tracks[i].solo) return true;
-    }
-    return false;
-  }
+  bool anyTrackSolo() const { return mc::mix::anySolo(tracks); }
 
   bool isTrackEffectivelyMuted(uint8_t idx) const {
-    const auto& t = tracks[idx & 0x07];
-    if ((killMask >> (idx & 0x07)) & 1U) return true;
-    if (anyTrackSolo()) return !t.solo;
-    return t.muted;
+    if ((killMask >> (idx & 0x07)) & 1U) return true;  // a performance kill silences it
+    return mc::mix::effectiveMuted(tracks, idx & 0x07);
   }
 
   void syncTrackMutes() {
@@ -629,7 +647,7 @@ public:
     TrackPersist buf[NUM_TRACKS];
     if (store.getBytes("tracks", buf, sizeof(buf))) {
       for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
-        tracks[i].bus = (buf[i].bus < routes::COUNT) ? buf[i].bus : tracks[i].bus;
+        tracks[i].bus = (buf[i].bus < voices.routeTotal()) ? buf[i].bus : tracks[i].bus;
         tracks[i].midiCh = constrain(buf[i].midiCh, 1, 16);
         tracks[i].program = buf[i].program & 0x7F;
         tracks[i].bank = buf[i].bank & 0x7F;
@@ -641,7 +659,7 @@ public:
 
 private:
   struct PendingNoteOff {
-    uint8_t bus = routes::Sam;
+    uint8_t bus = 0;
     uint8_t  ch = 1;
     uint8_t  note = 0;
     uint32_t offTick = 0;
@@ -734,52 +752,16 @@ private:
     freeHead = idx;
   }
 
-  void initDefaultTracks() {
-    struct Def {
-      const char* lbl;
-      uint8_t bus;
-      uint8_t ch;
-      uint8_t prog;
-      uint8_t note;
-      bool trFollow;
-      bool scLock;
-    };
-    const Def defs[NUM_TRACKS] = {
-      {"SAM 1", routes::Sam, 1,  33, 48, true,  true},  // Finger Bass
-      {"SAM 2", routes::Sam, 2,  4,  60, true,  true},  // E.Piano 1
-      {"SAM 3", routes::Sam, 3,  81, 60, true,  true},  // Saw Lead
-      {"DRUMS", routes::Sam, 10, 0,  36, false, false}, // Standard Kit
-      {"EXT 1", routes::Ext, 1,  0,  48, true,  true},  // Circuit Synth 1
-      {"EXT 2", routes::Ext, 2,  0,  60, true,  true},  // Circuit Synth 2
-      {"EXT 3", routes::Ext, 4,  0,  60, true,  true},  // NTS-1 mk2
-      {"EXT 4", routes::Ext, 5,  0,  60, false, false}, // FM-1 / EP-133
-    };
+  void initDefaultTracks(const TrackDefault (&defs)[NUM_TRACKS]) {
     for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
       Track& t = tracks[i];
-      snprintf(t.label, sizeof(t.label), "%s", defs[i].lbl);
-      t.bus = defs[i].bus;
-      t.midiCh = defs[i].ch;
-      t.program = defs[i].prog;
+      snprintf(t.label, sizeof(t.label), "%s", defs[i].label);
+      t.bus = defs[i].route;
+      t.midiCh = defs[i].channel;
+      t.program = defs[i].program;
       t.defaultNote = defs[i].note;
-      t.transposeFollow = defs[i].trFollow;
-      t.scaleLock = defs[i].scLock;
-    }
-  }
-
-  void applyInitialSamVoices() {
-    for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
-      Track& t = tracks[i];
-      if (t.bus == routes::Sam || t.bus == routes::SamAndExt) {
-        if (t.midiCh == 10) {
-          t.bank = 0;
-          t.program = mc::gm::sanitizeDrumKit(t.program);
-        }
-        voices.program(routes::Sam, t.midiCh, t.bank, t.program);
-        voices.cc(routes::Sam, t.midiCh, 7, t.volume);
-        voices.cc(routes::Sam, t.midiCh, 11, t.expr);
-        voices.cc(routes::Sam, t.midiCh, 10, t.pan);
-        delay(2);
-      }
+      t.transposeFollow = defs[i].transposeFollow;
+      t.scaleLock = defs[i].scaleLock;
     }
   }
 
@@ -1007,3 +989,5 @@ public:
     }
   }
 };
+
+}  // namespace mc::seq

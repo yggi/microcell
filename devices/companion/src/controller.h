@@ -9,7 +9,7 @@
 #include "devices/launchkey_mk4_card.h"
 #include <microcell/gear/gm.h>
 #include "routes.h"
-#include "sequencer.h"
+#include "tracks.h"
 #include <microcell/ui/widgets.h>
 #include "ux/gestures.h"
 #include "ux/surface_map.h"
