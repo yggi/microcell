@@ -248,6 +248,11 @@ static void pollUsbHost() {
   char d[96];
   std::snprintf(d, sizeof(d), "%s: %u device%s, %u MIDI, %lu messages", usbHost.modeWord(),
                 n, n == 1 ? "" : "s", usbHost.midiCount(), (unsigned long)usbHost.midiMessages());
+  if (n == 0) {
+    char port[40];
+    usbHost.portLine(port, sizeof(port));
+    std::snprintf(d, sizeof(d), "%s: none; %lu new; port %s", usbHost.modeWord(), (unsigned long)usbHost.newDevents(), port);
+  }
   if (n > 0 && states[C_USB_HOST].status != Status::Pass && states[C_USB_HOST].status != Status::Skipped)
     set(C_USB_HOST, Status::Pass, d);
   else

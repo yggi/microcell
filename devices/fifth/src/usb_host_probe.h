@@ -84,6 +84,14 @@ public:
   }
 
   bool isInstalled() const { return installed; }
+  uint32_t newDevents() const { return newDevEvents; }
+  // The root port as the controller sees it (HPRT): "pwr 1 conn 1 en 0 spd 1 oc 0"; spd 0 high,
+  // 1 full, 2 low. Connected but never enabled means the port reset or the speed did not work out.
+  void portLine(char* out, size_t cap) const {
+    const auto& h = USB_DWC_HS.hprt_reg;
+    std::snprintf(out, cap, "pwr %u conn %u en %u spd %u oc %u", (unsigned)h.prtpwr, (unsigned)h.prtconnsts,
+                  (unsigned)h.prtena, (unsigned)h.prtspd, (unsigned)h.prtovrcurract);
+  }
   bool fslsOnly() const { return mode != Mode::High; }
   // Whether the controller really holds full-speed-only now (HCFG.FSLSSupp), whichever way it was set.
   bool fslsBit() const { return USB_DWC_HS.hcfg_reg.fslssupp; }
@@ -133,6 +141,7 @@ private:
   TaskHandle_t task = nullptr;
   bool installed = false;
   Mode mode = Mode::High;
+  volatile uint32_t newDevEvents = 0;
   Device devs[MAX_DEVICES];
 
   static void taskMain(void* arg) {
@@ -253,6 +262,7 @@ private:
   static void onClientEvent(const usb_host_client_event_msg_t* msg, void* arg) {
     auto* self = static_cast<UsbHostProbe*>(arg);
     if (msg->event == USB_HOST_CLIENT_EVENT_NEW_DEV) {
+      ++self->newDevEvents;
       if (!self->slotFor(msg->new_dev.address)) self->open(msg->new_dev.address);
     } else if (msg->event == USB_HOST_CLIENT_EVENT_DEV_GONE) {
       self->close(msg->dev_gone.dev_hdl);
