@@ -21,6 +21,7 @@ examples/
   light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)
 tools/
   chroma_golden/          replays one session on ChromaField's engine at a commit and now, compares every frame
+  companion_golden/       plays one session on companion at a commit and now, compares every byte it sends
   release/                what CI builds, checks and publishes as a release (docs/releases.md)
 web/
   flasher/                updates over USB MIDI and full flashes over USB serial, from a browser (on Pages at /flasher/)
@@ -39,6 +40,17 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `clock.h` | `mc::MasterClock`, `mc::MidiClockOut`, `mc::ClockListener` |
 | `scales.h` | `mc::music`, `mc::TransposeEngine` |
 | `event_loop.h` | `mc::EventLoopPlayer`: plays pre-realized timed MIDI loops (cells pieces) |
+| `cells/loop_json.h` | `mc::cells::LoopJsonParser`: a pushed Cells loop (cells-loop/v1 JSON) into the player's staging buffer, zero-heap, with its `free()` bindings; pure |
+| `seq/euclid.h` | `mc::seq::EuclidLane`: Euclidean lanes, pure: pattern, rotation, accents, probability, mutation, ratchet and tie gates, per-lane rates, arpeggios |
+| `voice/gear.h`, `voice/voices.h` | `mc::voice::Voices`: where notes and sound go: output ports, each with the gear on it, and routes (named sets of ports) a track, a loop or the keys play on; a sound parameter (`Tone`) or a program goes out as each port's `Gear` spells it (General MIDI by default); note activity for pad flashes; pure |
+| `gear/` | external gear, in firmware: `gm.h` (GM names, GS kits), `sam2695.h` (the SAM2695: boot reset, master effects, a `voice::Gear` of GS NRPNs and its drum part), `livetrak_l6max.h` (the Zoom L6max's CC map and strips), `circuit_tracks.h` (its master filter) |
+| `seq/sequencer.h` | `mc::seq::Sequencer`: 8 tracks of up to 32 steps on the clock, chords from a note pool, p-locks, ties, ratchets, per-track length, rate, swing and probability bias, Euclidean lanes beside the pattern, roll, kill, mute and solo, recording; plays on `voice::Voices` by route; a device gives the tracks it starts with |
+| `cells/bridge.h` | `mc::cells::Bridge`: a Cells loop on a device: the loop player on its voices, `free()` bindings as parameters, one loop saved in LittleFS |
+| `mix/solo.h` | mute and solo as a mixer has them, over any strips; pure |
+| `keys/live.h` | `mc::keys::LiveKeys`: keys played live on voices, each release where its press went, the pedal and a pad held as a sustain lifted where they went down |
+| `surface/page.h`, `surface/nav.h`, `surface/pads.h` | a control surface's pages, pure: `Page` (what a bank's pads and encoders do, its pad colours and encoder values), `Nav` (modes and banks from a device's table, a bank remembered per mode), pad gestures (tap = latch, hold = momentary), activity decay and 7-bit colours |
+| `surface/launchkey_mk4.h` | `mc::surface::LaunchkeyMk4`: the Novation Launchkey Mini MK4 over a USB host as a surface: DAW mode, relative encoders, pads, buttons, OLED and pad colours as events |
+| `ui/widgets.h` | `mc::ui`: display-agnostic screen widgets (bars, meters, labels) and the dark palette, zero-heap |
 | `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks (the companion) |
 | `controls.h` | `mc::Control`, `mc::ControlTable`: a device's controls declared once, its manifest |
 | `control_protocol.h` | `mc::ControlProtocol`: NRPN, Bank Select + Program Change and SysEx on a config port or management channel ([docs/control-protocol.md](docs/control-protocol.md)) |

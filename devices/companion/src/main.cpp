@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <M5Unified.h>
 #include <microcell/clock.h>
+#include <microcell/control_protocol.h>
 #include <microcell/log.h>
 #include <microcell/net_http_sync.h>
 #include <microcell/net_shell.h>
@@ -10,15 +11,15 @@
 #include <microcell/uart_midi.h>
 #include <microcell/usb_midi_host.h>
 #include "atom_display.h"
+#include "controls.h"
 #include "board_atoms3r.h"
-#include "cells_bridge.h"
+#include <microcell/cells/bridge.h>
+#include "companion_host.h"
 #include "companion_web.h"
-#include "controller.h"
-#include "devices/l6max_device.h"
-#include "devices/launchkey_mk4_card.h"
-#include "devices/sam2695_device.h"
-#include "midi_router.h"
-#include "sequencer.h"
+#include "surface.h"
+#include <microcell/surface/launchkey_mk4.h>
+#include "routes.h"
+#include "tracks.h"
 
 // ============================================================================
 // Declarative microcell-style Wiring Manifest for AtomS3R KeyCompanion v2
@@ -39,18 +40,28 @@ mc::ParamRegistry   params;
 mc::NetShell        net(storage, &params);
 mc::NetHttpSync     netHttp;
 
-// 3. Reusable Hardware Device Cards
-Sam2695Device    samDevice(busA);
-L6MaxDevice      l6Device(busB, storage);
-LaunchkeyMk4Card launchkey(usbMidi);
+// 3. Gear on the ports, and the voices that play through them (routes.h declares the routes)
+mc::gear::Sam2695       samDevice(busA);
+mc::gear::LiveTrakL6max l6Device(busB, storage);
+mc::gear::CircuitTracks circuit(busC);
+mc::voice::Voices       voices;
+Outputs                 outputs{voices, samDevice, l6Device, circuit};
+mc::surface::LaunchkeyMk4 launchkey(usbMidi);
 
 // 4. Companion Application Modules
-MidiRouter      midiRouter(samDevice, l6Device, busA, busB, busC);
-Sequencer       sequencer(masterClock, midiRouter, transposeEngine, storage);
-CellsBridge     cellsBridge(masterClock, midiRouter, transposeEngine, params);
-CompanionWeb    companionWeb(midiRouter, sequencer, cellsBridge, params);
-SynthController controller(midiRouter, sequencer, launchkey);
+Sequencer       sequencer(masterClock, voices, transposeEngine, storage, TRACK_DEFAULTS);
+mc::cells::Bridge     cellsBridge(masterClock, voices, transposeEngine, params);
+CompanionWeb    companionWeb(outputs, sequencer, cellsBridge, params);
+Surface         controller(outputs, sequencer, launchkey);
 AtomDisplay     display;
+
+// 5. Controls (controls.h): the configuration port is the Unit MIDI's DIN in (Bus A's RX, GPIO1).
+//    Bus A's port already opened the UART, so this only reads it. Replies go out on Bus C.
+mc::ControlTable    controlTable(companion::COMPANION);
+companion::Host     host(controlTable, outputs, sequencer, transposeEngine, cellsBridge);
+mc::ControlProtocol protocol(controlTable, host);
+mc::UartMidiIn      configIn(board::atoms3r::CONFIG_IN);
+mc::MidiOut&        replyOut = busC;
 
 bool btnWifiToggled   = false;
 bool suppressBootHold = false;
@@ -80,6 +91,19 @@ void setup() {
   storage.getBytes(WIFI_ON_KEY, &savedWifi, sizeof(savedWifi));
   bool bootWifi = bootHold || savedWifi == 1;
 
+  voices.addPort(busA, &samDevice);
+  voices.addPort(busB);
+  voices.addPort(busC);
+  voices.setRoutes(ROUTES, routes::COUNT);
+  voices.setClock(millis);
+
+  host.onChanged([](void*) { controller.notifyExternalConfigChanged(); }, nullptr);
+  companionWeb.attachControls(controlTable, host);
+  protocol.setConfigPort(board::atoms3r::CONFIG_PORT);
+  configIn.onSysEx([](void*, const uint8_t* d, size_t n, uint8_t port) {
+    protocol.handleSysEx(d, n, replyOut, port);
+  });
+
   display.begin();
   transposeEngine.load();
   controller.attachCells(&cellsBridge.loopPlayer(), &params);
@@ -94,7 +118,7 @@ void setup() {
       storage.putBytes(WIFI_ON_KEY, &on, sizeof(on));
     }
   }
-  display.render(controller, midiRouter, sequencer, net, millis(), true);
+  display.render(controller, outputs, sequencer, net, millis(), true);
 
   busA.begin();
   busB.begin();
@@ -102,6 +126,7 @@ void setup() {
   l6Device.begin();
   samDevice.begin();
   sequencer.begin();
+  applySamVoices(sequencer, voices);
   cellsBridge.begin();
 
   // 24 PPQN MasterClock fan-out: Hardware Clock Out -> Transpose -> Sequencer -> Cells Loop Player
@@ -120,6 +145,7 @@ void setup() {
 void loop() {
   M5.update();
   launchkey.task(controller);
+  configIn.drain([](const mc::MidiMsg& m) { protocol.handle(m); });
 
   // Suppress accidental Panic/Toggle while user is still releasing boot-hold BtnA
   if (suppressBootHold) {
@@ -159,6 +185,6 @@ void loop() {
   }
 
   controller.updateUi(now);
-  display.render(controller, midiRouter, sequencer, net, now);
-  display.flushPending(controller, midiRouter, sequencer, net, now);
+  display.render(controller, outputs, sequencer, net, now);
+  display.flushPending(controller, outputs, sequencer, net, now);
 }

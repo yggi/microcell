@@ -9,6 +9,7 @@ From that table come the manifest, the NRPN each control answers to, the device'
 The same messages are understood in three places:
 
 - **The configuration port**: a second USB-MIDI cable (ChromaField: "ChromaField Config"). Every channel there is control; nothing there reaches the engines as music.
+  Companion has no USB device port (its USB hosts the Launchkey): its configuration port is the Unit MIDI's DIN in (Bus A's RX), and it replies on Bus C's DIN out, since the unit's DIN out only echoes its in.
 - **The management channel** of the main port and DIN in: off by default (`midi.management_channel`, NRPN 0x020). When it is set to a channel, that channel is control and the other 15 stay content.
 - **SysEx** with our header is recognised on every port, since its header names it.
 
@@ -30,6 +31,7 @@ Bank 0 is the device's snapshots (every `preset` control of every engine); each 
 ChromaField: bank 0 six snapshots (storable), bank 1 `chroma_melody`'s eight factory presets, bank 2 `chroma_rhythm`'s eight; factory presets are read-only.
 ChipCell: bank 0 eight snapshots (storable), bank 1 `chip_melody`'s twelve patches, bank 2 `chip_rhythm`'s six kits; on its main port a Program Change on the melody or rhythm channel picks that engine's preset without Bank Select.
 SoundPal Color: the same banks as ChipCell (the chip's rows and presets are the library's, `chip/controls.h`); its encoder picks a patch and sends that Program Change on its main port.
+Companion: no banks; its controls are its clock, keys, gear (SAM2695 effects, Circuit Tracks filter, L6max strips) and eight tracks, and a set sends what the surface's encoder for it sends.
 
 ## SysEx
 
@@ -60,7 +62,7 @@ Curves: 0 lin, 1 exp, 2 log, 3 s.
 
 A request longer than 128 bytes is dropped. Replies leave by the port the request came on.
 
-The Universal Device Inquiry (`F0 7E <ch> 06 01 F7`) is answered: manufacturer 7D, family `01 00` (microcell), model (ChromaField `01 00`, ChipCell `02 00`, SoundPal Color `03 00`), version as four bytes (major, minor, patch, 0).
+The Universal Device Inquiry (`F0 7E <ch> 06 01 F7`) is answered: manufacturer 7D, family `01 00` (microcell), model (ChromaField `01 00`, ChipCell `02 00`, SoundPal Color `03 00`, Companion `05 00`), version as four bytes (major, minor, patch, 0).
 
 ## Updates
 

@@ -77,7 +77,11 @@ Wi-Fi is a **manual toggle that is remembered across reboots** (including the re
 * **Connect:** Joins saved STA Wi-Fi credentials; falls back after 10 s to SoftAP **`AtomCompanion`** (password: `keycompanion`).
 * **Web UI:** Open `http://keycompanion.local` (or the IP shown on the AtomS3R screen) for 8-track routing matrix, transposition/scale rules, Zoom L6max CC map, Wi-Fi settings, live log console, and `.bin` HTTP OTA upload.
 * **CLI OTA:** `pio run -e ota -t upload` pushes wirelessly over HTTP to `http://keycompanion.local/update` (firewall-friendly on NixOS).
+* **Controls:** `http://keycompanion.local/api/manifest` and `/api/values` serve the controls declared in `src/controls.h` (microcell control protocol, [docs/control-protocol.md](../../docs/control-protocol.md)); `src/companion_host.h` sets them as the encoders do.
 * **UDP Logs:** Broadcast on port `5555` while Wi-Fi is active (`nc -u -l 5555`).
+
+## Configuration Port (MIDI)
+The Unit MIDI's **DIN in** is companion's configuration port: in the unit's Bypass mode it reaches the AtomS3R on Bus A's RX (GPIO1). NRPN, SysEx (hello, manifest, get, set) and the Universal Device Inquiry are understood on every channel there; nothing there is played. Replies leave on **Bus C** (the external TRS out), because the unit's DIN out only echoes its in. Device id `companion`, identity model 5. Not yet run on hardware.
 
 ## Launchkey Mini MK4 Controls (Modes × Banks)
 The whole surface follows one grammar, declared as a table in [`src/ux/surface_map.h`](src/ux/surface_map.h) — that table *is* the mapping: every bank row lists its 8 encoders, its pad layout, what `Pad ▲/▼` pages, its `>` context layer and whether its encoders are guarded.
@@ -136,9 +140,10 @@ The firmware is structured around a reusable, hard-real-time **`microcell_core`*
   * `clock.h` (`mc::MasterClock`, `mc::MidiClockOut`, `mc::ClockListener`), `scales.h` (`mc::music`, `mc::TransposeEngine`)
   * `log.h` (`mc::RemoteLog`, UDP :5555), `storage.h` (`mc::Storage`), `params.h` (`mc::ParamRegistry` / `/api/params`), `net_shell.h` (Core-0 on-demand `mc::NetShell`)
 * **`src/board_atoms3r.h`:** Compile-time board pinout & UART topology (Bus A/B/C, reserved I2C `G38/G39`).
-* **`src/devices/` (Reusable Hardware Device Cards):** `sam2695_device.h`, `l6max_device.h`, `launchkey_mk4_card.h`.
-* **`src/ux/` (Pure, natively tested UX core):** `surface_map.h` (mode/bank/pad grammar table), `gestures.h` (tap/hold latch, activity decay, pad colors), `euclid.h` (Euclidean lanes: pattern, accents, probability, arpeggios).
-* **`src/` (Companion App):** `midi_router.h`, `sequencer.h`, `controller.h`, `companion_web.h`, `atom_display.h`, `main.cpp`.
+* **Outputs (`src/routes.h`):** companion's three UART ports, the gear on them (`mc::gear::Sam2695`, `LiveTrakL6max`, `CircuitTracks`, from the library's `gear/`) and its four routes (SAM, L6M, EXT, A+C), played through `mc::voice::Voices`.
+* **Surface:** the Launchkey Mini MK4 is the library's `mc::surface::LaunchkeyMk4`. `src/ux/surface_map.h` declares the grammar (modes, banks, pad layouts, context layers, guards), walked by the library's `mc::surface::Nav`; `src/ux/colors.h` the pad colours. Each bank's pads and encoders are a page (`mc::surface::Page`) in `src/pages/` (track play, mixer, FX, track config, steps, Euclid, Cells, global); `src/surface_core.h` holds what the pages share (the gear, where the surface stands, feedback); `src/surface.h` routes the Launchkey's events (buttons, navigation, modifiers, held targets, the keybed through `mc::keys::LiveKeys`) to the current page and drives the pads and OLED.
+* **Controls (`src/controls.h`, `src/companion_host.h`):** the controls the configuration port and `/api/manifest` serve. Euclidean lanes, the Cells loop parser and the screen widgets moved to the library (`seq/euclid.h`, `cells/loop_json.h`, `ui/widgets.h`), the first steps of splitting companion into components (`tools/companion_golden/` checks it still sends the same bytes).
+* **`src/` (Companion App):** `tracks.h` (its eight tracks on the library's `mc::seq::Sequencer`, and the SAM2695's parts set at boot), `companion_web.h`, `atom_display.h`, `main.cpp`; the Cells loop is the library's `mc::cells::Bridge`.
 
 ## Troubleshooting
 * **Screen says `Waiting USB...`:** Check 5V VBUS voltage (>= 4.75V under load), verify `D+`/`D-` aren't swapped, and confirm Easy Start is disabled.

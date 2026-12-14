@@ -1,0 +1,426 @@
+#pragma once
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "../clock.h"
+#include "../event_loop.h"
+#include "../params.h"
+
+#ifdef ARDUINO
+  #include <Arduino.h>
+  #include <LittleFS.h>
+  #include <esp_heap_caps.h>
+  #include "../log.h"
+  #include "../voice/voices.h"
+#endif
+
+#include "loop_json.h"
+
+#ifdef ARDUINO
+
+// A Cells loop on a device: mc::EventLoopPlayer on the device's voices (mc::voice::Voices), its free()
+// bindings as mc::ParamRegistry slots, and one saved loop in LittleFS (/cells_loop.bin). Moved here from
+// companion (devices/companion/src/cells_bridge.h).
+
+namespace mc::cells {
+
+class Bridge : public mc::LoopMidiSink {
+public:
+  static constexpr size_t MAX_DYNAMIC_FREES = 8;
+  static constexpr const char* SAVE_PATH    = "/cells_loop.bin";
+  static constexpr uint32_t FILE_MAGIC      = 0x31564C43UL; // "CLV1"
+
+  Bridge(mc::MasterClock& clockRef, mc::voice::Voices& voicesRef,
+              mc::TransposeEngine& trRef, mc::ParamRegistry& paramsRef)
+      : clock(clockRef), voices(voicesRef), params(paramsRef), player(*this, &trRef) {}
+
+  bool begin() {
+    bool ok = player.begin(mc::EventLoopPlayer::MAX_EVENTS);
+    fsReady = LittleFS.begin(true);
+    if (fsReady) {
+      hasSavedFile = LittleFS.exists(SAVE_PATH);
+      if (hasSavedFile) {
+        if (loadFromFlash()) {
+          mc::logPrintf("Cells loop restored from flash: %s", player.pieceName());
+        }
+      }
+    } else {
+      mc::logPrintf("CellsBridge: LittleFS mount failed");
+    }
+    return ok;
+  }
+
+  mc::EventLoopPlayer& loopPlayer() { return player; }
+  const mc::EventLoopPlayer& loopPlayer() const { return player; }
+  bool isSavedOnFlash() const { return hasSavedFile; }
+
+  // Register cells.mute, cells.transpose, and 8 reusable dynamic CC free() param slots.
+  void registerParams() {
+    params.addBool("cells.mute", "Cells Loop Mute", "Cells", this,
+      [](void* c) -> int32_t { return static_cast<Bridge*>(c)->player.isMuted() ? 1 : 0; },
+      [](void* c, int32_t v) { static_cast<Bridge*>(c)->player.setMuted(v != 0); });
+
+    params.addBool("cells.transpose", "Cells Transpose", "Cells", this,
+      [](void* c) -> int32_t { return static_cast<Bridge*>(c)->player.isTransposeFollow() ? 1 : 0; },
+      [](void* c, int32_t v) { static_cast<Bridge*>(c)->player.setTransposeFollow(v != 0); });
+
+    static const char* const FREE_IDS[MAX_DYNAMIC_FREES] = {
+      "cells.f0", "cells.f1", "cells.f2", "cells.f3",
+      "cells.f4", "cells.f5", "cells.f6", "cells.f7"
+    };
+    for (size_t i = 0; i < MAX_DYNAMIC_FREES; ++i) {
+      freeSlots[i].bridge = this;
+      freeSlots[i].label[0] = '\0';
+      freeSlotParamIdx[i] = static_cast<int>(params.size());
+      params.addInt(
+        FREE_IDS[i], freeSlots[i].label, "Cells free()", 0, 127, &freeSlots[i],
+        [](void* ctx) -> int32_t { return static_cast<DynamicFreeSlot*>(ctx)->value; },
+        [](void* ctx, int32_t v) {
+          auto* slot = static_cast<DynamicFreeSlot*>(ctx);
+          slot->value = v;
+          if (slot->bridge && slot->active) {
+            slot->bridge->emitFreeSlotCc(*slot);
+          }
+        });
+    }
+  }
+
+  // mc::LoopMidiSink (called on RT 24 PPQN timer under MasterClock::clockMutex -> playerMutex).
+  // A loop's bus is one of the device's routes (route 0 when it has no such route); the gear on
+  // each port applies its own rules (a SAM2695 never gets a Bank Select on its drum part).
+  void sendLoopMidi(uint8_t busRaw, const mc::MidiMsg& msg) override {
+    uint8_t bus = (busRaw < voices.routeTotal()) ? busRaw : 0;
+    switch (msg.type()) {
+      case 0x80: case 0x90: case 0xB0: case 0xC0: case 0xD0: case 0xE0:
+        voices.play(bus, msg);
+        break;
+      default:
+        break;
+    }
+  }
+
+  // Parse compact JSON loop into PSRAM staging buffer, commit swap, apply free() params, and optionally save.
+  bool ingestLoopJson(const char* data, size_t len, mc::cells::ParseResult& res) {
+    auto* st = player.acquireStaging();
+    if (!st) {
+      std::strncpy(res.error, "Player not initialized", sizeof(res.error) - 1);
+      return false;
+    }
+    if (!mc::cells::LoopJsonParser::parse(data, len, *st, player.eventCapacity(), res)) {
+      player.releaseStagingAbort();
+      return false;
+    }
+
+    uint16_t pieceBpm = st->bpm;
+    char pieceNameCopy[mc::EventLoopPlayer::NAME_CAP];
+    std::strncpy(pieceNameCopy, st->name, sizeof(pieceNameCopy) - 1);
+    pieceNameCopy[sizeof(pieceNameCopy) - 1] = '\0';
+    uint32_t evCount = st->eventCount;
+    uint32_t loopT = st->loopTicks;
+
+    if (!player.commitStaging(res.swapMode, clock.isPlaying())) {
+      std::strncpy(res.error, "Commit failed", sizeof(res.error) - 1);
+      return false;
+    }
+
+    if (res.hasBpm && res.applyBpm) {
+      clock.setBpm(pieceBpm);
+    }
+
+    applyFreeBindings(res);
+
+    if (res.saveToFlash) {
+      saveToFlash();
+    }
+
+    std::strncpy(lastPushedName, pieceNameCopy, sizeof(lastPushedName) - 1);
+    lastPushedName[sizeof(lastPushedName) - 1] = '\0';
+    pushPopupPending = true;
+
+    mc::logPrintf("Cells loop loaded: %s (%lu ev, %lu ticks, %u BPM)",
+                  pieceNameCopy, static_cast<unsigned long>(evCount),
+                  static_cast<unsigned long>(loopT), pieceBpm);
+    return true;
+  }
+
+  void clearLoop() {
+    player.clear();
+    clearDynamicFreeSlots();
+    mc::logPrintf("Cells loop cleared");
+  }
+
+  // Persist active loop to LittleFS strictly outside clockMutex/playerMutex.
+  bool saveToFlash() {
+    if (!fsReady || !player.isLoaded()) return false;
+
+    const uint32_t cap = player.eventCapacity();
+    auto* tmpEvents = static_cast<mc::LoopEvent*>(
+        heap_caps_malloc(cap * sizeof(mc::LoopEvent), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!tmpEvents) {
+      tmpEvents = static_cast<mc::LoopEvent*>(heap_caps_malloc(cap * sizeof(mc::LoopEvent), MALLOC_CAP_8BIT));
+    }
+    if (!tmpEvents) return false;
+
+    mc::EventLoopPlayer::LoopBuffer hdr;
+    bool copied = player.copyActiveTo(hdr, tmpEvents, cap);
+    if (!copied) {
+      heap_caps_free(tmpEvents);
+      return false;
+    }
+
+    DiskHeader dh{};
+    dh.magic      = FILE_MAGIC;
+    dh.version    = 1;
+    dh.bpm        = hdr.bpm;
+    dh.ppqn       = hdr.ppqn;
+    dh.barTicks   = hdr.barTicks;
+    dh.loopTicks  = hdr.loopTicks;
+    dh.initCount  = hdr.initCount;
+    dh.eventCount = hdr.eventCount;
+    dh.flags      = (player.isTransposeFollow() ? 1U : 0U);
+    std::strncpy(dh.name, hdr.name, sizeof(dh.name) - 1);
+
+    uint32_t crc = crc32Update(0xFFFFFFFFUL, reinterpret_cast<const uint8_t*>(hdr.initMsgs),
+                               hdr.initCount * sizeof(mc::LoopInitMsg));
+    crc = crc32Update(crc, reinterpret_cast<const uint8_t*>(tmpEvents),
+                      hdr.eventCount * sizeof(mc::LoopEvent));
+    dh.crc32 = ~crc;
+
+    File f = LittleFS.open(SAVE_PATH, FILE_WRITE);
+    bool ok = false;
+    if (f) {
+      size_t w1 = f.write(reinterpret_cast<const uint8_t*>(&dh), sizeof(dh));
+      size_t w2 = hdr.initCount ? f.write(reinterpret_cast<const uint8_t*>(hdr.initMsgs),
+                                          hdr.initCount * sizeof(mc::LoopInitMsg)) : 0;
+      size_t w3 = hdr.eventCount ? f.write(reinterpret_cast<const uint8_t*>(tmpEvents),
+                                           hdr.eventCount * sizeof(mc::LoopEvent)) : 0;
+      f.close();
+      ok = (w1 == sizeof(dh)) &&
+           (w2 == hdr.initCount * sizeof(mc::LoopInitMsg)) &&
+           (w3 == hdr.eventCount * sizeof(mc::LoopEvent));
+    }
+
+    heap_caps_free(tmpEvents);
+    if (ok) {
+      hasSavedFile = true;
+      mc::logPrintf("Cells loop saved to flash (%lu ev)", static_cast<unsigned long>(hdr.eventCount));
+    } else {
+      mc::logPrintf("Cells loop flash save failed");
+    }
+    return ok;
+  }
+
+  bool loadFromFlash() {
+    if (!fsReady || !LittleFS.exists(SAVE_PATH)) return false;
+    File f = LittleFS.open(SAVE_PATH, FILE_READ);
+    if (!f) return false;
+
+    DiskHeader dh{};
+    if (f.read(reinterpret_cast<uint8_t*>(&dh), sizeof(dh)) != sizeof(dh) ||
+        dh.magic != FILE_MAGIC || dh.version != 1 ||
+        dh.loopTicks == 0 || dh.initCount > mc::EventLoopPlayer::MAX_INIT_MSGS ||
+        dh.eventCount > player.eventCapacity()) {
+      f.close();
+      return false;
+    }
+
+    auto* st = player.acquireStaging();
+    if (!st) { f.close(); return false; }
+
+    st->setName(dh.name);
+    st->bpm        = dh.bpm;
+    st->ppqn       = dh.ppqn;
+    st->barTicks   = dh.barTicks;
+    st->loopTicks  = dh.loopTicks;
+    st->initCount  = dh.initCount;
+    st->eventCount = dh.eventCount;
+
+    bool readOk = true;
+    if (dh.initCount > 0) {
+      readOk = (f.read(reinterpret_cast<uint8_t*>(st->initMsgs),
+                       dh.initCount * sizeof(mc::LoopInitMsg)) == dh.initCount * sizeof(mc::LoopInitMsg));
+    }
+    if (readOk && dh.eventCount > 0) {
+      readOk = (f.read(reinterpret_cast<uint8_t*>(st->events),
+                       dh.eventCount * sizeof(mc::LoopEvent)) == dh.eventCount * sizeof(mc::LoopEvent));
+    }
+    f.close();
+
+    if (!readOk) {
+      player.releaseStagingAbort();
+      return false;
+    }
+
+    uint32_t crc = crc32Update(0xFFFFFFFFUL, reinterpret_cast<const uint8_t*>(st->initMsgs),
+                               dh.initCount * sizeof(mc::LoopInitMsg));
+    crc = crc32Update(crc, reinterpret_cast<const uint8_t*>(st->events),
+                      dh.eventCount * sizeof(mc::LoopEvent));
+    if ((~crc) != dh.crc32) {
+      player.releaseStagingAbort();
+      mc::logPrintf("Cells flash CRC mismatch");
+      return false;
+    }
+
+    player.setTransposeFollow((dh.flags & 1U) != 0);
+    if (!player.commitStaging(mc::LoopSwapMode::Immediate, clock.isPlaying())) {
+      return false;
+    }
+    if (dh.bpm >= 40 && dh.bpm <= 240) {
+      clock.setBpm(dh.bpm);
+    }
+    hasSavedFile = true;
+    return true;
+  }
+
+  bool deleteFlashSlot() {
+    if (!fsReady) return false;
+    if (LittleFS.exists(SAVE_PATH)) {
+      LittleFS.remove(SAVE_PATH);
+    }
+    hasSavedFile = false;
+    return true;
+  }
+
+  bool consumePushPopup(char* outName, size_t cap) {
+    if (!pushPopupPending) return false;
+    pushPopupPending = false;
+    std::strncpy(outName, lastPushedName, cap - 1);
+    outName[cap - 1] = '\0';
+    return true;
+  }
+
+  void appendStatusJson(String& out) {
+    auto s = player.snapshot();
+    out += "{\"loaded\":"; out += s.loaded ? "true" : "false";
+    out += ",\"name\":\""; mc::ParamRegistry::appendJsonEscaped(out, s.name);
+    out += "\",\"bpm\":"; out += String(s.bpm);
+    out += ",\"ppqn\":"; out += String(s.ppqn);
+    out += ",\"barTicks\":"; out += String(s.barTicks);
+    out += ",\"loopTicks\":"; out += String(s.loopTicks);
+    out += ",\"events\":"; out += String(s.eventCount);
+    out += ",\"inits\":"; out += String(s.initCount);
+    out += ",\"cap\":"; out += String(s.capacity);
+    out += ",\"playTick\":"; out += String(s.playTick);
+    out += ",\"bar\":"; out += String(s.currentBar);
+    out += ",\"bars\":"; out += String(s.totalBars);
+    out += ",\"muted\":"; out += s.muted ? "true" : "false";
+    out += ",\"transpose\":"; out += s.transposeFollow ? "true" : "false";
+    out += ",\"swapPending\":"; out += s.swapPending ? "true" : "false";
+    out += ",\"psram\":"; out += s.usingPsram ? "true" : "false";
+    out += ",\"saved\":"; out += hasSavedFile ? "true" : "false";
+    out += '}';
+  }
+
+private:
+  struct DynamicFreeSlot {
+    Bridge* bridge    = nullptr;
+    bool         active    = false;
+    char         label[24] = "";
+    uint8_t      bus       = 0;
+    uint8_t      ch        = 1;
+    uint8_t      cc        = 74;
+    int32_t      minVal    = 0;
+    int32_t      maxVal    = 127;
+    int32_t      value     = 64;
+  };
+
+  struct DiskHeader {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t bpm;
+    uint16_t ppqn;
+    uint16_t initCount;
+    uint32_t barTicks;
+    uint32_t loopTicks;
+    uint32_t eventCount;
+    uint32_t flags;
+    uint32_t crc32;
+    char     name[mc::EventLoopPlayer::NAME_CAP];
+  };
+
+  mc::MasterClock&    clock;
+  mc::voice::Voices&  voices;
+  mc::ParamRegistry&  params;
+  mc::EventLoopPlayer player;
+
+  DynamicFreeSlot freeSlots[MAX_DYNAMIC_FREES];
+  int             freeSlotParamIdx[MAX_DYNAMIC_FREES] = {-1, -1, -1, -1, -1, -1, -1, -1};
+
+  bool          fsReady          = false;
+  volatile bool hasSavedFile     = false;
+  volatile bool pushPopupPending = false;
+  char          lastPushedName[mc::EventLoopPlayer::NAME_CAP] = "";
+
+  static uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+      crc ^= data[i];
+      for (int b = 0; b < 8; ++b) {
+        crc = (crc >> 1) ^ (0xEDB88320UL & (0UL - (crc & 1UL)));
+      }
+    }
+    return crc;
+  }
+
+  void clearDynamicFreeSlots() {
+    for (size_t i = 0; i < MAX_DYNAMIC_FREES; ++i) {
+      freeSlots[i].active = false;
+      freeSlots[i].label[0] = '\0';
+      int pIdx = freeSlotParamIdx[i];
+      if (pIdx >= 0 && static_cast<size_t>(pIdx) < params.size()) {
+        params.at(static_cast<size_t>(pIdx)).midiCc = 0xFF;
+      }
+    }
+  }
+
+  void emitFreeSlotCc(const DynamicFreeSlot& slot) {
+    int32_t span = slot.maxVal - slot.minVal;
+    uint8_t v7 = (span > 0)
+        ? static_cast<uint8_t>(constrain(((slot.value - slot.minVal) * 127L + span / 2) / span, 0L, 127L))
+        : static_cast<uint8_t>(constrain(slot.value, 0L, 127L));
+    uint8_t bus = (slot.bus < voices.routeTotal()) ? slot.bus : 0;
+    voices.cc(bus, slot.ch, slot.cc, v7);
+  }
+
+  void applyFreeBindings(const mc::cells::ParseResult& res) {
+    clearDynamicFreeSlots();
+    size_t dynIdx = 0;
+    for (size_t i = 0; i < res.freeCount; ++i) {
+      const auto& fb = res.frees[i];
+      if (fb.targetId[0] != '\0') {
+        params.setById(fb.targetId, fb.value);
+        if (fb.midiCc <= 127) {
+          params.bindCc(fb.targetId, fb.midiCc, 0);
+        }
+      } else if (fb.label[0] != '\0' && dynIdx < MAX_DYNAMIC_FREES) {
+        auto& slot = freeSlots[dynIdx];
+        std::strncpy(slot.label, fb.label, sizeof(slot.label) - 1);
+        slot.label[sizeof(slot.label) - 1] = '\0';
+        slot.bus    = fb.bus;
+        slot.ch     = fb.ch;
+        slot.cc     = fb.cc;
+        slot.minVal = fb.minVal;
+        slot.maxVal = (fb.maxVal > fb.minVal) ? fb.maxVal : (fb.minVal + 127);
+        slot.value  = constrain(fb.value, slot.minVal, slot.maxVal);
+        slot.active = true;
+
+        int pIdx = freeSlotParamIdx[dynIdx];
+        if (pIdx >= 0 && static_cast<size_t>(pIdx) < params.size()) {
+          auto& pd = params.at(static_cast<size_t>(pIdx));
+          pd.minVal = slot.minVal;
+          pd.maxVal = slot.maxVal;
+          pd.midiCc = fb.midiCc;
+          pd.midiCh = 0;
+        }
+        emitFreeSlotCc(slot);
+        ++dynIdx;
+      }
+    }
+  }
+};
+
+}  // namespace mc::cells
+
+#endif // ARDUINO

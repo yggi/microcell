@@ -7,10 +7,12 @@
 #include <microcell/params.h>
 #include <microcell/scales.h>
 #include <esp_heap_caps.h>
-#include "cells_bridge.h"
-#include "gm_names.h"
-#include "midi_router.h"
-#include "sequencer.h"
+#include <microcell/cells/bridge.h>
+#include <microcell/control_protocol.h>
+#include <microcell/controls.h>
+#include <microcell/gear/gm.h>
+#include "routes.h"
+#include "tracks.h"
 
 static const char COMPANION_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html lang="en">
@@ -420,14 +422,20 @@ class CompanionWeb {
 public:
   static constexpr size_t MAX_CELLS_UPLOAD = 160 * 1024; // 160 KB in PSRAM (>4096 events JSON)
 
-  CompanionWeb(MidiRouter& routerRef, Sequencer& seqRef,
-               CellsBridge& cellsRef, mc::ParamRegistry& paramsRef)
-      : router(routerRef), seq(seqRef), cells(cellsRef), params(paramsRef) {}
+  CompanionWeb(Outputs& outputsRef, Sequencer& seqRef,
+               mc::cells::Bridge& cellsRef, mc::ParamRegistry& paramsRef)
+      : outputs(outputsRef), seq(seqRef), cells(cellsRef), params(paramsRef) {}
 
   void attachTo(mc::NetHttpSync& http) {
     registerParams();
     http.setCustomIndexHtml(COMPANION_HTML);
     http.setRouteMounter(&CompanionWeb::mountRoutesStatic, this);
+  }
+
+  // The controls (controls.h) as /api/manifest and /api/values, as the other microcell devices serve them.
+  void attachControls(const mc::ControlTable& t, mc::ControlHost& h) {
+    controlTable = &t;
+    controlHost = &h;
   }
 
   void setUsbStatus(bool usbConn, bool dawAct) {
@@ -436,10 +444,12 @@ public:
   }
 
 private:
-  MidiRouter& router;
+  Outputs& outputs;
   Sequencer& seq;
-  CellsBridge& cells;
+  mc::cells::Bridge& cells;
   mc::ParamRegistry& params;
+  const mc::ControlTable* controlTable = nullptr;
+  mc::ControlHost* controlHost = nullptr;
   volatile bool usbConnected = false;
   volatile bool dawActive = false;
 
@@ -474,36 +484,36 @@ private:
       [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->seq.setGlobalSwing(static_cast<uint8_t>(v)); });
 
     params.addInt("sam.master_vol", "SAM Master Vol", "SAM2695 FX", 0, 127, this,
-      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->router.sam().globals().masterVol; },
-      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->router.sam().setMasterVolume(static_cast<uint8_t>(v)); });
+      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->outputs.sam.globals().masterVol; },
+      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->outputs.sam.setMasterVolume(static_cast<uint8_t>(v)); });
 
-    params.addEnum("sam.rev_type", "SAM Reverb Type", "SAM2695 FX", gm::REVERB_TYPES, 8, this,
-      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->router.sam().globals().reverbType; },
-      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->router.sam().setReverbType(static_cast<uint8_t>(v)); });
+    params.addEnum("sam.rev_type", "SAM Reverb Type", "SAM2695 FX", mc::gm::REVERB_TYPES, 8, this,
+      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->outputs.sam.globals().reverbType; },
+      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->outputs.sam.setReverbType(static_cast<uint8_t>(v)); });
 
     params.addInt("sam.rev_lvl", "SAM Reverb Level", "SAM2695 FX", 0, 127, this,
-      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->router.sam().globals().reverbLevel; },
-      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->router.sam().setReverbLevel(static_cast<uint8_t>(v)); });
+      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->outputs.sam.globals().reverbLevel; },
+      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->outputs.sam.setReverbLevel(static_cast<uint8_t>(v)); });
 
     params.addInt("sam.rev_time", "SAM Reverb Time", "SAM2695 FX", 0, 127, this,
-      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->router.sam().globals().reverbTime; },
-      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->router.sam().setReverbTime(static_cast<uint8_t>(v)); });
+      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->outputs.sam.globals().reverbTime; },
+      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->outputs.sam.setReverbTime(static_cast<uint8_t>(v)); });
 
-    params.addEnum("sam.cho_type", "SAM Chorus Type", "SAM2695 FX", gm::CHORUS_TYPES, 8, this,
-      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->router.sam().globals().chorusType; },
-      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->router.sam().setChorusType(static_cast<uint8_t>(v)); });
+    params.addEnum("sam.cho_type", "SAM Chorus Type", "SAM2695 FX", mc::gm::CHORUS_TYPES, 8, this,
+      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->outputs.sam.globals().chorusType; },
+      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->outputs.sam.setChorusType(static_cast<uint8_t>(v)); });
 
     params.addInt("sam.cho_lvl", "SAM Chorus Level", "SAM2695 FX", 0, 127, this,
-      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->router.sam().globals().chorusLevel; },
-      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->router.sam().setChorusLevel(static_cast<uint8_t>(v)); });
+      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->outputs.sam.globals().chorusLevel; },
+      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->outputs.sam.setChorusLevel(static_cast<uint8_t>(v)); });
 
     params.addInt("sam.cho_depth", "SAM Chorus Depth", "SAM2695 FX", 0, 127, this,
-      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->router.sam().globals().chorusDepth; },
-      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->router.sam().setChorusDepth(static_cast<uint8_t>(v)); });
+      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->outputs.sam.globals().chorusDepth; },
+      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->outputs.sam.setChorusDepth(static_cast<uint8_t>(v)); });
 
     params.addInt("circuit.mfilter", "Circuit Master Filter", "External", 0, 127, this,
-      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->router.getCircuitMasterFilter(); },
-      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->router.sendCircuitMasterFilter(static_cast<uint8_t>(v)); });
+      [](void* c) -> int32_t { return static_cast<CompanionWeb*>(c)->outputs.circuit.masterFilter(); },
+      [](void* c, int32_t v) { static_cast<CompanionWeb*>(c)->outputs.circuit.setMasterFilter(static_cast<uint8_t>(v)); });
 
     cells.registerParams();
   }
@@ -513,6 +523,23 @@ private:
   }
 
   void mountRoutes(WebServer& server, mc::NetShell& shell) {
+    if (controlTable && controlHost) {
+      server.on("/api/manifest", HTTP_GET, [this, &server]() {
+        String j;
+        j.reserve(controlTable->manifestLength() + 16);
+        controlTable->appendManifest(j);
+        server.send(200, "application/json", j);
+      });
+      server.on("/api/values", HTTP_GET, [this, &server]() {
+        String j = "[";
+        for (uint16_t i = 0; i < controlTable->size(); ++i) {
+          if (i) j += ',';
+          j += String(controlHost->get(i), 4);
+        }
+        j += ']';
+        server.send(200, "application/json", j);
+      });
+    }
     server.on("/api/status", HTTP_GET, [this, &server, &shell]() {
       String j;
       j.reserve(1024);
@@ -544,11 +571,11 @@ private:
       j += ",\"quant\":"; j += String(static_cast<uint8_t>(tr.quantize));
       j += ",\"lock\":"; j += tr.scaleLocked ? "true" : "false";
       j += ",\"bass\":"; j += tr.bassFollowSplit ? "true" : "false";
-      const auto& m = router.l6().ccMap();
+      const auto& m = outputs.l6.ccMap();
       j += "},\"l6\":{\"ch\":"; j += String(m.midiCh); j += ",\"rows\":[";
-      for (uint8_t p = 0; p < L6_PARAM_COUNT; ++p) {
+      for (uint8_t p = 0; p < mc::gear::L6_PARAM_COUNT; ++p) {
         if (p) j += ',';
-        j += "{\"name\":\""; j += L6_PARAM_NAMES[p]; j += "\",\"cc\":[";
+        j += "{\"name\":\""; j += mc::gear::L6_PARAM_NAMES[p]; j += "\",\"cc\":[";
         for (uint8_t c = 0; c < 8; ++c) { if (c) j += ','; j += String(m.cc[p][c]); }
         j += "]}";
       }
@@ -567,7 +594,7 @@ private:
     server.on(
       "/api/cells/loop", HTTP_POST,
       [this, &server, &shell]() {
-        CellsParseResult res;
+        mc::cells::ParseResult res;
         bool ok = false;
         if (uploadUsed) {
           if (uploadOverflow) {
@@ -681,7 +708,7 @@ private:
             int ch = constrain(tok.substring(c1 + 1, c2).toInt(), 1, 16);
             int tf = tok.substring(c2 + 1, c3).toInt();
             int sl = tok.substring(c3 + 1).toInt();
-            BusRoute newBus = (b >= 0 && b <= 3) ? static_cast<BusRoute>(b) : tr.bus;
+            uint8_t newBus = (b >= 0 && b <= 3) ? static_cast<uint8_t>(b) : tr.bus;
             if (newBus != tr.bus || static_cast<uint8_t>(ch) != tr.midiCh) {
               seq.flushTrackNotes(i);
             }
@@ -737,9 +764,9 @@ private:
       server.send(200, "text/plain", "OK");
     });
 
-    // ch = MIDI channel, m = one row per L6Param ("81,82,...;93,94,...;..."), reset=1 = factory map
+    // ch = MIDI channel, m = one row per mc::gear::L6Param ("81,82,...;93,94,...;..."), reset=1 = factory map
     server.on("/api/l6map", HTTP_POST, [this, &server]() {
-      auto& l6 = router.l6();
+      auto& l6 = outputs.l6;
       if (server.arg("reset") == "1") {
         l6.resetMap();
         server.send(200, "text/plain", "OK");
@@ -749,7 +776,7 @@ private:
       m.midiCh = static_cast<uint8_t>(constrain(server.arg("ch").toInt(), 1, 16));
       String s = server.arg("m");
       int pos = 0;
-      for (uint8_t p = 0; p < L6_PARAM_COUNT && pos <= static_cast<int>(s.length()); ++p) {
+      for (uint8_t p = 0; p < mc::gear::L6_PARAM_COUNT && pos <= static_cast<int>(s.length()); ++p) {
         int semi = s.indexOf(';', pos);
         String row = (semi < 0) ? s.substring(pos) : s.substring(pos, semi);
         int rp = 0;
