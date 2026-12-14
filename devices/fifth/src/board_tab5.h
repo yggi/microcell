@@ -17,6 +17,8 @@ static constexpr I2cPart I2C_PARTS[] = {
     {0x68, "BMI270 IMU"},
 };
 // The touch controller answers at one of these, by panel revision (GT911, or the ST7123/ST7121's own).
+static constexpr uint8_t ADDR_ES8388 = 0x10;
+static constexpr uint8_t ADDR_PI4IO_1 = 0x43;
 static constexpr uint8_t TOUCH_ADDR_GT911 = 0x14;
 static constexpr uint8_t TOUCH_ADDR_ST712X = 0x55;
 
