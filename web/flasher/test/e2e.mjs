@@ -47,17 +47,37 @@ const tgt = (board, flash) => ({
   ],
   files: [{ role: 'app', path: `chipcell/${board}/app.bin`, asset: 'a', offset: 0x10000, size: app.length, sha256: sha(app), signature: { key: 'dev', ecdsa_p256: sig } }],
 });
-const rel = (version, channel, date, notes) => ({ schema: 1, family: 'microcell', version, channel, commit: 'abcdef1234567', date, notes, targets: [tgt('s3-devkitc', '8MB'), tgt('s3-supermini', '4MB')] });
+// fifth on both P4 revisions, every file of a full flash (bootloader at 0x2000 on a P4)
+const blob = new Uint8Array(4096).fill(0xab);
+const fifth = (board) => ({
+  device: 'fifth', name: 'fifth', model: 0, board, chip: 'esp32p4', env: board, flash_size: '16MB',
+  app: { project: 'arduino-lib-builder', idf: 'v5.5', built: '', slot_size: 0x640000, headroom: 0x640000 - blob.length },
+  partitions: [
+    { label: 'nvs', type: 1, subtype: 2, offset: 0x9000, size: 0x5000 },
+    { label: 'otadata', type: 1, subtype: 0, offset: 0xe000, size: 0x2000 },
+    { label: 'app0', type: 0, subtype: 0x10, offset: 0x10000, size: 0x640000 },
+    { label: 'app1', type: 0, subtype: 0x11, offset: 0x650000, size: 0x640000 },
+  ],
+  files: [['bootloader', 0x2000], ['partitions', 0x8000], ['otadata', 0xe000], ['app', 0x10000]].map(([role, offset]) => ({
+    role, path: `fifth/${board}/${role}.bin`, asset: 'a', offset, size: blob.length, sha256: sha(blob),
+  })),
+});
+const rel = (version, channel, date, notes) => ({ schema: 1, family: 'microcell', version, channel, commit: 'abcdef1234567', date, notes,
+  targets: [tgt('s3-devkitc', '8MB'), tgt('s3-supermini', '4MB'), fifth('tab5'), fifth('tab5x')] });
 for (const [dir, r] of [['v0.2.0', rel('0.2.0', 'release', '2026-12-14T10:00:00Z', 'A louder output and a piezo driven hard.\n\nDetails…')], ['next', rel('0.0.0-next.41', 'next', '2026-12-14T12:00:00Z', '')]]) {
   for (const b of ['s3-devkitc', 's3-supermini']) {
     mkdirSync(join(site, 'firmware', dir, 'chipcell', b), { recursive: true });
     writeFileSync(join(site, 'firmware', dir, 'chipcell', b, 'app.bin'), app);
   }
+  for (const b of ['tab5', 'tab5x']) {
+    mkdirSync(join(site, 'firmware', dir, 'fifth', b), { recursive: true });
+    for (const role of ['bootloader', 'partitions', 'otadata', 'app']) writeFileSync(join(site, 'firmware', dir, 'fifth', b, `${role}.bin`), blob);
+  }
   writeFileSync(join(site, 'firmware', dir, 'release.json'), JSON.stringify(r));
 }
 writeFileSync(join(site, 'firmware/index.json'), JSON.stringify({
   schema: 1, family: 'microcell', latest: '0.2.0',
-  releases: [{ version: '0.2.0', date: '2026-12-14T10:00:00Z', commit: 'abcdef1', path: 'v0.2.0/release.json', targets: ['chipcell/s3-devkitc', 'chipcell/s3-supermini'] }],
+  releases: [{ version: '0.2.0', date: '2026-12-14T10:00:00Z', commit: 'abcdef1', path: 'v0.2.0/release.json', targets: ['chipcell/s3-devkitc', 'chipcell/s3-supermini', 'fifth/tab5', 'fifth/tab5x'] }],
   next: { version: '0.0.0-next.41', date: '2026-12-14T12:00:00Z', commit: 'abcdef1', path: 'next/release.json' },
 }));
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.map': 'application/json' };
@@ -106,7 +126,7 @@ async function reboot(old) {
 await page.exposeFunction('__midiOut', (name, hex) => {
   if (name === PORT && fake) fake.stdin.write(`1 ${hex}\n`);
 });
-await page.addInitScript(() => {
+const midiMock = (names) => {
   const inputs = new Map();
   const outputs = new Map();
   const access = new EventTarget();
@@ -134,13 +154,13 @@ await page.addInitScript(() => {
     e.data = Uint8Array.from(h.match(/../g).map((x) => parseInt(x, 16)));
     input.dispatchEvent(e);
   };
-  // a port that isn't a microcell device, as a computer has
-  window.__midiPort('Midi Through Port-0', true);
-  window.__midiPort('ChipCell Config', true);
+  for (const n of names) window.__midiPort(n, true);
   navigator.requestMIDIAccess = async () => ((granted = true), access);
   const q = navigator.permissions.query.bind(navigator.permissions);
   navigator.permissions.query = (d) => (d.name === 'midi' ? Promise.resolve({ state: granted ? 'granted' : 'prompt' }) : q(d));
-});
+};
+// a port that isn't a microcell device, as a computer has, and the device's
+await page.addInitScript(midiMock, ['Midi Through Port-0', 'ChipCell Config']);
 boot([]);
 
 const shot = async (name) => shots && page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
@@ -201,8 +221,29 @@ try {
   const href = await page.getAttribute('#links a.primary', 'href');
   if (href !== 'http://studio-chip.local/') throw new Error(`link ${href}`);
   await shot('7-open');
+  console.log('e2e: all seven steps of an update passed');
+
+  // fifth: known by its ports' names, a full flash over serial, the build by its P4's revision
+  const p2 = await browser.newPage({ viewport: { width: 900, height: 1000 }, deviceScaleFactor: shots ? 2 : 1 });
+  p2.on('pageerror', (e) => errors.push(e.message));
+  await p2.exposeFunction('__midiOut', () => {});
+  await p2.addInitScript(midiMock, ['fifth', 'fifth Config']);
+  await p2.goto(`${base}/flasher/`);
+  await p2.click('#allow-midi');
+  await p2.click('#to-2');
+  await p2.locator('#found').filter({ hasText: /fifth, known by its ports’ names/ }).waitFor({ timeout: 15000 });
+  if ((await p2.locator('#found .choice').count()) !== 1) throw new Error('fifth listed twice');
+  await p2.click('#to-3');
+  await p2.locator('#board').filter({ hasText: /tab5x \(esp32p4, 16MB\)/ }).waitFor();
+  await p2.locator('#firmware').filter({ hasText: /fifth 0\.2\.0/ }).waitFor();
+  await p2.click('#to-4');
+  await p2.locator('#headline').filter({ hasText: /Flashing fifth 0\.2\.0 for tab5 .* over USB serial \(a full flash\)\./ }).waitFor();
+  await p2.locator('#overwrites').filter({ hasText: /Bootloader0x2000/ }).waitFor();
+  await p2.locator('#warnings').filter({ hasText: /power button until the green LED blinks/ }).waitFor();
+  await p2.locator("#warnings").filter({ hasText: /checked before anything is written/ }).waitFor();
+  if (shots) await p2.screenshot({ path: join(shots, 'fifth-confirm.png'), fullPage: true });
   if (errors.length) throw new Error(`page errors: ${errors.join('; ')}`);
-  console.log('e2e: all seven steps passed');
+  console.log('e2e: fifth found and offered a full flash');
 } catch (e) {
   await page.screenshot({ path: join(tmpdir(), 'flasher-e2e-failure.png'), fullPage: true });
   console.error(`e2e failed: ${e.message}\n(screenshot: ${join(tmpdir(), 'flasher-e2e-failure.png')})`);

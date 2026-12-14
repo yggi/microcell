@@ -35,10 +35,10 @@ P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200"
 SCHEMA = 1
 
 # Where the ROM loads the second-stage bootloader, by chip; the partition table's offset (Arduino's).
-BOOTLOADER_OFFSET = {"esp32": 0x1000, "esp32s2": 0x1000, "esp32s3": 0x0, "esp32c3": 0x0}
+BOOTLOADER_OFFSET = {"esp32": 0x1000, "esp32s2": 0x1000, "esp32s3": 0x0, "esp32c3": 0x0, "esp32p4": 0x2000}
 PARTITIONS_OFFSET = 0x8000
 # esp_image_header_t.chip_id.
-CHIP_ID = {"esp32": 0, "esp32s2": 2, "esp32c3": 5, "esp32s3": 9}
+CHIP_ID = {"esp32": 0, "esp32s2": 2, "esp32c3": 5, "esp32s3": 9, "esp32p4": 18}
 # The high nibble of the image header's fourth byte.
 FLASH_SIZES = {0: "1MB", 1: "2MB", 2: "4MB", 3: "8MB", 4: "16MB", 5: "32MB"}
 
@@ -511,7 +511,8 @@ def main(argv: list[str] | None = None) -> int:
             print(h)
         elif args.cmd == "collect":
             t = find_target(args.target)
-            h, text = (None, None) if args.no_manifest else manifest(t, args.version)
+            # a device without a controls table (fifth's hardware test) carries no manifest
+            h, text = (None, None) if args.no_manifest or "controls" not in t else manifest(t, args.version)
             e = collect(t, args.version, args.build_dir, args.boot_app0, args.out, h, text, args.key)
             print(f"{t['device']}/{t['board']}: app {e['files'][-1]['size']} bytes, "
                   f"{e['app']['headroom']} to spare; manifest {h}")

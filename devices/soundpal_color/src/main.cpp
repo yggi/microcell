@@ -29,6 +29,8 @@
 #include <microcell/out/audio_pdm.h>
 #include <microcell/out/light.h>
 #include <microcell/out/ws2812.h>
+#include <microcell/ota/health_esp.h>
+#include <microcell/ota/receiver_esp.h>
 #include <microcell/setup_sysex_esp.h>
 #include <microcell/route/router.h>
 #include <microcell/sig/sig.h>
@@ -51,6 +53,10 @@ static mc::Storage appStore(bsp::NVS_APP_NS);
 static mc::Storage wifiStore(bsp::NVS_WIFI_NS);
 static mc::UsbDeviceMidi midiUsb;
 static mc::NetShell net(wifiStore, nullptr, bsp::NET_CONFIG);
+// A new firmware proves itself before it is kept, else the previous one boots (ota/health.h);
+// updates over SysEx on the configuration port (ota/receiver_esp.h).
+MC_OTA_HEALTH();
+MC_OTA_UPDATES("soundpal_color", 3);
 static mc::NetShellSetup setupPort(net);
 static mc::SetupSysEx setupSysEx(setupPort);
 static mc::NetHttpSync http(80);
@@ -619,6 +625,8 @@ static void controlTask(void*) {
     Action a;
     while (play.next(a)) handleAction(a, now);
 
+    health.step();
+    mc::ota::serviceUpdates(updates, health);
     SysExReq rq;
     while (xQueueReceive(sysexQueue, &rq, 0) == pdTRUE) {
       replyOut.src = rq.src;
@@ -731,6 +739,7 @@ static void beginLight() {
 }
 
 void setup() {
+  health.begin();
   delay(100);
   cmdQueue = xQueueCreate(32, sizeof(Cmd));
   localQueue = xQueueCreate(32, sizeof(LocalMsg));
@@ -740,8 +749,12 @@ void setup() {
 
   const int bad = controlTable.firstProblem();
   if (bad >= 0) mc::logPrintf("controls.h: control %d (%s) is malformed", bad, controlTable.at(bad).id);
+  if (bad < 0) health.pass(mc::ota::CHECK_CONTROLS);
+  else health.fail(mc::ota::CHECK_CONTROLS);
   protocol.setRoutes(&routeTable);
   protocol.setFrames(&fieldFrames);
+  updates.setVersion(SOUNDPAL_VERSION);
+  protocol.setExtension(&updates);
   protocol.addExtension(&setupSysEx);
   loadState();
 
@@ -766,6 +779,7 @@ void setup() {
 
   mc::logPrintf("SoundPal Color %s: audio %s on GPIO %d/%d, matrix on %d, USB %s", SOUNDPAL_VERSION,
                 audioOk ? "PDM" : "FAILED", AUDIO_PIN_A, AUDIO_PIN_B, MATRIX_PIN, midiUsb.isSupported() ? "on" : "off");
+  health.pass(mc::ota::CHECK_SETUP);
 }
 
 void loop() { vTaskDelete(nullptr); }
