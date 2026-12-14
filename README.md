@@ -38,6 +38,7 @@ Built firmware is never committed: CI builds every device for every board, a tag
 |---|---|
 | `midi.h` | `mc::MidiMsg`, `mc::MidiOut` / `MidiIn` |
 | `uart_midi.h`, `usb_midi_host.h`, `usb_device_midi.h` | MIDI transports: DIN/TRS UART, USB host, USB device (up to four named cables); SysEx handed whole to `onSysEx()` |
+| `usb_midi_link.h` | `mc::UsbMidiLink`: one USB MIDI device seen from the host, whatever stack reaches it (`UsbMidiHost` on ESP-IDF's host library; fifth's on TinyUSB); pure |
 | `clock.h` | `mc::MasterClock`, `mc::MidiClockOut`, `mc::ClockListener` |
 | `scales.h` | `mc::music`, `mc::TransposeEngine` |
 | `event_loop.h` | `mc::EventLoopPlayer`: plays pre-realized timed MIDI loops (cells pieces) |
@@ -50,7 +51,8 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `mix/solo.h` | mute and solo as a mixer has them, over any strips; pure |
 | `keys/live.h` | `mc::keys::LiveKeys`: keys played live on voices, each release where its press went, the pedal and a pad held as a sustain lifted where they went down |
 | `surface/page.h`, `surface/nav.h`, `surface/pads.h` | a control surface's pages, pure: `Page` (what a bank's pads and encoders do, its pad colours and encoder values), `Nav` (modes and banks from a device's table, a bank remembered per mode), pad gestures (tap = latch, hold = momentary), activity decay and 7-bit colours |
-| `surface/launchkey_mk4.h` | `mc::surface::LaunchkeyMk4`: the Novation Launchkey Mini MK4 over a USB host as a surface: DAW mode, relative encoders, pads, buttons, OLED and pad colours as events |
+| `surface/launchkey_mk4.h` | `mc::surface::LaunchkeyMk4`: the Novation Launchkey Mini MK4 over a `UsbMidiLink` as a surface: DAW mode, relative encoders, pads, buttons, OLED and pad colours as events |
+| `brain/` | `mc::brain::Brain`: the brain of a DAW-less rig, wired once (`brain.h`): clock, eight tracks, keys, a Cells loop, the gear on three ports (`routes.h`, `tracks.h`), the Launchkey's pages (`surface.h`, `surface_core.h`, `pages/`, `ux/` the grammar and colours) and the controls the config port reaches (`controls.h` rows, `host.h`); companion and fifth run it, `tools/companion_golden/` checks its bytes |
 | `ui/widgets.h` | `mc::ui`: display-agnostic screen widgets (bars, meters, labels) and the dark palette, zero-heap |
 | `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks (the companion) |
 | `controls.h` | `mc::Control`, `mc::ControlTable`: a device's controls declared once, its manifest |

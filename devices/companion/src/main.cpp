@@ -13,14 +13,9 @@
 #include "atom_display.h"
 #include "controls.h"
 #include "board_atoms3r.h"
-#include <microcell/cells/bridge.h>
-#include "companion_host.h"
 #include "companion_web.h"
-#include "surface.h"
-#include <microcell/surface/launchkey_mk4.h>
-#include "routes.h"
+#include <microcell/brain/brain.h>
 #include <microcell/ota/tag.h>
-#include "tracks.h"
 
 // What the flasher finds in its flash over serial (ota/tag.h): its config port is DIN, too slow
 // for updates over SysEx, so it is flashed whole over USB or updated over Wi-Fi.
@@ -37,34 +32,19 @@ mc::UartMidiPort busA(board::atoms3r::BUS_A_SAM);
 mc::UartMidiPort busB(board::atoms3r::BUS_B_MIXER);
 mc::UartMidiPort busC(board::atoms3r::BUS_C_EXT);
 
-// 2. Core Clock, Musical Engines & On-Demand Control Plane (Core 0)
-mc::MasterClock     masterClock;
-mc::MidiClockOut    midiClockOut;
-mc::TransposeEngine transposeEngine(storage);
-mc::ParamRegistry   params;
-mc::NetShell        net(storage, &params);
-mc::NetHttpSync     netHttp;
+// 2. The brain (microcell/brain/): clock, tracks, keys, Cells loop, the gear on Bus A, B and C, the
+//    Launchkey's pages and the controls (controls.h). Runs on Core 1 with the screen.
+mc::brain::Brain brain(storage, busA, busB, busC, usbMidi, companion::COMPANION);
+Surface&         controller = brain.surface;
 
-// 3. Gear on the ports, and the voices that play through them (routes.h declares the routes)
-mc::gear::Sam2695       samDevice(busA);
-mc::gear::LiveTrakL6max l6Device(busB, storage);
-mc::gear::CircuitTracks circuit(busC);
-mc::voice::Voices       voices;
-Outputs                 outputs{voices, samDevice, l6Device, circuit};
-mc::surface::LaunchkeyMk4 launchkey(usbMidi);
+// 3. On-demand control plane (Core 0 while Wi-Fi is on), the web page and the screen
+mc::NetShell     net(storage, &brain.params);
+mc::NetHttpSync  netHttp;
+CompanionWeb     companionWeb(brain.outputs, brain.sequencer, brain.cellsBridge, brain.params);
+AtomDisplay      display;
 
-// 4. Companion Application Modules
-Sequencer       sequencer(masterClock, voices, transposeEngine, storage, TRACK_DEFAULTS);
-mc::cells::Bridge     cellsBridge(masterClock, voices, transposeEngine, params);
-CompanionWeb    companionWeb(outputs, sequencer, cellsBridge, params);
-Surface         controller(outputs, sequencer, launchkey);
-AtomDisplay     display;
-
-// 5. Controls (controls.h): the configuration port is the Unit MIDI's DIN in (Bus A's RX, GPIO1).
-//    Bus A's port already opened the UART, so this only reads it. Replies go out on Bus C.
-mc::ControlTable    controlTable(companion::COMPANION);
-companion::Host     host(controlTable, outputs, sequencer, transposeEngine, cellsBridge);
-mc::ControlProtocol protocol(controlTable, host);
+// 4. The configuration port is the Unit MIDI's DIN in (Bus A's RX, GPIO1). Bus A's port already
+//    opened the UART, so this only reads it. Replies go out on Bus C.
 mc::UartMidiIn      configIn(board::atoms3r::CONFIG_IN);
 mc::MidiOut&        replyOut = busC;
 
@@ -96,22 +76,14 @@ void setup() {
   storage.getBytes(WIFI_ON_KEY, &savedWifi, sizeof(savedWifi));
   bool bootWifi = bootHold || savedWifi == 1;
 
-  voices.addPort(busA, &samDevice);
-  voices.addPort(busB);
-  voices.addPort(busC);
-  voices.setRoutes(ROUTES, routes::COUNT);
-  voices.setClock(millis);
-
-  host.onChanged([](void*) { controller.notifyExternalConfigChanged(); }, nullptr);
-  companionWeb.attachControls(controlTable, host);
-  protocol.setConfigPort(board::atoms3r::CONFIG_PORT);
+  brain.wire();
+  companionWeb.attachControls(brain.controlTable, brain.host);
+  brain.protocol.setConfigPort(board::atoms3r::CONFIG_PORT);
   configIn.onSysEx([](void*, const uint8_t* d, size_t n, uint8_t port) {
-    protocol.handleSysEx(d, n, replyOut, port);
+    brain.configSysEx(d, n, replyOut, port);
   });
 
   display.begin();
-  transposeEngine.load();
-  controller.attachCells(&cellsBridge.loopPlayer(), &params);
   netHttp.attachTo(net);
   companionWeb.attachTo(netHttp);
   net.beginOff();
@@ -123,25 +95,12 @@ void setup() {
       storage.putBytes(WIFI_ON_KEY, &on, sizeof(on));
     }
   }
-  display.render(controller, outputs, sequencer, net, millis(), true);
+  display.render(controller, brain.outputs, brain.sequencer, net, millis(), true);
 
   busA.begin();
   busB.begin();
   busC.begin();
-  l6Device.begin();
-  samDevice.begin();
-  sequencer.begin();
-  applySamVoices(sequencer, voices);
-  cellsBridge.begin();
-
-  // 24 PPQN MasterClock fan-out: Hardware Clock Out -> Transpose -> Sequencer -> Cells Loop Player
-  midiClockOut.addOutput(busB);
-  midiClockOut.addOutput(busC);
-  masterClock.addListener(&midiClockOut);
-  masterClock.addListener(&transposeEngine);
-  masterClock.addListener(&sequencer);
-  masterClock.addListener(&cellsBridge.loopPlayer());
-  masterClock.begin();
+  brain.start();
 
   usbMidi.begin();
   mc::logPrintf("KeyCompanion v2 boot complete (Wi-Fi:%s)", net.isActive() ? "ON" : "OFF");
@@ -149,8 +108,7 @@ void setup() {
 
 void loop() {
   M5.update();
-  launchkey.task(controller);
-  configIn.drain([](const mc::MidiMsg& m) { protocol.handle(m); });
+  configIn.drain([](const mc::MidiMsg& m) { brain.config(m); });
 
   // Suppress accidental Panic/Toggle while user is still releasing boot-hold BtnA
   if (suppressBootHold) {
@@ -177,19 +135,15 @@ void loop() {
 
   // Control plane runs on Core 0 while Wi-Fi is active; Core 1 stays dedicated to RT MIDI & UI
   uint32_t now = millis();
-  companionWeb.setUsbStatus(launchkey.isConnected(), launchkey.isDawActive());
+  companionWeb.setUsbStatus(brain.launchkey.isConnected(), brain.launchkey.isDawActive());
   if (net.consumeIpPopup()) {
     controller.notifyWifiState(true, net.currentIp());
-  }
-  char pushedName[mc::EventLoopPlayer::NAME_CAP];
-  if (cellsBridge.consumePushPopup(pushedName, sizeof(pushedName))) {
-    controller.notifyCellsPushed(pushedName);
   }
   if (net.consumeConfigChanged()) {
     controller.notifyExternalConfigChanged();
   }
 
-  controller.updateUi(now);
-  display.render(controller, outputs, sequencer, net, now);
-  display.flushPending(controller, outputs, sequencer, net, now);
+  brain.task(now);  // the Launchkey in, a pushed Cells loop's popup, the surface's feedback out
+  display.render(controller, brain.outputs, brain.sequencer, net, now);
+  display.flushPending(controller, brain.outputs, brain.sequencer, net, now);
 }

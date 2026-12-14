@@ -1,0 +1,105 @@
+#pragma once
+// The brain of a DAW-less rig, wired once: a master clock, eight tracks, the keys' transpose, a Cells
+// loop, the gear on three MIDI ports (A the SAM2695, B the LiveTrak L6max, C external gear), the
+// Launchkey MK4's pages and the controls the configuration port reaches. A device builds one around
+// its own ports and USB host, then calls wire(), opens its ports, calls start(), and runs task() from
+// its loop. Companion and fifth both run it; tools/companion_golden plays it and compares every byte.
+// Lifted from devices/companion/src/main.cpp @ 7eb0874 (its wiring, in the order it ran).
+#include <Arduino.h>
+#include <microcell/cells/bridge.h>
+#include <microcell/clock.h>
+#include <microcell/control_protocol.h>
+#include <microcell/controls.h>
+#include <microcell/event_loop.h>
+#include <microcell/params.h>
+#include <microcell/scales.h>
+#include <microcell/storage.h>
+#include <microcell/surface/launchkey_mk4.h>
+#include <microcell/usb_midi_link.h>
+#include "host.h"
+#include "routes.h"
+#include "surface.h"
+#include "tracks.h"
+
+namespace mc {
+namespace brain {
+
+class Brain {
+public:
+  // `decl` names the device and lists its controls (the brain's rows and any of its own).
+  Brain(mc::Storage& st, mc::MidiOut& portA, mc::MidiOut& portB, mc::MidiOut& portC, mc::UsbMidiLink& usbLink,
+        const mc::DeviceDecl& decl)
+      : storage(st), busA(portA), busB(portB), busC(portC), usb(usbLink), transposeEngine(st), samDevice(portA),
+        l6Device(portB, st), circuit(portC), outputs{voices, samDevice, l6Device, circuit}, launchkey(usbLink),
+        sequencer(masterClock, voices, transposeEngine, st, TRACK_DEFAULTS),
+        cellsBridge(masterClock, voices, transposeEngine, params), surface(outputs, sequencer, launchkey),
+        controlTable(decl), host(controlTable, outputs, sequencer, transposeEngine, cellsBridge),
+        protocol(controlTable, host) {}
+
+  // Ports and routes into the voices, the keys' saved state, the Cells loop onto the surface, and a
+  // set from the configuration port redrawing the surface. Sends nothing.
+  void wire() {
+    voices.addPort(busA, &samDevice);
+    voices.addPort(busB);
+    voices.addPort(busC);
+    voices.setRoutes(ROUTES, routes::COUNT);
+    voices.setClock(millis);
+    host.onChanged([](void* self) { static_cast<Brain*>(self)->surface.notifyExternalConfigChanged(); }, this);
+    transposeEngine.load();
+    surface.attachCells(&cellsBridge.loopPlayer(), &params);
+  }
+
+  // Once the ports are open: the gear's state, the tracks, the SAM2695's parts, the Cells loop, and the
+  // 24 PPQN clock fanned out to clock out (ports B and C), the keys, the tracks and the loop.
+  void start() {
+    l6Device.begin();
+    samDevice.begin();
+    sequencer.begin();
+    applySamVoices(sequencer, voices);
+    cellsBridge.begin();
+    midiClockOut.addOutput(busB);
+    midiClockOut.addOutput(busC);
+    masterClock.addListener(&midiClockOut);
+    masterClock.addListener(&transposeEngine);
+    masterClock.addListener(&sequencer);
+    masterClock.addListener(&cellsBridge.loopPlayer());
+    masterClock.begin();
+  }
+
+  // The Launchkey's messages into the surface (and the USB stack's events), then the surface's feedback.
+  void task(uint32_t nowMs) {
+    launchkey.task(surface);
+    char name[mc::EventLoopPlayer::NAME_CAP];
+    if (cellsBridge.consumePushPopup(name, sizeof(name))) surface.notifyCellsPushed(name);
+    surface.updateUi(nowMs);
+  }
+
+  // A message from the configuration port: NRPN sets and reads; SysEx answered on `reply`.
+  void config(const mc::MidiMsg& m) { protocol.handle(m); }
+  void configSysEx(const uint8_t* d, size_t n, mc::MidiOut& reply, uint8_t port) { protocol.handleSysEx(d, n, reply, port); }
+
+  mc::Storage& storage;
+  mc::MidiOut& busA;
+  mc::MidiOut& busB;
+  mc::MidiOut& busC;
+  mc::UsbMidiLink& usb;
+  mc::MasterClock masterClock;
+  mc::MidiClockOut midiClockOut;
+  mc::TransposeEngine transposeEngine;
+  mc::ParamRegistry params;
+  mc::gear::Sam2695 samDevice;
+  mc::gear::LiveTrakL6max l6Device;
+  mc::gear::CircuitTracks circuit;
+  mc::voice::Voices voices;
+  Outputs outputs;
+  mc::surface::LaunchkeyMk4 launchkey;
+  Sequencer sequencer;
+  mc::cells::Bridge cellsBridge;
+  Surface surface;
+  mc::ControlTable controlTable;
+  Host host;
+  mc::ControlProtocol protocol;
+};
+
+}  // namespace brain
+}  // namespace mc

@@ -169,6 +169,6 @@ Not driven yet: EQ Mid freq (11–18), Sub mix send (41–48), Mono x2 (109/110)
 ## 3. Encoder & Pad Mappings
 
 The live Launchkey mapping (modes, banks, encoders, pad layouts, gestures) is defined in one table,
-[`src/ux/surface_map.h`](src/ux/surface_map.h), and documented in the README section
+[`brain/ux/surface_map.h`](../../../lib/microcell_core/src/microcell/brain/ux/surface_map.h), and documented in the README section
 **"Launchkey Mini MK4 Controls (Modes × Banks)"**. The earlier per-mode tables that stood here
 (Plug-in / Mixer / Sends / Transport pages) described the v2.0 layout and have been retired.

@@ -5,7 +5,7 @@ Turns an **M5Stack AtomS3R** and **M5Stack Unit MIDI (SAM2695)** into a USB-Host
 ## Status — Milestone 3.0 (hardware-verified rig)
 Verified on the full suitcase rig: Launchkey Mini MK4 over USB host (DAW pads, encoders, OLED), SAM2695 on Bus A, **Zoom LiveTrak L6max** on Bus B (factory CC map, Ch 1), **Circuit Tracks / EP-133** and other synths on Bus C, wireless OTA.
 
-* **Surface:** one table-driven grammar for 5 modes × banks (`src/ux/surface_map.h`); tap = latch / hold = momentary; guarded routing.
+* **Surface:** one table-driven grammar for 5 modes × banks (the library's `brain/ux/surface_map.h`); tap = latch / hold = momentary; guarded routing.
 * **Sequencing:** 8-track step sequencer (p-locks, ties, ratchets, copy) + independent **polymetric Euclid lanes** (16 drum / 8 melodic, per-lane rate, mutate, ratchet/tie gates, arps) + **Cells** loop player with bar cue/loop.
 * **Performance:** mixer with tap/hold mute & solo, FX throws, beat-repeat and kill, track copy.
 * **Saved across reboots:** track routes/programs, transpose & scale rules, L6max CC map, Wi-Fi state + credentials, Cells piece (LittleFS). **RAM only (lost on power-off):** step patterns, Euclid lanes, mixer levels.
@@ -77,14 +77,14 @@ Wi-Fi is a **manual toggle that is remembered across reboots** (including the re
 * **Connect:** Joins saved STA Wi-Fi credentials; falls back after 10 s to SoftAP **`AtomCompanion`** (password: `keycompanion`).
 * **Web UI:** Open `http://keycompanion.local` (or the IP shown on the AtomS3R screen) for 8-track routing matrix, transposition/scale rules, Zoom L6max CC map, Wi-Fi settings, live log console, and `.bin` HTTP OTA upload.
 * **CLI OTA:** `pio run -e ota -t upload` pushes wirelessly over HTTP to `http://keycompanion.local/update` (firewall-friendly on NixOS).
-* **Controls:** `http://keycompanion.local/api/manifest` and `/api/values` serve the controls declared in `src/controls.h` (microcell control protocol, [docs/control-protocol.md](../../docs/control-protocol.md)); `src/companion_host.h` sets them as the encoders do.
+* **Controls:** `http://keycompanion.local/api/manifest` and `/api/values` serve the controls declared in `src/controls.h` (the brain's rows, microcell control protocol, [docs/control-protocol.md](../../docs/control-protocol.md)); the brain's `host.h` sets them as the encoders do.
 * **UDP Logs:** Broadcast on port `5555` while Wi-Fi is active (`nc -u -l 5555`).
 
 ## Configuration Port (MIDI)
 The Unit MIDI's **DIN in** is companion's configuration port: in the unit's Bypass mode it reaches the AtomS3R on Bus A's RX (GPIO1). NRPN, SysEx (hello, manifest, get, set) and the Universal Device Inquiry are understood on every channel there; nothing there is played. Replies leave on **Bus C** (the external TRS out), because the unit's DIN out only echoes its in. Device id `companion`, identity model 5. Not yet run on hardware.
 
 ## Launchkey Mini MK4 Controls (Modes × Banks)
-The whole surface follows one grammar, declared as a table in [`src/ux/surface_map.h`](src/ux/surface_map.h) — that table *is* the mapping: every bank row lists its 8 encoders, its pad layout, what `Pad ▲/▼` pages, its `>` context layer and whether its encoders are guarded.
+The whole surface follows one grammar, declared as a table in [`brain/ux/surface_map.h`](../../lib/microcell_core/src/microcell/brain/ux/surface_map.h) — that table *is* the mapping: every bank row lists its 8 encoders, its pad layout, what `Pad ▲/▼` pages, its `>` context layer and whether its encoders are guarded.
 
 ### Navigation Grammar
 | Control | Function |
@@ -140,10 +140,8 @@ The firmware is structured around a reusable, hard-real-time **`microcell_core`*
   * `clock.h` (`mc::MasterClock`, `mc::MidiClockOut`, `mc::ClockListener`), `scales.h` (`mc::music`, `mc::TransposeEngine`)
   * `log.h` (`mc::RemoteLog`, UDP :5555), `storage.h` (`mc::Storage`), `params.h` (`mc::ParamRegistry` / `/api/params`), `net_shell.h` (Core-0 on-demand `mc::NetShell`)
 * **`src/board_atoms3r.h`:** Compile-time board pinout & UART topology (Bus A/B/C, reserved I2C `G38/G39`).
-* **Outputs (`src/routes.h`):** companion's three UART ports, the gear on them (`mc::gear::Sam2695`, `LiveTrakL6max`, `CircuitTracks`, from the library's `gear/`) and its four routes (SAM, L6M, EXT, A+C), played through `mc::voice::Voices`.
-* **Surface:** the Launchkey Mini MK4 is the library's `mc::surface::LaunchkeyMk4`. `src/ux/surface_map.h` declares the grammar (modes, banks, pad layouts, context layers, guards), walked by the library's `mc::surface::Nav`; `src/ux/colors.h` the pad colours. Each bank's pads and encoders are a page (`mc::surface::Page`) in `src/pages/` (track play, mixer, FX, track config, steps, Euclid, Cells, global); `src/surface_core.h` holds what the pages share (the gear, where the surface stands, feedback); `src/surface.h` routes the Launchkey's events (buttons, navigation, modifiers, held targets, the keybed through `mc::keys::LiveKeys`) to the current page and drives the pads and OLED.
-* **Controls (`src/controls.h`, `src/companion_host.h`):** the controls the configuration port and `/api/manifest` serve. Euclidean lanes, the Cells loop parser and the screen widgets moved to the library (`seq/euclid.h`, `cells/loop_json.h`, `ui/widgets.h`), the first steps of splitting companion into components (`tools/companion_golden/` checks it still sends the same bytes).
-* **`src/` (Companion App):** `tracks.h` (its eight tracks on the library's `mc::seq::Sequencer`, and the SAM2695's parts set at boot), `companion_web.h`, `atom_display.h`, `main.cpp`; the Cells loop is the library's `mc::cells::Bridge`.
+* **The brain (`lib/microcell_core/src/microcell/brain/`):** what companion does is the library's `mc::brain::Brain`, which fifth runs too. `routes.h`: the three UART ports, the gear on them (`mc::gear::Sam2695`, `LiveTrakL6max`, `CircuitTracks`) and the four routes (SAM, L6M, EXT, A+C), played through `mc::voice::Voices`; `tracks.h`: the eight tracks on `mc::seq::Sequencer` and the SAM2695's parts set at boot. The surface: `ux/surface_map.h` declares the grammar (modes, banks, pad layouts, context layers, guards), walked by `mc::surface::Nav`; `ux/colors.h` the pad colours; each bank's pads and encoders are a page (`mc::surface::Page`) in `pages/` (track play, mixer, FX, track config, steps, Euclid, Cells, global); `surface_core.h` holds what the pages share; `surface.h` routes the Launchkey's events (through `mc::surface::LaunchkeyMk4` on any `mc::UsbMidiLink`) to the current page and drives the pads and OLED. `controls.h` and `host.h`: the controls the configuration port and `/api/manifest` serve. `tools/companion_golden/` checks companion still sends the same bytes as before the split.
+* **`src/` (Companion App):** `main.cpp` builds the brain on the AtomS3R's ports and USB host, `controls.h` (the brain's rows as companion's table), `companion_web.h`, `atom_display.h`.
 
 ## Troubleshooting
 * **Screen says `Waiting USB...`:** Check 5V VBUS voltage (>= 4.75V under load), verify `D+`/`D-` aren't swapped, and confirm Easy Start is disabled.

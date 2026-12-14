@@ -4,6 +4,9 @@
 #include <microcell/seq/sequencer.h>
 #include "routes.h"
 
+namespace mc {
+namespace brain {
+
 // Companion's eight tracks: the library's sequencer (mc::seq), started as the suitcase is wired.
 using Sequencer = mc::seq::Sequencer;
 using Track = mc::seq::Track;
@@ -40,3 +43,6 @@ inline void applySamVoices(Sequencer& seq, mc::voice::Voices& voices) {
     }
   }
 }
+
+}  // namespace brain
+}  // namespace mc
