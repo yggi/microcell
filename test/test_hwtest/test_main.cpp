@@ -240,10 +240,50 @@ void test_report_view_leave_and_details() {
   TEST_ASSERT_TRUE(left);
 }
 
+// ---------------------------------------------------------------- the bookkeeping (from fifth's test_checks)
+
+void test_status_moves_and_reports_changes() {
+  CheckState st;
+  TEST_ASSERT_TRUE(setStatus(st, Status::Running, "waiting", 10));
+  TEST_ASSERT_FALSE(setStatus(st, Status::Running, "waiting", 20));
+  TEST_ASSERT_EQUAL_UINT32(10, st.changedMs);
+  TEST_ASSERT_TRUE(setStatus(st, Status::Running, "1 device", 30));
+  TEST_ASSERT_TRUE(setStatus(st, Status::Pass, nullptr, 40));
+  TEST_ASSERT_EQUAL_STRING("1 device", st.detail);
+  TEST_ASSERT_FALSE(setDetail(st, "1 device"));
+  TEST_ASSERT_TRUE(setDetail(st, "2 devices"));
+  TEST_ASSERT_EQUAL(Status::Pass, st.status);
+}
+
+void test_detail_is_cut_not_overrun() {
+  CheckState st;
+  char longText[200];
+  memset(longText, 'x', sizeof(longText) - 1);
+  longText[sizeof(longText) - 1] = '\0';
+  setStatus(st, Status::Fail, longText, 1);
+  TEST_ASSERT_EQUAL_size_t(sizeof(st.detail) - 1, strlen(st.detail));
+}
+
+void test_report_lines_name_the_device() {
+  const CheckDecl usb = {"usb_host", "USB-A host", "devices enumerate", Verdict::Auto};
+  CheckState st;
+  setStatus(st, Status::Pass, "2 devices, 1 MIDI", 1);
+  char line[160];
+  reportLine(line, sizeof(line), "fifth", usb, st);
+  TEST_ASSERT_EQUAL_STRING("fifth check usb_host pass: 2 devices, 1 MIDI", line);
+  CheckState bare;
+  reportLine(line, sizeof(line), "fifth", usb, bare);
+  TEST_ASSERT_EQUAL_STRING("fifth check usb_host untested", line);
+}
+
 void test_level_bar_and_jitter() {
   char bar[16];
   levelBar(bar, sizeof(bar), 0.5f, 10);
   TEST_ASSERT_EQUAL_STRING("[#####-----]", bar);
+  levelBar(bar, sizeof(bar), 2.0f, 4);
+  TEST_ASSERT_EQUAL_STRING("[####]", bar);
+  levelBar(bar, 4, 0.5f, 10);
+  TEST_ASSERT_EQUAL_STRING("", bar);
   JitterMeter j;
   j.reset(1000);
   j.tick(0);
@@ -264,6 +304,9 @@ int main() {
   RUN_TEST(test_your_verdict_skip_and_actions);
   RUN_TEST(test_panel_touches_go_to_the_open_check_from_its_corner);
   RUN_TEST(test_report_view_leave_and_details);
+  RUN_TEST(test_status_moves_and_reports_changes);
+  RUN_TEST(test_detail_is_cut_not_overrun);
+  RUN_TEST(test_report_lines_name_the_device);
   RUN_TEST(test_level_bar_and_jitter);
   return UNITY_END();
 }

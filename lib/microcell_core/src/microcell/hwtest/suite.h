@@ -45,6 +45,14 @@ public:
 
 enum class Role : uint8_t { Small, Body, Title };
 
+// The test's colours (RGB565); mc::ui's palette unless the device has its own.
+struct Palette {
+  uint16_t bg = mc::ui::pal::BG, surface = mc::ui::pal::SURFACE, border = mc::ui::pal::BORDER,
+           text = mc::ui::pal::TEXT, muted = mc::ui::pal::MUTED, dim = mc::ui::pal::DIM,
+           green = mc::ui::pal::GREEN, red = mc::ui::pal::RED, amber = mc::ui::pal::AMBER,
+           cyan = mc::ui::pal::CYAN;
+};
+
 template <class Gfx> struct Host {
   const char* device = "device";  // the report's first word: "chipcell check ..."
   const char* title = "hardware test";  // the header
@@ -56,17 +64,17 @@ template <class Gfx> struct Host {
   // The header's left: leaves the test (another mode of the firmware). Null: the test is the firmware.
   void (*leave)() = nullptr;
   const char* leaveHint = "tap here to leave";
+  Palette pal;
 };
 
 namespace detail {
-inline uint16_t statusColour(Status s) {
-  namespace pal = mc::ui::pal;
+inline uint16_t statusColour(const Palette& p, Status s) {
   switch (s) {
-    case Status::Pass: return pal::GREEN;
-    case Status::Fail: return pal::RED;
-    case Status::Running: return pal::AMBER;
-    case Status::Skipped: return pal::MUTED;
-    default: return pal::DIM;
+    case Status::Pass: return p.green;
+    case Status::Fail: return p.red;
+    case Status::Running: return p.amber;
+    case Status::Skipped: return p.muted;
+    default: return p.dim;
   }
 }
 // text datums as LovyanGFX numbers them (lgfx::textdatum_t)
@@ -268,9 +276,9 @@ private:
   }
 
   void redraw(uint32_t now) {
-    namespace pal = mc::ui::pal;
+    const Palette& pal = host_.pal;
     if (dirtyAll_) {
-      display_.fillRect(0, 0, layout_.w, layout_.h, pal::BG);
+      display_.fillRect(0, 0, layout_.w, layout_.h, pal.bg);
       dirtyAll_ = false;
       dirtyHeader_ = dirtyList_ = dirtyButtons_ = true;
       framed_ = false;
@@ -299,12 +307,12 @@ private:
   }
 
   void drawHeader() {
-    namespace pal = mc::ui::pal;
+    const Palette& pal = host_.pal;
     Gfx& d = display_;
     const Layout& L = layout_;
-    d.fillRect(0, 0, L.w, L.head, pal::SURFACE);
+    d.fillRect(0, 0, L.w, L.head, pal.surface);
     font(d, Role::Title);
-    d.setTextColor(pal::TEXT, pal::SURFACE);
+    d.setTextColor(pal.text, pal.surface);
     d.setTextDatum(detail::MIDDLE_LEFT);
     const Tally t = totals();
     char s[96];
@@ -313,12 +321,12 @@ private:
       const int titleW = d.textWidth(host_.title) + d.textWidth("  ");
       if (host_.leave) {
         font(d, Role::Small);
-        d.setTextColor(pal::MUTED, pal::SURFACE);
+        d.setTextColor(pal.muted, pal.surface);
         d.drawString(host_.leaveHint, 16 + titleW, L.head / 2);
       }
       std::snprintf(s, sizeof(s), "%u pass  %u fail  %u skipped  %u open", t.pass, t.fail, t.skipped, t.open);
       font(d, Role::Body);
-      d.setTextColor(pal::MUTED, pal::SURFACE);
+      d.setTextColor(pal.muted, pal.surface);
       d.setTextDatum(detail::MIDDLE_RIGHT);
       d.drawString(s, L.w - L.reportW - 32, L.head / 2);
     } else {
@@ -330,21 +338,21 @@ private:
       }
       std::snprintf(s, sizeof(s), "%u/%u", t.pass, static_cast<unsigned>(count_));
       font(d, Role::Small);
-      d.setTextColor(t.fail ? pal::RED : pal::MUTED, pal::SURFACE);
+      d.setTextColor(t.fail ? pal.red : pal.muted, pal.surface);
       d.setTextDatum(detail::MIDDLE_RIGHT);
       d.drawString(s, L.reportButton().x - 6, L.head / 2);
     }
     const Rect rb = L.reportButton();
-    const uint16_t bg = showReport_ ? pal::BORDER : pal::BG;
+    const uint16_t bg = showReport_ ? pal.border : pal.bg;
     d.fillRoundRect(rb.x, rb.y, rb.w, rb.h, L.wide ? 8 : 4, bg);
     font(d, L.wide ? Role::Body : Role::Small);
     d.setTextDatum(detail::MIDDLE_CENTER);
-    d.setTextColor(pal::TEXT, bg);
+    d.setTextColor(pal.text, bg);
     d.drawString("Report", rb.x + rb.w / 2, rb.y + rb.h / 2);
   }
 
   void drawList() {
-    namespace pal = mc::ui::pal;
+    const Palette& pal = host_.pal;
     Gfx& d = display_;
     const Layout& L = layout_;
     font(d, Role::Body);
@@ -352,11 +360,11 @@ private:
     for (uint8_t i = 0; i < count_ && i < L.capacity(); ++i) {
       const Rect r = L.row(i);
       const bool sel = L.wide && i == selected_;
-      const uint16_t bg = sel ? pal::BORDER : pal::BG;
-      const uint16_t c = detail::statusColour(states_[i].status);
+      const uint16_t bg = sel ? pal.border : pal.bg;
+      const uint16_t c = detail::statusColour(host_.pal, states_[i].status);
       d.fillRect(r.x, r.y, r.w, r.h, bg);
       d.fillRoundRect(r.x + (L.wide ? 12 : 6), r.y + (r.h - dot) / 2, dot, dot, L.wide ? 4 : 2, c);
-      d.setTextColor(pal::TEXT, bg);
+      d.setTextColor(pal.text, bg);
       d.setTextDatum(detail::MIDDLE_LEFT);
       d.drawString(checks_[i]->decl.label, r.x + (L.wide ? 40 : 22), r.y + r.h / 2);
       if (L.wide) {
@@ -368,10 +376,10 @@ private:
   }
 
   void drawButtons() {
-    namespace pal = mc::ui::pal;
+    const Palette& pal = host_.pal;
     Gfx& d = display_;
     const Layout& L = layout_;
-    d.fillRect(L.buttonRow.x, L.buttonRow.y, L.buttonRow.w, L.buttonRow.h, pal::BG);
+    d.fillRect(L.buttonRow.x, L.buttonRow.y, L.buttonRow.w, L.buttonRow.h, pal.bg);
     Button kind[MAX_BUTTONS];
     uint8_t act[MAX_BUTTONS];
     const uint8_t n = buttons(kind, act);
@@ -380,27 +388,27 @@ private:
     for (uint8_t b = 0; b < n; ++b) {
       const Rect r = L.button(b, n);
       const char* label = "";
-      uint16_t fill = pal::CYAN;
+      uint16_t fill = pal.cyan;
       switch (kind[b]) {
-        case Button::Pass: label = "Pass", fill = pal::GREEN; break;
-        case Button::Fail: label = "Fail", fill = pal::RED; break;
-        case Button::Skip: label = "Skip", fill = pal::DIM; break;
+        case Button::Pass: label = "Pass", fill = pal.green; break;
+        case Button::Fail: label = "Fail", fill = pal.red; break;
+        case Button::Skip: label = "Skip", fill = pal.dim; break;
         case Button::Action: label = checks_[selected_]->actionLabel(act[b]); break;
       }
       d.fillRoundRect(r.x, r.y, r.w, r.h, L.wide ? 10 : 4, fill);
-      d.setTextColor(pal::BG, fill);
+      d.setTextColor(pal.bg, fill);
       d.drawString(label ? label : "", r.x + r.w / 2, r.y + r.h / 2);
     }
   }
 
   void drawPanel(uint32_t now) {
-    namespace pal = mc::ui::pal;
+    const Palette& pal = host_.pal;
     const Layout& L = layout_;
     const Check<Gfx>& c = *checks_[selected_];
     const bool direct = !canvas_ || (!showReport_ && c.direct());
     Gfx& g = direct ? display_ : *canvas_;
     const Rect box = direct ? L.panel : Rect{0, 0, L.panel.w, L.panel.h};
-    g.fillRect(box.x, box.y, box.w, box.h, pal::SURFACE);
+    g.fillRect(box.x, box.y, box.w, box.h, pal.surface);
     g.setTextDatum(detail::TOP_LEFT);
     if (showReport_) {
       drawReport(g, box);
@@ -410,19 +418,19 @@ private:
       int y = box.y + (L.wide ? 20 : 4);
       if (L.wide) {
         font(g, Role::Title);
-        g.setTextColor(pal::TEXT, pal::SURFACE);
+        g.setTextColor(pal.text, pal.surface);
         g.drawString(c.decl.label, box.x + m, y);
         y += 56;
       }
       font(g, Role::Small);
-      g.setTextColor(pal::MUTED, pal::SURFACE);
+      g.setTextColor(pal.muted, pal.surface);
       g.drawString(c.decl.what, box.x + m, y);
       y += L.wide ? 40 : 14;
       font(g, L.wide ? Role::Title : Role::Small);
-      g.setTextColor(detail::statusColour(st.status), pal::SURFACE);
+      g.setTextColor(detail::statusColour(host_.pal, st.status), pal.surface);
       g.drawString(statusWord(st.status), box.x + m, y);
       y += L.wide ? 36 : 0;
-      g.setTextColor(pal::TEXT, pal::SURFACE);
+      g.setTextColor(pal.text, pal.surface);
       g.drawString(st.detail, box.x + m + (L.wide ? 0 : 52), y);
       y += L.wide ? 48 : 16;
       const Rect view{box.x + m, y, box.w - 2 * m, box.y + box.h - y - (L.wide ? 16 : 4)};
@@ -433,17 +441,17 @@ private:
 
   // The report as it went out, on the screen too: it needs neither a terminal nor a cable.
   void drawReport(Gfx& g, const Rect& box) {
-    namespace pal = mc::ui::pal;
+    const Palette& pal = host_.pal;
     const bool wide = layout_.wide;
     const int m = wide ? 24 : 4;
     int y = box.y + (wide ? 16 : 2);
     if (wide) {
       font(g, Role::Title);
-      g.setTextColor(pal::TEXT, pal::SURFACE);
+      g.setTextColor(pal.text, pal.surface);
       g.drawString("Report", box.x + m, y);
       y += 34;
       font(g, Role::Small);
-      g.setTextColor(pal::MUTED, pal::SURFACE);
+      g.setTextColor(pal.muted, pal.surface);
       g.drawString("also sent to the serial ports; tap a check to go back", box.x + m, y);
       y += 30;
     }
@@ -455,11 +463,11 @@ private:
       if (wide) reportLine(line, sizeof(line), host_.device, checks_[i]->decl, states_[i]);
       else std::snprintf(line, sizeof(line), "%s %s%s%s", checks_[i]->decl.id, statusWord(states_[i].status),
                          states_[i].detail[0] ? ": " : "", states_[i].detail);
-      g.setTextColor(detail::statusColour(states_[i].status), pal::SURFACE);
+      g.setTextColor(detail::statusColour(host_.pal, states_[i].status), pal.surface);
       g.drawString(line, box.x + m, y);
     }
     summaryLine(line, sizeof(line), host_.device, totals());
-    g.setTextColor(pal::TEXT, pal::SURFACE);
+    g.setTextColor(pal.text, pal.surface);
     g.drawString(line, box.x + m, y + (wide ? 8 : 2));
   }
 

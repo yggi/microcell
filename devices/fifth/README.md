@@ -106,13 +106,12 @@ src/common.h            what both modes share: palette, prefs, USB-C device, UAR
 src/brain_mode.h        the brain on the Tab5's ports, its task, the status page
 src/controls.h          fifth's controls: the brain's rows, identity model 6 (tested natively)
 src/tiny_midi_link.h    the Launchkey for the brain: mc::UsbMidiLink on TinyUSB's host
-src/test/hardware_test.h the checks, their screen, the report
-src/checks.h            the checks' bookkeeping, pure (tested natively)
+src/test/hardware_test.h the checks and their views, run by mc::hwtest (lib hwtest/: the list, the buttons, the report)
 src/host_probe.h        what the USB-A check asks of a host stack; the controller's registers
 src/tiny_host_probe.h   the USB-A host on TinyUSB: devices, hubs, MIDI read and queued
 src/usb_host_probe.h    the USB-A host on ESP-USB: several devices, hubs, fsls_only, MIDI read
 src/board_tab5.h        pins and addresses, with where each comes from
-test/                   native tests of checks.h and controls.h
+test/                   native tests of controls.h (the test's bookkeeping: test/test_hwtest)
 ```
 
 ### Pins the USB-C device moves
