@@ -25,6 +25,8 @@ public:
   virtual void line(uint8_t i, char* out, size_t cap) const = 0;
   // "  14 msgs, last 90 3C 64", empty when the device is not MIDI
   virtual void midiTail(uint8_t i, char* out, size_t cap) const = 0;
+  // the stack's own counters, for when a device enumerates and its MIDI does not come up
+  virtual void countsLine(char* out, size_t cap) const { out[0] = '\0'; }
 
   // The high-speed controller's registers, the same whichever stack drives it.
   // HPRT: "pwr 1 conn 1 en 0 spd 1 oc 0"; spd 0 high, 1 full, 2 low. Connected but never enabled
