@@ -3,40 +3,40 @@
 #include <cstring>
 
 #include "../../src/gm_names.h"
-#include "../../src/ui/tft_widgets.h"
+#include <microcell/ui/widgets.h>
 
 void test_ascii_bar_unipolar() {
   char buf[16];
-  ui::formatAsciiBar(buf, sizeof(buf), 0, 0, 127, 8, false);
+  mc::ui::formatAsciiBar(buf, sizeof(buf), 0, 0, 127, 8, false);
   TEST_ASSERT_EQUAL_STRING("[--------]", buf);
 
-  ui::formatAsciiBar(buf, sizeof(buf), 64, 0, 127, 8, false);
+  mc::ui::formatAsciiBar(buf, sizeof(buf), 64, 0, 127, 8, false);
   TEST_ASSERT_EQUAL_STRING("[====----]", buf);
 
-  ui::formatAsciiBar(buf, sizeof(buf), 127, 0, 127, 8, false);
+  mc::ui::formatAsciiBar(buf, sizeof(buf), 127, 0, 127, 8, false);
   TEST_ASSERT_EQUAL_STRING("[========]", buf);
 
   // Out-of-range values clamp cleanly
-  ui::formatAsciiBar(buf, sizeof(buf), -50, 0, 127, 8, false);
+  mc::ui::formatAsciiBar(buf, sizeof(buf), -50, 0, 127, 8, false);
   TEST_ASSERT_EQUAL_STRING("[--------]", buf);
-  ui::formatAsciiBar(buf, sizeof(buf), 500, 0, 127, 8, false);
+  mc::ui::formatAsciiBar(buf, sizeof(buf), 500, 0, 127, 8, false);
   TEST_ASSERT_EQUAL_STRING("[========]", buf);
 }
 
 void test_ascii_bar_bipolar_and_guard() {
   char buf[16];
-  ui::formatAsciiBar(buf, sizeof(buf), 0, -24, 24, 8, true);
+  mc::ui::formatAsciiBar(buf, sizeof(buf), 0, -24, 24, 8, true);
   TEST_ASSERT_EQUAL_STRING("[----|---]", buf); // center marker at index 4 of 8
 
-  ui::formatAsciiBar(buf, sizeof(buf), -24, -24, 24, 8, true);
+  mc::ui::formatAsciiBar(buf, sizeof(buf), -24, -24, 24, 8, true);
   TEST_ASSERT_EQUAL_STRING("[|====---]", buf);
 
-  ui::formatAsciiBar(buf, sizeof(buf), 24, -24, 24, 8, true);
+  mc::ui::formatAsciiBar(buf, sizeof(buf), 24, -24, 24, 8, true);
   TEST_ASSERT_EQUAL_STRING("[----===|]", buf);
 
   // Tiny buffer safely outputs empty string without overflow
   char tiny[4] = "xxx";
-  ui::formatAsciiBar(tiny, sizeof(tiny), 64, 0, 127, 8, false);
+  mc::ui::formatAsciiBar(tiny, sizeof(tiny), 64, 0, 127, 8, false);
   TEST_ASSERT_EQUAL_STRING("", tiny);
 }
 

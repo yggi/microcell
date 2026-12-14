@@ -8,7 +8,7 @@
 #include <microcell/scales.h>
 #include <microcell/storage.h>
 #include "midi_router.h"
-#include "ux/euclid.h"
+#include <microcell/seq/euclid.h>
 
 struct StepNote {
   uint8_t note;
@@ -66,10 +66,10 @@ struct StepClipboard {
   uint8_t vels[MAX_NOTES]  = {};
 };
 
-// Independent Euclidean lanes of a track (see ux/euclid.h): drums use all 16, melodic tracks 8.
+// Independent Euclidean lanes of a track (see microcell/seq/euclid.h): drums use all 16, melodic tracks 8.
 struct EuclidRig {
   static constexpr uint8_t LANES = 16;
-  ux::EuclidLane lanes[LANES];
+  mc::seq::EuclidLane lanes[LANES];
 };
 
 struct Track {
@@ -540,17 +540,17 @@ public:
 
   // --- Euclidean lanes: run next to the step pattern, never written into it ---
   static uint8_t euclidLaneCount(const Track& tr) { return tr.midiCh == 10 ? 16 : 8; }
-  ux::EuclidGlobals& euclidGlobals() { return euGlobals; }
-  const ux::EuclidGlobals& euclidGlobals() const { return euGlobals; }
-  ux::EuclidLane& euclidLane(uint8_t tIdx, uint8_t lane) { return tracks[tIdx & 0x07].euclid.lanes[lane & 0x0F]; }
-  const ux::EuclidLane& euclidLane(uint8_t tIdx, uint8_t lane) const { return tracks[tIdx & 0x07].euclid.lanes[lane & 0x0F]; }
+  mc::seq::EuclidGlobals& euclidGlobals() { return euGlobals; }
+  const mc::seq::EuclidGlobals& euclidGlobals() const { return euGlobals; }
+  mc::seq::EuclidLane& euclidLane(uint8_t tIdx, uint8_t lane) { return tracks[tIdx & 0x07].euclid.lanes[lane & 0x0F]; }
+  const mc::seq::EuclidLane& euclidLane(uint8_t tIdx, uint8_t lane) const { return tracks[tIdx & 0x07].euclid.lanes[lane & 0x0F]; }
   // Current step of a lane (its own length) and the time of its last hit (pad activity).
   uint8_t euclidLanePos(uint8_t tIdx, uint8_t lane) const { return euclidLane(tIdx, lane).pos; }
   uint32_t euclidLaneHitMs(uint8_t tIdx, uint8_t lane) const { return euHitMs[tIdx & 0x07][lane & 0x0F]; }
 
   void flipEuclidStep(uint8_t tIdx, uint8_t lane, uint8_t step) {
     Lock lk(seqMutex);
-    ux::EuclidLane& l = euclidLane(tIdx, lane);
+    mc::seq::EuclidLane& l = euclidLane(tIdx, lane);
     l.touch(euGlobals);
     l.flips ^= (1UL << (step & 0x1F));
     playheadDirty = true;
@@ -680,7 +680,7 @@ private:
   volatile uint8_t killMask = 0; // Performance 'Kill': momentarily silenced tracks
   volatile bool recording = false;
   volatile bool playheadDirty = false;
-  ux::EuclidGlobals euGlobals;
+  mc::seq::EuclidGlobals euGlobals;
   struct EuclidRatchet {
     uint8_t  trackIdx = 0;
     uint8_t  note = 0;
@@ -875,16 +875,16 @@ private:
     uint8_t count = euclidLaneCount(tr);
     bool drums = (tr.midiCh == 10);
     for (uint8_t li = 0; li < count; ++li) {
-      ux::EuclidLane& l = tr.euclid.lanes[li];
+      mc::seq::EuclidLane& l = tr.euclid.lanes[li];
       if (!l.used) continue;
       uint8_t stepTicks = l.rateTicks();
       if (nowTick % stepTicks) continue;
       uint8_t pos = l.advance(prngState);
       if (muted || !l.isActive() || !l.hitAt(pos)) continue;
-      uint8_t prob = ux::hitProbability(l, euGlobals);
+      uint8_t prob = mc::seq::hitProbability(l, euGlobals);
       if (prob < 100 && nextRand100() >= prob) continue;
 
-      uint8_t vel = ux::hitVelocity(l, pos, euGlobals);
+      uint8_t vel = mc::seq::hitVelocity(l, pos, euGlobals);
       euHitMs[tIdx][li] = millis();
       if (drums) {
         uint8_t rat = l.ratchets();
@@ -903,8 +903,8 @@ private:
         continue;
       }
       uint16_t gate = static_cast<uint16_t>(max<int>(1, (static_cast<int>(stepTicks) * l.gate) / 100));
-      uint8_t notes[ux::EuclidLane::MAX_NOTES];
-      uint8_t n = ux::arpNotes(l, l.arpPos++, prngState, notes);
+      uint8_t notes[mc::seq::EuclidLane::MAX_NOTES];
+      uint8_t n = mc::seq::arpNotes(l, l.arpPos++, prngState, notes);
       for (uint8_t i = 0; i < n; ++i) {
         playNote(tr, transpose.transform(notes[i], tr.transposeFollow, tr.scaleLock), vel, nowTick, gate);
       }

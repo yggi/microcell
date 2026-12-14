@@ -2,14 +2,15 @@
 #include <cstdint>
 #include <cstdio>
 
-// Pure Euclidean lane engine (no Arduino deps, natively unit-tested).
+// Euclidean lanes, pure: a pattern, its accents, probability, mutation and arpeggios.
+// Moved here from companion (devices/companion/src/ux/euclid.h), its sequencer the first user.
 //
 // A track owns LANES independent Euclidean lanes that run next to (never inside) its step pattern:
 //   drum track     -> 16 lanes, lane i plays drum voice i (same order as the drum pads)
 //   melodic track  ->  8 lanes, each holds a small note set played as a chord or an arpeggio
 // Every lane has its own length, pulses, rotation, velocity, gate, probability and manual flips,
 // so lanes run polymetrically against each other and against the step pattern.
-namespace ux {
+namespace mc::seq {
 
 // Downbeat-first Bresenham distribution of `pulses` over `steps`, rotated right by `rotation`.
 // Returns a bitmask (bit i = step i). E(4,16) -> steps 0,4,8,12; E(3,8) -> 0,3,6 (tresillo).
@@ -209,4 +210,4 @@ inline uint8_t hitProbability(const EuclidLane& l, const EuclidGlobals& g) {
   return static_cast<uint8_t>((static_cast<uint16_t>(l.curProb()) * g.prob) / 100U);
 }
 
-} // namespace ux
+} // namespace mc::seq

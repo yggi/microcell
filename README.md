@@ -40,6 +40,9 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `clock.h` | `mc::MasterClock`, `mc::MidiClockOut`, `mc::ClockListener` |
 | `scales.h` | `mc::music`, `mc::TransposeEngine` |
 | `event_loop.h` | `mc::EventLoopPlayer`: plays pre-realized timed MIDI loops (cells pieces) |
+| `cells/loop_json.h` | `mc::cells::LoopJsonParser`: a pushed Cells loop (cells-loop/v1 JSON) into the player's staging buffer, zero-heap, with its `free()` bindings; pure |
+| `seq/euclid.h` | `mc::seq::EuclidLane`: Euclidean lanes, pure: pattern, rotation, accents, probability, mutation, ratchet and tie gates, per-lane rates, arpeggios |
+| `ui/widgets.h` | `mc::ui`: display-agnostic screen widgets (bars, meters, labels) and the dark palette, zero-heap |
 | `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks (the companion) |
 | `controls.h` | `mc::Control`, `mc::ControlTable`: a device's controls declared once, its manifest |
 | `control_protocol.h` | `mc::ControlProtocol`: NRPN, Bank Select + Program Change and SysEx on a config port or management channel ([docs/control-protocol.md](docs/control-protocol.md)) |

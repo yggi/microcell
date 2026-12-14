@@ -61,7 +61,7 @@ struct Rig {
   void tick() { masterClock.dispatchTick(); }
   mc::UsbMidiHost& usb() { return usbMidi; }
   void cells(const char* json) {
-    CellsParseResult res;
+    mc::cells::ParseResult res;
     bool ok = cellsBridge.ingestLoopJson(json, std::strlen(json), res);
     golden::tape().note(ok ? "cells loop loaded" : std::string("cells loop refused: ") + res.error);
   }

@@ -73,6 +73,23 @@ jobs:
           fetch-depth: 0
       - run: tools/companion_golden/run.sh
 
+  companion:
+    # Companion is not released (no USB device port for updates); it is built and its tests run so
+    # its split into components stays compiling on the board.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-companion-${{ hashFiles('devices/companion/platformio.ini') }}
+      - run: pip install platformio
+      - run: pio run -d devices/companion -e m5stack-atoms3r
+      - run: pio test -d devices/companion -e native
+
   flasher:
     # The web flasher (web/flasher): its types, its tests against the firmware's own receiver
     # compiled natively, and its page, kept for Pages.

@@ -567,7 +567,7 @@ private:
     server.on(
       "/api/cells/loop", HTTP_POST,
       [this, &server, &shell]() {
-        CellsParseResult res;
+        mc::cells::ParseResult res;
         bool ok = false;
         if (uploadUsed) {
           if (uploadOverflow) {

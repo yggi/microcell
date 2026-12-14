@@ -5,7 +5,7 @@
 
 // Reusable, zero-heap, display-agnostic TFT/Canvas widget primitives (LovyanGFX / M5Canvas compatible).
 // Designed for 128x128..320x240 musical-companion screens with a cohesive dark-studio aesthetic.
-namespace ui {
+namespace mc::ui {
 
 namespace pal {
 constexpr uint16_t BG         = 0x0842; // Deep obsidian slate (#080810)
@@ -311,4 +311,4 @@ inline void paramFooter(Gfx& g, int x, int y, int w, int h,
   }
 }
 
-} // namespace ui
+} // namespace mc::ui

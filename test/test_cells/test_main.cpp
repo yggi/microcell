@@ -3,7 +3,7 @@
 #include <microcell/clock.h>
 #include <microcell/event_loop.h>
 #include <microcell/scales.h>
-#include "../../src/cells_bridge.h"
+#include <microcell/cells/loop_json.h>
 
 namespace {
 
@@ -236,8 +236,8 @@ void test_json_parser_compact_payload() {
     "\"frees\":[{\"id\":\"sam.rev_lvl\",\"val\":55},"
     "{\"label\":\"Lead Cut\",\"bus\":0,\"ch\":1,\"cc\":74,\"val\":88,\"min\":0,\"max\":127,\"midiCc\":21}]}";
 
-  CellsParseResult res;
-  TEST_ASSERT_TRUE(CellsLoopJsonParser::parse(json, std::strlen(json), *st, player.eventCapacity(), res));
+  mc::cells::ParseResult res;
+  TEST_ASSERT_TRUE(mc::cells::LoopJsonParser::parse(json, std::strlen(json), *st, player.eventCapacity(), res));
   TEST_ASSERT_TRUE(res.ok);
   TEST_ASSERT_EQUAL_STRING("Electroswing", st->name);
   TEST_ASSERT_EQUAL_UINT16(124, st->bpm);
