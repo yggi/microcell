@@ -87,6 +87,14 @@ public:
   uint32_t newDevents() const { return newDevEvents; }
   // The root port as the controller sees it (HPRT): "pwr 1 conn 1 en 0 spd 1 oc 0"; spd 0 high,
   // 1 full, 2 low. Connected but never enabled means the port reset or the speed did not work out.
+  // Whether the controller's interrupt can reach the host library: host mode, global interrupt
+  // enable, a port interrupt pending, the port interrupt unmasked. A port interrupt pending and
+  // unmasked with the global enable on, yet no new device, means the ISR is not running.
+  void irqLine(char* out, size_t cap) const {
+    std::snprintf(out, cap, "host %u gie %u prtint %u/%u det %u", (unsigned)USB_DWC_HS.gintsts_reg.curmod,
+                  (unsigned)USB_DWC_HS.gahbcfg_reg.glbllntrmsk, (unsigned)USB_DWC_HS.gintsts_reg.prtint,
+                  (unsigned)USB_DWC_HS.gintmsk_reg.prtintmsk, (unsigned)USB_DWC_HS.hprt_reg.prtconndet);
+  }
   void portLine(char* out, size_t cap) const {
     const auto& h = USB_DWC_HS.hprt_reg;
     std::snprintf(out, cap, "pwr %u conn %u en %u spd %u oc %u", (unsigned)h.prtpwr, (unsigned)h.prtconnsts,

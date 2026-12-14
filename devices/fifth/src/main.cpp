@@ -16,6 +16,7 @@
 #include <USB.h>
 #include <WiFi.h>
 #include <esp_chip_info.h>
+#include <esp_log.h>
 #include <esp_timer.h>
 
 #include "esp32-hal-hosted.h"
@@ -33,7 +34,7 @@
 using namespace fifth;
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.3-spike" // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.4-spike" // a release sets it (docs/releases.md)
 #endif
 
 // What the flasher finds in its flash over serial (ota/tag.h); fifth takes no updates over SysEx yet.
@@ -116,6 +117,24 @@ static uint32_t rtcFirstSec = 0, rtcFirstMs = 0;
 // Report
 
 static bool showReport = false;
+
+// ESP-IDF's log, kept on the screen too: the last LOG_LINES lines, for errors no terminal sees
+static constexpr uint8_t LOG_LINES = 10;
+static char logLines[LOG_LINES][112];
+static volatile uint8_t logNext = 0;
+static vprintf_like_t logPrevious = nullptr;
+
+static int logTee(const char* fmt, va_list ap) {
+  va_list copy;
+  va_copy(copy, ap);
+  char* l = logLines[logNext];
+  vsnprintf(l, sizeof(logLines[0]), fmt, copy);
+  va_end(copy);
+  for (char* c = l; *c; ++c)
+    if (*c == '\n' || *c == '\r' || *c == '\x1b') *c = ' ';
+  logNext = (logNext + 1) % LOG_LINES;
+  return logPrevious ? logPrevious(fmt, ap) : vprintf(fmt, ap);
+}
 
 static void printLine(const char* line) {
   Serial.println(line);
@@ -383,6 +402,18 @@ static m5::rtc_datetime_t buildTime() {
   return dt;
 }
 
+static uint8_t toBcd(int v) { return static_cast<uint8_t>(((v / 10) << 4) | (v % 10)); }
+
+// RX8130 0x10-0x16: seconds, minutes, hours, weekday (one bit), day, month, year (BCD)
+static bool writeRtcByRegister(const m5::rtc_datetime_t& dt) {
+  const uint8_t v[7] = {toBcd(dt.time.seconds), toBcd(dt.time.minutes),   toBcd(dt.time.hours),
+                        static_cast<uint8_t>(1u << (dt.date.weekDay & 7)), toBcd(dt.date.date),
+                        toBcd(dt.date.month),   toBcd(dt.date.year % 100)};
+  bool ok = true;
+  for (uint8_t i = 0; i < 7; ++i) ok &= M5.In_I2C.writeRegister8(board::ADDR_RX8130, 0x10 + i, v[i], 400000);
+  return ok;
+}
+
 static void pollSensors() {
   float ax = 0, ay = 0, az = 0;
   if (M5.Imu.isEnabled() && M5.Imu.update() && M5.Imu.getAccel(&ax, &ay, &az)) {
@@ -407,6 +438,9 @@ static void pollSensors() {
       if (!rtcWasSet && millis() - rtcBadSinceMs > 1000) {
         rtcWasSet = true;
         rtcSetOk = M5.Rtc.setDateTime(buildTime());
+        // The second run (2026-12-14) saw M5Unified's 7-byte write refused while single-register writes
+        // to the same chip work, and the day register holding 00: write the seven registers one by one.
+        if (!rtcSetOk) rtcSetOk = writeRtcByRegister(buildTime());
         // the flag register (0x1D) is write-0-to-clear: 0xFD clears VLF (bit 1, "voltage was low,
         // time lost") alone (Epson RX8130CE application manual; read, not run)
         M5.In_I2C.writeRegister8(board::ADDR_RX8130, 0x1D, 0xFD, 400000);
@@ -420,7 +454,7 @@ static void pollSensors() {
         const uint8_t c1 = M5.In_I2C.readRegister8(board::ADDR_RX8130, 0x1F, 400000);
         char d[96];
         std::snprintf(d, sizeof(d), "no valid time; set %s; 10-16 %02x %02x %02x %02x %02x %02x %02x; 1D-1F %02x %02x %02x",
-                      rtcSetOk ? "ok" : "REFUSED", r[0], r[1], r[2], r[3], r[4], r[5], r[6], f, c0, c1);
+                      rtcSetOk ? "ok" : "refused both ways", r[0], r[1], r[2], r[3], r[4], r[5], r[6], f, c0, c1);
         set(C_RTC, Status::Fail, d);
       } else {
         detail(C_RTC, "answers, but holds no valid time");
@@ -740,6 +774,19 @@ static void drawUsbHostView() {
   if (y == 200) {
     panel.setTextColor(pal::MUTED, pal::SURFACE);
     panel.drawString("no device yet: plug a MIDI controller, then the same through a hub", 24, y);
+    char s[64];
+    usbHost.irqLine(s, sizeof(s));
+    panel.setTextColor(pal::TEXT, pal::SURFACE);
+    panel.drawString(s, 24, y + 32);
+    y += 72;
+  }
+  // the last errors ESP-IDF and ESP-USB logged (this build keeps errors only)
+  panel.setFont(&fonts::DejaVu12);
+  panel.setTextColor(pal::MUTED, pal::SURFACE);
+  panel.drawString("log:", 24, y);
+  for (uint8_t i = 0; i < LOG_LINES; ++i) {
+    const char* l = logLines[(logNext + i) % LOG_LINES];
+    if (l[0]) panel.drawString(l, 24, y += 20);
   }
 }
 
@@ -900,6 +947,7 @@ void setup() {
   M5.Display.fillScreen(pal::BG);
 
   prefs.begin("fifth", false);
+  logPrevious = esp_log_set_vprintf(logTee);
 
   // USB-C: the full-speed port as a composite MIDI (two cables) and CDC device (ARDUINO_USB_PORT=1)
   static const char* const cableNames[] = {"fifth", "fifth Config"};
