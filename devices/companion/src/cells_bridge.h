@@ -14,15 +14,15 @@
   #include <LittleFS.h>
   #include <esp_heap_caps.h>
   #include <microcell/log.h>
-  #include "gm_names.h"
-  #include "midi_router.h"
+  #include <microcell/gear/gm.h>
+  #include "routes.h"
 #endif
 
 #include <microcell/cells/loop_json.h>
 
 #ifdef ARDUINO
 
-// Connects mc::EventLoopPlayer to atom-companion's MidiRouter, mc::ParamRegistry (free() slots),
+// Connects mc::EventLoopPlayer to companion's voices (mc::voice::Voices), mc::ParamRegistry (free() slots),
 // and LittleFS persistence (/cells_loop.bin on the existing 1.5 MB spiffs partition).
 class CellsBridge : public mc::LoopMidiSink {
 public:
@@ -30,9 +30,9 @@ public:
   static constexpr const char* SAVE_PATH    = "/cells_loop.bin";
   static constexpr uint32_t FILE_MAGIC      = 0x31564C43UL; // "CLV1"
 
-  CellsBridge(mc::MasterClock& clockRef, MidiRouter& routerRef,
+  CellsBridge(mc::MasterClock& clockRef, mc::voice::Voices& voicesRef,
               mc::TransposeEngine& trRef, mc::ParamRegistry& paramsRef)
-      : clock(clockRef), router(routerRef), params(paramsRef), player(*this, &trRef) {}
+      : clock(clockRef), voices(voicesRef), params(paramsRef), player(*this, &trRef) {}
 
   bool begin() {
     bool ok = player.begin(mc::EventLoopPlayer::MAX_EVENTS);
@@ -85,41 +85,14 @@ public:
     }
   }
 
-  // mc::LoopMidiSink (called on RT 24 PPQN timer under MasterClock::clockMutex -> playerMutex)
+  // mc::LoopMidiSink (called on RT 24 PPQN timer under MasterClock::clockMutex -> playerMutex).
+  // A loop's bus is one of companion's routes; the gear on each port applies its own rules (the
+  // SAM2695 never gets a Bank Select on its drum part, its kits are snapped to the ROM's).
   void sendLoopMidi(uint8_t busRaw, const mc::MidiMsg& msg) override {
-    BusRoute bus = (busRaw <= 3) ? static_cast<BusRoute>(busRaw) : BusRoute::BusA_Sam;
-    uint8_t t = msg.type();
-    uint8_t ch = msg.channel();
-
-    switch (t) {
-      case 0x90:
-        if (msg.data2 > 0) router.noteOn(bus, ch, msg.data1, msg.data2);
-        else               router.noteOff(bus, ch, msg.data1, 0);
-        break;
-      case 0x80:
-        router.noteOff(bus, ch, msg.data1, msg.data2);
-        break;
-      case 0xB0:
-        // Never send CC 0 Bank Select to SAM2695 Ch 10 Rhythm
-        if (ch == 10 && msg.data1 == 0 && (bus == BusRoute::BusA_Sam || bus == BusRoute::BusA_And_C)) {
-          if (bus == BusRoute::BusA_And_C) router.cc(BusRoute::BusC_Ext, ch, 0, msg.data2);
-          return;
-        }
-        router.cc(bus, ch, msg.data1, msg.data2);
-        break;
-      case 0xC0:
-        if (ch == 10 && (bus == BusRoute::BusA_Sam || bus == BusRoute::BusA_And_C)) {
-          router.setProgram(BusRoute::BusA_Sam, 10, 0, gm::sanitizeDrumKit(msg.data1));
-          if (bus == BusRoute::BusA_And_C) router.setProgram(BusRoute::BusC_Ext, 10, 0, msg.data1);
-        } else {
-          router.setProgram(bus, ch, 0, msg.data1);
-        }
-        break;
-      case 0xD0:
-        router.channelPressure(bus, ch, msg.data1);
-        break;
-      case 0xE0:
-        router.pitchBend(bus, ch, msg.data1, msg.data2);
+    uint8_t bus = (busRaw < routes::COUNT) ? busRaw : routes::Sam;
+    switch (msg.type()) {
+      case 0x80: case 0x90: case 0xB0: case 0xC0: case 0xD0: case 0xE0:
+        voices.play(bus, msg);
         break;
       default:
         break;
@@ -366,7 +339,7 @@ private:
   };
 
   mc::MasterClock&    clock;
-  MidiRouter&         router;
+  mc::voice::Voices&  voices;
   mc::ParamRegistry&  params;
   mc::EventLoopPlayer player;
 
@@ -404,8 +377,8 @@ private:
     uint8_t v7 = (span > 0)
         ? static_cast<uint8_t>(constrain(((slot.value - slot.minVal) * 127L + span / 2) / span, 0L, 127L))
         : static_cast<uint8_t>(constrain(slot.value, 0L, 127L));
-    BusRoute bus = (slot.bus <= 3) ? static_cast<BusRoute>(slot.bus) : BusRoute::BusA_Sam;
-    router.cc(bus, slot.ch, slot.cc, v7);
+    uint8_t bus = (slot.bus < routes::COUNT) ? slot.bus : routes::Sam;
+    voices.cc(bus, slot.ch, slot.cc, v7);
   }
 
   void applyFreeBindings(const mc::cells::ParseResult& res) {

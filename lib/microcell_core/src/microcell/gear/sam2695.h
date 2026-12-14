@@ -1,11 +1,18 @@
 #pragma once
 #include <Arduino.h>
-#include <microcell/log.h>
-#include <microcell/midi.h>
 
-// Reusable microcell device card for the M5Stack Unit MIDI (Dream SAM2695 GM/GS ROMpler).
-// Wraps any mc::MidiOut port and handles GS NRPNs, live bipolar CC1/CC2 TVF sweeps, and Master FX.
-class Sam2695Device {
+#include "../log.h"
+#include "../midi.h"
+#include "../voice/gear.h"
+#include "gm.h"
+
+namespace mc::gear {
+
+// The Dream SAM2695 GM/GS sound chip (as on M5Stack's Unit MIDI): its boot reset, its master
+// effects, and how a voice's sound is spelled for it (voice::Gear): GS NRPNs (MSB 1) for tone, a live
+// bipolar cutoff on CC 16/17 for melodic parts, the drum part on channel 10 (its kits by Program
+// Change alone, never a Bank Select there). Moved here from companion (src/devices/sam2695_device.h).
+class Sam2695 : public voice::Gear {
 public:
   struct GlobalState {
     uint8_t masterVol   = 115;
@@ -28,7 +35,7 @@ public:
   static constexpr uint8_t NRPN_ENV_DECAY   = 0x64;
   static constexpr uint8_t NRPN_ENV_RELEASE = 0x66;
 
-  explicit Sam2695Device(mc::MidiOut& midiOut) : out(midiOut) {}
+  explicit Sam2695(mc::MidiOut& midiOut) : out(midiOut) {}
 
   // Roland GS / Dream SAM2695 Part index for 1-based MIDI channel (Ch 10 = Part 0 Rhythm).
   static uint8_t gsPartForChannel(uint8_t ch) {
@@ -72,7 +79,7 @@ public:
       // Pace SysEx writes so SAM2695's internal UART RX FIFO never drops bytes
       delay(4);
     }
-    mc::logPrintf("Sam2695Device ready (reset + live TVF + Ch10 drums)");
+    mc::logPrintf("SAM2695 ready (reset + live TVF + Ch10 drums)");
   }
 
   GlobalState& globals() { return global; }
@@ -109,6 +116,32 @@ public:
   void setVibRate(uint8_t ch, uint8_t val)         { setNrpnParam(ch, NRPN_VIB_RATE, val); }
   void setVibDepth(uint8_t ch, uint8_t val)        { setNrpnParam(ch, NRPN_VIB_DEPTH, val); }
   void setVibDelay(uint8_t ch, uint8_t val)        { setNrpnParam(ch, NRPN_VIB_DELAY, val); }
+
+  // --- voice::Gear ---
+  void tone(mc::MidiOut&, uint8_t ch, voice::Tone t, uint8_t v) override {
+    switch (t) {
+      case voice::Tone::Cutoff:    setFilterCutoff(ch, v); break;
+      case voice::Tone::Resonance: setNrpnParam(ch, NRPN_TVF_RES, v); break;
+      case voice::Tone::Attack:    setNrpnParam(ch, NRPN_ENV_ATTACK, v); break;
+      case voice::Tone::Decay:     setNrpnParam(ch, NRPN_ENV_DECAY, v); break;
+      case voice::Tone::Release:   setNrpnParam(ch, NRPN_ENV_RELEASE, v); break;
+      case voice::Tone::VibRate:   setNrpnParam(ch, NRPN_VIB_RATE, v); break;
+      case voice::Tone::VibDepth:  setNrpnParam(ch, NRPN_VIB_DEPTH, v); break;
+      case voice::Tone::VibDelay:  setNrpnParam(ch, NRPN_VIB_DELAY, v); break;
+      default: break;
+    }
+  }
+
+  // Channel 10 is the rhythm part: a kit by Program Change alone, snapped to a kit the ROM has.
+  void program(mc::MidiOut&, uint8_t ch, uint8_t bank, uint8_t prog) override {
+    if (ch == 10) out.programChange(10, gm::sanitizeDrumKit(prog));
+    else out.bankProgram(ch, bank & 0x7F, prog & 0x7F);
+  }
+
+  // Never a Bank Select on the rhythm part.
+  bool pass(const mc::MidiMsg& m) const override {
+    return !(m.isCc() && m.channel() == 10 && m.data1 == 0);
+  }
 
   // --- Global Master DSP FX ---
   void setMasterVolume(uint8_t vol) {
@@ -165,3 +198,5 @@ private:
     sendGsSysex(0x40, 0x01, addrLo, val);
   }
 };
+
+}  // namespace mc::gear

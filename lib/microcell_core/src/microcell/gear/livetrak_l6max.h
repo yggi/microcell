@@ -1,8 +1,15 @@
 #pragma once
 #include <Arduino.h>
-#include <microcell/log.h>
-#include <microcell/midi.h>
-#include <microcell/storage.h>
+
+#include "../log.h"
+#include "../midi.h"
+#include "../storage.h"
+
+// The Zoom LiveTrak L6max mixer driven over its TRS MIDI IN: its factory CC map (editable, kept in
+// NVS), and the strips a device sets (level, mute and solo as the mixer sees them, pan, EQ, sends).
+// Moved here from companion (src/devices/l6max_device.h). The same CC map is a fact in cell-universe
+// (src/core/devices/livetrak/, docs/devices.md); loading it from there: yggi/microcell#16.
+namespace mc::gear {
 
 struct L6MaxStrip {
   uint8_t level  = 100;
@@ -50,11 +57,9 @@ struct L6MaxCcMap {
   uint8_t of(L6Param p, uint8_t ch) const { return cc[static_cast<uint8_t>(p)][ch & 0x07] & 0x7F; }
 };
 
-// Reusable microcell device card for the Zoom LiveTrak L6max digital mixer.
-// Wraps an isolated mc::MidiOut port and persists its customizable CC map in mc::Storage.
-class L6MaxDevice {
+class LiveTrakL6max {
 public:
-  L6MaxDevice(mc::MidiOut& midiOut, const mc::Storage& storeRef)
+  LiveTrakL6max(mc::MidiOut& midiOut, const mc::Storage& storeRef)
       : out(midiOut), store(storeRef) {}
 
   void begin() {
@@ -172,3 +177,5 @@ private:
   L6MaxStrip strips[8];
   L6MaxCcMap map;
 };
+
+}  // namespace mc::gear

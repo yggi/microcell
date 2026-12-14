@@ -14,10 +14,8 @@
 #include "cells_bridge.h"
 #include "companion_web.h"
 #include "controller.h"
-#include "devices/l6max_device.h"
 #include "devices/launchkey_mk4_card.h"
-#include "devices/sam2695_device.h"
-#include "midi_router.h"
+#include "routes.h"
 #include "sequencer.h"
 
 // ============================================================================
@@ -39,17 +37,19 @@ mc::ParamRegistry   params;
 mc::NetShell        net(storage, &params);
 mc::NetHttpSync     netHttp;
 
-// 3. Reusable Hardware Device Cards
-Sam2695Device    samDevice(busA);
-L6MaxDevice      l6Device(busB, storage);
-LaunchkeyMk4Card launchkey(usbMidi);
+// 3. Gear on the ports, and the voices that play through them (routes.h declares the routes)
+mc::gear::Sam2695       samDevice(busA);
+mc::gear::LiveTrakL6max l6Device(busB, storage);
+mc::gear::CircuitTracks circuit(busC);
+mc::voice::Voices       voices;
+Outputs                 outputs{voices, samDevice, l6Device, circuit};
+LaunchkeyMk4Card        launchkey(usbMidi);
 
 // 4. Companion Application Modules
-MidiRouter      midiRouter(samDevice, l6Device, busA, busB, busC);
-Sequencer       sequencer(masterClock, midiRouter, transposeEngine, storage);
-CellsBridge     cellsBridge(masterClock, midiRouter, transposeEngine, params);
-CompanionWeb    companionWeb(midiRouter, sequencer, cellsBridge, params);
-SynthController controller(midiRouter, sequencer, launchkey);
+Sequencer       sequencer(masterClock, voices, transposeEngine, storage);
+CellsBridge     cellsBridge(masterClock, voices, transposeEngine, params);
+CompanionWeb    companionWeb(outputs, sequencer, cellsBridge, params);
+SynthController controller(outputs, sequencer, launchkey);
 AtomDisplay     display;
 
 bool btnWifiToggled   = false;
@@ -80,6 +80,12 @@ void setup() {
   storage.getBytes(WIFI_ON_KEY, &savedWifi, sizeof(savedWifi));
   bool bootWifi = bootHold || savedWifi == 1;
 
+  voices.addPort(busA, &samDevice);
+  voices.addPort(busB);
+  voices.addPort(busC);
+  voices.setRoutes(ROUTES, routes::COUNT);
+  voices.setClock(millis);
+
   display.begin();
   transposeEngine.load();
   controller.attachCells(&cellsBridge.loopPlayer(), &params);
@@ -94,7 +100,7 @@ void setup() {
       storage.putBytes(WIFI_ON_KEY, &on, sizeof(on));
     }
   }
-  display.render(controller, midiRouter, sequencer, net, millis(), true);
+  display.render(controller, outputs, sequencer, net, millis(), true);
 
   busA.begin();
   busB.begin();
@@ -159,6 +165,6 @@ void loop() {
   }
 
   controller.updateUi(now);
-  display.render(controller, midiRouter, sequencer, net, now);
-  display.flushPending(controller, midiRouter, sequencer, net, now);
+  display.render(controller, outputs, sequencer, net, now);
+  display.flushPending(controller, outputs, sequencer, net, now);
 }

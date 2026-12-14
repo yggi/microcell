@@ -136,9 +136,10 @@ The firmware is structured around a reusable, hard-real-time **`microcell_core`*
   * `clock.h` (`mc::MasterClock`, `mc::MidiClockOut`, `mc::ClockListener`), `scales.h` (`mc::music`, `mc::TransposeEngine`)
   * `log.h` (`mc::RemoteLog`, UDP :5555), `storage.h` (`mc::Storage`), `params.h` (`mc::ParamRegistry` / `/api/params`), `net_shell.h` (Core-0 on-demand `mc::NetShell`)
 * **`src/board_atoms3r.h`:** Compile-time board pinout & UART topology (Bus A/B/C, reserved I2C `G38/G39`).
-* **`src/devices/` (Reusable Hardware Device Cards):** `sam2695_device.h`, `l6max_device.h`, `launchkey_mk4_card.h`.
+* **Outputs (`src/routes.h`):** companion's three UART ports, the gear on them (`mc::gear::Sam2695`, `LiveTrakL6max`, `CircuitTracks`, from the library's `gear/`) and its four routes (SAM, L6M, EXT, A+C), played through `mc::voice::Voices`.
+* **`src/devices/`:** `launchkey_mk4_card.h` (the Launchkey Mini MK4's DAW mode).
 * **`src/ux/` (Pure, natively tested UX core):** `surface_map.h` (mode/bank/pad grammar table), `gestures.h` (tap/hold latch, activity decay, pad colors). Euclidean lanes, the Cells loop parser and the screen widgets moved to the library (`seq/euclid.h`, `cells/loop_json.h`, `ui/widgets.h`), the first steps of splitting companion into components (`tools/companion_golden/` checks it still sends the same bytes).
-* **`src/` (Companion App):** `midi_router.h`, `sequencer.h`, `controller.h`, `companion_web.h`, `atom_display.h`, `main.cpp`.
+* **`src/` (Companion App):** `sequencer.h`, `controller.h`, `companion_web.h`, `atom_display.h`, `main.cpp`.
 
 ## Troubleshooting
 * **Screen says `Waiting USB...`:** Check 5V VBUS voltage (>= 4.75V under load), verify `D+`/`D-` aren't swapped, and confirm Easy Start is disabled.

@@ -42,6 +42,8 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `event_loop.h` | `mc::EventLoopPlayer`: plays pre-realized timed MIDI loops (cells pieces) |
 | `cells/loop_json.h` | `mc::cells::LoopJsonParser`: a pushed Cells loop (cells-loop/v1 JSON) into the player's staging buffer, zero-heap, with its `free()` bindings; pure |
 | `seq/euclid.h` | `mc::seq::EuclidLane`: Euclidean lanes, pure: pattern, rotation, accents, probability, mutation, ratchet and tie gates, per-lane rates, arpeggios |
+| `voice/gear.h`, `voice/voices.h` | `mc::voice::Voices`: where notes and sound go: output ports, each with the gear on it, and routes (named sets of ports) a track, a loop or the keys play on; a sound parameter (`Tone`) or a program goes out as each port's `Gear` spells it (General MIDI by default); note activity for pad flashes; pure |
+| `gear/` | external gear, in firmware: `gm.h` (GM names, GS kits), `sam2695.h` (the SAM2695: boot reset, master effects, a `voice::Gear` of GS NRPNs and its drum part), `livetrak_l6max.h` (the Zoom L6max's CC map and strips), `circuit_tracks.h` (its master filter) |
 | `ui/widgets.h` | `mc::ui`: display-agnostic screen widgets (bars, meters, labels) and the dark palette, zero-heap |
 | `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks (the companion) |
 | `controls.h` | `mc::Control`, `mc::ControlTable`: a device's controls declared once, its manifest |

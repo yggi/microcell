@@ -111,7 +111,7 @@ inline Rgb instrumentColor(bool drums, bool external, uint8_t program) {
 }
 
 // Drum lanes are shaded by kind so lanes and steps stay recognisable. Index = drum pad index
-// (gm::DRUM_PAD_NOTES order: top row 0..7 aux percussion, bottom row 8..15 core kit).
+// (mc::gm::DRUM_PAD_NOTES order: top row 0..7 aux percussion, bottom row 8..15 core kit).
 enum class DrumKind : uint8_t { Kick, Snare, Tom, HiHat, Cymbal, Perc };
 
 constexpr DrumKind DRUM_PAD_KIND[16] = {

@@ -3,7 +3,7 @@
 #include <M5Unified.h>
 #include <microcell/net_shell.h>
 #include "controller.h"
-#include "midi_router.h"
+#include "routes.h"
 #include "sequencer.h"
 #include <microcell/ui/widgets.h>
 
@@ -23,9 +23,9 @@ public:
     lcd.setTextWrap(false);
   }
 
-  void render(SynthController& ctrl, const MidiRouter& router, const Sequencer& seq,
+  void render(SynthController& ctrl, const Outputs& outputs, const Sequencer& seq,
               mc::NetShell& net, uint32_t nowMs, bool force = false) {
-    uint8_t dotMask = computeDotMask(router, nowMs);
+    uint8_t dotMask = computeDotMask(ctrl, outputs, nowMs);
     bool dotsChanged = (dotMask != prevDotMask);
     bool beatOn = seq.isPlaying() && ((seq.tickCount() % 24U) < 6U);
     bool beatChanged = (beatOn != prevBeatOn);
@@ -46,19 +46,19 @@ public:
     lastDrawMs = nowMs;
 
     if (hasCanvas) {
-      drawTo(canvas, ctrl, router, seq, net, dotMask, nowMs);
+      drawTo(canvas, ctrl, outputs, seq, net, dotMask, nowMs);
       canvas.pushSprite(0, 0);
     } else {
       M5.Display.startWrite();
-      drawTo(M5.Display, ctrl, router, seq, net, dotMask, nowMs);
+      drawTo(M5.Display, ctrl, outputs, seq, net, dotMask, nowMs);
       M5.Display.endWrite();
     }
   }
 
-  void flushPending(SynthController& ctrl, const MidiRouter& router, const Sequencer& seq,
+  void flushPending(SynthController& ctrl, const Outputs& outputs, const Sequencer& seq,
                     mc::NetShell& net, uint32_t nowMs) {
     if (pendingRedraw && (nowMs - lastDrawMs >= 50)) {
-      render(ctrl, router, seq, net, nowMs, true);
+      render(ctrl, outputs, seq, net, nowMs, true);
     }
   }
 
@@ -70,21 +70,21 @@ private:
   bool prevBeatOn = false;
   uint32_t lastDrawMs = 0;
 
-  static uint8_t computeDotMask(const MidiRouter& router, uint32_t nowMs) {
+  static uint8_t computeDotMask(const SynthController& ctrl, const Outputs& outputs, uint32_t nowMs) {
     uint8_t m = 0;
-    if (router.usbActive(nowMs))  m |= 0x01;
-    if (router.busAActive(nowMs)) m |= 0x02;
-    if (router.busBActive(nowMs)) m |= 0x04;
-    if (router.busCActive(nowMs)) m |= 0x08;
+    if (ctrl.surfaceActive(nowMs))  m |= 0x01;
+    if (outputs.voices.portActive(ports::A, nowMs)) m |= 0x02;
+    if (outputs.voices.portActive(ports::B, nowMs)) m |= 0x04;
+    if (outputs.voices.portActive(ports::C, nowMs)) m |= 0x08;
     return m;
   }
 
-  static uint16_t busColor(BusRoute r) {
+  static uint16_t busColor(uint8_t r) {
     switch (r) {
-      case BusRoute::BusA_Sam:   return mc::ui::pal::CYAN;
-      case BusRoute::BusB_Mixer: return mc::ui::pal::MAGENTA;
-      case BusRoute::BusC_Ext:   return mc::ui::pal::AMBER;
-      case BusRoute::BusA_And_C: return mc::ui::pal::GREEN;
+      case routes::Sam:   return mc::ui::pal::CYAN;
+      case routes::Mixer: return mc::ui::pal::MAGENTA;
+      case routes::Ext:   return mc::ui::pal::AMBER;
+      case routes::SamAndExt: return mc::ui::pal::GREEN;
     }
     return mc::ui::pal::CYAN;
   }
@@ -242,7 +242,7 @@ private:
   }
 
   template <typename Gfx>
-  static void drawTrackMixView(Gfx& g, const SynthController& ctrl, const MidiRouter& router,
+  static void drawTrackMixView(Gfx& g, const SynthController& ctrl, const Outputs& outputs,
                                const Sequencer& seq) {
     const uint8_t tIdx = ctrl.activeTrackIdx();
     const Track& tr = seq.track(tIdx);
@@ -252,9 +252,9 @@ private:
     // 8 Peak-Capped Vertical Faders with Channel Tags (y = 29..67)
     for (uint8_t i = 0; i < 8; ++i) {
       int bx = 4 + i * 15;
-      uint8_t lvl = showL6 ? router.l6().strip(i).level : seq.track(i).volume;
-      bool muted  = showL6 ? router.l6().effectiveMuted(i) : seq.isTrackEffectivelyMuted(i);
-      bool solo   = showL6 ? router.l6().strip(i).solo     : seq.track(i).solo;
+      uint8_t lvl = showL6 ? outputs.l6.strip(i).level : seq.track(i).volume;
+      bool muted  = showL6 ? outputs.l6.effectiveMuted(i) : seq.isTrackEffectivelyMuted(i);
+      bool solo   = showL6 ? outputs.l6.strip(i).solo     : seq.track(i).solo;
       bool sel    = showL6 ? (i == l6Idx) : (i == tIdx);
       uint16_t col = showL6 ? mc::ui::pal::MAGENTA : busColor(seq.track(i).bus);
       mc::ui::vFader(g, bx, 29, 13, 39, lvl, col, sel, muted, solo, static_cast<char>('1' + i));
@@ -264,13 +264,13 @@ private:
     g.setTextSize(1);
     g.setCursor(3, 69);
     if (showL6) {
-      const auto& s = router.l6().strip(l6Idx);
+      const auto& s = outputs.l6.strip(l6Idx);
       g.setTextColor(mc::ui::pal::TEXT, mc::ui::pal::BG);
       g.printf("L6M CH%d Bus B", l6Idx + 1);
       if (s.solo) mc::ui::pill(g, 96, 68, 28, 9, mc::ui::pal::YELLOW, mc::ui::pal::BG, "SOLO");
-      else if (router.l6().effectiveMuted(l6Idx)) mc::ui::pill(g, 96, 68, 28, 9, mc::ui::pal::RED, mc::ui::pal::WHITE, "MUTE");
+      else if (outputs.l6.effectiveMuted(l6Idx)) mc::ui::pill(g, 96, 68, 28, 9, mc::ui::pal::RED, mc::ui::pal::WHITE, "MUTE");
 
-      mc::ui::hMeter(g, 3,  79, 59, "LVL", router.l6().effectiveMuted(l6Idx) ? 0 : s.level, 0, 127, mc::ui::pal::MAGENTA);
+      mc::ui::hMeter(g, 3,  79, 59, "LVL", outputs.l6.effectiveMuted(l6Idx) ? 0 : s.level, 0, 127, mc::ui::pal::MAGENTA);
       mc::ui::hMeter(g, 66, 79, 59, "PAN", s.pan, 0, 127, mc::ui::pal::CYAN, true);
       mc::ui::hMeter(g, 3,  91, 59, "AX1", s.aux1, 0, 127, mc::ui::pal::ORANGE);
       mc::ui::hMeter(g, 66, 91, 59, "AX2", s.aux2, 0, 127, mc::ui::pal::GREEN);
@@ -396,8 +396,8 @@ private:
         g.setTextColor(c, bg);
         g.setCursor(x + 1, y);
         if (drums) {
-          if (live) g.printf("%.5s %d/%d", gm::DRUM_PAD_NAMES[li], l.curPulses(), l.curLen());
-          else g.printf("%.5s -", gm::DRUM_PAD_NAMES[li]);
+          if (live) g.printf("%.5s %d/%d", mc::gm::DRUM_PAD_NAMES[li], l.curPulses(), l.curLen());
+          else g.printf("%.5s -", mc::gm::DRUM_PAD_NAMES[li]);
         } else {
           ctrl.euclidLaneName(li, name, sizeof(name));
           if (live) g.printf("%-9.9s %2d/%-2d %s", name, l.curPulses(), l.curLen(), mc::seq::ARP_NAMES[static_cast<uint8_t>(l.arp)]);
@@ -491,7 +491,7 @@ private:
   }
 
   template <typename Gfx>
-  static void drawTo(Gfx& g, const SynthController& ctrl, const MidiRouter& router,
+  static void drawTo(Gfx& g, const SynthController& ctrl, const Outputs& outputs,
                      const Sequencer& seq, const mc::NetShell& net, uint8_t dotMask, uint32_t nowMs) {
     g.fillScreen(mc::ui::pal::BG);
     drawTopBar(g, ctrl, seq, net, dotMask);
@@ -513,7 +513,7 @@ private:
         case ux::Pads::Steps:
         case ux::Pads::Euclid:   drawEuclidView(g, ctrl, seq); break;
         case ux::Pads::CellsCue: drawCellsView(g, ctrl); break;
-        default:                 drawTrackMixView(g, ctrl, router, seq); break;
+        default:                 drawTrackMixView(g, ctrl, outputs, seq); break;
       }
     }
 

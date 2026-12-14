@@ -7,8 +7,8 @@
 #include <microcell/params.h>
 #include <microcell/scales.h>
 #include "devices/launchkey_mk4_card.h"
-#include "gm_names.h"
-#include "midi_router.h"
+#include <microcell/gear/gm.h>
+#include "routes.h"
 #include "sequencer.h"
 #include <microcell/ui/widgets.h>
 #include "ux/gestures.h"
@@ -23,8 +23,8 @@ public:
   using Bank = ux::Bank;
   using Pads = ux::Pads;
 
-  SynthController(MidiRouter& r, Sequencer& s, LaunchkeyMk4Card& lkCard)
-      : router(r), seq(s), synth(r.sam()), l6(r.l6()), transpose(s.transposer()), lk(lkCard) {}
+  SynthController(Outputs& o, Sequencer& s, LaunchkeyMk4Card& lkCard)
+      : outputs(o), voices(o.voices), seq(s), synth(o.sam), l6(o.l6), transpose(s.transposer()), lk(lkCard) {}
 
   void attachCells(mc::EventLoopPlayer* playerPtr, mc::ParamRegistry* paramsPtr) {
     cellsPlayer = playerPtr;
@@ -56,7 +56,10 @@ public:
     lcdDirty = true;
   }
 
-  void onLk4Activity(uint32_t nowMs) override { router.markUsbActivity(nowMs); }
+  void onLk4Activity(uint32_t nowMs) override {
+    lastSurfaceMs = nowMs;
+    seenSurface = true;
+  }
   void onLk4KeybedMsg(const mc::MidiMsg& ev) override { handleKeybedPort(ev, ev.type()); }
 
   void onLk4Shift(bool held) override {
@@ -176,6 +179,10 @@ public:
   // Read-only state for AtomDisplay
   // ===========================================================================================
   bool isDawActive() const { return lk.isDawActive(); }
+  // The Launchkey sent something within the window (the screen's USB dot).
+  bool surfaceActive(uint32_t nowMs, uint32_t winMs = 120) const {
+    return seenSurface && (nowMs - lastSurfaceMs < winMs);
+  }
   Mode currentMode() const { return mode; }
   Bank currentBank() const { return ux::bankAt(mode, bankIdx[static_cast<uint8_t>(mode)]); }
   const ux::BankDef& def() const { return ux::bankDef(currentBank()); }
@@ -193,8 +200,8 @@ public:
   bool showsEuclid() const { return currentBank() == Bank::Euclid; }
   bool isDrumSeqTrack() const { return isDrumTrack(activeTrack); }
   uint8_t selectedDrumPadIdx() const { return selectedDrumPad; }
-  uint8_t selectedDrumNote() const { return gm::DRUM_PAD_NOTES[selectedDrumPad]; }
-  const char* selectedDrumName() const { return gm::DRUM_PAD_NAMES[selectedDrumPad]; }
+  uint8_t selectedDrumNote() const { return mc::gm::DRUM_PAD_NOTES[selectedDrumPad]; }
+  const char* selectedDrumName() const { return mc::gm::DRUM_PAD_NAMES[selectedDrumPad]; }
   // Note lane the step grid highlights: the selected drum voice on drum tracks.
   bool showsNoteLane() const { return isDrumSeqTrack(); }
   uint8_t laneNote() const { return selectedDrumNote(); }
@@ -203,7 +210,7 @@ public:
   uint8_t euclidLaneCount() const { return Sequencer::euclidLaneCount(seq.track(activeTrack)); }
   uint8_t euclidLaneIdx() const { return static_cast<uint8_t>(euLane[activeTrack] % euclidLaneCount()); }
   void euclidLaneName(uint8_t lane, char* buf, size_t len) const {
-    if (isDrumSeqTrack()) { snprintf(buf, len, "%s", gm::DRUM_PAD_NAMES[lane & 0x0F]); return; }
+    if (isDrumSeqTrack()) { snprintf(buf, len, "%s", mc::gm::DRUM_PAD_NAMES[lane & 0x0F]); return; }
     const mc::seq::EuclidLane& l = seq.euclidLane(activeTrack, lane);
     if (l.noteCount == 0) { snprintf(buf, len, "Lane %d", lane + 1); return; }
     char nb[6];
@@ -232,7 +239,7 @@ public:
     const ux::BankDef& d = def();
     for (int i = 0; i < 8; ++i) out[i] = d.knobs[i];
     const Track& tr = seq.track(activeTrack);
-    bool ext = (tr.bus == BusRoute::BusC_Ext);
+    bool ext = (tr.bus == routes::Ext);
     if (d.bank == Bank::Sound) {
       out[1] = ext ? "Bank" : (tr.midiCh == 10 ? "Kit" : "Fam");
       if (ext) { out[4] = "Mac1"; out[5] = "Mac2"; }
@@ -244,7 +251,7 @@ public:
 
   void fillActiveEncValues(char out[8][6]) const {
     const Track& tr = seq.track(activeTrack);
-    bool ext = (tr.bus == BusRoute::BusC_Ext);
+    bool ext = (tr.bus == routes::Ext);
     for (int i = 0; i < 8; ++i) snprintf(out[i], 6, "-");
     auto panShort = [](char* dst, uint8_t p) {
       int c = static_cast<int>(p) - 64;
@@ -256,8 +263,8 @@ public:
       case Bank::Sound:
         snprintf(out[0], 6, "%d", tr.program);
         if (ext) snprintf(out[1], 6, "%d", tr.bank);
-        else if (tr.midiCh == 10) snprintf(out[1], 6, "K%d", gm::drumKitIndex(tr.program));
-        else snprintf(out[1], 6, "%.4s", gm::FAMILY_NAMES[tr.program / 8]);
+        else if (tr.midiCh == 10) snprintf(out[1], 6, "K%d", mc::gm::drumKitIndex(tr.program));
+        else snprintf(out[1], 6, "%.4s", mc::gm::FAMILY_NAMES[tr.program / 8]);
         snprintf(out[2], 6, "%d", tr.volume);
         panShort(out[3], tr.pan);
         snprintf(out[4], 6, "%d", ext ? tr.macro1 : tr.reverb);
@@ -283,19 +290,19 @@ public:
         break;
       case Bank::FxMaster: {
         const auto& gl = synth.globals();
-        snprintf(out[0], 6, "%.4s", gm::REVERB_TYPES[gl.reverbType]);
+        snprintf(out[0], 6, "%.4s", mc::gm::REVERB_TYPES[gl.reverbType]);
         snprintf(out[1], 6, "%d", gl.reverbLevel);
         snprintf(out[2], 6, "%d", gl.reverbTime);
-        snprintf(out[3], 6, "%.4s", gm::CHORUS_TYPES[gl.chorusType]);
+        snprintf(out[3], 6, "%.4s", mc::gm::CHORUS_TYPES[gl.chorusType]);
         snprintf(out[4], 6, "%d", gl.chorusLevel);
         snprintf(out[5], 6, "%d", gl.chorusDepth);
         snprintf(out[6], 6, "%d", gl.masterVol);
-        snprintf(out[7], 6, "%+d", static_cast<int>(router.getCircuitMasterFilter()) - 64);
+        snprintf(out[7], 6, "%+d", static_cast<int>(outputs.circuit.masterFilter()) - 64);
         break;
       }
       case Bank::TrackConfig: {
         const Track& ct = seq.track(configTarget());
-        snprintf(out[0], 6, "%.4s", busRouteShortName(ct.bus));
+        snprintf(out[0], 6, "%.4s", routeShortName(ct.bus));
         snprintf(out[1], 6, "C%d", ct.midiCh);
         snprintf(out[2], 6, "%d", ct.program);
         snprintf(out[3], 6, "%d", ct.bank);
@@ -358,7 +365,7 @@ public:
 
   const char* trackPatchName(uint8_t tIdx) const {
     const Track& t = seq.track(tIdx);
-    if (isSamBus(t.bus)) return (t.midiCh == 10) ? gm::drumKitName(t.program) : gm::PATCH_NAMES[t.program];
+    if (isSamBus(t.bus)) return (t.midiCh == 10) ? mc::gm::drumKitName(t.program) : mc::gm::PATCH_NAMES[t.program];
     return t.label;
   }
 
@@ -369,10 +376,13 @@ public:
   }
 
 private:
-  MidiRouter& router;
+  Outputs& outputs;
+  mc::voice::Voices& voices;
   Sequencer& seq;
-  Sam2695Device& synth;
-  L6MaxDevice& l6;
+  mc::gear::Sam2695& synth;
+  mc::gear::LiveTrakL6max& l6;
+  volatile uint32_t lastSurfaceMs = 0;
+  volatile bool seenSurface = false;
   mc::TransposeEngine& transpose;
   LaunchkeyMk4Card& lk;
   mc::EventLoopPlayer* cellsPlayer = nullptr;
@@ -420,7 +430,7 @@ private:
 
   // Stuck-note & sustain tracking for live keybed playing
   struct LiveVoice {
-    BusRoute bus  = BusRoute::BusA_Sam;
+    uint8_t bus  = routes::Sam;
     uint8_t  ch   = 0; // 0 = inactive
     uint8_t  note = 0;
   };
@@ -457,7 +467,7 @@ private:
   // Small helpers
   // ===========================================================================================
   static uint8_t clamp7(int v) { return static_cast<uint8_t>(constrain(v, 0, 127)); }
-  static bool isSamBus(BusRoute b) { return b == BusRoute::BusA_Sam || b == BusRoute::BusA_And_C; }
+  static bool isSamBus(uint8_t b) { return b == routes::Sam || b == routes::SamAndExt; }
   bool isDrumTrack(uint8_t t) const { return seq.track(t).midiCh == 10; }
   uint8_t stepIndex(uint8_t pad) const { return static_cast<uint8_t>(stepPage * 16 + pad); }
   uint8_t lanePadToDrum(uint8_t col) const { return static_cast<uint8_t>((lanePage == 0 ? 8 : 0) + col); }
@@ -482,17 +492,18 @@ private:
 
   ux::Rgb trackColor(uint8_t t) const {
     const Track& tr = seq.track(t);
-    return ux::instrumentColor(tr.midiCh == 10, tr.bus == BusRoute::BusC_Ext, tr.program);
+    return ux::instrumentColor(tr.midiCh == 10, tr.bus == routes::Ext, tr.program);
   }
 
   uint8_t trackActivity(uint8_t t, uint32_t nowMs) const {
     const Track& tr = seq.track(t);
-    return router.noteActivity(tr.bus, tr.midiCh, nowMs);
+    return voices.noteActivity(tr.bus, tr.midiCh, nowMs,
+                               [](uint8_t vel, uint32_t age) { return ux::activityLevel(vel, age); });
   }
 
   static int8_t drumPadIndexForNote(uint8_t note) {
     for (uint8_t i = 0; i < 16; ++i) {
-      if (gm::DRUM_PAD_NOTES[i] == note) return static_cast<int8_t>(i);
+      if (mc::gm::DRUM_PAD_NOTES[i] == note) return static_cast<int8_t>(i);
     }
     return -1;
   }
@@ -563,7 +574,7 @@ private:
     activeTrack = idx & 0x07;
     char title[24];
     const Track& tr = seq.track(activeTrack);
-    snprintf(title, sizeof(title), "T%d:%s [%s]", activeTrack + 1, tr.label, busRouteShortName(tr.bus));
+    snprintf(title, sizeof(title), "T%d:%s [%s]", activeTrack + 1, tr.label, routeShortName(tr.bus));
     showPopup(title, trackPatchName(activeTrack));
     padsDirty = statDirty = true;
   }
@@ -571,12 +582,12 @@ private:
   void releaseAllLiveNotes() {
     for (int i = 0; i < 128; ++i) {
       if (heldKeys[i].ch != 0) {
-        router.noteOff(heldKeys[i].bus, heldKeys[i].ch, heldKeys[i].note, 0);
+        voices.noteOff(heldKeys[i].bus, heldKeys[i].ch, heldKeys[i].note, 0);
         heldKeys[i].ch = 0;
       }
     }
     if (sustainVoice.ch != 0) {
-      router.cc(sustainVoice.bus, sustainVoice.ch, 64, 0);
+      voices.cc(sustainVoice.bus, sustainVoice.ch, 64, 0);
       sustainVoice.ch = 0;
     }
     setPadSustain(false);
@@ -799,13 +810,13 @@ private:
   void stepPreset(uint8_t t, int dir) {
     Track& tr = seq.track(t);
     if (isSamBus(tr.bus) && tr.midiCh == 10) {
-      int k = constrain(static_cast<int>(gm::drumKitIndex(tr.program)) + dir, 0, static_cast<int>(gm::DRUM_KIT_COUNT) - 1);
-      tr.program = gm::DRUM_KITS[k];
-      router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-      showPopup("Drum Kit", gm::drumKitName(tr.program));
+      int k = constrain(static_cast<int>(mc::gm::drumKitIndex(tr.program)) + dir, 0, static_cast<int>(mc::gm::DRUM_KIT_COUNT) - 1);
+      tr.program = mc::gm::DRUM_KITS[k];
+      voices.program(tr.bus, tr.midiCh, tr.bank, tr.program);
+      showPopup("Drum Kit", mc::gm::drumKitName(tr.program));
     } else {
       tr.program = clamp7(static_cast<int>(tr.program) + dir);
-      router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+      voices.program(tr.bus, tr.midiCh, tr.bank, tr.program);
       char v[24];
       snprintf(v, sizeof(v), "%03d %s", tr.program, trackPatchName(t));
       showPopup("Program", v);
@@ -838,7 +849,7 @@ private:
     if (contextHeld) {
       if (contextShowsLanes() && idx >= 8) {
         const Track& tr = seq.track(activeTrack);
-        router.noteOff(tr.bus, tr.midiCh, gm::DRUM_PAD_NOTES[lanePadToDrum(idx - 8)], 0);
+        voices.noteOff(tr.bus, tr.midiCh, mc::gm::DRUM_PAD_NOTES[lanePadToDrum(idx - 8)], 0);
       }
       return;
     }
@@ -893,9 +904,9 @@ private:
     if (on) {
       const Track& tr = seq.track(activeTrack);
       padSustainVoice = {tr.bus, tr.midiCh, 0};
-      router.cc(tr.bus, tr.midiCh, 64, 127);
+      voices.cc(tr.bus, tr.midiCh, 64, 127);
     } else if (padSustainVoice.ch != 0) {
-      router.cc(padSustainVoice.bus, padSustainVoice.ch, 64, 0);
+      voices.cc(padSustainVoice.bus, padSustainVoice.ch, 64, 0);
       padSustainVoice.ch = 0;
     }
   }
@@ -1019,10 +1030,10 @@ private:
   void applyFxToTrack(uint8_t fx, uint8_t t, bool on) {
     const Track& tr = seq.track(t);
     switch (fx) {
-      case ux::pad::FX_REVERB:  router.cc(tr.bus, tr.midiCh, 91, on ? 127 : tr.reverb); break;
-      case ux::pad::FX_CHORUS:  router.cc(tr.bus, tr.midiCh, 93, on ? 127 : tr.chorus); break;
-      case ux::pad::FX_DARK:    router.setFilterCutoff(tr.bus, tr.midiCh, on ? 12 : tr.cutoff); break;
-      case ux::pad::FX_VIBRATO: router.setVibDepth(tr.bus, tr.midiCh, on ? 127 : tr.vibDepth); break;
+      case ux::pad::FX_REVERB:  voices.cc(tr.bus, tr.midiCh, 91, on ? 127 : tr.reverb); break;
+      case ux::pad::FX_CHORUS:  voices.cc(tr.bus, tr.midiCh, 93, on ? 127 : tr.chorus); break;
+      case ux::pad::FX_DARK:    voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Cutoff, on ? 12 : tr.cutoff); break;
+      case ux::pad::FX_VIBRATO: voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::VibDepth, on ? 127 : tr.vibDepth); break;
       default: break;
     }
   }
@@ -1174,12 +1185,12 @@ private:
       heldPad = static_cast<int8_t>(idx);
       heldPadUsedAsMod = false;
       selectEuclidLane(idx);
-      if (drums) router.noteOn(tr.bus, tr.midiCh, gm::DRUM_PAD_NOTES[idx], 100);
+      if (drums) voices.noteOn(tr.bus, tr.midiCh, mc::gm::DRUM_PAD_NOTES[idx], 100);
       return;
     }
     if (heldPad != static_cast<int8_t>(idx)) return;
     heldPad = -1;
-    if (drums) router.noteOff(tr.bus, tr.midiCh, gm::DRUM_PAD_NOTES[idx], 0);
+    if (drums) voices.noteOff(tr.bus, tr.midiCh, mc::gm::DRUM_PAD_NOTES[idx], 0);
     if (!heldPadUsedAsMod) { // a plain tap opens the lane
       euLanesView = false;
       showEncBankGrid();
@@ -1373,16 +1384,16 @@ private:
     uint8_t col = static_cast<uint8_t>(idx - 8);
     if (contextShowsLanes()) {
       uint8_t lane = lanePadToDrum(col);
-      uint8_t note = gm::DRUM_PAD_NOTES[lane];
+      uint8_t note = mc::gm::DRUM_PAD_NOTES[lane];
       if (funcHeld) {
         funcComboUsed = true;
         seq.eraseNoteLane(activeTrack, note);
-        showPopup("Lane Cleared", gm::DRUM_PAD_NAMES[lane]);
+        showPopup("Lane Cleared", mc::gm::DRUM_PAD_NAMES[lane]);
         return;
       }
       selectDrumLane(lane);
       const Track& tr = seq.track(activeTrack);
-      router.noteOn(tr.bus, tr.midiCh, note, 100);
+      voices.noteOn(tr.bus, tr.midiCh, note, 100);
       return;
     }
     // Melodic tools
@@ -1396,7 +1407,7 @@ private:
 
   void selectDrumLane(uint8_t lane) {
     selectedDrumPad = lane & 0x0F;
-    showPopup("Drum Lane", gm::DRUM_PAD_NAMES[selectedDrumPad]);
+    showPopup("Drum Lane", mc::gm::DRUM_PAD_NAMES[selectedDrumPad]);
     padsDirty = statDirty = true;
   }
 
@@ -1431,7 +1442,7 @@ private:
         snprintf(val, sizeof(val), "%s (%d notes)", nBuf, seq.stepNoteCount(activeTrack, stepIdx));
         showPopup(title, val);
         padsDirty = true;
-        router.noteOn(tr.bus, tr.midiCh, key, vel);
+        voices.noteOn(tr.bus, tr.midiCh, key, vel);
         heldKeys[key] = {tr.bus, tr.midiCh, key};
         return;
       }
@@ -1445,7 +1456,7 @@ private:
         statDirty = true;
         if (transpose.bassFollowSplit) {
           const Track& bass = seq.track(0);
-          router.noteOn(bass.bus, bass.midiCh, key, vel);
+          voices.noteOn(bass.bus, bass.midiCh, key, vel);
           heldKeys[key] = {bass.bus, bass.midiCh, key};
         }
         return;
@@ -1470,9 +1481,9 @@ private:
       }
 
       // E. Play the active track
-      if (heldKeys[key].ch != 0) router.noteOff(heldKeys[key].bus, heldKeys[key].ch, heldKeys[key].note, 0);
+      if (heldKeys[key].ch != 0) voices.noteOff(heldKeys[key].bus, heldKeys[key].ch, heldKeys[key].note, 0);
       heldKeys[key] = {tr.bus, tr.midiCh, key};
-      router.noteOn(tr.bus, tr.midiCh, key, vel);
+      voices.noteOn(tr.bus, tr.midiCh, key, vel);
       return;
     }
 
@@ -1480,7 +1491,7 @@ private:
       uint8_t key = ev.data1 & 0x7F;
       euEntryKeys[key >> 5] &= ~(1UL << (key & 31));
       if (heldKeys[key].ch != 0) {
-        router.noteOff(heldKeys[key].bus, heldKeys[key].ch, heldKeys[key].note, ev.data2);
+        voices.noteOff(heldKeys[key].bus, heldKeys[key].ch, heldKeys[key].note, ev.data2);
         heldKeys[key].ch = 0;
       }
       return;
@@ -1493,30 +1504,30 @@ private:
           return;
         }
         uint8_t nativeCh = (ev.status & 0x0F) + 1;
-        router.cc(BusRoute::BusC_Ext, nativeCh, ev.data1, ev.data2);
+        voices.cc(routes::Ext, nativeCh, ev.data1, ev.data2);
         return;
       }
       if (ev.data1 == 64) {
         if (ev.data2 >= 64) {
           if (sustainVoice.ch != 0 && (sustainVoice.bus != tr.bus || sustainVoice.ch != tr.midiCh)) {
-            router.cc(sustainVoice.bus, sustainVoice.ch, 64, 0);
+            voices.cc(sustainVoice.bus, sustainVoice.ch, 64, 0);
           }
           sustainVoice = {tr.bus, tr.midiCh, 0};
-          router.cc(tr.bus, tr.midiCh, 64, ev.data2);
+          voices.cc(tr.bus, tr.midiCh, 64, ev.data2);
         } else if (sustainVoice.ch != 0) {
-          router.cc(sustainVoice.bus, sustainVoice.ch, 64, ev.data2);
+          voices.cc(sustainVoice.bus, sustainVoice.ch, 64, ev.data2);
           sustainVoice.ch = 0;
         } else {
-          router.cc(tr.bus, tr.midiCh, 64, ev.data2);
+          voices.cc(tr.bus, tr.midiCh, 64, ev.data2);
         }
       } else {
-        router.cc(tr.bus, tr.midiCh, ev.data1, ev.data2);
+        voices.cc(tr.bus, tr.midiCh, ev.data1, ev.data2);
       }
       return;
     }
 
-    if (type == 0xE0) router.pitchBend(tr.bus, tr.midiCh, ev.data1, ev.data2);
-    else if (type == 0xD0) router.channelPressure(tr.bus, tr.midiCh, ev.data1);
+    if (type == 0xE0) voices.pitchBend(tr.bus, tr.midiCh, ev.data1, ev.data2);
+    else if (type == 0xD0) voices.channelPressure(tr.bus, tr.midiCh, ev.data1);
   }
 
   void handleNativeDrumPad(const mc::MidiMsg& ev, uint8_t type) {
@@ -1525,12 +1536,12 @@ private:
     const Track& drm = seq.track(static_cast<uint8_t>(dt));
     uint8_t note = ev.data1 & 0x7F;
     if (type == 0x90 && ev.data2 > 0) {
-      router.noteOn(drm.bus, drm.midiCh, note, ev.data2);
+      voices.noteOn(drm.bus, drm.midiCh, note, ev.data2);
       if (seq.isRecording() && seq.isPlaying()) seq.addStepNote(static_cast<uint8_t>(dt), drm.curStep, note, ev.data2);
       int8_t lane = drumPadIndexForNote(note);
       if (lane >= 0 && dt == activeTrack) selectDrumLane(static_cast<uint8_t>(lane));
     } else {
-      router.noteOff(drm.bus, drm.midiCh, note, 0);
+      voices.noteOff(drm.bus, drm.midiCh, note, 0);
     }
   }
 
@@ -1581,7 +1592,7 @@ private:
 
   void applySoundEncoder(uint8_t enc, int val, bool isRel) {
     Track& tr = seq.track(activeTrack);
-    bool ext = (tr.bus == BusRoute::BusC_Ext);
+    bool ext = (tr.bus == routes::Ext);
     bool kit = !ext && tr.midiCh == 10;
     char vBuf[24];
     switch (enc) {
@@ -1589,7 +1600,7 @@ private:
         if (kit) setDrumKit(tr, val, isRel);
         else {
           tr.program = turn7(tr.program, val, isRel);
-          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+          voices.program(tr.bus, tr.midiCh, tr.bank, tr.program);
           snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, trackPatchName(activeTrack));
           showPopup("Program", vBuf);
         }
@@ -1598,7 +1609,7 @@ private:
       case 1:
         if (ext) {
           tr.bank = static_cast<uint8_t>(turnIdx(tr.bank, val, isRel, 0, 127));
-          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+          voices.program(tr.bus, tr.midiCh, tr.bank, tr.program);
           snprintf(vBuf, sizeof(vBuf), "Bank %d", tr.bank);
           showPopup("Bank MSB", vBuf);
         } else if (kit) {
@@ -1606,60 +1617,60 @@ private:
         } else {
           int fam = turnIdx(tr.program / 8, val, isRel, 0, 15);
           tr.program = static_cast<uint8_t>(fam * 8);
-          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-          showPopup(gm::FAMILY_NAMES[fam], trackPatchName(activeTrack));
+          voices.program(tr.bus, tr.midiCh, tr.bank, tr.program);
+          showPopup(mc::gm::FAMILY_NAMES[fam], trackPatchName(activeTrack));
         }
         statDirty = padsDirty = true;
         break;
       case 2:
         tr.volume = turn7(tr.volume, val, isRel);
-        if (!seq.isTrackEffectivelyMuted(activeTrack)) router.cc(tr.bus, tr.midiCh, 7, tr.volume);
+        if (!seq.isTrackEffectivelyMuted(activeTrack)) voices.cc(tr.bus, tr.midiCh, 7, tr.volume);
         showParam7("Volume", tr.volume);
         break;
       case 3:
         tr.pan = turn7(tr.pan, val, isRel);
-        router.cc(tr.bus, tr.midiCh, 10, tr.pan);
+        voices.cc(tr.bus, tr.midiCh, 10, tr.pan);
         formatPan(vBuf, sizeof(vBuf), tr.pan);
         showParamBar("Pan", vBuf, tr.pan, 0, 127, true);
         break;
       case 4:
-        if (ext) { tr.macro1 = turn7(tr.macro1, val, isRel); router.cc(tr.bus, tr.midiCh, 80, tr.macro1); showParam7("Macro 1", tr.macro1); }
-        else     { tr.reverb = turn7(tr.reverb, val, isRel); router.cc(tr.bus, tr.midiCh, 91, tr.reverb); showParam7("Reverb", tr.reverb); }
+        if (ext) { tr.macro1 = turn7(tr.macro1, val, isRel); voices.cc(tr.bus, tr.midiCh, 80, tr.macro1); showParam7("Macro 1", tr.macro1); }
+        else     { tr.reverb = turn7(tr.reverb, val, isRel); voices.cc(tr.bus, tr.midiCh, 91, tr.reverb); showParam7("Reverb", tr.reverb); }
         break;
       case 5:
-        if (ext) { tr.macro2 = turn7(tr.macro2, val, isRel); router.cc(tr.bus, tr.midiCh, 81, tr.macro2); showParam7("Macro 2", tr.macro2); }
-        else     { tr.chorus = turn7(tr.chorus, val, isRel); router.cc(tr.bus, tr.midiCh, 93, tr.chorus); showParam7("Chorus", tr.chorus); }
+        if (ext) { tr.macro2 = turn7(tr.macro2, val, isRel); voices.cc(tr.bus, tr.midiCh, 81, tr.macro2); showParam7("Macro 2", tr.macro2); }
+        else     { tr.chorus = turn7(tr.chorus, val, isRel); voices.cc(tr.bus, tr.midiCh, 93, tr.chorus); showParam7("Chorus", tr.chorus); }
         break;
-      case 6: tr.cutoff = turn7(tr.cutoff, val, isRel); router.setFilterCutoff(tr.bus, tr.midiCh, tr.cutoff); showParam7("Cutoff", tr.cutoff); break;
-      case 7: tr.resonance = turn7(tr.resonance, val, isRel); router.setFilterResonance(tr.bus, tr.midiCh, tr.resonance); showParam7("Resonance", tr.resonance); break;
+      case 6: tr.cutoff = turn7(tr.cutoff, val, isRel); voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Cutoff, tr.cutoff); showParam7("Cutoff", tr.cutoff); break;
+      case 7: tr.resonance = turn7(tr.resonance, val, isRel); voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Resonance, tr.resonance); showParam7("Resonance", tr.resonance); break;
     }
   }
 
   void setDrumKit(Track& tr, int val, bool isRel) {
-    int k = turnIdx(gm::drumKitIndex(tr.program), val, isRel, 0, static_cast<int>(gm::DRUM_KIT_COUNT) - 1);
-    tr.program = gm::DRUM_KITS[k];
-    router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
-    showPopup("Drum Kit", gm::drumKitName(tr.program));
+    int k = turnIdx(mc::gm::drumKitIndex(tr.program), val, isRel, 0, static_cast<int>(mc::gm::DRUM_KIT_COUNT) - 1);
+    tr.program = mc::gm::DRUM_KITS[k];
+    voices.program(tr.bus, tr.midiCh, tr.bank, tr.program);
+    showPopup("Drum Kit", mc::gm::drumKitName(tr.program));
   }
 
   void applyToneEncoder(uint8_t enc, int val, bool isRel) {
     Track& tr = seq.track(activeTrack);
     switch (enc) {
-      case 0: tr.attack   = turn7(tr.attack, val, isRel);   router.setAttack(tr.bus, tr.midiCh, tr.attack);     showParam7("Attack", tr.attack); break;
-      case 1: tr.decay    = turn7(tr.decay, val, isRel);    router.setDecay(tr.bus, tr.midiCh, tr.decay);       showParam7("Decay", tr.decay); break;
-      case 2: tr.release  = turn7(tr.release, val, isRel);  router.setRelease(tr.bus, tr.midiCh, tr.release);   showParam7("Release", tr.release); break;
+      case 0: tr.attack   = turn7(tr.attack, val, isRel);   voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Attack, tr.attack);     showParam7("Attack", tr.attack); break;
+      case 1: tr.decay    = turn7(tr.decay, val, isRel);    voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Decay, tr.decay);       showParam7("Decay", tr.decay); break;
+      case 2: tr.release  = turn7(tr.release, val, isRel);  voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Release, tr.release);   showParam7("Release", tr.release); break;
       case 3: { // Glide time; 0 = portamento off (one control, no separate on/off toggle)
         tr.glideTime = turn7(tr.glideTime, val, isRel);
         tr.glideOn = tr.glideTime > 0;
-        router.setGlide(tr.bus, tr.midiCh, tr.glideOn, tr.glideTime);
+        voices.glide(tr.bus, tr.midiCh, tr.glideOn, tr.glideTime);
         if (tr.glideOn) showParam7("Glide", tr.glideTime);
         else showParamBar("Glide", "OFF", 0, 0, 127);
         break;
       }
-      case 4: tr.vibRate  = turn7(tr.vibRate, val, isRel);  router.setVibRate(tr.bus, tr.midiCh, tr.vibRate);   showParam7("Vib Rate", tr.vibRate); break;
-      case 5: tr.vibDepth = turn7(tr.vibDepth, val, isRel); router.setVibDepth(tr.bus, tr.midiCh, tr.vibDepth); showParam7("Vib Depth", tr.vibDepth); break;
-      case 6: tr.vibDelay = turn7(tr.vibDelay, val, isRel); router.setVibDelay(tr.bus, tr.midiCh, tr.vibDelay); showParam7("Vib Delay", tr.vibDelay); break;
-      case 7: tr.expr     = turn7(tr.expr, val, isRel);     router.cc(tr.bus, tr.midiCh, 11, tr.expr);          showParam7("Expression", tr.expr); break;
+      case 4: tr.vibRate  = turn7(tr.vibRate, val, isRel);  voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::VibRate, tr.vibRate);   showParam7("Vib Rate", tr.vibRate); break;
+      case 5: tr.vibDepth = turn7(tr.vibDepth, val, isRel); voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::VibDepth, tr.vibDepth); showParam7("Vib Depth", tr.vibDepth); break;
+      case 6: tr.vibDelay = turn7(tr.vibDelay, val, isRel); voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::VibDelay, tr.vibDelay); showParam7("Vib Delay", tr.vibDelay); break;
+      case 7: tr.expr     = turn7(tr.expr, val, isRel);     voices.cc(tr.bus, tr.midiCh, 11, tr.expr);          showParam7("Expression", tr.expr); break;
     }
   }
 
@@ -1669,7 +1680,7 @@ private:
     if (!showsL6()) {
       Track& tr = seq.track(enc);
       tr.volume = turn7(tr.volume, val, isRel);
-      if (!seq.isTrackEffectivelyMuted(enc)) router.cc(tr.bus, tr.midiCh, 7, tr.volume);
+      if (!seq.isTrackEffectivelyMuted(enc)) voices.cc(tr.bus, tr.midiCh, 7, tr.volume);
       snprintf(title, sizeof(title), "T%d:%s VOL", enc + 1, tr.label);
       showParam7(title, tr.volume);
     } else {
@@ -1689,14 +1700,14 @@ private:
       static const char* const N[8] = {"CUTOFF", "RES", "REL", "PAN", "REV", "CHO", "EXPR", "VOL"};
       snprintf(title, sizeof(title), "T%d %s", chIdx + 1, N[enc & 7]);
       switch (enc) {
-        case 0: tr.cutoff    = turn7(tr.cutoff, val, isRel);    router.setFilterCutoff(tr.bus, tr.midiCh, tr.cutoff);       showParam7(title, tr.cutoff); break;
-        case 1: tr.resonance = turn7(tr.resonance, val, isRel); router.setFilterResonance(tr.bus, tr.midiCh, tr.resonance); showParam7(title, tr.resonance); break;
-        case 2: tr.release   = turn7(tr.release, val, isRel);   router.setRelease(tr.bus, tr.midiCh, tr.release);           showParam7(title, tr.release); break;
-        case 3: tr.pan       = turn7(tr.pan, val, isRel);       router.cc(tr.bus, tr.midiCh, 10, tr.pan); formatPan(vBuf, sizeof(vBuf), tr.pan); showParamBar(title, vBuf, tr.pan, 0, 127, true); break;
-        case 4: tr.reverb    = turn7(tr.reverb, val, isRel);    router.cc(tr.bus, tr.midiCh, 91, tr.reverb);                showParam7(title, tr.reverb); break;
-        case 5: tr.chorus    = turn7(tr.chorus, val, isRel);    router.cc(tr.bus, tr.midiCh, 93, tr.chorus);                showParam7(title, tr.chorus); break;
-        case 6: tr.expr      = turn7(tr.expr, val, isRel);      router.cc(tr.bus, tr.midiCh, 11, tr.expr);                  showParam7(title, tr.expr); break;
-        case 7: tr.volume    = turn7(tr.volume, val, isRel);    if (!seq.isTrackEffectivelyMuted(chIdx)) router.cc(tr.bus, tr.midiCh, 7, tr.volume); showParam7(title, tr.volume); break;
+        case 0: tr.cutoff    = turn7(tr.cutoff, val, isRel);    voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Cutoff, tr.cutoff);       showParam7(title, tr.cutoff); break;
+        case 1: tr.resonance = turn7(tr.resonance, val, isRel); voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Resonance, tr.resonance); showParam7(title, tr.resonance); break;
+        case 2: tr.release   = turn7(tr.release, val, isRel);   voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Release, tr.release);           showParam7(title, tr.release); break;
+        case 3: tr.pan       = turn7(tr.pan, val, isRel);       voices.cc(tr.bus, tr.midiCh, 10, tr.pan); formatPan(vBuf, sizeof(vBuf), tr.pan); showParamBar(title, vBuf, tr.pan, 0, 127, true); break;
+        case 4: tr.reverb    = turn7(tr.reverb, val, isRel);    voices.cc(tr.bus, tr.midiCh, 91, tr.reverb);                showParam7(title, tr.reverb); break;
+        case 5: tr.chorus    = turn7(tr.chorus, val, isRel);    voices.cc(tr.bus, tr.midiCh, 93, tr.chorus);                showParam7(title, tr.chorus); break;
+        case 6: tr.expr      = turn7(tr.expr, val, isRel);      voices.cc(tr.bus, tr.midiCh, 11, tr.expr);                  showParam7(title, tr.expr); break;
+        case 7: tr.volume    = turn7(tr.volume, val, isRel);    if (!seq.isTrackEffectivelyMuted(chIdx)) voices.cc(tr.bus, tr.midiCh, 7, tr.volume); showParam7(title, tr.volume); break;
       }
       padsDirty = true;
       return;
@@ -1722,16 +1733,16 @@ private:
   void applyFxMasterEncoder(uint8_t enc, int val, bool isRel) {
     auto& gl = synth.globals();
     switch (enc) {
-      case 0: synth.setReverbType(static_cast<uint8_t>(turnIdx(gl.reverbType, val, isRel, 0, 7))); showPopup("SAM Rev Type", gm::REVERB_TYPES[gl.reverbType]); break;
+      case 0: synth.setReverbType(static_cast<uint8_t>(turnIdx(gl.reverbType, val, isRel, 0, 7))); showPopup("SAM Rev Type", mc::gm::REVERB_TYPES[gl.reverbType]); break;
       case 1: synth.setReverbLevel(turn7(gl.reverbLevel, val, isRel)); showParam7("SAM Rev Lvl", gl.reverbLevel); break;
       case 2: synth.setReverbTime(turn7(gl.reverbTime, val, isRel));   showParam7("SAM Rev Time", gl.reverbTime); break;
-      case 3: synth.setChorusType(static_cast<uint8_t>(turnIdx(gl.chorusType, val, isRel, 0, 7))); showPopup("SAM Cho Type", gm::CHORUS_TYPES[gl.chorusType]); break;
+      case 3: synth.setChorusType(static_cast<uint8_t>(turnIdx(gl.chorusType, val, isRel, 0, 7))); showPopup("SAM Cho Type", mc::gm::CHORUS_TYPES[gl.chorusType]); break;
       case 4: synth.setChorusLevel(turn7(gl.chorusLevel, val, isRel)); showParam7("SAM Cho Lvl", gl.chorusLevel); break;
       case 5: synth.setChorusDepth(turn7(gl.chorusDepth, val, isRel)); showParam7("SAM Cho Dep", gl.chorusDepth); break;
       case 6: synth.setMasterVolume(turn7(gl.masterVol, val, isRel));  showParam7("SAM Master", gl.masterVol); break;
       case 7: {
-        uint8_t mf = turn7(router.getCircuitMasterFilter(), val, isRel);
-        router.sendCircuitMasterFilter(mf);
+        uint8_t mf = turn7(outputs.circuit.masterFilter(), val, isRel);
+        outputs.circuit.setMasterFilter(mf);
         char vBuf[8];
         snprintf(vBuf, sizeof(vBuf), "%+d", int(mf) - 64);
         showParamBar("Circuit Flt", vBuf, mf, 0, 127, true);
@@ -1747,12 +1758,12 @@ private:
     snprintf(title, sizeof(title), "T%d Config", tIdx + 1);
     switch (enc) {
       case 0: { // Target bus A/B/C/A+C
-        BusRoute nb = static_cast<BusRoute>(turnIdx(static_cast<int>(tr.bus), val, isRel, 0, 3));
+        uint8_t nb = static_cast<uint8_t>(turnIdx(static_cast<int>(tr.bus), val, isRel, 0, 3));
         if (nb != tr.bus) {
           seq.withLock([&]() { seq.flushTrackNotes(tIdx); tr.bus = nb; });
           seq.saveTrackConfigs();
         }
-        showPopup(title, busRouteLongName(tr.bus));
+        showPopup(title, routeName(tr.bus));
         padsDirty = true;
         break;
       }
@@ -1772,7 +1783,7 @@ private:
           setDrumKit(tr, val, isRel);
         } else {
           tr.program = turn7(tr.program, val, isRel);
-          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+          voices.program(tr.bus, tr.midiCh, tr.bank, tr.program);
           snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, trackPatchName(tIdx));
           showPopup(title, vBuf);
         }
@@ -1785,7 +1796,7 @@ private:
           showPopup(title, "Drum Bank Fixed");
         } else {
           tr.bank = static_cast<uint8_t>(turnIdx(tr.bank, val, isRel, 0, 127));
-          router.setProgram(tr.bus, tr.midiCh, tr.bank, tr.program);
+          voices.program(tr.bus, tr.midiCh, tr.bank, tr.program);
           snprintf(vBuf, sizeof(vBuf), "Bank %d", tr.bank);
           showPopup(title, vBuf);
           seq.saveTrackConfigs();
@@ -2348,7 +2359,7 @@ private:
         if (contextShowsLanes()) {
           for (uint8_t c = 0; c < 8; ++c) {
             uint8_t lane = lanePadToDrum(c);
-            bool used = seq.trackHasNote(activeTrack, gm::DRUM_PAD_NOTES[lane]);
+            bool used = seq.trackHasNote(activeTrack, mc::gm::DRUM_PAD_NOTES[lane]);
             ux::Rgb dc = ux::drumLaneColor(lane);
             if (lane == selectedDrumPad) px[8 + c] = ux::WHITE;
             else px[8 + c] = used ? dc : ux::dimmed(dc);

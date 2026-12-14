@@ -7,7 +7,7 @@
 #include <microcell/log.h>
 #include <microcell/scales.h>
 #include <microcell/storage.h>
-#include "midi_router.h"
+#include "routes.h"
 #include <microcell/seq/euclid.h>
 
 struct StepNote {
@@ -74,7 +74,7 @@ struct EuclidRig {
 
 struct Track {
   char         label[8]        = "TRK";
-  BusRoute     bus             = BusRoute::BusA_Sam;
+  uint8_t     bus             = routes::Sam;
   uint8_t      midiCh          = 1;
   uint8_t      program         = 0;
   uint8_t      bank            = 0;
@@ -126,8 +126,8 @@ public:
   static constexpr uint8_t DIV_TICKS[6]     = {24, 12, 6, 3, 8, 4};
   static constexpr const char* DIV_NAMES[6] = {"1/4", "1/8", "1/16", "1/32", "1/8T", "1/16T"};
 
-  Sequencer(mc::MasterClock& clk, MidiRouter& r, mc::TransposeEngine& tr, const mc::Storage& storeRef)
-      : clock(clk), router(r), transpose(tr), store(storeRef) {
+  Sequencer(mc::MasterClock& clk, mc::voice::Voices& v, mc::TransposeEngine& tr, const mc::Storage& storeRef)
+      : clock(clk), voices(v), transpose(tr), store(storeRef) {
     initPool();
     initDefaultTracks();
   }
@@ -186,7 +186,7 @@ public:
   void panic() {
     Lock lk(seqMutex);
     flushAllPendingNotes();
-    router.panic();
+    voices.panic();
   }
 
   bool consumePlayheadDirty() {
@@ -214,7 +214,7 @@ public:
   void syncTrackMutes() {
     for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
       bool m = isTrackEffectivelyMuted(i);
-      router.cc(tracks[i].bus, tracks[i].midiCh, 7, m ? 0 : tracks[i].volume);
+      voices.cc(tracks[i].bus, tracks[i].midiCh, 7, m ? 0 : tracks[i].volume);
     }
   }
 
@@ -526,7 +526,7 @@ public:
     const Track& tr = tracks[tIdx & 0x07];
     for (auto& p : noteOffs) {
       if (p.active && p.bus == tr.bus && p.ch == tr.midiCh) {
-        router.noteOff(p.bus, p.ch, p.note, 0);
+        voices.noteOff(p.bus, p.ch, p.note, 0);
         p.active = false;
       }
     }
@@ -629,7 +629,7 @@ public:
     TrackPersist buf[NUM_TRACKS];
     if (store.getBytes("tracks", buf, sizeof(buf))) {
       for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
-        tracks[i].bus = (buf[i].bus <= 3) ? static_cast<BusRoute>(buf[i].bus) : tracks[i].bus;
+        tracks[i].bus = (buf[i].bus < routes::COUNT) ? buf[i].bus : tracks[i].bus;
         tracks[i].midiCh = constrain(buf[i].midiCh, 1, 16);
         tracks[i].program = buf[i].program & 0x7F;
         tracks[i].bank = buf[i].bank & 0x7F;
@@ -641,7 +641,7 @@ public:
 
 private:
   struct PendingNoteOff {
-    BusRoute bus = BusRoute::BusA_Sam;
+    uint8_t bus = routes::Sam;
     uint8_t  ch = 1;
     uint8_t  note = 0;
     uint32_t offTick = 0;
@@ -659,7 +659,7 @@ private:
   };
 
   mc::MasterClock& clock;
-  MidiRouter& router;
+  mc::voice::Voices& voices;
   mc::TransposeEngine& transpose;
   const mc::Storage& store;
   SemaphoreHandle_t seqMutex = nullptr;
@@ -737,7 +737,7 @@ private:
   void initDefaultTracks() {
     struct Def {
       const char* lbl;
-      BusRoute bus;
+      uint8_t bus;
       uint8_t ch;
       uint8_t prog;
       uint8_t note;
@@ -745,14 +745,14 @@ private:
       bool scLock;
     };
     const Def defs[NUM_TRACKS] = {
-      {"SAM 1", BusRoute::BusA_Sam, 1,  33, 48, true,  true},  // Finger Bass
-      {"SAM 2", BusRoute::BusA_Sam, 2,  4,  60, true,  true},  // E.Piano 1
-      {"SAM 3", BusRoute::BusA_Sam, 3,  81, 60, true,  true},  // Saw Lead
-      {"DRUMS", BusRoute::BusA_Sam, 10, 0,  36, false, false}, // Standard Kit
-      {"EXT 1", BusRoute::BusC_Ext, 1,  0,  48, true,  true},  // Circuit Synth 1
-      {"EXT 2", BusRoute::BusC_Ext, 2,  0,  60, true,  true},  // Circuit Synth 2
-      {"EXT 3", BusRoute::BusC_Ext, 4,  0,  60, true,  true},  // NTS-1 mk2
-      {"EXT 4", BusRoute::BusC_Ext, 5,  0,  60, false, false}, // FM-1 / EP-133
+      {"SAM 1", routes::Sam, 1,  33, 48, true,  true},  // Finger Bass
+      {"SAM 2", routes::Sam, 2,  4,  60, true,  true},  // E.Piano 1
+      {"SAM 3", routes::Sam, 3,  81, 60, true,  true},  // Saw Lead
+      {"DRUMS", routes::Sam, 10, 0,  36, false, false}, // Standard Kit
+      {"EXT 1", routes::Ext, 1,  0,  48, true,  true},  // Circuit Synth 1
+      {"EXT 2", routes::Ext, 2,  0,  60, true,  true},  // Circuit Synth 2
+      {"EXT 3", routes::Ext, 4,  0,  60, true,  true},  // NTS-1 mk2
+      {"EXT 4", routes::Ext, 5,  0,  60, false, false}, // FM-1 / EP-133
     };
     for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
       Track& t = tracks[i];
@@ -769,21 +769,21 @@ private:
   void applyInitialSamVoices() {
     for (uint8_t i = 0; i < NUM_TRACKS; ++i) {
       Track& t = tracks[i];
-      if (t.bus == BusRoute::BusA_Sam || t.bus == BusRoute::BusA_And_C) {
+      if (t.bus == routes::Sam || t.bus == routes::SamAndExt) {
         if (t.midiCh == 10) {
           t.bank = 0;
-          t.program = gm::sanitizeDrumKit(t.program);
+          t.program = mc::gm::sanitizeDrumKit(t.program);
         }
-        router.setProgram(BusRoute::BusA_Sam, t.midiCh, t.bank, t.program);
-        router.cc(BusRoute::BusA_Sam, t.midiCh, 7, t.volume);
-        router.cc(BusRoute::BusA_Sam, t.midiCh, 11, t.expr);
-        router.cc(BusRoute::BusA_Sam, t.midiCh, 10, t.pan);
+        voices.program(routes::Sam, t.midiCh, t.bank, t.program);
+        voices.cc(routes::Sam, t.midiCh, 7, t.volume);
+        voices.cc(routes::Sam, t.midiCh, 11, t.expr);
+        voices.cc(routes::Sam, t.midiCh, 10, t.pan);
         delay(2);
       }
     }
   }
 
-  void scheduleNoteOff(BusRoute bus, uint8_t ch, uint8_t note, uint32_t offTick) {
+  void scheduleNoteOff(uint8_t bus, uint8_t ch, uint8_t note, uint32_t offTick) {
     // Update existing slot for same bus/ch/note if already active
     for (auto& p : noteOffs) {
       if (p.active && p.bus == bus && p.ch == ch && p.note == note) {
@@ -802,7 +802,7 @@ private:
   void flushAllPendingNotes() {
     for (auto& p : noteOffs) {
       if (p.active) {
-        router.noteOff(p.bus, p.ch, p.note, 0);
+        voices.noteOff(p.bus, p.ch, p.note, 0);
         p.active = false;
       }
     }
@@ -818,26 +818,26 @@ private:
 
     // Apply or restore per-step P-locks
     if (st.cutLock != 0xFF) {
-      router.setFilterCutoff(tr.bus, tr.midiCh, st.cutLock);
+      voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Cutoff, st.cutLock);
       tr.cutLockApplied = true;
     } else if (tr.cutLockApplied) {
-      router.setFilterCutoff(tr.bus, tr.midiCh, tr.cutoff);
+      voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Cutoff, tr.cutoff);
       tr.cutLockApplied = false;
     }
 
     if (st.resLock != 0xFF) {
-      router.setFilterResonance(tr.bus, tr.midiCh, st.resLock);
+      voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Resonance, st.resLock);
       tr.resLockApplied = true;
     } else if (tr.resLockApplied) {
-      router.setFilterResonance(tr.bus, tr.midiCh, tr.resonance);
+      voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Resonance, tr.resonance);
       tr.resLockApplied = false;
     }
 
     if (st.fxLock != 0xFF) {
-      router.cc(tr.bus, tr.midiCh, 91, st.fxLock);
+      voices.cc(tr.bus, tr.midiCh, 91, st.fxLock);
       tr.fxLockApplied = true;
     } else if (tr.fxLockApplied) {
-      router.cc(tr.bus, tr.midiCh, 91, tr.reverb);
+      voices.cc(tr.bus, tr.midiCh, 91, tr.reverb);
       tr.fxLockApplied = false;
     }
 
@@ -858,12 +858,12 @@ private:
     // Prevent double-stacking identical pitch while allowing different pitches to overlap for legato glide
     for (auto& p : noteOffs) {
       if (p.active && p.bus == tr.bus && p.ch == tr.midiCh && p.note == note) {
-        router.noteOff(p.bus, p.ch, p.note, 0);
+        voices.noteOff(p.bus, p.ch, p.note, 0);
         p.active = false;
         break;
       }
     }
-    router.noteOn(tr.bus, tr.midiCh, note, vel);
+    voices.noteOn(tr.bus, tr.midiCh, note, vel);
     scheduleNoteOff(tr.bus, tr.midiCh, note, nowTick + max<uint16_t>(1, gateTicks));
   }
 
@@ -891,11 +891,11 @@ private:
         uint8_t interval = max<uint8_t>(1, stepTicks / rat);
         uint16_t gate = (rat > 1) ? max<uint8_t>(1, interval / 2)
                                   : static_cast<uint16_t>(max<int>(1, (stepTicks * l.gate) / 100));
-        playNote(tr, gm::DRUM_PAD_NOTES[li], vel, nowTick, gate);
+        playNote(tr, mc::gm::DRUM_PAD_NOTES[li], vel, nowTick, gate);
         if (rat > 1) {
           for (auto& r : euRatchets) {
             if (r.active) continue;
-            r = {tIdx, gm::DRUM_PAD_NOTES[li], vel, nowTick + interval, static_cast<uint8_t>(rat - 1), interval,
+            r = {tIdx, mc::gm::DRUM_PAD_NOTES[li], vel, nowTick + interval, static_cast<uint8_t>(rat - 1), interval,
                  static_cast<uint8_t>(gate), true};
             break;
           }
@@ -918,7 +918,7 @@ public:
     // 1. Process scheduled NoteOffs
     for (auto& p : noteOffs) {
       if (p.active && tick >= p.offTick) {
-        router.noteOff(p.bus, p.ch, p.note, 0);
+        voices.noteOff(p.bus, p.ch, p.note, 0);
         p.active = false;
       }
     }

@@ -8,10 +8,8 @@
 #include <microcell/usb_midi_host.h>
 #include "cells_bridge.h"
 #include "controller.h"
-#include "devices/l6max_device.h"
 #include "devices/launchkey_mk4_card.h"
-#include "devices/sam2695_device.h"
-#include "midi_router.h"
+#include "routes.h"
 #include "sequencer.h"
 #include "session.h"
 
@@ -25,15 +23,22 @@ struct Rig {
   mc::MidiClockOut midiClockOut;
   mc::TransposeEngine transposeEngine{storage};
   mc::ParamRegistry params;
-  Sam2695Device samDevice{busA};
-  L6MaxDevice l6Device{busB, storage};
+  mc::gear::Sam2695 samDevice{busA};
+  mc::gear::LiveTrakL6max l6Device{busB, storage};
+  mc::gear::CircuitTracks circuit{busC};
+  mc::voice::Voices voices;
+  Outputs outputs{voices, samDevice, l6Device, circuit};
   LaunchkeyMk4Card launchkey{usbMidi};
-  MidiRouter midiRouter{samDevice, l6Device, busA, busB, busC};
-  Sequencer sequencer{masterClock, midiRouter, transposeEngine, storage};
-  CellsBridge cellsBridge{masterClock, midiRouter, transposeEngine, params};
-  SynthController controller{midiRouter, sequencer, launchkey};
+  Sequencer sequencer{masterClock, voices, transposeEngine, storage};
+  CellsBridge cellsBridge{masterClock, voices, transposeEngine, params};
+  SynthController controller{outputs, sequencer, launchkey};
 
   void boot() {
+    voices.addPort(busA, &samDevice);
+    voices.addPort(busB);
+    voices.addPort(busC);
+    voices.setRoutes(ROUTES, routes::COUNT);
+    voices.setClock(millis);
     transposeEngine.load();
     controller.attachCells(&cellsBridge.loopPlayer(), &params);
     cellsBridge.registerParams();

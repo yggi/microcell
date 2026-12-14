@@ -2,7 +2,9 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace gm {
+// General MIDI's names (families, patches), the GS drum kits and effect types the SAM2695 knows, and a
+// GM drum kit's pad notes. Pure. Moved here from companion (devices/companion/src/gm_names.h).
+namespace mc::gm {
 
 constexpr const char* FAMILY_NAMES[16] = {
   "Piano", "ChromPerc", "Organ", "Guitar",
@@ -114,4 +116,4 @@ constexpr const char* DRUM_PAD_NAMES[16] = {
   "Closed HH", "Open HH", "Low Tom", "Crash Cymb"
 };
 
-} // namespace gm
+} // namespace mc::gm

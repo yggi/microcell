@@ -1,0 +1,40 @@
+#pragma once
+#include <cstdint>
+#include <microcell/gear/circuit_tracks.h>
+#include <microcell/gear/gm.h>
+#include <microcell/gear/livetrak_l6max.h>
+#include <microcell/gear/sam2695.h>
+#include <microcell/voice/voices.h>
+
+// Companion's outputs, declared: three UART ports, the gear on them, and the routes a track, a Cells
+// loop's bus or the keys play on. Nothing here sends; mc::voice::Voices does, as each port's gear spells it.
+
+// Ports, in the order they are added (and sent to): A the Unit MIDI's SAM2695 on the Grove port,
+// B the Zoom LiveTrak L6max (TRS), C external gear (TRS).
+namespace ports {
+enum : uint8_t { A = 0, B = 1, C = 2 };
+}
+
+// Routes. Their numbers are kept in NVS (a track's bus) and sent in pushed Cells loops (bus 0..3).
+namespace routes {
+enum : uint8_t { Sam = 0, Mixer = 1, Ext = 2, SamAndExt = 3, COUNT = 4 };
+}
+
+inline constexpr mc::voice::Route ROUTES[routes::COUNT] = {
+  {"SAM", "Bus A (SAM)",   1u << ports::A},
+  {"L6M", "Bus B (L6max)", 1u << ports::B},
+  {"EXT", "Bus C (Ext)",   1u << ports::C},
+  {"A+C", "Bus A+C",       (1u << ports::A) | (1u << ports::C)},
+};
+
+inline const char* routeShortName(uint8_t r) { return ROUTES[r < routes::COUNT ? r : 0].shortName; }
+inline const char* routeName(uint8_t r) { return ROUTES[r < routes::COUNT ? r : 0].name; }
+
+// What companion plays on, handed to the parts that need more than notes (the surface, the web page,
+// the screen): the voices, and the gear with settings of its own.
+struct Outputs {
+  mc::voice::Voices& voices;
+  mc::gear::Sam2695& sam;
+  mc::gear::LiveTrakL6max& l6;
+  mc::gear::CircuitTracks& circuit;
+};
