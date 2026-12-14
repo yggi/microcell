@@ -36,7 +36,7 @@ Tap a check on the left to open it. Checks marked *yours* wait for your **Pass**
 | Power | the INA226: battery volts and current, level, charging, VBUS | auto: a plausible voltage |
 | microSD | a card mounts (4-bit SDIO), 256 KB written and read back, both speeds | auto, at start; *Test again* |
 | Wi-Fi (ESP32-C6) | a scan through ESP-Hosted over SDIO; the C6's firmware version, and whether it is older than the host's | auto; *Scan* |
-| USB-A host | every device that enumerates: address, VID:PID, speed, hub, MIDI, product; each MIDI device's message count and last message | auto: one device; *Restart HS* / *Restart FS-only* |
+| USB-A host | every device that enumerates: address, VID:PID, speed, hub, MIDI, product; each MIDI device's message count and last message | auto: one device; *Try ...* restarts on the next host stack |
 | USB-C MIDI device | a computer sees **fifth** with two MIDI ports (fifth, fifth Config) and a serial port; what it sends is echoed back on the same port | auto: mounted and one message in |
 | MIDI in (UART) | messages on Port A (Unit MIDI) or the M5-Bus in, counted, the last shown | auto: one message; *Swap Port A* |
 | MIDI out (UART) | a C4 note on bus A, B and C at once | yours; *Send note* |
@@ -44,7 +44,7 @@ Tap a check on the left to open it. Checks marked *yours* wait for your **Pass**
 
 ### The USB-A host and hubs
 
-The P4's USB host has no transaction translator, so a full-speed device (nearly every MIDI controller, the Launchkey Mini MK4 too) behind a high-speed hub does not enumerate. fifth starts the host **full-speed only**, which avoids that. To see the difference, plug a controller through a hub, then tap *Restart HS*: the unit restarts with the host at high speed, and the controller should be missing. *Restart FS-only* goes back. The choice is kept across restarts. The IDF in Arduino 4.0.0 (6.1.1) refuses `fsls_only` (`ESP_ERR_NOT_SUPPORTED`, seen on a Tab5 2026-12-14), so fifth then sets the controller's full-speed-only bit (HCFG.FSLSSupp) itself before powering the port; the check's detail says which way it went (`FS-only`, `FS-only (HCFG)` or `HS`). What to try, in order: the Launchkey alone; the Launchkey through a powered hub; two controllers through the hub.
+The USB-A host runs on one of three stacks, kept across restarts; *Try ...* restarts on the next: **TinyUSB** (Arduino 4.0's own host on the high-speed controller, its hub and MIDI host classes; the default), **ESP-USB HS** and **ESP-USB FS-only**. On a Tab5 (2026-12-14) ESP-USB saw a Launchkey connect (HPRT connected, full speed, its port interrupt taken) and never reset the port, in both of its modes; its full-speed-only mode is refused by the IDF this core bundles (6.1.1 lacks the HAL config), so fifth sets HCFG.FSLSSupp by hand there. ESP-USB's hub driver has no transaction translator, so a full-speed device behind a high-speed hub does not enumerate on it at high speed; whether TinyUSB's does (split transactions) is for the hardware to say. The panel shows the port (HPRT) and interrupt state and the last ESP-IDF errors when nothing enumerates. What to try, in order: the Launchkey alone; the Launchkey through a powered hub; two controllers through the hub.
 
 The port's 5 V is switched on at start. Watch the Power check's current while the Launchkey is plugged in: that is the port's load on the battery.
 
@@ -86,7 +86,9 @@ platformio.ini      tab5 and tab5x envs, Arduino 4.0, USB device on USB-C
 boards/             the two Tab5 boards (P4 v1.x, v3.x)
 src/main.cpp        the checks, the screen, the report
 src/checks.h        the checks' bookkeeping, pure (tested natively)
-src/usb_host_probe.h  the USB-A host: several devices, hubs, fsls_only, MIDI read
+src/host_probe.h     what the USB-A check asks of a host stack; the controller's registers
+src/tiny_host_probe.h the USB-A host on TinyUSB: devices, hubs, MIDI read
+src/usb_host_probe.h  the USB-A host on ESP-USB: several devices, hubs, fsls_only, MIDI read
 src/board_tab5.h    pins and addresses, with where each comes from
 test/test_checks/   native tests of checks.h
 ```
