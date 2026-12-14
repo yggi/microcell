@@ -81,6 +81,19 @@ A new app streamed into the device's spare OTA slot (`ota/receiver.h`), on the c
 A host may send up to 4 data messages before their answers. A failed data or end leaves the spare slot as it was; an update with no message for 10 s is abandoned.
 After `43`, the device reboots into the new app pending verify (see [releases.md](releases.md), "Rollback"). An app that came this way is kept only after the host sends `45` within 60 s of its boot; otherwise the previous app boots again.
 
+## Setup
+
+What a device is made of and its network, so a host on its USB cable can set it up before the device is on any network (the flasher's last steps: a page on https can't reach `http://<host>.local`, but it reaches the configuration port). `setup_sysex.h`; ChipCell, ChromaField and SoundPal Color answer it. Strings are packed 8-to-7 as above, each ended by 00, so a network's name or password may hold any byte.
+
+| Command | Payload | Answer |
+|---|---|---|
+| `60` about | | `61` chip (as an ESP image header names it: 5 ESP32-C3, 9 ESP32-S3, 18 ESP32-P4), revision (u14, major × 100 + minor), flash bytes (u32), MAC (6 bytes packed: 7) |
+| `62` network | | `63` state (0 off, 1 joining, 2 joined, 3 on its own setup network), signal (−dBm, 0 unknown), then packed: host name, the network it is set to join, the network it is on, its IP address |
+| `64` set network | packed: host name, network, password | `7F` ack, then the device keeps them and joins; or `7E` nak: 2 a host name not 1–31 of a–z, 0–9 and `-` (not first or last), a network over 32 bytes, a password of 1–7 or over 63 bytes, a field missing; 13 not the configuration port; 4 not kept |
+
+In `64` an empty host name keeps the host name, an empty network keeps the network and its password, and an empty password with the same network keeps the password. Ask `62` again to see it join: joining takes up to 10 s, and a device that can't join opens its setup network (state 3).
+`60` and `62` are answered on any port; `64` only on the configuration port.
+
 ## The manifest
 
 JSON, ASCII, served at `/api/manifest` and by SysEx `03`:

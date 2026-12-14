@@ -164,3 +164,76 @@ export function parseHello(m: ArrayLike<number>): Hello | null {
   const [device = '', version = ''] = strings(Array.from(m).slice(15, m.length - 1), 0, 2);
   return device ? { device, version } : null;
 }
+
+/** Setup (docs/control-protocol.md, "Setup"): what a device is made of, and its network. */
+export const SETUP = { ABOUT_REQ: 0x60, ABOUT: 0x61, NET_REQ: 0x62, NET: 0x63, NET_SET: 0x64 } as const;
+
+/** Chips by the id an ESP image header gives them (and `60`'s reply). */
+export const CHIPS: Record<number, string> = { 0: 'esp32', 2: 'esp32s2', 5: 'esp32c3', 9: 'esp32s3', 13: 'esp32c6', 18: 'esp32p4' };
+
+export interface About {
+  /** As release.json names it (`esp32s3`). */
+  readonly chip: string;
+  /** major × 100 + minor. */
+  readonly revision: number;
+  readonly flashBytes: number;
+  readonly mac: string;
+}
+
+export type NetState = 'off' | 'joining' | 'joined' | 'setup-network';
+const NET_STATES: NetState[] = ['off', 'joining', 'joined', 'setup-network'];
+
+export interface Net {
+  readonly state: NetState;
+  /** dBm, undefined when unknown. */
+  readonly rssi?: number;
+  readonly host: string;
+  /** The network it is set to join. */
+  readonly network: string;
+  /** The network it is on (its own setup network in state `setup-network`). */
+  readonly joined: string;
+  readonly ip: string;
+}
+
+const utf8 = new TextDecoder();
+const zeroStrings = (b: Uint8Array): string[] => {
+  const out: string[] = [];
+  let at = 0;
+  for (let i = 0; i < b.length; i++)
+    if (b[i] === 0) {
+      out.push(utf8.decode(b.subarray(at, i)));
+      at = i + 1;
+    }
+  return out;
+};
+
+const body = (m: ArrayLike<number>, cmd: number): number[] | null =>
+  m.length >= 6 && HEADER.every((b, i) => m[i] === b) && m[4] === cmd && m[m.length - 1] === 0xf7 ? Array.from(m).slice(5, m.length - 1) : null;
+
+export function parseAbout(m: ArrayLike<number>): About | null {
+  const p = body(m, SETUP.ABOUT);
+  if (!p || p.length < 15) return null;
+  const mac = unpack7(p.slice(8, 15));
+  return {
+    chip: CHIPS[p[0]] ?? `chip ${p[0]}`,
+    revision: (p[1] << 7) | p[2],
+    flashBytes: rd32(p, 3),
+    mac: Array.from(mac, (b) => b.toString(16).padStart(2, '0')).join(':'),
+  };
+}
+
+export function parseNet(m: ArrayLike<number>): Net | null {
+  const p = body(m, SETUP.NET);
+  if (!p || p.length < 2) return null;
+  const [host = '', network = '', joined = '', ip = ''] = p.length > 2 ? zeroStrings(unpack7(p.slice(2))) : [];
+  return { state: NET_STATES[p[0]] ?? 'off', ...(p[1] ? { rssi: -p[1] } : {}), host, network, joined, ip };
+}
+
+export function netSet(host: string, network: string, password: string): Uint8Array {
+  const enc = new TextEncoder();
+  const bytes = [host, network, password].flatMap((s) => [...enc.encode(s), 0]);
+  return frame(SETUP.NET_SET, pack7(Uint8Array.from(bytes)));
+}
+
+/** A host name as the device takes it: 1–31 of a–z, 0–9 and `-`, not first or last. */
+export const validHost = (h: string) => /^[a-z0-9](?:[a-z0-9-]{0,29}[a-z0-9])?$/.test(h);

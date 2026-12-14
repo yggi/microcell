@@ -10,6 +10,7 @@
 #include <microcell/net_shell.h>
 #include <microcell/ota/health_esp.h>
 #include <microcell/ota/receiver_esp.h>
+#include <microcell/setup_sysex_esp.h>
 #include <microcell/control_protocol.h>
 #include <microcell/controls.h>
 #include <microcell/storage.h>
@@ -57,6 +58,8 @@ static mc::UsbDeviceMidi midiUsb;
 
 // 2. Core-0 Network Shell (Wi-Fi/mDNS/OTA/UDP Log). Controls are declared in controls.h.
 static mc::NetShell      net(wifiStore, nullptr, board::chromafield::NET_CONFIG);
+static mc::NetShellSetup setupPort(net);
+static mc::SetupSysEx setupSysEx(setupPort);
 
 // 3. LED Simulation Engine (Core 1, 60 FPS, zero per-frame heap allocation)
 static CRGB leds[NUM_LEDS];
@@ -934,6 +937,7 @@ void setup() {
                 midiUsb.isSupported() ? "ON" : "OFF");
   updates.setVersion(CHROMAFIELD_VERSION);
   protocol.setExtension(&updates);
+  protocol.addExtension(&setupSysEx);
   protocol.setFrames(&engineFrames);
   health.pass(mc::ota::CHECK_SETUP);
 }

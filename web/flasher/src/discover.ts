@@ -4,7 +4,8 @@
  * status runs firmware from before updates; a port named like a device that doesn't greet runs
  * older firmware still. Either is flashed whole over USB once.
  */
-import { frame, HELLO, parse, parseHello, CMD, type Hello, type Status } from './wire';
+import { deviceByPortName } from './devices';
+import { frame, HELLO, parse, parseAbout, parseHello, parseNet, CMD, SETUP, type About, type Hello, type Net, type Status } from './wire';
 import type { Link } from './update';
 
 export interface Found<P = unknown> {
@@ -16,6 +17,10 @@ export interface Found<P = unknown> {
   readonly status?: Status;
   /** The device its port's name suggests, where it didn't answer (`ChromaField Config` → chromafield). */
   readonly guess?: string;
+  /** Its chip, flash and MAC, where its firmware takes setup (`60`). */
+  readonly about?: About;
+  /** Its network, where its firmware takes setup (`62`). */
+  readonly net?: Net;
 }
 
 /** The first message on a link that `match` takes, or null after `ms`. */
@@ -49,10 +54,12 @@ export async function identify<P>(port: P, name: string, link: Link, devices: Re
       },
       ms,
     );
-    return { port, name, hello, ...(status ? { status } : {}) };
+    const about = await ask(link, frame(SETUP.ABOUT_REQ), parseAbout, ms);
+    const net = about ? await ask(link, frame(SETUP.NET_REQ), parseNet, ms) : null;
+    return { port, name, hello, ...(status ? { status } : {}), ...(about ? { about } : {}), ...(net ? { net } : {}) };
   }
   const base = name.replace(/\s+config$/i, '').trim().toLowerCase();
-  const guess = Object.entries(devices).find(([n]) => n.toLowerCase() === base)?.[1];
+  const guess = Object.entries(devices).find(([n]) => n.toLowerCase() === base)?.[1] ?? deviceByPortName(name)?.id;
   return guess ? { port, name, guess } : null;
 }
 
