@@ -90,6 +90,23 @@ jobs:
       - run: pio run -d devices/companion -e m5stack-atoms3r
       - run: pio test -d devices/companion -e native
 
+  fifth:
+    # fifth (the Tab5) is not released yet: its hardware test is built for both chip revisions on
+    # Arduino 4.0, and its pure part tested.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-fifth-${{ hashFiles('devices/fifth/platformio.ini') }}
+      - run: pip install platformio
+      - run: pio run -d devices/fifth -e tab5 -e tab5x
+      - run: pio test -d devices/fifth -e native
+
   flasher:
     # The web flasher (web/flasher): its types, its tests against the firmware's own receiver
     # compiled natively, and its page, kept for Pages.

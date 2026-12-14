@@ -11,6 +11,12 @@
   #include <USB.h>
   #include "esp32-hal-tinyusb.h"
   #include "tusb.h"
+  // the endpoint size: Arduino 4.0 spells it right, 3.x as CFG_TUD_ENDOINT_SIZE
+  #if defined(CFG_TUD_ENDPOINT_SIZE)
+    #define MC_TUD_EP_SIZE CFG_TUD_ENDPOINT_SIZE
+  #else
+    #define MC_TUD_EP_SIZE CFG_TUD_ENDOINT_SIZE
+  #endif
 #else
   #define MC_HAS_USB_DEVICE_MIDI 0
 #endif
@@ -227,10 +233,10 @@ private:
       const uint8_t jack[] = {TUD_MIDI_DESC_JACK_DESC(c, jackStr)};
       memcpy(p, jack, sizeof(jack)); p += sizeof(jack);
     }
-    const uint8_t epo[] = {TUD_MIDI_DESC_EP(epOut, CFG_TUD_ENDOINT_SIZE, cables)};
+    const uint8_t epo[] = {TUD_MIDI_DESC_EP(epOut, MC_TUD_EP_SIZE, cables)};
     memcpy(p, epo, sizeof(epo)); p += sizeof(epo);
     for (uint8_t c = 1; c <= cables; ++c) *p++ = TUD_MIDI_JACKID_IN_EMB(c);
-    const uint8_t epi[] = {TUD_MIDI_DESC_EP(static_cast<uint8_t>(0x80 | epIn), CFG_TUD_ENDOINT_SIZE, cables)};
+    const uint8_t epi[] = {TUD_MIDI_DESC_EP(static_cast<uint8_t>(0x80 | epIn), MC_TUD_EP_SIZE, cables)};
     memcpy(p, epi, sizeof(epi)); p += sizeof(epi);
     for (uint8_t c = 1; c <= cables; ++c) *p++ = TUD_MIDI_JACKID_OUT_EMB(c);
     *itf += 2;

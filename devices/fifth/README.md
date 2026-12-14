@@ -1,0 +1,92 @@
+# fifth
+
+The DAW-less brain on an **M5Stack Tab5** (ESP32-P4, 5" 1280 × 720 touchscreen). It grows out of companion: the Launchkey stays the hands, the Tab5 adds a screen, a USB host with room for a hub, a USB MIDI device port to cell-universe, a stereo codec and a 6–24 V input. The proposal it follows: [Tab5 as the central brain](https://claude.ai/artifact/Yau6GC9yAj77bWMFyjKqbq).
+
+**Today fifth is its hardware test**: one firmware that checks every part the brain needs, on screen, one by one. It stays as fifth's test mode once the brain's own firmware exists. Nothing here has run on a Tab5 yet; running it is how we find out.
+
+## Build and flash
+
+```bash
+nix-shell ../../shell.nix
+pio run -e tab5 -t upload      # a Tab5: ESP32-P4 v1.x
+pio run -e tab5x -t upload     # a Tab5X: ESP32-P4 v3.x
+```
+
+The two images are not interchangeable: an image for one chip revision does not boot on the other (Espressif PCN202600801). esptool names the revision when it connects (`Chip is ESP32-P4 (revision v1.3)`): v1.x takes `tab5`, v3.x `tab5x`. The display's sticker (ILI9881C, ST7123, ST7121) does not decide it; M5GFX 0.3.1 finds the panel by itself.
+
+The first flash: connect USB-C, hold the power button until the green LED blinks (download mode), then upload. Once fifth runs, USB-C is fifth's own USB device (MIDI and a serial port), and a later upload resets it into download mode through that serial port; if that fails, use the power button again.
+
+It builds on pioarduino 61.04.00 (Arduino 4.0, ESP-IDF 6.1): the first core that puts the USB device on the Tab5's USB-C port (`ARDUINO_USB_PORT=1`) and whose USB host can run full-speed only (`fsls_only`). The rest of microcell stays on 53.03.13 for now. `boards/` holds the two boards: pioarduino's `m5stack-tab5-p4` without its build script and USB flags.
+
+## The checks
+
+Tap a check on the left to open it. Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply yet (no card, no MIDI breakout). Tap **[Report]** at the top right for the whole report.
+
+| Check | What it proves | How it decides |
+| --- | --- | --- |
+| Chip and memory | P4 revision, cores and clock, 32 MB PSRAM, 16 MB flash, which revision the image was built for | auto, at start |
+| Internal I2C | ES8388 0x10, ES7210 0x40, RX8130 0x32, INA226 0x41, PI4IO 0x43/0x44, BMI270 0x68, and touch at 0x14 (GT911) or 0x55 (ST712x) | auto, at start; *Scan again* |
+| Display | colour bars, gradients per channel, a 20 px grid | yours; *Next pattern* |
+| Touch | every touch point drawn with its id; most points at once, contact size | auto: two or more at once |
+| Speaker | a 440 Hz then 660 Hz tone through the ES8388 and the amplifier | yours; *Play tone* |
+| Headphone jack | the jack's detect line (IO expander 0x43, pin 7) seen low and high, the tone in the headphones | yours; *Play tone* |
+| Microphones | the ES7210's level as a bar | auto: a clap near the top edge |
+| IMU | the BMI270's acceleration | auto: 0.85 to 1.15 g at rest |
+| Clock (RTC) | the RX8130's date and time advancing | auto, within 3 s |
+| Power | the INA226: battery volts and current, level, charging, VBUS | auto: a plausible voltage |
+| microSD | a card mounts (4-bit SDIO), 256 KB written and read back, both speeds | auto, at start; *Test again* |
+| Wi-Fi (ESP32-C6) | a scan through ESP-Hosted over SDIO; the C6's firmware version, and whether it is older than the host's | auto; *Scan* |
+| USB-A host | every device that enumerates: address, VID:PID, speed, hub, MIDI, product; each MIDI device's message count and last message | auto: one device; *Restart HS* / *Restart FS-only* |
+| USB-C MIDI device | a computer sees **fifth** with two MIDI ports (fifth, fifth Config) and a serial port; what it sends is echoed back on the same port | auto: mounted and one message in |
+| MIDI in (UART) | messages on Port A (Unit MIDI) or the M5-Bus in, counted, the last shown | auto: one message; *Swap Port A* |
+| MIDI out (UART) | a C4 note on bus A, B and C at once | yours; *Send note* |
+| Timing under load | a 1 ms tick's worst and mean lateness while the screen redraws every frame; 24 ppqn pulses at 120 bpm on G16 | auto after 10 s: pass under 500 µs, fail from 2 ms |
+
+### The USB-A host and hubs
+
+The P4's USB host has no transaction translator, so a full-speed device (nearly every MIDI controller, the Launchkey Mini MK4 too) behind a high-speed hub does not enumerate. fifth starts the host **full-speed only**, which avoids that. To see the difference, plug a controller through a hub, then tap *Restart HS*: the unit restarts with the host at high speed, and the controller should be missing. *Restart FS-only* goes back. The choice is kept across restarts. What to try, in order: the Launchkey alone; the Launchkey through a powered hub; two controllers through the hub.
+
+The port's 5 V is switched on at start. Watch the Power check's current while the Launchkey is plugged in: that is the port's load on the battery.
+
+### The report
+
+Every result is also a line on both serial ports: the USB-C port's serial (`pio device monitor` on it) and UART0 on the M5-Bus (G37 TX, 115200). *Report* prints them all:
+
+```
+fifth hardware test 0.0.1-spike, board Tab5
+fifth check chip pass: P4 v1.3, 2 cores 360 MHz, PSRAM 32 MB, flash 16 MB, image for v1.x
+fifth check usb_host pass: FS-only: 2 devices, 1 MIDI, 14 messages
+...
+fifth summary 13 pass, 1 FAIL, 2 skipped, 1 open
+```
+
+Paste the report into the project thread: it is what the next steps are planned from.
+
+## MIDI wiring
+
+fifth maps companion's buses onto the Tab5's ports. Pins are M5Stack's (their Tab5 page and M5Unified's tables), not yet confirmed on hardware:
+
+| Bus | Tab5 port | Pin | M5-Bus pin |
+| --- | --- | --- | --- |
+| A, in and out | Port A (Grove), M5Stack's Unit MIDI as on companion | RX G54, TX G53 (*Swap Port A* swaps them) | |
+| B, out (the L6max on companion) | M5-Bus Port C TX | G6 | 16 |
+| C, out (external gear) | M5-Bus Port B out | G52 | 10 |
+| MIDI in | M5-Bus Port C RX | G7 | 15 |
+| Clock pulse | M5-Bus | G16 | 2 |
+| 3V3, GND | M5-Bus | | 12; 1, 3, 5 |
+
+The TRS outs take companion's 3.3 V wiring (its README): 33 Ω from 3V3 to the ring, 10 Ω from the TX pin to the tip, ground to the sleeve. The MIDI in needs the usual opto input (an H11L1 or 6N138 running at 3.3 V) between the jack and G7.
+
+Without any MIDI gear, a jumper from G52 (M5-Bus pin 10) to G7 (pin 15) lets the two UART checks test each other: *Send note* on MIDI out, and MIDI in counts it.
+
+## Layout
+
+```
+platformio.ini      tab5 and tab5x envs, Arduino 4.0, USB device on USB-C
+boards/             the two Tab5 boards (P4 v1.x, v3.x)
+src/main.cpp        the checks, the screen, the report
+src/checks.h        the checks' bookkeeping, pure (tested natively)
+src/usb_host_probe.h  the USB-A host: several devices, hubs, fsls_only, MIDI read
+src/board_tab5.h    pins and addresses, with where each comes from
+test/test_checks/   native tests of checks.h
+```
