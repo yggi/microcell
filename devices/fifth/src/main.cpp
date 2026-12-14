@@ -33,7 +33,7 @@
 using namespace fifth;
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.2-spike" // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.3-spike" // a release sets it (docs/releases.md)
 #endif
 
 // What the flasher finds in its flash over serial (ota/tag.h); fifth takes no updates over SysEx yet.
@@ -397,13 +397,26 @@ static void pollSensors() {
     if (!M5.Rtc.getDateTime(&dt)) {
       // An RX8130 that lost its backup holds no valid date (the weekday register is 0), and M5Unified
       // refuses to read it. Its own clock: set it to the build time once and see it run.
+      static bool rtcSetOk = false;
       if (!rtcBadSinceMs) rtcBadSinceMs = millis();
       if (!rtcWasSet && millis() - rtcBadSinceMs > 1000) {
         rtcWasSet = true;
-        M5.Rtc.setDateTime(buildTime());
+        rtcSetOk = M5.Rtc.setDateTime(buildTime());
+        // the flag register (0x1D) is write-0-to-clear: 0xFD clears VLF (bit 1, "voltage was low,
+        // time lost") alone (Epson RX8130CE application manual; read, not run)
+        M5.In_I2C.writeRegister8(board::ADDR_RX8130, 0x1D, 0xFD, 400000);
         detail(C_RTC, "held no valid time; set to the build time");
       } else if (rtcWasSet && millis() - rtcBadSinceMs > 5000) {
-        set(C_RTC, Status::Fail, "answers on I2C, but holds no valid time even after setting it");
+        // what it holds, for the next step: time and date (0x10-0x16), flag, control 0 and 1
+        uint8_t r[7] = {};
+        M5.In_I2C.readRegister(board::ADDR_RX8130, 0x10, r, sizeof(r), 400000);
+        const uint8_t f = M5.In_I2C.readRegister8(board::ADDR_RX8130, 0x1D, 400000);
+        const uint8_t c0 = M5.In_I2C.readRegister8(board::ADDR_RX8130, 0x1E, 400000);
+        const uint8_t c1 = M5.In_I2C.readRegister8(board::ADDR_RX8130, 0x1F, 400000);
+        char d[96];
+        std::snprintf(d, sizeof(d), "no valid time; set %s; 10-16 %02x %02x %02x %02x %02x %02x %02x; 1D-1F %02x %02x %02x",
+                      rtcSetOk ? "ok" : "REFUSED", r[0], r[1], r[2], r[3], r[4], r[5], r[6], f, c0, c1);
+        set(C_RTC, Status::Fail, d);
       } else {
         detail(C_RTC, "answers, but holds no valid time");
       }
