@@ -2,7 +2,24 @@
 
 The DAW-less brain on an **M5Stack Tab5** (ESP32-P4, 5" 1280 × 720 touchscreen). It grows out of companion: the Launchkey stays the hands, the Tab5 adds a screen, a USB host with room for a hub, a USB MIDI device port to cell-universe, a stereo codec and a 6–24 V input. The proposal it follows: [Tab5 as the central brain](https://claude.ai/artifact/Yau6GC9yAj77bWMFyjKqbq).
 
-**Today fifth is its hardware test**: one firmware that checks every part the brain needs, on screen, one by one. It stays as fifth's test mode once the brain's own firmware exists. Nothing here has run on a Tab5 yet; running it is how we find out.
+fifth has two modes in one image. **The brain** runs companion's engine (the library's `brain/`: clock, eight tracks, keys, the Cells loop, the gear on bus A, B and C, the Launchkey's pages and the controls) on the Tab5's ports, with the screen as its face. **The hardware test** checks every part the brain needs, on screen, one by one; all 17 checks passed on a Tab5 (P4 v1.3, ST7121 panel) on 2026-12-14. The plan it follows: [fifth: plan for the real firmware](https://claude.ai/artifact/P5DH5NkmftGU3phvnDwh47).
+
+Hold the screen while fifth starts to run the hardware test; *Hardware test* on the brain's screen does the same, and the test's header (*tap here to leave*) goes back. The mode is kept across restarts.
+
+## The brain
+
+| Port | What it carries |
+| --- | --- |
+| Bus A (Port A, Unit MIDI) | the SAM2695 and the Unit MIDI's DIN out, as on companion; opened the way round the hardware test's *Swap Port A* left it |
+| Bus B (M5-Bus G6) | the LiveTrak L6max's TRS out, as on companion |
+| Bus C (M5-Bus G52) | external gear's TRS out, as on companion |
+| USB-A | the Launchkey MK4 over TinyUSB's host: the first MIDI device, a Novation one first; its pages are companion's, unchanged |
+| USB-C cable "fifth" | MIDI clock out (with bus B and C) |
+| USB-C cable "fifth Config" | the configuration port: NRPN and SysEx of the microcell control protocol (identity model 6, the brain's controls at companion's NRPN) |
+
+The brain runs in a task of its own on core 0, every millisecond; the clock ticks in esp_timer's task, as on companion. The screen runs on core 1 and reads a snapshot the brain task writes every 20 ms; a touch is queued as a control write the brain task applies, as a set from the configuration port. Until the pages of the next step come (layouts as data), the screen is a status page: tempo, play state, track, the Launchkey's mode and bank, both USB ports, and *Play*, *Tempo -*, *Tempo +* and *Hardware test*.
+
+Not yet: the DIN ins (Port A RX, M5-Bus G7) and the music cable's input do nothing in the brain; the clock pulse on G16 is the test's alone. Nothing of the brain has run on a Tab5 yet.
 
 ## Build and flash
 
@@ -18,7 +35,7 @@ The first flash: connect USB-C, hold the power button until the green LED blinks
 
 It builds on pioarduino 61.04.00 (Arduino 4.0, ESP-IDF 6.1): the first core that puts the USB device on the Tab5's USB-C port (`ARDUINO_USB_PORT=1`) and whose USB host can run full-speed only (`fsls_only`). The rest of microcell stays on 53.03.13 for now. `boards/` holds the two boards: pioarduino's `m5stack-tab5-p4` without its build script and USB flags.
 
-## The checks
+## The hardware test
 
 Tap a check on the left to open it. Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply yet (no card, no MIDI breakout). Tap **Report** at the top right for the whole report, on the screen and on both serial ports; tap a check to go back.
 
@@ -82,15 +99,20 @@ Without any MIDI gear, a jumper from G52 (M5-Bus pin 10) to G7 (pin 15) lets the
 ## Layout
 
 ```
-platformio.ini      tab5 and tab5x envs, Arduino 4.0, USB device on USB-C
-boards/             the two Tab5 boards (P4 v1.x, v3.x)
-src/main.cpp        the checks, the screen, the report
-src/checks.h        the checks' bookkeeping, pure (tested natively)
-src/host_probe.h     what the USB-A check asks of a host stack; the controller's registers
-src/tiny_host_probe.h the USB-A host on TinyUSB: devices, hubs, MIDI read
-src/usb_host_probe.h  the USB-A host on ESP-USB: several devices, hubs, fsls_only, MIDI read
-src/board_tab5.h    pins and addresses, with where each comes from
-test/test_checks/   native tests of checks.h
+platformio.ini          tab5 and tab5x envs, Arduino 4.0, USB device on USB-C
+boards/                 the two Tab5 boards (P4 v1.x, v3.x)
+src/main.cpp            the common start (screen, prefs, USB-C), then one mode
+src/common.h            what both modes share: palette, prefs, USB-C device, UARTs, the TinyUSB host
+src/brain_mode.h        the brain on the Tab5's ports, its task, the status page
+src/controls.h          fifth's controls: the brain's rows, identity model 6 (tested natively)
+src/tiny_midi_link.h    the Launchkey for the brain: mc::UsbMidiLink on TinyUSB's host
+src/test/hardware_test.h the checks, their screen, the report
+src/checks.h            the checks' bookkeeping, pure (tested natively)
+src/host_probe.h        what the USB-A check asks of a host stack; the controller's registers
+src/tiny_host_probe.h   the USB-A host on TinyUSB: devices, hubs, MIDI read and queued
+src/usb_host_probe.h    the USB-A host on ESP-USB: several devices, hubs, fsls_only, MIDI read
+src/board_tab5.h        pins and addresses, with where each comes from
+test/                   native tests of checks.h and controls.h
 ```
 
 ### Pins the USB-C device moves

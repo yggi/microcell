@@ -42,10 +42,11 @@ export const DEVICES: readonly DeviceInfo[] = [
   { id: 'companion', name: 'KeyCompanion', model: 5, chips: ['esp32s3'], usb: 'none', updates: false, setupNetwork: 'AtomCompanion', host: 'keycompanion',
     downloadMode: 'hold its reset button (on the side) for about 2 seconds, until the green LED lights, then let go',
     blurb: 'The keyboard companion: a Launchkey’s pages, sequencer and gear profiles.' },
-  // Tab5: devices/fifth/README.md. Its USB-C carries MIDI ports named fifth and a serial port.
-  { id: 'fifth', name: 'fifth', chips: ['esp32p4'], usb: 'ports', updates: false,
+  // Tab5: devices/fifth/README.md. Its USB-C carries MIDI ports "fifth" and "fifth Config" (the
+  // control protocol, as ChromaField's) and a serial port; updates are a full flash for now.
+  { id: 'fifth', name: 'fifth', model: 6, chips: ['esp32p4'], usb: 'protocol', updates: false,
     downloadMode: 'hold its power button until the green LED blinks, then let go; the screen stays dark',
-    blurb: 'The brain on an M5Stack Tab5; today its hardware test.' },
+    blurb: 'The brain on an M5Stack Tab5: companion’s pages, sequencer and gear on a touchscreen, with its hardware test.' },
 ];
 
 export const deviceById = (id: string | undefined) => DEVICES.find((d) => d.id === id);
