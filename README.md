@@ -21,6 +21,7 @@ examples/
   light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)
 tools/
   chroma_golden/          replays one session on ChromaField's engine at a commit and now, compares every frame
+  companion_golden/       plays one session on companion at a commit and now, compares every byte it sends
   release/                what CI builds, checks and publishes as a release (docs/releases.md)
 web/
   flasher/                updates over USB MIDI and full flashes over USB serial, from a browser (on Pages at /flasher/)
