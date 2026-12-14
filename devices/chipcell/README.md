@@ -2,7 +2,7 @@
 
 A four-voice retro chip synth on an ESP32-S3 or ESP32-C3, built on microcell. It plays MIDI from DIN (and USB on the S3) and sounds from one GPIO as a 1-bit PDM stream: two resistors and two capacitors make a line out, one resistor drives a piezo. The engine (`lib/microcell_core/src/microcell/chip/`) recreates the tricks of 8-bit and 16-bit machines rather than any one chip: stepped pulse widths and PWM, a 4-bit triangle, pitched LFSR noise, 4-bit wavetables, ring mod and hard sync, arpeggios and sweeps stepped by a 50 or 60 Hz frame clock, the pseudo-echo, a resonant filter, bit crushing, and sound effects borrowing a melody voice for their length.
 
-Nothing here has run on hardware yet. The audio path (I2S PDM TX in DAC line mode, the inverted second pin) is read from ESP-IDF 5.3's `driver/i2s_pdm.h`; the wiring values are below with their sources.
+First run on hardware 2026-12-14 (an S3, a piezo on GPIO 4 through 680 Ω): it sounds right, the piezo was barely audible, which the output gain below now addresses (not yet heard again). The audio path (I2S PDM TX in DAC line mode, the inverted second pin) is read from ESP-IDF 5.3's `driver/i2s_pdm.h`; the wiring values are below with their sources.
 
 ## The two engines
 
@@ -120,7 +120,26 @@ The PDM stream is a bit stream of about 6 MHz whose average is the audio; two RC
  Audio A ──[470 Ω … 1 kΩ]── piezo ── GND
 ```
 
-A piezo is a capacitor (typically 10 to 50 nF): the resistor limits the current at each edge of the bit stream and, with the piezo's capacitance, low-passes it. 470 Ω is louder, 1 kΩ gentler on the pin. Set `out.mode` to *Piezo*: the mix then gets a 250 Hz high-pass (a piezo has no bass to spend the swing on) and twice the drive.
+A piezo is a capacitor (typically 10 to 50 nF): the resistor limits the current at each edge of the bit stream and, with the piezo's capacitance, low-passes it. 470 Ω is louder, 1 kΩ gentler on the pin. **Set `out.mode` to *Piezo***: the mix then gets a 250 Hz high-pass (a piezo has no bass to spend the swing on) and four times the line out's gain into a soft limiter, about 13 dB louder than *Line out* (the demos' RMS from about −20 to about −7 dBFS, `tools/render_demos.cpp` with the mode set). On *Line out* a piezo is barely audible.
+
+A piezo is loud only near its resonance (2 to 4 kHz for a 20 to 35 mm disc) and when it is mounted: glued by its rim over a hole or a small box it is many times louder than lying loose on a desk. A bare disc gives low notes almost nothing; the triangle and filter-bass programs are the quietest on it.
+
+### Piezo, silenced by plugging in a line cable
+
+A switched jack's normally closed contact can carry the piezo's ground: with no plug the piezo plays, and plugging a cable in opens the contact, leaving the line out alone. Both hang from Audio A (the pin drives the piezo's resistor and the line filter's 1 kΩ together, a few mA).
+
+```
+ Audio A ──┬──[680 Ω]── piezo ── switch lug ┐  (closed with no plug)
+ (GPIO 4)  │                    ring lug ───┴── GND
+           │
+           └── line out filter (above) ──────── tip lug
+ GND ────────────────────────────────────────── sleeve lug
+```
+
+- Use the contact that opens on insertion and is **not** joined to the tip: on a stereo switched jack (5 lugs: tip, tip switch, ring, ring switch, sleeve) that is the ring's switch, with the ring lug grounded. A mono jack whose only switch touches the tip lug can't do it: the piezo would hang on the line out.
+- The output stays mono on the tip; a stereo cable hears it on the left only.
+- Plugging in doesn't change `out.mode`: set *Line out* when you use the jack. On *Piezo* the line out carries the high-passed, limited mix, harsh into a speaker.
+- *Piezo bridged* can't share a jack this way: it has no ground.
 
 ### Piezo bridged, from two GPIOs
 
