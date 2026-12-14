@@ -38,6 +38,7 @@ namespace mc {
 //   34 ROUTES_STORE                    -> 7F ACK 34 | 7E NAK 34 reason (kept in NVS)
 //   35 ROUTES_DEFAULT                  -> 7F ACK 35 (the firmware's routes again, not yet stored)
 //   40..48 updates                     the configuration port only (ota/receiver.h, docs)
+//   60..64 setup                       chip, flash, MAC; Wi-Fi and host name (setup_sysex.h, docs)
 //   50 FRAME?                          -> 51 FRAME w(u14) h(u14) row(u14) rows last <rgb packed 8-to-7>,
 //                                         in parts of whole rows; the configuration port only (else
 //                                         NAK 50 13), at most 15 a second (else NAK 50 05)
@@ -155,8 +156,19 @@ public:
   uint8_t configPortId() const { return configPort; }
   // A device with routes hands over its live table; without one, the route commands are unknown.
   void setRoutes(route::RouteTable* t) { routes = t; }
-  // Updates over SysEx (ota/receiver.h); without one, their commands are unknown.
-  void setExtension(SysExExtension* e) { extension = e; }
+  // Commands a device adds (updates, ota/receiver.h; setup, setup_sysex.h), each owning its own
+  // range; without one, its commands are unknown. Up to MAX_EXTENSIONS, the first that owns wins.
+  // setExtension makes `e` the only one (nullptr none); addExtension adds one beside the others.
+  static constexpr size_t MAX_EXTENSIONS = 4;
+  void setExtension(SysExExtension* e) {
+    extensionCount = 0;
+    addExtension(e);
+  }
+  bool addExtension(SysExExtension* e) {
+    if (!e || extensionCount >= MAX_EXTENSIONS) return false;
+    extensions[extensionCount++] = e;
+    return true;
+  }
   // A device with light hands over its frame; without one, FRAME? is unknown.
   void setFrames(FrameSource* f) { frames = f; }
 
@@ -207,8 +219,9 @@ public:
     const uint8_t cmd = d[4];
     const uint8_t* p = d + 5;
     const size_t plen = len - 6; // between cmd and F7
-    if (extension && extension->owns(cmd)) {
-      extension->handle(cmd, p, plen, out, configPort != 0xFF && port == configPort);
+    for (size_t e = 0; e < extensionCount; ++e) {
+      if (!extensions[e]->owns(cmd)) continue;
+      extensions[e]->handle(cmd, p, plen, out, configPort != 0xFF && port == configPort);
       return true;
     }
     switch (cmd) {
@@ -307,7 +320,8 @@ private:
   Sel sel[16];
   uint8_t bank[16] = {};
   route::RouteTable* routes = nullptr;
-  SysExExtension* extension = nullptr;
+  SysExExtension* extensions[MAX_EXTENSIONS] = {};
+  size_t extensionCount = 0;
   FrameSource* frames = nullptr;
   bool framed = false;
   uint32_t lastFrameMs = 0;

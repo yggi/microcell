@@ -126,7 +126,7 @@ python3 tools/release/release.py manifest --target chipcell/s3-supermini --versi
 
 ## The flasher
 
-`web/flasher/` ([its README](../web/flasher/README.md)), on Pages at `/flasher/`, reads `firmware/index.json` beside it.
+`web/flasher/` ([its README](../web/flasher/README.md)), on Pages at `/flasher/`, reads `firmware/index.json` beside it. Seven steps: the browser's capabilities; the device found over MIDI first, then over serial; its board and the firmware it can take; what will be overwritten, confirmed; the flash with progress and log; its restart checked, then its host name and Wi-Fi set over the cable (setup, `60`–`64`); a link to its page.
 
 - **Update** (Web MIDI, the configuration port): the device's status, the app fetched and checked (SHA-256 and signature, in the browser), sent, the reboot waited for, the new version confirmed, its own checks waited for. If the device comes back on the old version, it says so.
 - **Full flash** (Web Serial, esptool-js): the ROM's download mode reached by `48` or the BOOT button; nvs and the partition table read first, nvs offered for download; every file written at its offset, each checked by MD5; a changed partition table said.

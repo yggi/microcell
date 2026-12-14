@@ -8,50 +8,147 @@
 </head>
 <body>
   <main>
-    <h1>microcell flasher</h1>
-    <p class="lead">Plug a microcell device in by USB. This page finds it over MIDI and updates it; where its firmware is too old for that, it walks you through a full flash over USB. Chrome or Edge on a computer.</p>
+    <header>
+      <h1>microcell flasher</h1>
+      <p class="lead">Firmware for your microcell device, step by step, over its USB cable.</p>
+    </header>
 
-    <section>
-      <h2>Your device</h2>
-      <p id="device" class="status">Looking for microcell devices over MIDI…</p>
-      <label id="pick-wrap" hidden>Device <select id="pick"></select></label>
-      <button id="look" class="quiet">Look again</button>
+    <nav aria-label="Steps">
+      <ol id="steps">
+        <li data-step="1"><button type="button">Browser</button></li>
+        <li data-step="2"><button type="button">Device</button></li>
+        <li data-step="3"><button type="button">Firmware</button></li>
+        <li data-step="4"><button type="button">Confirm</button></li>
+        <li data-step="5"><button type="button">Flash</button></li>
+        <li data-step="6"><button type="button">Restart and Wi-Fi</button></li>
+        <li data-step="7"><button type="button">Open</button></li>
+      </ol>
+    </nav>
+
+    <section class="step" data-step="1" aria-labelledby="h1">
+      <h2 id="h1"><span class="n">1</span> Check this browser</h2>
+      <p class="info">The flasher talks to your device over MIDI (to find and update it) and over serial (to flash it whole).</p>
+      <ul id="caps" class="checks"></ul>
+      <div class="actions">
+        <button id="allow-midi" class="primary" hidden>Allow MIDI</button>
+        <button id="recheck" class="quiet">Check again</button>
+        <button id="to-2" class="primary next">Next: find the device</button>
+      </div>
     </section>
 
-    <section>
-      <h2>Firmware</h2>
-      <label>Release <select id="release"></select></label>
-      <label>Board <select id="board"></select></label>
-      <p id="release-info" class="info"></p>
-    </section>
-
-    <section id="action">
-      <p id="offer" class="status"></p>
-      <button id="update" class="primary" hidden>Update</button>
-      <button id="confirm" class="primary" hidden>Keep the running firmware</button>
-      <progress id="progress" max="1" value="0" hidden></progress>
-    </section>
-
-    <section>
-      <details id="full">
-        <summary><h2>Full flash over USB</h2></summary>
-        <p class="info">Rewrites bootloader, partition table and firmware. Needed once for a device whose firmware is older than updates over MIDI, or when an update can't help. Its settings stay, and are read first and offered for download.</p>
-        <ol>
-          <li id="step-download">Put the device in download mode:
-            <button id="bootloader" hidden>Reboot it into download mode</button>
-            <span id="by-hand">hold its <b>BOOT</b> button, tap <b>RESET</b> (or plug it in while holding BOOT), then let go. Its MIDI ports disappear; a serial port takes their place.</span>
-          </li>
-          <li>Check the board above matches yours.</li>
-          <li><button id="flash" class="primary">Choose the serial port and flash</button>
-            <span class="info">Pick the one named like “USB JTAG/serial debug unit”, “CP210x” or “CH340”. If the list is empty, the device isn't in download mode yet.</span>
-            <button id="any-port" class="quiet">Show every serial port</button>
-          </li>
+    <section class="step" data-step="2" aria-labelledby="h2">
+      <h2 id="h2"><span class="n">2</span> Find your device</h2>
+      <p class="info">Plug it in by USB. It is asked over MIDI first; if nothing answers, find it by its serial port.</p>
+      <div id="midi-find">
+        <h3>Over MIDI</h3>
+        <ul id="ports" class="checks"></ul>
+        <div id="found" class="choices"></div>
+        <div class="actions"><button id="look" class="quiet">Look again</button></div>
+      </div>
+      <details id="serial-find">
+        <summary><h3>Over USB serial</h3></summary>
+        <ol class="howto">
+          <li>Put the device in download mode: hold its <b>BOOT</b> button, tap <b>RESET</b> (or plug it in while holding BOOT), then let go. A Tab5: hold its power button until the green LED blinks. Its MIDI ports go away and a serial port appears.</li>
+          <li><button id="serial-pick" class="primary">Choose its serial port</button> <button id="serial-any" class="quiet">Show every serial port</button>
+            <p class="info">Pick the one named like “USB JTAG/serial debug unit”, “CP210x” or “CH340”. An empty list means the device isn’t in download mode yet.</p></li>
         </ol>
-        <a id="nvs" hidden download>Download the settings read before flashing</a>
+        <p id="serial-state" class="status"></p>
+        <progress id="serial-progress" max="1" value="0" hidden></progress>
       </details>
+      <div class="actions">
+        <button class="back quiet" data-to="1">Back</button>
+        <button id="to-3" class="primary next">Next: choose firmware</button>
+      </div>
     </section>
 
-    <pre id="log" aria-live="polite"></pre>
+    <section class="step" data-step="3" aria-labelledby="h3">
+      <h2 id="h3"><span class="n">3</span> Your device and its firmware</h2>
+      <div id="device-card" class="card"></div>
+      <div id="pending" class="notice" hidden>
+        <p id="pending-text"></p>
+        <button id="keep" class="primary">Keep the running firmware</button>
+      </div>
+      <label id="device-pick-wrap" hidden>Which device is it? <select id="device-pick"></select></label>
+      <label>Board <select id="board"></select></label>
+      <p id="board-why" class="info"></p>
+      <h3>Firmware</h3>
+      <div id="firmware" class="choices"></div>
+      <div class="actions">
+        <button class="back quiet" data-to="2">Back</button>
+        <button id="to-4" class="primary next">Next: confirm</button>
+      </div>
+    </section>
+
+    <section class="step" data-step="4" aria-labelledby="h4">
+      <h2 id="h4"><span class="n">4</span> Confirm</h2>
+      <p id="headline" class="status"></p>
+      <ul id="warnings" class="warnings"></ul>
+      <table id="overwrites">
+        <thead><tr><th>What</th><th>Where</th><th></th><th>What happens</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <label id="force-full-wrap" hidden><input type="checkbox" id="force-full"> Flash it whole over USB serial instead</label>
+      <label class="understood"><input type="checkbox" id="understood"> I understand what will be overwritten</label>
+      <div class="actions">
+        <button class="back quiet" data-to="3">Back</button>
+        <button id="go" class="danger" disabled>Flash</button>
+      </div>
+    </section>
+
+    <section class="step" data-step="5" aria-labelledby="h5">
+      <h2 id="h5"><span class="n">5</span> Flashing</h2>
+      <p id="phase" class="status"></p>
+      <div class="bar"><progress id="progress" max="1" value="0"></progress><span id="percent">0 %</span></div>
+      <div id="serial-needed" hidden>
+        <p id="serial-needed-text" class="info"></p>
+        <button id="serial-go" class="primary">Choose its serial port and flash</button>
+        <button id="serial-go-any" class="quiet">Show every serial port</button>
+      </div>
+      <a id="nvs" hidden download>Download the settings read before flashing</a>
+      <details id="flash-details">
+        <summary>Log</summary>
+        <pre id="flash-log" aria-live="polite"></pre>
+      </details>
+      <div class="actions">
+        <button id="retry" class="quiet" hidden>Back to confirm</button>
+        <button id="to-6" class="primary next" hidden>Next: check it restarted</button>
+      </div>
+    </section>
+
+    <section class="step" data-step="6" aria-labelledby="h6">
+      <h2 id="h6"><span class="n">6</span> Restart and Wi-Fi</h2>
+      <p id="restart" class="status"></p>
+      <div id="wifi" hidden>
+        <h3>Wi-Fi and its name</h3>
+        <p class="info">Set it here over the cable; the device joins and says how it went.</p>
+        <label>Host name <input id="host" autocomplete="off" spellcheck="false" placeholder="chipcell"> <span class="suffix">.local</span></label>
+        <label>Network <input id="ssid" autocomplete="off" spellcheck="false" placeholder="your Wi-Fi’s name"></label>
+        <label>Password <input id="pass" type="password" autocomplete="off" placeholder="unchanged if left empty"></label>
+        <div class="actions"><button id="join" class="primary">Save and test</button></div>
+        <p id="join-state" class="status"></p>
+      </div>
+      <p id="wifi-elsewhere" class="info" hidden></p>
+      <div class="actions">
+        <button id="look-after" class="quiet">Look for it again</button>
+        <button id="to-7" class="primary next">Next: open it</button>
+      </div>
+    </section>
+
+    <section class="step" data-step="7" aria-labelledby="h7">
+      <h2 id="h7"><span class="n">7</span> Open your device</h2>
+      <p id="connectivity" class="status"></p>
+      <p id="links" class="links"></p>
+      <p class="info" id="local-note"></p>
+      <div class="actions">
+        <button id="check-net" class="quiet">Check again</button>
+        <button id="again" class="quiet">Flash another device</button>
+      </div>
+    </section>
+
+    <details id="all">
+      <summary>Everything this page did</summary>
+      <pre id="log"></pre>
+    </details>
   </main>
   <script type="module" src="flasher.js"></script>
 </body>

@@ -19,6 +19,7 @@
 #include <microcell/ota/health_esp.h>
 #include <microcell/ota/receiver_esp.h>
 #include <microcell/out/audio_pdm.h>
+#include <microcell/setup_sysex_esp.h>
 #include <microcell/storage.h>
 #include <microcell/uart_midi.h>
 #include <microcell/usb_device_midi.h>
@@ -34,6 +35,8 @@ static mc::Storage wifiStore(board::chipcell::NVS_WIFI_NS);
 static mc::UartMidiIn midiUart;
 static mc::UsbDeviceMidi midiUsb;
 static mc::NetShell net(wifiStore, nullptr, board::chipcell::NET_CONFIG);
+static mc::NetShellSetup setupPort(net);
+static mc::SetupSysEx setupSysEx(setupPort);
 static mc::NetHttpSync http(80);
 using AudioOut = mc::out::AudioPdm;
 static AudioOut audio;
@@ -462,6 +465,7 @@ void setup() {
                 static_cast<int>(pins[2]), static_cast<int>(pins[3]), midiUsb.isSupported() ? "on" : "off");
   updates.setVersion(CHIPCELL_VERSION);
   protocol.setExtension(&updates);
+  protocol.addExtension(&setupSysEx);
   health.pass(mc::ota::CHECK_SETUP);
 }
 

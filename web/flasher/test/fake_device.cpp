@@ -3,6 +3,9 @@
 // SysEx message in hex, optionally prefixed "<port> "; each line out is a reply in hex.
 //   fake_device <slot file> [--model N] [--chip N] [--slot BYTES] [--drop EVERY] [--device ID]
 //               [--version V] [--pending 1]   (pending: kept once confirmed, as its checks would)
+//               [--setup 0] [--flash BYTES] [--host H] [--network N] [--password P]
+// Setup (60-64, setup_sysex.h) answers unless --setup 0: a network set is joined two asks later,
+// unless its password is "wrongpass", when the device opens its setup network instead.
 // The slot is written to <slot file> when an update is finished. Signatures: any but all zeros.
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +17,7 @@
 #include <microcell/control_protocol.h>
 #include <microcell/controls.h>
 #include <microcell/ota/receiver.h>
+#include <microcell/setup_sysex.h>
 
 using namespace mc;
 
@@ -59,6 +63,45 @@ struct Host : ControlHost {
   bool slotValue(uint8_t, uint8_t, uint16_t, float&) override { return false; }
 };
 
+struct FakeNet : SetupPort {
+  uint32_t flash = 4u * 1024 * 1024;
+  std::string host = "chipcell", network, password, joined, ip;
+  setup::NetState state = setup::NetState::Off;
+  int asks = 0;
+  setup::About about() override {
+    setup::About a;
+    a.chip = 9;
+    a.revision = 2;
+    a.flash = flash;
+    const uint8_t mac[6] = {0xdc, 0x54, 0x75, 0xc1, 0x02, 0xff};
+    memcpy(a.mac, mac, 6);
+    return a;
+  }
+  setup::Net net() override {
+    if (state == setup::NetState::Joining && ++asks >= 2) {
+      if (password == "wrongpass") { state = setup::NetState::SetupNetwork; joined = "ChipCell-Setup"; ip = "192.168.4.1"; }
+      else { state = setup::NetState::Joined; joined = network; ip = "192.168.1.23"; }
+    }
+    setup::Net n;
+    n.state = state;
+    n.rssi = state == setup::NetState::Joined ? -58 : 0;
+    n.host = host.c_str();
+    n.network = network.c_str();
+    n.joined = joined.c_str();
+    n.ip = ip.c_str();
+    return n;
+  }
+  bool setNet(const char* h, const char* nw, const char* pw) override {
+    if (*h) host = h;
+    if (*nw) { network = nw; password = pw; }
+    else if (*pw) password = pw;
+    state = network.empty() ? setup::NetState::SetupNetwork : setup::NetState::Joining;
+    asks = 0;
+    joined = ip = "";
+    return true;
+  }
+};
+
 static const Control CTL[] = {{"a", "A", "G", 0, CtlType::Int, 0, 1, 0, 1, CTL_NO_CC, 0, nullptr, 0, ""}};
 
 int main(int argc, char** argv) {
@@ -67,7 +110,8 @@ int main(int argc, char** argv) {
   flash.path = argv[1];
   int model = 2, chip = 9, drop = 0;
   std::string device = "chipcell", version = "0.0.1";
-  bool pending = false;
+  bool pending = false, withSetup = true;
+  FakeNet fakeNet;
   for (int i = 2; i + 1 < argc; i += 2) {
     std::string k = argv[i];
     if (k == "--model") model = atoi(argv[i + 1]);
@@ -77,6 +121,11 @@ int main(int argc, char** argv) {
     else if (k == "--device") device = argv[i + 1];
     else if (k == "--version") version = argv[i + 1];
     else if (k == "--pending") pending = atoi(argv[i + 1]) != 0;
+    else if (k == "--setup") withSetup = atoi(argv[i + 1]) != 0;
+    else if (k == "--flash") fakeNet.flash = static_cast<uint32_t>(atol(argv[i + 1]));
+    else if (k == "--host") fakeNet.host = argv[i + 1];
+    else if (k == "--network") { fakeNet.network = argv[i + 1]; fakeNet.joined = fakeNet.network; fakeNet.ip = "192.168.1.23"; fakeNet.state = setup::NetState::Joined; }
+    else if (k == "--password") fakeNet.password = argv[i + 1];
   }
   static const DeviceDecl DEV = {device.c_str(), "Fake", "0.0.1", static_cast<uint8_t>(model), CTL, 1, nullptr, 0, {0, 0, false}};
   ControlTable table(DEV);
@@ -88,6 +137,8 @@ int main(int argc, char** argv) {
   rx.setPending(pending);
   proto.setConfigPort(1);
   proto.setExtension(&rx);
+  SetupSysEx setupExt(fakeNet);
+  if (withSetup) proto.addExtension(&setupExt);
   Out out;
   std::string line;
   long dataSeen = 0;

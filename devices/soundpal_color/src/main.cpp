@@ -29,6 +29,7 @@
 #include <microcell/out/audio_pdm.h>
 #include <microcell/out/light.h>
 #include <microcell/out/ws2812.h>
+#include <microcell/setup_sysex_esp.h>
 #include <microcell/route/router.h>
 #include <microcell/sig/sig.h>
 #include <microcell/storage.h>
@@ -50,6 +51,8 @@ static mc::Storage appStore(bsp::NVS_APP_NS);
 static mc::Storage wifiStore(bsp::NVS_WIFI_NS);
 static mc::UsbDeviceMidi midiUsb;
 static mc::NetShell net(wifiStore, nullptr, bsp::NET_CONFIG);
+static mc::NetShellSetup setupPort(net);
+static mc::SetupSysEx setupSysEx(setupPort);
 static mc::NetHttpSync http(80);
 using AudioOut = mc::out::AudioPdm;
 static AudioOut audio;
@@ -739,6 +742,7 @@ void setup() {
   if (bad >= 0) mc::logPrintf("controls.h: control %d (%s) is malformed", bad, controlTable.at(bad).id);
   protocol.setRoutes(&routeTable);
   protocol.setFrames(&fieldFrames);
+  protocol.addExtension(&setupSysEx);
   loadState();
 
   midiUsb.begin(bsp::USB_PRODUCT_NAME, bsp::USB_MANUFACTURER, 2, bsp::USB_CABLE_NAMES);
