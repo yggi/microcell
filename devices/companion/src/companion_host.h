@@ -1,0 +1,213 @@
+#pragma once
+// Companion's controls (controls.h) read and set by number: what the configuration port's NRPN and
+// SysEx reach (mc::ControlProtocol). A set sends what the surface's encoder for the same thing sends
+// (controller.h's apply*Encoder), through the same voices and gear, so a value set from cell-universe
+// and one turned on the Launchkey sound alike. No program banks: recall and slots answer none.
+#include <cstdio>
+#include <microcell/cells/bridge.h>
+#include <microcell/control_protocol.h>
+#include <microcell/controls.h>
+#include <microcell/scales.h>
+#include "controls.h"
+#include "routes.h"
+#include "tracks.h"
+
+namespace companion {
+
+// The lists the controls index are the firmware's own: same count, same order.
+constexpr bool sameName(const char* a, const char* b) { return *a == *b && (*a == 0 || sameName(a + 1, b + 1)); }
+constexpr bool namesMatch() {
+  for (uint8_t r = 0; r < routes::COUNT; ++r)
+    if (!sameName(ROUTES[r].shortName, ROUTE_NAMES[r])) return false;
+  for (uint8_t i = 0; i < 6; ++i)
+    if (!sameName(Sequencer::DIV_NAMES[i], RATES[i])) return false;
+  return true;
+}
+static_assert(sizeof(ROUTE_NAMES) / sizeof(ROUTE_NAMES[0]) == routes::COUNT, "a route without its name");
+static_assert(sizeof(SCALES) / sizeof(SCALES[0]) == static_cast<size_t>(mc::ScaleType::Count), "scales differ");
+static_assert(sizeof(QUANTIZE) / sizeof(QUANTIZE[0]) == static_cast<size_t>(mc::QuantizeMode::Count), "quantize modes differ");
+static_assert(sizeof(RATES) / sizeof(RATES[0]) == 6, "rates differ");
+static_assert(namesMatch(), "route or rate names differ from the firmware's");
+
+class Host : public mc::ControlHost {
+public:
+  using ChangedFn = void (*)(void* ctx);
+
+  Host(const mc::ControlTable& t, Outputs& o, Sequencer& s, mc::TransposeEngine& tr, mc::cells::Bridge& c)
+      : table(t), out(o), seq(s), keys(tr), cells(c) {}
+
+  // Called after every set, so the surface and the screen redraw what changed under them.
+  void onChanged(ChangedFn fn, void* ctx) { changedFn = fn; changedCtx = ctx; }
+
+  float get(uint16_t index) override {
+    if (index >= table.size()) return 0;
+    const uint16_t n = table.at(index).nrpn;
+    if (n >= STRIP_NRPN_BASE && n < STRIP_NRPN_BASE + 8 * STRIP_NRPN_STRIDE) {
+      const auto& s = out.l6.strip(static_cast<uint8_t>((n - STRIP_NRPN_BASE) / STRIP_NRPN_STRIDE));
+      switch ((n - STRIP_NRPN_BASE) % STRIP_NRPN_STRIDE) {
+        case SP_LEVEL: return s.level;
+        case SP_PAN: return s.pan;
+        case SP_MUTE: return s.muted;
+        case SP_SOLO: return s.solo;
+      }
+      return 0;
+    }
+    if (n >= TRACK_NRPN_BASE && n < TRACK_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_NRPN_STRIDE) {
+      const Track& t = seq.track(static_cast<uint8_t>((n - TRACK_NRPN_BASE) / TRACK_NRPN_STRIDE));
+      switch ((n - TRACK_NRPN_BASE) % TRACK_NRPN_STRIDE) {
+        case TP_ROUTE: return t.bus;
+        case TP_CHANNEL: return t.midiCh;
+        case TP_PROGRAM: return t.program;
+        case TP_BANK: return t.bank;
+        case TP_VOLUME: return t.volume;
+        case TP_PAN: return t.pan;
+        case TP_REVERB: return t.reverb;
+        case TP_CHORUS: return t.chorus;
+        case TP_CUTOFF: return t.cutoff;
+        case TP_RESONANCE: return t.resonance;
+        case TP_ATTACK: return t.attack;
+        case TP_DECAY: return t.decay;
+        case TP_RELEASE: return t.release;
+        case TP_MUTE: return t.muted;
+        case TP_SOLO: return t.solo;
+        case TP_TRANSPOSE_FOLLOW: return t.transposeFollow;
+        case TP_SCALE_LOCK: return t.scaleLock;
+        case TP_LENGTH: return t.length;
+        case TP_RATE: return t.clockDivIdx;
+        case TP_SWING: return t.swing;
+      }
+      return 0;
+    }
+    const auto& g = out.sam.globals();
+    switch (n) {
+      case N_BPM: return seq.bpm();
+      case N_PLAY: return seq.isPlaying();
+      case N_SWING: return seq.globalSwing();
+      case N_RECORD: return seq.isRecording();
+      case N_PANIC: return 0;
+      case N_ROOT: return keys.rootNote;
+      case N_SCALE: return static_cast<uint8_t>(keys.scale);
+      case N_SCALE_LOCK: return keys.scaleLocked;
+      case N_QUANTIZE: return static_cast<uint8_t>(keys.quantize);
+      case N_BASS_SPLIT: return keys.bassFollowSplit;
+      case N_SAM_VOLUME: return g.masterVol;
+      case N_SAM_REV_TYPE: return g.reverbType;
+      case N_SAM_REV_LEVEL: return g.reverbLevel;
+      case N_SAM_REV_TIME: return g.reverbTime;
+      case N_SAM_CHO_TYPE: return g.chorusType;
+      case N_SAM_CHO_LEVEL: return g.chorusLevel;
+      case N_SAM_CHO_DEPTH: return g.chorusDepth;
+      case N_CIRCUIT_FILTER: return out.circuit.masterFilter();
+      case N_CELLS_MUTE: return cells.loopPlayer().isMuted();
+      case N_CELLS_TRANSPOSE: return cells.loopPlayer().isTransposeFollow();
+      case N_L6_CHANNEL: return out.l6.ccMap().midiCh;
+    }
+    return 0;
+  }
+
+  void set(uint16_t index, float value) override {
+    if (index >= table.size()) return;
+    const mc::Control& c = table.at(index);
+    if (value < c.lo) value = c.lo;
+    if (value > c.hi) value = c.hi;
+    const uint8_t v = static_cast<uint8_t>(value + 0.5f);
+    const bool on = v != 0;
+    const uint16_t n = c.nrpn;
+    if (n >= STRIP_NRPN_BASE && n < STRIP_NRPN_BASE + 8 * STRIP_NRPN_STRIDE) setStrip(static_cast<uint8_t>((n - STRIP_NRPN_BASE) / STRIP_NRPN_STRIDE), (n - STRIP_NRPN_BASE) % STRIP_NRPN_STRIDE, v);
+    else if (n >= TRACK_NRPN_BASE && n < TRACK_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_NRPN_STRIDE) setTrack(static_cast<uint8_t>((n - TRACK_NRPN_BASE) / TRACK_NRPN_STRIDE), (n - TRACK_NRPN_BASE) % TRACK_NRPN_STRIDE, v);
+    else {
+      auto& sam = out.sam;
+      switch (n) {
+        case N_BPM: seq.setBpm(v); break;
+        case N_PLAY: if (on != seq.isPlaying()) { if (on) seq.start(); else seq.stop(); } break;
+        case N_SWING: seq.setGlobalSwing(v); break;
+        case N_RECORD: if (on != seq.isRecording()) seq.toggleRecord(); break;
+        case N_PANIC: if (on) { cells.loopPlayer().flushActiveNotes(); seq.panic(); } break;
+        case N_ROOT: keys.rootNote = v; keys.save(); break;
+        case N_SCALE: keys.scale = static_cast<mc::ScaleType>(v); keys.save(); break;
+        case N_SCALE_LOCK: keys.scaleLocked = on; keys.save(); break;
+        case N_QUANTIZE: keys.quantize = static_cast<mc::QuantizeMode>(v); keys.save(); break;
+        case N_BASS_SPLIT: keys.bassFollowSplit = on; keys.save(); break;
+        case N_SAM_VOLUME: sam.setMasterVolume(v); break;
+        case N_SAM_REV_TYPE: sam.setReverbType(v); break;
+        case N_SAM_REV_LEVEL: sam.setReverbLevel(v); break;
+        case N_SAM_REV_TIME: sam.setReverbTime(v); break;
+        case N_SAM_CHO_TYPE: sam.setChorusType(v); break;
+        case N_SAM_CHO_LEVEL: sam.setChorusLevel(v); break;
+        case N_SAM_CHO_DEPTH: sam.setChorusDepth(v); break;
+        case N_CIRCUIT_FILTER: out.circuit.setMasterFilter(v); break;
+        case N_CELLS_MUTE: cells.loopPlayer().setMuted(on); break;
+        case N_CELLS_TRANSPOSE: cells.loopPlayer().setTransposeFollow(on); break;
+        case N_L6_CHANNEL: out.l6.ccMap().midiCh = v; out.l6.saveMap(); break;
+        default: return;
+      }
+    }
+    if (changedFn) changedFn(changedCtx);
+  }
+
+  bool recall(uint8_t, uint8_t) override { return false; }
+  uint8_t slotCount(uint8_t) override { return 0; }
+  const char* slotName(uint8_t, uint8_t) override { return ""; }
+  bool slotValue(uint8_t, uint8_t, uint16_t, float&) override { return false; }
+
+  void versionBytes(uint8_t b[4]) override {
+    int v[3] = {0, 0, 0};
+    sscanf(table.device().version, "%d.%d.%d", &v[0], &v[1], &v[2]);
+    for (int k = 0; k < 3; ++k) b[k] = static_cast<uint8_t>(v[k] & 0x7F);
+    b[3] = 0;
+  }
+
+private:
+  // As the Sound, Tone, Mixer and Track config encoders do it.
+  void setTrack(uint8_t i, uint8_t p, uint8_t v) {
+    Track& t = seq.track(i);
+    auto& voices = out.voices;
+    switch (p) {
+      case TP_ROUTE:
+        if (v != t.bus) { seq.withLock([&]() { seq.flushTrackNotes(i); t.bus = v; }); seq.saveTrackConfigs(); }
+        break;
+      case TP_CHANNEL:
+        if (v != t.midiCh) { seq.withLock([&]() { seq.flushTrackNotes(i); t.midiCh = v; }); seq.saveTrackConfigs(); }
+        break;
+      case TP_PROGRAM: t.program = v; voices.program(t.bus, t.midiCh, t.bank, t.program); seq.saveTrackConfigs(); break;
+      case TP_BANK: t.bank = v; voices.program(t.bus, t.midiCh, t.bank, t.program); seq.saveTrackConfigs(); break;
+      case TP_VOLUME: t.volume = v; if (!seq.isTrackEffectivelyMuted(i)) voices.cc(t.bus, t.midiCh, 7, t.volume); break;
+      case TP_PAN: t.pan = v; voices.cc(t.bus, t.midiCh, 10, t.pan); break;
+      case TP_REVERB: t.reverb = v; voices.cc(t.bus, t.midiCh, 91, t.reverb); break;
+      case TP_CHORUS: t.chorus = v; voices.cc(t.bus, t.midiCh, 93, t.chorus); break;
+      case TP_CUTOFF: t.cutoff = v; voices.tone(t.bus, t.midiCh, mc::voice::Tone::Cutoff, v); break;
+      case TP_RESONANCE: t.resonance = v; voices.tone(t.bus, t.midiCh, mc::voice::Tone::Resonance, v); break;
+      case TP_ATTACK: t.attack = v; voices.tone(t.bus, t.midiCh, mc::voice::Tone::Attack, v); break;
+      case TP_DECAY: t.decay = v; voices.tone(t.bus, t.midiCh, mc::voice::Tone::Decay, v); break;
+      case TP_RELEASE: t.release = v; voices.tone(t.bus, t.midiCh, mc::voice::Tone::Release, v); break;
+      case TP_MUTE: t.muted = v != 0; seq.syncTrackMutes(); break;
+      case TP_SOLO: t.solo = v != 0; seq.syncTrackMutes(); break;
+      case TP_TRANSPOSE_FOLLOW: t.transposeFollow = v != 0; seq.saveTrackConfigs(); break;
+      case TP_SCALE_LOCK: t.scaleLock = v != 0; seq.saveTrackConfigs(); break;
+      case TP_LENGTH: t.length = v; break;
+      case TP_RATE: t.clockDivIdx = v; break;
+      case TP_SWING: t.swing = v; break;
+    }
+  }
+
+  // As the L6max mixer's encoders and pads do it.
+  void setStrip(uint8_t i, uint8_t p, uint8_t v) {
+    auto& l6 = out.l6;
+    switch (p) {
+      case SP_LEVEL: l6.setLevel(i, v); break;
+      case SP_PAN: l6.setPan(i, v); break;
+      case SP_MUTE: if ((v != 0) != l6.strip(i).muted) l6.toggleMute(i); break;
+      case SP_SOLO: if ((v != 0) != l6.strip(i).solo) l6.toggleSolo(i); break;
+    }
+  }
+
+  const mc::ControlTable& table;
+  Outputs& out;
+  Sequencer& seq;
+  mc::TransposeEngine& keys;
+  mc::cells::Bridge& cells;
+  ChangedFn changedFn = nullptr;
+  void* changedCtx = nullptr;
+};
+
+}  // namespace companion

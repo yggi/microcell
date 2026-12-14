@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <M5Unified.h>
 #include <microcell/clock.h>
+#include <microcell/control_protocol.h>
 #include <microcell/log.h>
 #include <microcell/net_http_sync.h>
 #include <microcell/net_shell.h>
@@ -10,8 +11,10 @@
 #include <microcell/uart_midi.h>
 #include <microcell/usb_midi_host.h>
 #include "atom_display.h"
+#include "controls.h"
 #include "board_atoms3r.h"
 #include <microcell/cells/bridge.h>
+#include "companion_host.h"
 #include "companion_web.h"
 #include "controller.h"
 #include "devices/launchkey_mk4_card.h"
@@ -52,6 +55,14 @@ CompanionWeb    companionWeb(outputs, sequencer, cellsBridge, params);
 SynthController controller(outputs, sequencer, launchkey);
 AtomDisplay     display;
 
+// 5. Controls (controls.h): the configuration port is the Unit MIDI's DIN in (Bus A's RX, GPIO1).
+//    Bus A's port already opened the UART, so this only reads it. Replies go out on Bus C.
+mc::ControlTable    controlTable(companion::COMPANION);
+companion::Host     host(controlTable, outputs, sequencer, transposeEngine, cellsBridge);
+mc::ControlProtocol protocol(controlTable, host);
+mc::UartMidiIn      configIn(board::atoms3r::CONFIG_IN);
+mc::MidiOut&        replyOut = busC;
+
 bool btnWifiToggled   = false;
 bool suppressBootHold = false;
 
@@ -85,6 +96,13 @@ void setup() {
   voices.addPort(busC);
   voices.setRoutes(ROUTES, routes::COUNT);
   voices.setClock(millis);
+
+  host.onChanged([](void*) { controller.notifyExternalConfigChanged(); }, nullptr);
+  companionWeb.attachControls(controlTable, host);
+  protocol.setConfigPort(board::atoms3r::CONFIG_PORT);
+  configIn.onSysEx([](void*, const uint8_t* d, size_t n, uint8_t port) {
+    protocol.handleSysEx(d, n, replyOut, port);
+  });
 
   display.begin();
   transposeEngine.load();
@@ -127,6 +145,7 @@ void setup() {
 void loop() {
   M5.update();
   launchkey.task(controller);
+  configIn.drain([](const mc::MidiMsg& m) { protocol.handle(m); });
 
   // Suppress accidental Panic/Toggle while user is still releasing boot-hold BtnA
   if (suppressBootHold) {

@@ -7,7 +7,9 @@
 #include <microcell/storage.h>
 #include <microcell/usb_midi_host.h>
 #include <microcell/cells/bridge.h>
+#include "companion_host.h"
 #include "controller.h"
+#include "controls.h"
 #include "devices/launchkey_mk4_card.h"
 #include "routes.h"
 #include "tracks.h"
@@ -32,6 +34,10 @@ struct Rig {
   Sequencer sequencer{masterClock, voices, transposeEngine, storage, TRACK_DEFAULTS};
   mc::cells::Bridge cellsBridge{masterClock, voices, transposeEngine, params};
   SynthController controller{outputs, sequencer, launchkey};
+  // The configuration port's side: built as main.cpp builds it; the session sends it nothing.
+  mc::ControlTable controlTable{companion::COMPANION};
+  companion::Host host{controlTable, outputs, sequencer, transposeEngine, cellsBridge};
+  mc::ControlProtocol protocol{controlTable, host};
 
   void boot() {
     voices.addPort(busA, &samDevice);

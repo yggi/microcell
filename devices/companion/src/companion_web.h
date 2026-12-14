@@ -8,6 +8,8 @@
 #include <microcell/scales.h>
 #include <esp_heap_caps.h>
 #include <microcell/cells/bridge.h>
+#include <microcell/control_protocol.h>
+#include <microcell/controls.h>
 #include <microcell/gear/gm.h>
 #include "routes.h"
 #include "tracks.h"
@@ -430,6 +432,12 @@ public:
     http.setRouteMounter(&CompanionWeb::mountRoutesStatic, this);
   }
 
+  // The controls (controls.h) as /api/manifest and /api/values, as the other microcell devices serve them.
+  void attachControls(const mc::ControlTable& t, mc::ControlHost& h) {
+    controlTable = &t;
+    controlHost = &h;
+  }
+
   void setUsbStatus(bool usbConn, bool dawAct) {
     usbConnected = usbConn;
     dawActive = dawAct;
@@ -440,6 +448,8 @@ private:
   Sequencer& seq;
   mc::cells::Bridge& cells;
   mc::ParamRegistry& params;
+  const mc::ControlTable* controlTable = nullptr;
+  mc::ControlHost* controlHost = nullptr;
   volatile bool usbConnected = false;
   volatile bool dawActive = false;
 
@@ -513,6 +523,23 @@ private:
   }
 
   void mountRoutes(WebServer& server, mc::NetShell& shell) {
+    if (controlTable && controlHost) {
+      server.on("/api/manifest", HTTP_GET, [this, &server]() {
+        String j;
+        j.reserve(controlTable->manifestLength() + 16);
+        controlTable->appendManifest(j);
+        server.send(200, "application/json", j);
+      });
+      server.on("/api/values", HTTP_GET, [this, &server]() {
+        String j = "[";
+        for (uint16_t i = 0; i < controlTable->size(); ++i) {
+          if (i) j += ',';
+          j += String(controlHost->get(i), 4);
+        }
+        j += ']';
+        server.send(200, "application/json", j);
+      });
+    }
     server.on("/api/status", HTTP_GET, [this, &server, &shell]() {
       String j;
       j.reserve(1024);

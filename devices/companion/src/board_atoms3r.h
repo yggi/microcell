@@ -27,4 +27,13 @@ inline const mc::UartMidiConfig BUS_C_EXT = {
   &Serial, 6, -1, 512, 31250, "BusC-EXT"
 };
 
+// The configuration port: Bus A's RX (GPIO1), the Unit MIDI's DIN in. In its Bypass mode the unit
+// passes DIN in to the controller and on to DIN out; the controller's TX reaches only the SAM2695,
+// so replies leave on Bus C (docs.m5stack.com/en/unit/Unit_MIDI, read, not run on hardware).
+// Bus A's port opens Serial2 with this RX pin; the input only reads it.
+constexpr uint8_t CONFIG_PORT = 1;
+inline const mc::UartMidiInConfig CONFIG_IN = {
+  &Serial2, 1, 2, 256, 31250, CONFIG_PORT, "Config-In"
+};
+
 } // namespace board::atoms3r
