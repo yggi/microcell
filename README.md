@@ -54,6 +54,7 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `surface/launchkey_mk4.h` | `mc::surface::LaunchkeyMk4`: the Novation Launchkey Mini MK4 over a `UsbMidiLink` as a surface: DAW mode, relative encoders, pads, buttons, OLED and pad colours as events |
 | `brain/` | `mc::brain::Brain`: the brain of a DAW-less rig, wired once (`brain.h`): clock, eight tracks, keys, a Cells loop, the gear on three ports (`routes.h`, `tracks.h`), the Launchkey's pages (`surface.h`, `surface_core.h`, `pages/`, `ux/` the grammar and colours) and the controls the config port reaches (`controls.h` rows, `host.h`); companion and fifth run it, `tools/companion_golden/` checks its bytes |
 | `ui/widgets.h` | `mc::ui`: display-agnostic screen widgets (bars, meters, labels) and the dark palette, zero-heap |
+| `ui/face.h`, `ui/json.h` | a face as data in cell-universe's DeviceFace shape (areas, keys, parts as panels bound by NRPN), read from JSON, checked as cell-universe checks it, laid out into rectangles; a small JSON reader; pure, they allocate (boot, not the real-time path) |
 | `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks (the companion) |
 | `controls.h` | `mc::Control`, `mc::ControlTable`: a device's controls declared once, its manifest |
 | `control_protocol.h` | `mc::ControlProtocol`: NRPN, Bank Select + Program Change and SysEx on a config port or management channel ([docs/control-protocol.md](docs/control-protocol.md)) |

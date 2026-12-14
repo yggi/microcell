@@ -1,0 +1,410 @@
+{
+ "choices": [
+  {
+   "id": "play",
+   "label": "Play"
+  },
+  {
+   "id": "steps",
+   "label": "Steps"
+  }
+ ],
+ "chosen": "play",
+ "columns": [
+  "auto",
+  1
+ ],
+ "areas": [
+  "pages screen",
+  "pages transport",
+  "pages main",
+  "pages main"
+ ],
+ "cells": {
+  "pages": {
+   "kind": "keys",
+   "keys": [
+    {
+     "choice": "play"
+    },
+    {
+     "choice": "steps"
+    }
+   ],
+   "columns": 1,
+   "tall": true
+  },
+  "screen": {
+   "kind": "screen"
+  },
+  "transport": {
+   "kind": "part",
+   "part": "transport"
+  },
+  "main": {
+   "kind": "part",
+   "part": "{choice}-main"
+  }
+ },
+ "parts": {
+  "transport": {
+   "id": "fifth-transport",
+   "name": "Transport",
+   "channel": 1,
+   "children": [
+    {
+     "type": "switch",
+     "id": "play",
+     "label": "Play",
+     "bind": [
+      {
+       "kind": "nrpn",
+       "number": 1,
+       "range": [
+        0,
+        16383
+       ],
+       "channel": 1
+      }
+     ]
+    },
+    {
+     "type": "knob",
+     "id": "bpm",
+     "label": "Tempo",
+     "bind": [
+      {
+       "kind": "nrpn",
+       "number": 0,
+       "range": [
+        0,
+        16383
+       ],
+       "channel": 1
+      }
+     ]
+    },
+    {
+     "type": "knob",
+     "id": "swing",
+     "label": "Swing",
+     "bind": [
+      {
+       "kind": "nrpn",
+       "number": 2,
+       "range": [
+        0,
+        16383
+       ],
+       "channel": 1
+      }
+     ]
+    }
+   ]
+  },
+  "play-main": {
+   "id": "fifth-play",
+   "name": "Mixer",
+   "channel": 1,
+   "children": [
+    {
+     "group": "tracks",
+     "label": "Tracks",
+     "columns": 8,
+     "children": [
+      {
+       "type": "knob",
+       "id": "t1_volume",
+       "label": "T1",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 260,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t2_volume",
+       "label": "T2",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 292,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t3_volume",
+       "label": "T3",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 324,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t4_volume",
+       "label": "T4",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 356,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t5_volume",
+       "label": "T5",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 388,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t6_volume",
+       "label": "T6",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 420,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t7_volume",
+       "label": "T7",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 452,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t8_volume",
+       "label": "T8",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 484,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t1_mute",
+       "label": "Mute",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 269,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t2_mute",
+       "label": "Mute",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 301,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t3_mute",
+       "label": "Mute",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 333,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t4_mute",
+       "label": "Mute",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 365,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t5_mute",
+       "label": "Mute",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 397,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t6_mute",
+       "label": "Mute",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 429,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t7_mute",
+       "label": "Mute",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 461,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t8_mute",
+       "label": "Mute",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 493,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "steps-main": {
+   "id": "fifth-steps",
+   "name": "Steps",
+   "channel": 1,
+   "children": [
+    {
+     "group": "steps",
+     "label": "Steps",
+     "columns": 8,
+     "children": [
+      {
+       "type": "tracks",
+       "id": "tracks",
+       "label": "Tracks",
+       "size": 8
+      },
+      {
+       "type": "steps",
+       "id": "steps",
+       "label": "Steps",
+       "size": 8,
+       "rows": 2
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "look": {
+  "face": "#080810",
+  "key": "#202630",
+  "ink": "#eeeeee",
+  "line": "#3a3f48",
+  "accent": "#00c8f0"
+ }
+}

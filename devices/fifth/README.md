@@ -17,7 +17,9 @@ Hold the screen while fifth starts to run the hardware test; *Hardware test* on 
 | USB-C cable "fifth" | MIDI clock out (with bus B and C) |
 | USB-C cable "fifth Config" | the configuration port: NRPN and SysEx of the microcell control protocol (identity model 6, the brain's controls at companion's NRPN) |
 
-The brain runs in a task of its own on core 0, every millisecond; the clock ticks in esp_timer's task, as on companion. The screen runs on core 1 and reads a snapshot the brain task writes every 20 ms; a touch is queued as a control write the brain task applies, as a set from the configuration port. Until the pages of the next step come (layouts as data), the screen is a status page: tempo, play state, track, the Launchkey's mode and bank, both USB ports, and *Play*, *Tempo -*, *Tempo +* and *Hardware test*.
+The brain runs in a task of its own on core 0, every millisecond; the clock ticks in esp_timer's task, as on companion. The screen runs on core 1 and reads a snapshot the brain task writes every 20 ms (every control's value, the active track's steps, the track labels).
+
+The screen is a face in cell-universe's DeviceFace shape, `layouts/face.json`, read at boot (the library's `ui/face.h`) and drawn by `src/face_view.h`: pages as the face's choices (*Play*: transport and a mixer of the eight tracks' volume and mute; *Steps*: transport, the tracks to choose from and the active track's steps with the playhead), controls bound by NRPN to fifth's own controls. A touch is queued as an action the brain task applies: a control set (as one from the configuration port), a step toggled, a track chosen. Knobs follow a finger up and down from where they were; each control is drawn again only when what it shows changed. `tools/fifth_face/run.sh` draws the pages on a computer. The header shows the USB ports and *Hardware test*.
 
 Not yet: the DIN ins (Port A RX, M5-Bus G7) and the music cable's input do nothing in the brain; the clock pulse on G16 is the test's alone. Nothing of the brain has run on a Tab5 yet.
 
@@ -103,7 +105,10 @@ platformio.ini          tab5 and tab5x envs, Arduino 4.0, USB device on USB-C
 boards/                 the two Tab5 boards (P4 v1.x, v3.x)
 src/main.cpp            the common start (screen, prefs, USB-C), then one mode
 src/common.h            what both modes share: palette, prefs, USB-C device, UARTs, the TinyUSB host
-src/brain_mode.h        the brain on the Tab5's ports, its task, the status page
+src/brain_mode.h        the brain on the Tab5's ports, its task, the snapshot, the header
+src/face_view.h         the face on the screen: drawn from the snapshot, played by touch
+src/screen.h            the screen's size and palette
+layouts/face.json       the face (DeviceFace's shape), embedded at build
 src/controls.h          fifth's controls: the brain's rows, identity model 6 (tested natively)
 src/tiny_midi_link.h    the Launchkey for the brain: mc::UsbMidiLink on TinyUSB's host
 src/test/hardware_test.h the checks, their screen, the report
@@ -112,7 +117,7 @@ src/host_probe.h        what the USB-A check asks of a host stack; the controlle
 src/tiny_host_probe.h   the USB-A host on TinyUSB: devices, hubs, MIDI read and queued
 src/usb_host_probe.h    the USB-A host on ESP-USB: several devices, hubs, fsls_only, MIDI read
 src/board_tab5.h        pins and addresses, with where each comes from
-test/                   native tests of checks.h and controls.h
+test/                   native tests of checks.h, controls.h and the face
 ```
 
 ### Pins the USB-C device moves
