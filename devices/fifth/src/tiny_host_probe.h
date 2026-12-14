@@ -88,10 +88,14 @@ public:
   // from TinyUSB's callbacks, in the tuh task
   void mounted(uint8_t addr) {
     ++mounts;
+    // tuh_midi_mount_cb comes first (the class's set_config runs before the device's mount
+    // callback, TinyUSB 0.21.0 usbh.c), so keep what it recorded
     Device* d = slotFor(addr);
-    if (!d) d = freeSlot();
-    if (!d) return;
-    *d = Device{};
+    if (!d) {
+      d = freeSlot();
+      if (!d) return;
+      *d = Device{};
+    }
     d->present = true;
     d->addr = addr;
     tuh_vid_pid_get(addr, &d->vid, &d->pid);
@@ -103,12 +107,25 @@ public:
     if (Device* d = slotFor(addr)) d->present = false;
   }
   void midiMounted(uint8_t idx, uint8_t addr) {
+    ++midiMounts;
     Device* d = slotFor(addr);
     if (!d) {
-      mounted(addr);  // the MIDI interface may come up before the device's mount callback
-      d = slotFor(addr);
+      d = freeSlot();  // the MIDI interface comes up before the device's mount callback
+      if (!d) return;
+      *d = Device{};
+      d->present = true;
+      d->addr = addr;
     }
-    if (d) d->midiIdx = static_cast<int8_t>(idx);
+    d->midiIdx = static_cast<int8_t>(idx);
+  }
+  void midiDescribed(uint8_t jacks) {
+    ++midiDescs;
+    midiJacks = jacks;
+  }
+  // "mounts 1, MIDI seen 1 (6 jacks), MIDI mounted 1"
+  void countsLine(char* out, size_t cap) const override {
+    std::snprintf(out, cap, "mounts %lu, MIDI seen %lu (%u jacks), MIDI mounted %lu", (unsigned long)mounts,
+                  (unsigned long)midiDescs, (unsigned)midiJacks, (unsigned long)midiMounts);
   }
   void midiUnmounted(uint8_t idx) {
     for (auto& d : devs)
@@ -129,7 +146,8 @@ public:
 private:
   bool installed = false;
   TaskHandle_t task = nullptr;
-  volatile uint32_t mounts = 0;
+  volatile uint32_t mounts = 0, midiDescs = 0, midiMounts = 0;
+  volatile uint8_t midiJacks = 0;
   Device devs[MAX_DEVICES];
 
   static void taskMain(void*) {
@@ -161,6 +179,9 @@ void tuh_umount_cb(uint8_t addr) {
 }
 void tuh_midi_mount_cb(uint8_t idx, const tuh_midi_mount_cb_t* m) {
   if (fifth::TinyHostProbe::self) fifth::TinyHostProbe::self->midiMounted(idx, m->daddr);
+}
+void tuh_midi_descriptor_cb(uint8_t, const tuh_midi_descriptor_cb_t* desc) {
+  if (fifth::TinyHostProbe::self) fifth::TinyHostProbe::self->midiDescribed(desc->jack_num);
 }
 void tuh_midi_umount_cb(uint8_t idx) {
   if (fifth::TinyHostProbe::self) fifth::TinyHostProbe::self->midiUnmounted(idx);

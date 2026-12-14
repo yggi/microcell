@@ -12,7 +12,9 @@
 #include <string>
 #include <M5Unified.h>
 #include <Preferences.h>
+#include <SD.h>
 #include <SD_MMC.h>
+#include <SPI.h>
 #include <USB.h>
 #include <WiFi.h>
 #include <esp_chip_info.h>
@@ -35,7 +37,7 @@
 using namespace fifth;
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.5-spike" // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.6-spike" // a release sets it (docs/releases.md)
 #endif
 
 // What the flasher finds in its flash over serial (ota/tag.h); fifth takes no updates over SysEx yet.
@@ -223,30 +225,68 @@ static void checkI2c() {
   }
 }
 
+// The card on the Tab5 sits on the P4's SDMMC slot 0 (IOMUX: CLK 43, CMD 44, D0-D3 39-42; M5Unified
+// 0.3.1 board_M5Tab5). Slot 0's pads are powered from the P4's on-chip LDO channel 4, which Arduino's
+// SD_MMC leaves off unless told (SD_MMC.h, setPowerChannel; the variant sets no
+// BOARD_SDMMC_POWER_CHANNEL): without it the card never answers (0x107, seen on a Tab5 2026-12-14).
+// Tried in order until one mounts: 4-bit with LDO 4, 1-bit with LDO 4, then SPI on the same pins
+// (CS 42, SCK 43, MOSI 44, MISO 39, as M5's Tab5 SD example has them; read, not run).
+static SPIClass sdSpi(FSPI);
+static fs::FS* sdFs = nullptr;
+static const char* sdWay = "";
+
+static bool mountSd() {
+  SD_MMC.end();
+  SD.end();
+  SD_MMC.setPowerChannel(4);
+  if (SD_MMC.begin("/sdcard", false)) {
+    sdFs = &SD_MMC;
+    sdWay = "SDMMC 4-bit";
+    return true;
+  }
+  SD_MMC.end();
+  SD_MMC.setPowerChannel(4);
+  if (SD_MMC.begin("/sdcard", true)) {
+    sdFs = &SD_MMC;
+    sdWay = "SDMMC 1-bit";
+    return true;
+  }
+  SD_MMC.end();
+  sdSpi.begin(43, 39, 44, 42);
+  if (SD.begin(42, sdSpi, 20000000)) {
+    sdFs = &SD;
+    sdWay = "SPI";
+    return true;
+  }
+  sdSpi.end();
+  return false;
+}
+
 static void checkSd() {
   sdDone = true;
-  if (!SD_MMC.begin("/sdcard", false)) {
-    set(C_SD, Status::Fail, "no card mounted (insert one, or Skip)");
+  if (!mountSd()) {
+    set(C_SD, Status::Fail, "no card answers: SDMMC 4-bit, 1-bit (LDO 4) and SPI tried; see the log");
     return;
   }
-  const uint64_t mb = SD_MMC.cardSize() / (1024 * 1024);
+  fs::FS& fs = *sdFs;
+  const uint64_t mb = (sdFs == &SD ? SD.cardSize() : SD_MMC.cardSize()) / (1024 * 1024);
   static uint8_t block[4096];
   for (size_t i = 0; i < sizeof(block); ++i) block[i] = static_cast<uint8_t>(i * 31 + 7);
   const uint32_t t0 = micros();
-  File f = SD_MMC.open("/fifth-test.bin", FILE_WRITE);
+  File f = fs.open("/fifth-test.bin", FILE_WRITE);
   bool ok = f;
   for (int i = 0; ok && i < 64; ++i) ok = f.write(block, sizeof(block)) == sizeof(block);
   if (f) f.close();
   const uint32_t tw = micros() - t0;
   const uint32_t t1 = micros();
-  f = SD_MMC.open("/fifth-test.bin", FILE_READ);
+  f = fs.open("/fifth-test.bin", FILE_READ);
   static uint8_t back[4096];
   for (int i = 0; ok && i < 64; ++i) ok = f.read(back, sizeof(back)) == sizeof(back) && memcmp(back, block, sizeof(block)) == 0;
   if (f) f.close();
   const uint32_t tr = micros() - t1;
-  SD_MMC.remove("/fifth-test.bin");
+  fs.remove("/fifth-test.bin");
   char d[96];
-  std::snprintf(d, sizeof(d), "%llu MB card; 256 KB written %lu KB/s, read back %lu KB/s%s",
+  std::snprintf(d, sizeof(d), "%s, %llu MB; 256 KB written %lu KB/s, read %lu KB/s%s", sdWay,
                 (unsigned long long)mb, (unsigned long)(256000000ULL / (tw ? tw : 1)),
                 (unsigned long)(256000000ULL / (tr ? tr : 1)), ok ? "" : ", MISMATCH");
   set(C_SD, ok ? Status::Pass : Status::Fail, d);
@@ -794,6 +834,16 @@ static void drawUsbHostView() {
     panel.drawString(s, 24, y + 32);
     y += 72;
   }
+  {
+    char c[80];
+    usbHost->countsLine(c, sizeof(c));
+    if (c[0]) {
+      panel.setFont(&fonts::DejaVu18);
+      panel.setTextColor(pal::MUTED, pal::SURFACE);
+      panel.drawString(c, 24, y);
+      y += 32;
+    }
+  }
   // the last errors ESP-IDF and ESP-USB logged (this build keeps errors only)
   panel.setFont(&fonts::DejaVu12);
   panel.setTextColor(pal::MUTED, pal::SURFACE);
@@ -888,7 +938,7 @@ static void action(uint8_t id) {
     case C_DISPLAY: ++displayPattern; break;
     case C_SPEAKER:
     case C_HEADPHONES: playTone(); break;
-    case C_SD: SD_MMC.end(); checkSd(); break;
+    case C_SD: checkSd(); break;
     case C_WIFI: startWifiScan(); break;
     case C_USB_HOST:
       prefs.putUChar("host", (hostStack + 1) % HOST_STACKS);
