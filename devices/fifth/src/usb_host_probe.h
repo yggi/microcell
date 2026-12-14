@@ -6,6 +6,8 @@
 #include "soc/usb_dwc_struct.h"
 #include "usb/usb_host.h"
 
+#include "host_probe.h"
+
 // The USB-A port as a host, for the hardware test: every device that enumerates (through a hub too)
 // listed with its IDs, speed and class, and every USB MIDI streaming interface claimed and read, so
 // its messages are counted and the last one shown.
@@ -26,7 +28,7 @@
 // grow from it into the library.
 namespace fifth {
 
-class UsbHostProbe {
+class UsbHostProbe : public HostProbe {
 public:
   static constexpr uint8_t MAX_DEVICES = 8;
   static constexpr uint8_t MAX_MIDI_EPS = 4;
@@ -83,27 +85,14 @@ public:
     return ESP_OK;
   }
 
-  bool isInstalled() const { return installed; }
-  uint32_t newDevents() const { return newDevEvents; }
+  bool isInstalled() const override { return installed; }
+  uint32_t newDevents() const override { return newDevEvents; }
   // The root port as the controller sees it (HPRT): "pwr 1 conn 1 en 0 spd 1 oc 0"; spd 0 high,
   // 1 full, 2 low. Connected but never enabled means the port reset or the speed did not work out.
-  // Whether the controller's interrupt can reach the host library: host mode, global interrupt
-  // enable, a port interrupt pending, the port interrupt unmasked. A port interrupt pending and
-  // unmasked with the global enable on, yet no new device, means the ISR is not running.
-  void irqLine(char* out, size_t cap) const {
-    std::snprintf(out, cap, "host %u gie %u prtint %u/%u det %u", (unsigned)USB_DWC_HS.gintsts_reg.curmod,
-                  (unsigned)USB_DWC_HS.gahbcfg_reg.glbllntrmsk, (unsigned)USB_DWC_HS.gintsts_reg.prtint,
-                  (unsigned)USB_DWC_HS.gintmsk_reg.prtintmsk, (unsigned)USB_DWC_HS.hprt_reg.prtconndet);
-  }
-  void portLine(char* out, size_t cap) const {
-    const auto& h = USB_DWC_HS.hprt_reg;
-    std::snprintf(out, cap, "pwr %u conn %u en %u spd %u oc %u", (unsigned)h.prtpwr, (unsigned)h.prtconnsts,
-                  (unsigned)h.prtena, (unsigned)h.prtspd, (unsigned)h.prtovrcurract);
-  }
   bool fslsOnly() const { return mode != Mode::High; }
   // Whether the controller really holds full-speed-only now (HCFG.FSLSSupp), whichever way it was set.
   bool fslsBit() const { return USB_DWC_HS.hcfg_reg.fslssupp; }
-  const char* modeWord() const {
+  const char* modeWord() const override {
     switch (mode) {
       case Mode::FullIdf: return "FS-only";
       case Mode::FullRegister: return "FS-only (HCFG)";
@@ -111,17 +100,19 @@ public:
     }
   }
 
-  uint8_t deviceCount() const {
+  uint8_t maxDevices() const override { return MAX_DEVICES; }
+  bool present(uint8_t i) const override { return devs[i].present; }
+  uint8_t deviceCount() const override {
     uint8_t n = 0;
     for (const auto& d : devs) n += d.present ? 1 : 0;
     return n;
   }
-  uint8_t midiCount() const {
+  uint8_t midiCount() const override {
     uint8_t n = 0;
     for (const auto& d : devs) n += (d.present && d.isMidi) ? 1 : 0;
     return n;
   }
-  uint32_t midiMessages() const {
+  uint32_t midiMessages() const override {
     uint32_t n = 0;
     for (const auto& d : devs) n += d.present ? d.midiMessages : 0;
     return n;
@@ -138,7 +129,17 @@ public:
   }
 
   // One line per device for the screen and the report: "3 0x1235:0x0141 full 12 MIDI Launchkey Mini"
-  void line(uint8_t i, char* out, size_t cap) const {
+  void midiTail(uint8_t i, char* out, size_t cap) const override {
+    const Device& d = devs[i];
+    if (!d.isMidi) {
+      out[0] = '\0';
+      return;
+    }
+    std::snprintf(out, cap, "  %lu msgs, last %02X %02X %02X", (unsigned long)d.midiMessages, d.last[1], d.last[2],
+                  d.last[3]);
+  }
+
+  void line(uint8_t i, char* out, size_t cap) const override {
     const Device& d = devs[i];
     std::snprintf(out, cap, "#%u %04x:%04x %s%s%s %s", d.addr, d.vid, d.pid, speedWord(d.speed),
                   d.isHub ? " hub" : "", d.isMidi ? " MIDI" : "", d.product);

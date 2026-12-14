@@ -28,13 +28,14 @@
 
 #include "board_tab5.h"
 #include "checks.h"
+#include "tiny_host_probe.h"
 #include "usb_host_probe.h"
 #include <microcell/ota/tag.h>
 
 using namespace fifth;
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.4-spike" // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.5-spike" // a release sets it (docs/releases.md)
 #endif
 
 // What the flasher finds in its flash over serial (ota/tag.h); fifth takes no updates over SysEx yet.
@@ -78,7 +79,14 @@ static bool listDirty = true;
 static Preferences prefs;
 static USBCDC usbSerial;
 static mc::UsbDeviceMidi usbMidi;
-static UsbHostProbe usbHost;
+// The USB-A host runs on one stack per boot, kept in prefs "host": 0 TinyUSB (the default),
+// 1 ESP-USB high speed, 2 ESP-USB full-speed only
+static constexpr uint8_t HOST_STACKS = 3;
+static const char* const HOST_STACK_NAMES[HOST_STACKS] = {"TinyUSB", "ESP-USB HS", "ESP-USB FS-only"};
+static UsbHostProbe espHost;
+static TinyHostProbe tinyHost;
+static HostProbe* usbHost = &tinyHost;
+static uint8_t hostStack = 0;
 static esp_err_t usbHostErr = ESP_OK;
 
 static HardwareSerial uartA(1);  // Bus A: Port A, Unit MIDI (in and out)
@@ -248,29 +256,34 @@ static void checkSd() {
 // Probes that run all the time
 
 static void startUsbHost() {
-  const bool fsls = prefs.getBool("fsls", true);
+  hostStack = prefs.getUChar("host", 0) % HOST_STACKS;
   M5.Power.setExtOutput(true, m5::ext_port_mask_t::ext_USB);  // 5 V on the USB-A socket
-  usbHostErr = usbHost.begin(fsls);
+  if (hostStack == 0) {
+    usbHost = &tinyHost;
+    usbHostErr = tinyHost.begin();
+  } else {
+    usbHost = &espHost;
+    usbHostErr = espHost.begin(hostStack == 2);
+  }
   if (usbHostErr != ESP_OK) {
     char d[96];
     std::snprintf(d, sizeof(d), "host did not install: %s", esp_err_to_name(usbHostErr));
     set(C_USB_HOST, Status::Fail, d);
   } else {
-    detail(C_USB_HOST, "%s host up (FSLSSupp %u); plug a controller or a hub", usbHost.modeWord(),
-           (unsigned)usbHost.fslsBit());
+    detail(C_USB_HOST, "%s host up; plug a controller or a hub", usbHost->modeWord());
   }
 }
 
 static void pollUsbHost() {
-  if (!usbHost.isInstalled()) return;
-  const uint8_t n = usbHost.deviceCount();
+  if (!usbHost->isInstalled()) return;
+  const uint8_t n = usbHost->deviceCount();
   char d[96];
-  std::snprintf(d, sizeof(d), "%s: %u device%s, %u MIDI, %lu messages", usbHost.modeWord(),
-                n, n == 1 ? "" : "s", usbHost.midiCount(), (unsigned long)usbHost.midiMessages());
+  std::snprintf(d, sizeof(d), "%s: %u device%s, %u MIDI, %lu messages", usbHost->modeWord(),
+                n, n == 1 ? "" : "s", usbHost->midiCount(), (unsigned long)usbHost->midiMessages());
   if (n == 0) {
     char port[40];
-    usbHost.portLine(port, sizeof(port));
-    std::snprintf(d, sizeof(d), "%s: none; %lu new; port %s", usbHost.modeWord(), (unsigned long)usbHost.newDevents(), port);
+    HostProbe::portLine(port, sizeof(port));
+    std::snprintf(d, sizeof(d), "%s: none; %lu new; port %s", usbHost->modeWord(), (unsigned long)usbHost->newDevents(), port);
   }
   if (n > 0 && states[C_USB_HOST].status != Status::Pass && states[C_USB_HOST].status != Status::Skipped)
     set(C_USB_HOST, Status::Pass, d);
@@ -628,7 +641,11 @@ static const char* actionLabel(uint8_t id) {
     case C_HEADPHONES: return "Play tone";
     case C_SD: return "Test again";
     case C_WIFI: return "Scan";
-    case C_USB_HOST: return usbHost.fslsOnly() ? "Restart HS" : "Restart FS-only";
+    case C_USB_HOST: {
+      static char label[32];
+      std::snprintf(label, sizeof(label), "Try %s", HOST_STACK_NAMES[(hostStack + 1) % HOST_STACKS]);
+      return label;
+    }
     case C_MIDI_IN: return "Swap Port A";
     case C_MIDI_OUT: return "Send note";
     case C_TIMING: return "Restart";
@@ -756,15 +773,12 @@ static void drawUsbHostView() {
   panel.setFont(&fonts::DejaVu18);
   panel.setTextColor(pal::TEXT, pal::SURFACE);
   int y = 200;
-  for (uint8_t i = 0; i < UsbHostProbe::MAX_DEVICES; ++i) {
-    if (!usbHost.device(i).present) continue;
+  for (uint8_t i = 0; i < usbHost->maxDevices(); ++i) {
+    if (!usbHost->present(i)) continue;
     char s[96];
-    usbHost.line(i, s, sizeof(s));
-    const auto& d = usbHost.device(i);
-    char tail[40] = "";
-    if (d.isMidi)
-      std::snprintf(tail, sizeof(tail), "  %lu msgs, last %02X %02X %02X", (unsigned long)d.midiMessages, d.last[1],
-                    d.last[2], d.last[3]);
+    usbHost->line(i, s, sizeof(s));
+    char tail[40];
+    usbHost->midiTail(i, tail, sizeof(tail));
     panel.drawString(s, 24, y);
     panel.setTextColor(pal::CYAN, pal::SURFACE);
     panel.drawString(tail, 24, y + 24);
@@ -775,7 +789,7 @@ static void drawUsbHostView() {
     panel.setTextColor(pal::MUTED, pal::SURFACE);
     panel.drawString("no device yet: plug a MIDI controller, then the same through a hub", 24, y);
     char s[64];
-    usbHost.irqLine(s, sizeof(s));
+    HostProbe::irqLine(s, sizeof(s));
     panel.setTextColor(pal::TEXT, pal::SURFACE);
     panel.drawString(s, 24, y + 32);
     y += 72;
@@ -877,8 +891,8 @@ static void action(uint8_t id) {
     case C_SD: SD_MMC.end(); checkSd(); break;
     case C_WIFI: startWifiScan(); break;
     case C_USB_HOST:
-      prefs.putBool("fsls", !usbHost.fslsOnly());
-      printLine("fifth usb_host restarting to switch speed");
+      prefs.putUChar("host", (hostStack + 1) % HOST_STACKS);
+      printLine("fifth usb_host restarting to switch host stack");
       delay(200);
       ESP.restart();
       break;
