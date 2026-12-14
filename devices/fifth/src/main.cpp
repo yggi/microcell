@@ -7,6 +7,9 @@
 // ESP-USB's host guide. Nothing here has run on a Tab5 yet; that is what it is for.
 
 #include <Arduino.h>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <M5Unified.h>
 #include <Preferences.h>
 #include <SD_MMC.h>
@@ -16,6 +19,8 @@
 #include <esp_timer.h>
 
 #include "esp32-hal-hosted.h"
+#include "hal/usb_serial_jtag_ll.h"
+#include "soc/lp_system_struct.h"
 
 #include <microcell/uart_midi.h>
 #include <microcell/usb_device_midi.h>
@@ -26,7 +31,7 @@
 
 using namespace fifth;
 
-#define FIFTH_VERSION "0.0.1-spike"
+#define FIFTH_VERSION "0.0.2-spike"
 
 // ---------------------------------------------------------------------------------------------------
 // The checks
@@ -103,6 +108,8 @@ static uint32_t rtcFirstSec = 0, rtcFirstMs = 0;
 
 // ---------------------------------------------------------------------------------------------------
 // Report
+
+static bool showReport = false;
 
 static void printLine(const char* line) {
   Serial.println(line);
@@ -224,7 +231,8 @@ static void startUsbHost() {
     std::snprintf(d, sizeof(d), "host did not install: %s", esp_err_to_name(usbHostErr));
     set(C_USB_HOST, Status::Fail, d);
   } else {
-    detail(C_USB_HOST, "%s host up; plug a controller or a hub", fsls ? "full-speed-only" : "high-speed");
+    detail(C_USB_HOST, "%s host up (FSLSSupp %u); plug a controller or a hub", usbHost.modeWord(),
+           (unsigned)usbHost.fslsBit());
   }
 }
 
@@ -232,13 +240,15 @@ static void pollUsbHost() {
   if (!usbHost.isInstalled()) return;
   const uint8_t n = usbHost.deviceCount();
   char d[96];
-  std::snprintf(d, sizeof(d), "%s: %u device%s, %u MIDI, %lu messages", usbHost.fslsOnly() ? "FS-only" : "HS",
+  std::snprintf(d, sizeof(d), "%s: %u device%s, %u MIDI, %lu messages", usbHost.modeWord(),
                 n, n == 1 ? "" : "s", usbHost.midiCount(), (unsigned long)usbHost.midiMessages());
   if (n > 0 && states[C_USB_HOST].status != Status::Pass && states[C_USB_HOST].status != Status::Skipped)
     set(C_USB_HOST, Status::Pass, d);
   else
     detail(C_USB_HOST, "%s", d);
 }
+
+static bool usbStarted = false;
 
 static void pollUsbDevice() {
   mc::MidiMsg m;
@@ -254,10 +264,18 @@ static void pollUsbDevice() {
     }
   }
   const bool mounted = tud_mounted();
+  const bool terminal = usbSerial;
+  // which way the two full-speed PHYs point: 1 = FS OTG on PHY0 (G24/25, the USB-C socket)
+  const unsigned phySel = LP_SYS.usb_ctrl.sw_usb_phy_sel;
   char d[96];
-  std::snprintf(d, sizeof(d), "%s; %lu in, %lu echoed", mounted ? "mounted" : "not mounted (plug USB-C into a computer)",
-                (unsigned long)usbDevIn, (unsigned long)usbDevOut);
-  if (mounted && usbDevIn > 0 && states[C_USB_DEVICE].status == Status::Running)
+  if (mounted)
+    std::snprintf(d, sizeof(d), "mounted%s; %lu in, %lu echoed; terminal %s", tud_suspended() ? " (suspended)" : "",
+                  (unsigned long)usbDevIn, (unsigned long)usbDevOut, terminal ? "open" : "closed");
+  else
+    std::snprintf(d, sizeof(d), "not mounted: %s; USB %s, PHY sel %u", tud_connected() ? "attached, no config" : "no host seen",
+                  usbStarted ? "started" : "DID NOT START", phySel);
+  // the computer enumerated it and either sent MIDI or opened the terminal: both ways round work
+  if (mounted && (usbDevIn > 0 || terminal) && states[C_USB_DEVICE].status == Status::Running)
     set(C_USB_DEVICE, Status::Pass, d);
   else
     detail(C_USB_DEVICE, "%s", d);
@@ -328,12 +346,30 @@ static void pollTiming() {
   if (selected == C_TIMING && secs >= 10 && states[C_TIMING].status == Status::Running) {
     // a 24 ppqn tick at 300 bpm is 8.3 ms: 500 us late is 6 % of it, 2 ms a quarter, which a
     // listener hears as a loose clock
-    if (jitter.worstUs() < 500) set(C_TIMING, Status::Pass, d);
-    else if (jitter.worstUs() >= 2000) set(C_TIMING, Status::Fail, d);
-    else detail(C_TIMING, "%s", d);
+    set(C_TIMING, jitter.worstUs() < 500 ? Status::Pass : Status::Fail, d);
   } else {
     detail(C_TIMING, "%s%s", d, selected == C_TIMING ? "" : " (open this check to load the screen)");
   }
+}
+
+// __DATE__ ("Dec 14 2026") and __TIME__ ("15:04:05") as the RTC's date and time
+static m5::rtc_datetime_t buildTime() {
+  static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  m5::rtc_datetime_t dt;
+  const char* date = __DATE__;
+  const char* time = __TIME__;
+  dt.date.month = static_cast<int8_t>((std::strstr(months, std::string(date, 3).c_str()) - months) / 3 + 1);
+  dt.date.date = static_cast<int8_t>(std::atoi(date + 4));
+  dt.date.year = static_cast<int16_t>(std::atoi(date + 7));
+  dt.time.hours = static_cast<int8_t>(std::atoi(time));
+  dt.time.minutes = static_cast<int8_t>(std::atoi(time + 3));
+  dt.time.seconds = static_cast<int8_t>(std::atoi(time + 6));
+  // Zeller's rule, Sunday = 0, as the RX8130's weekday bit wants it
+  int y = dt.date.year, m = dt.date.month;
+  if (m < 3) { m += 12; --y; }
+  const int h = (dt.date.date + 13 * (m + 1) / 5 + y + y / 4 - y / 100 + y / 400) % 7;
+  dt.date.weekDay = static_cast<int8_t>((h + 6) % 7);
+  return dt;
 }
 
 static void pollSensors() {
@@ -350,15 +386,31 @@ static void pollSensors() {
 
   if (M5.Rtc.isEnabled()) {
     m5::rtc_datetime_t dt;
-    if (M5.Rtc.getDateTime(&dt)) {
+    static uint32_t rtcBadSinceMs = 0;
+    static bool rtcWasSet = false;
+    if (!M5.Rtc.getDateTime(&dt)) {
+      // An RX8130 that lost its backup holds no valid date (the weekday register is 0), and M5Unified
+      // refuses to read it. Its own clock: set it to the build time once and see it run.
+      if (!rtcBadSinceMs) rtcBadSinceMs = millis();
+      if (!rtcWasSet && millis() - rtcBadSinceMs > 1000) {
+        rtcWasSet = true;
+        M5.Rtc.setDateTime(buildTime());
+        detail(C_RTC, "held no valid time; set to the build time");
+      } else if (rtcWasSet && millis() - rtcBadSinceMs > 5000) {
+        set(C_RTC, Status::Fail, "answers on I2C, but holds no valid time even after setting it");
+      } else {
+        detail(C_RTC, "answers, but holds no valid time");
+      }
+    } else {
       const uint32_t s = dt.time.hours * 3600 + dt.time.minutes * 60 + dt.time.seconds;
       if (!rtcFirstMs) {
         rtcFirstSec = s;
         rtcFirstMs = millis();
       }
       char d[96];
-      std::snprintf(d, sizeof(d), "%04d-%02d-%02d %02d:%02d:%02d%s", dt.date.year, dt.date.month, dt.date.date,
-                    dt.time.hours, dt.time.minutes, dt.time.seconds, dt.date.year < 2025 ? " (not set yet)" : "");
+      std::snprintf(d, sizeof(d), "%04d-%02d-%02d %02d:%02d:%02d%s%s", dt.date.year, dt.date.month, dt.date.date,
+                    dt.time.hours, dt.time.minutes, dt.time.seconds, dt.date.year < 2025 ? " (not set yet)" : "",
+                    rtcWasSet ? " (set to the build time)" : "");
       if (millis() - rtcFirstMs > 3000 && s != rtcFirstSec && states[C_RTC].status != Status::Pass)
         set(C_RTC, Status::Pass, d);
       else if (millis() - rtcFirstMs > 6000 && s == rtcFirstSec)
@@ -420,6 +472,18 @@ static void startWifiScan() {
 // ---------------------------------------------------------------------------------------------------
 // Audio: the speaker and the mics share one I2S port, so only one runs at a time
 
+// What the speaker path holds, for a silent speaker: whether the I2S started, the ES8388's chip
+// power (reg 2, 0x0A up), DAC power (4, 0x3C) and mute (25, 0x20 unmuted), the amplifier's enable
+// (PI4IO 0x43 output register 0x05 bit 1) and whether USB Serial/JTAG still holds G26/27.
+static void audioDiag(uint8_t id) {
+  const uint8_t r2 = M5.In_I2C.readRegister8(board::ADDR_ES8388, 2, 400000);
+  const uint8_t r4 = M5.In_I2C.readRegister8(board::ADDR_ES8388, 4, 400000);
+  const uint8_t r25 = M5.In_I2C.readRegister8(board::ADDR_ES8388, 25, 400000);
+  const uint8_t amp = M5.In_I2C.readRegister8(board::ADDR_PI4IO_1, 0x05, 400000);
+  detail(id, "I2S %s; ES8388 r2 %02x r4 %02x r25 %02x; amp %s; USJ pads %s", speakerStarted ? "up" : "DID NOT START",
+         r2, r4, r25, (amp & 0x02) ? "on" : "off", usb_serial_jtag_ll_phy_is_pad_enabled() ? "ON" : "off");
+}
+
 static void audioFor(uint8_t id) {
   const bool wantSpeaker = id == C_SPEAKER || id == C_HEADPHONES;
   const bool wantMic = id == C_MIC;
@@ -434,6 +498,7 @@ static void audioFor(uint8_t id) {
   if (wantSpeaker && !speakerStarted) {
     speakerStarted = M5.Speaker.begin();
     M5.Speaker.setVolume(160);
+    audioDiag(id);
   }
   if (wantMic && !micStarted) {
     micStarted = M5.Mic.begin();
@@ -446,6 +511,7 @@ static void playTone() {
   M5.Speaker.tone(440, 300);
   delay(320);
   M5.Speaker.tone(660, 300);
+  audioDiag(selected);
 }
 
 static void pollMic() {
@@ -479,7 +545,7 @@ static const uint16_t BG = col(0x080810), SURFACE = col(0x101418), BORDER = col(
 }  // namespace pal
 
 static constexpr int W = 1280, H = 720;
-static constexpr int HEAD_H = 56, LIST_W = 440, ROW_H = 36, LIST_Y = 64;
+static constexpr int HEAD_H = 56, LIST_W = 440, ROW_H = 36, LIST_Y = 64, REPORT_W = 160;
 static constexpr int PANEL_X = 456, PANEL_Y = 64, PANEL_W = W - PANEL_X - 8, PANEL_H = 560;
 static constexpr int BTN_Y = 640, BTN_H = 72, BTN_W = 190, BTN_GAP = 12;
 
@@ -522,10 +588,14 @@ static void drawHeader() {
   d.drawString("fifth  hardware test", 16, HEAD_H / 2);
   const Tally t = tally(states, C_COUNT);
   char s[96];
-  std::snprintf(s, sizeof(s), "%u pass  %u fail  %u skipped  %u open     [Report]", t.pass, t.fail, t.skipped, t.open);
+  std::snprintf(s, sizeof(s), "%u pass  %u fail  %u skipped  %u open", t.pass, t.fail, t.skipped, t.open);
   d.setFont(&fonts::DejaVu18);
   d.setTextDatum(middle_right);
-  d.drawString(s, W - 16, HEAD_H / 2);
+  d.drawString(s, W - REPORT_W - 32, HEAD_H / 2);
+  d.fillRoundRect(W - REPORT_W - 8, 8, REPORT_W, HEAD_H - 16, 8, showReport ? pal::BORDER : pal::BG);
+  d.setTextDatum(middle_center);
+  d.setTextColor(pal::TEXT, showReport ? pal::BORDER : pal::BG);
+  d.drawString("Report", W - REPORT_W / 2 - 8, HEAD_H / 2);
 }
 
 static void drawList() {
@@ -659,7 +729,37 @@ static void drawTimingLoad(uint32_t nowMs) {
   }
 }
 
+// The report as it went out, on the screen too: it needs neither a terminal nor a cable.
+static void drawReport() {
+  panel.fillScreen(pal::SURFACE);
+  panel.setFont(&fonts::DejaVu24);
+  panel.setTextColor(pal::TEXT, pal::SURFACE);
+  panel.setTextDatum(top_left);
+  panel.drawString("Report", 24, 16);
+  panel.setFont(&fonts::DejaVu12);
+  panel.setTextColor(pal::MUTED, pal::SURFACE);
+  char line[200];
+  std::snprintf(line, sizeof(line), "also sent to UART0 (M5-Bus G37) and to the USB-C terminal (%s); tap a check to go back",
+                usbSerial ? "open" : "not open");
+  panel.drawString(line, 24, 50);
+  panel.setTextColor(pal::TEXT, pal::SURFACE);
+  int y = 80;
+  for (uint8_t i = 0; i < C_COUNT; ++i, y += 24) {
+    reportLine(line, sizeof(line), CHECKS[i], states[i]);
+    panel.setTextColor(statusColour(states[i].status), pal::SURFACE);
+    panel.drawString(line, 24, y);
+  }
+  summaryLine(line, sizeof(line), tally(states, C_COUNT));
+  panel.setTextColor(pal::TEXT, pal::SURFACE);
+  panel.drawString(line, 24, y + 8);
+}
+
 static void drawPanel(uint32_t nowMs) {
+  if (showReport) {
+    drawReport();
+    panel.pushSprite(PANEL_X, PANEL_Y);
+    return;
+  }
   drawPanelText(CHECKS[selected].label, CHECKS[selected].what);
   switch (selected) {
     case C_DISPLAY: drawDisplayPattern(); break;
@@ -732,11 +832,17 @@ static void handleTouch() {
     else detail(C_TOUCH, "%s", d);
   }
   if (!t.wasPressed()) return;
-  if (t.y < HEAD_H && t.x > W - 160) {
+  if (t.y < HEAD_H && t.x > W / 2) {
     reportAll();
+    showReport = true;
+    drawHeader();
     return;
   }
   if (t.x < LIST_W && t.y >= LIST_Y) {
+    if (showReport) {
+      showReport = false;
+      drawHeader();
+    }
     const int row = (t.y - LIST_Y) / ROW_H;
     if (row >= 0 && row < C_COUNT) openCheck(static_cast<uint8_t>(row));
     return;
@@ -773,8 +879,12 @@ void setup() {
 
   // USB-C: the full-speed port as a composite MIDI (two cables) and CDC device (ARDUINO_USB_PORT=1)
   static const char* const cableNames[] = {"fifth", "fifth Config"};
-  usbMidi.begin("fifth", "microcell", 2, cableNames);
+  usbStarted = usbMidi.begin("fifth", "microcell", 2, cableNames);
   usbSerial.begin();
+  // ARDUINO_USB_PORT=1 gives PHY0 (G24/25, the USB-C socket) to the FS OTG and moves USB Serial/JTAG
+  // to PHY1, which is G26/27: the Tab5's I2S data out and bit clock. Its pads enabled there take
+  // those pins from the I2S, and the speaker, the jack and the mics go quiet. Off with them.
+  usb_serial_jtag_ll_phy_enable_pad(false);
 
   panel.setColorDepth(16);
   panel.setPsram(true);

@@ -20,7 +20,7 @@ It builds on pioarduino 61.04.00 (Arduino 4.0, ESP-IDF 6.1): the first core that
 
 ## The checks
 
-Tap a check on the left to open it. Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply yet (no card, no MIDI breakout). Tap **[Report]** at the top right for the whole report.
+Tap a check on the left to open it. Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply yet (no card, no MIDI breakout). Tap **Report** at the top right for the whole report, on the screen and on both serial ports; tap a check to go back.
 
 | Check | What it proves | How it decides |
 | --- | --- | --- |
@@ -40,17 +40,17 @@ Tap a check on the left to open it. Checks marked *yours* wait for your **Pass**
 | USB-C MIDI device | a computer sees **fifth** with two MIDI ports (fifth, fifth Config) and a serial port; what it sends is echoed back on the same port | auto: mounted and one message in |
 | MIDI in (UART) | messages on Port A (Unit MIDI) or the M5-Bus in, counted, the last shown | auto: one message; *Swap Port A* |
 | MIDI out (UART) | a C4 note on bus A, B and C at once | yours; *Send note* |
-| Timing under load | a 1 ms tick's worst and mean lateness while the screen redraws every frame; 24 ppqn pulses at 120 bpm on G16 | auto after 10 s: pass under 500 µs, fail from 2 ms |
+| Timing under load | a 1 ms tick's worst and mean lateness while the screen redraws every frame; 24 ppqn pulses at 120 bpm on G16 | auto after 10 s: pass under 500 µs, otherwise fail |
 
 ### The USB-A host and hubs
 
-The P4's USB host has no transaction translator, so a full-speed device (nearly every MIDI controller, the Launchkey Mini MK4 too) behind a high-speed hub does not enumerate. fifth starts the host **full-speed only**, which avoids that. To see the difference, plug a controller through a hub, then tap *Restart HS*: the unit restarts with the host at high speed, and the controller should be missing. *Restart FS-only* goes back. The choice is kept across restarts. What to try, in order: the Launchkey alone; the Launchkey through a powered hub; two controllers through the hub.
+The P4's USB host has no transaction translator, so a full-speed device (nearly every MIDI controller, the Launchkey Mini MK4 too) behind a high-speed hub does not enumerate. fifth starts the host **full-speed only**, which avoids that. To see the difference, plug a controller through a hub, then tap *Restart HS*: the unit restarts with the host at high speed, and the controller should be missing. *Restart FS-only* goes back. The choice is kept across restarts. The IDF in Arduino 4.0.0 (6.1.1) refuses `fsls_only` (`ESP_ERR_NOT_SUPPORTED`, seen on a Tab5 2026-12-14), so fifth then sets the controller's full-speed-only bit (HCFG.FSLSSupp) itself before powering the port; the check's detail says which way it went (`FS-only`, `FS-only (HCFG)` or `HS`). What to try, in order: the Launchkey alone; the Launchkey through a powered hub; two controllers through the hub.
 
 The port's 5 V is switched on at start. Watch the Power check's current while the Launchkey is plugged in: that is the port's load on the battery.
 
 ### The report
 
-Every result is also a line on both serial ports: the USB-C port's serial (`pio device monitor` on it) and UART0 on the M5-Bus (G37 TX, 115200). *Report* prints them all:
+Every result is also a line on both serial ports: the USB-C port's serial, once the USB-C check shows it mounted (`pio device monitor` on the port named fifth, not the one used to flash) and UART0 on the M5-Bus (G37 TX, 115200). *Report* prints them all:
 
 ```
 fifth hardware test 0.0.1-spike, board Tab5
@@ -90,3 +90,7 @@ src/usb_host_probe.h  the USB-A host: several devices, hubs, fsls_only, MIDI rea
 src/board_tab5.h    pins and addresses, with where each comes from
 test/test_checks/   native tests of checks.h
 ```
+
+### Pins the USB-C device moves
+
+`ARDUINO_USB_PORT=1` gives the full-speed PHY0 (G24/25, the USB-C socket) to the USB device and moves USB Serial/JTAG to PHY1, which is G26/27: the I2S data out and bit clock of the ES8388 and ES7210. fifth turns USB Serial/JTAG's pads off at start so the I2S keeps them (ESP-IDF 6.1.1 `usb_wrap_ll.h`, `usb_serial_jtag_ll.h`; read, not yet run). The speaker and jack checks' detail shows whether they are off (`USJ pads off`).

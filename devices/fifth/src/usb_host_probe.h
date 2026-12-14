@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "soc/usb_dwc_struct.h"
 #include "usb/usb_host.h"
 
 // The USB-A port as a host, for the hardware test: every device that enumerates (through a hub too)
@@ -13,6 +14,13 @@
 // transaction translator, so without it a full-speed device (nearly every MIDI controller) behind a
 // high-speed hub does not enumerate (ESP-USB host guide, "Limitations"; read, not run). The check
 // starts with it on and can be restarted with it off to see the difference.
+//
+// The IDF that Arduino 4.0.0 bundles (6.1.1) has no USB_DWC_HAL_INIT_HAS_CONFIG, so ESP-USB refuses
+// `fsls_only` with ESP_ERR_NOT_SUPPORTED (esp-usb host/usb/src/hcd_dwc.c, hcd_port_init; seen on a
+// Tab5 2026-12-14). Then the host is installed with its root port unpowered, the controller's
+// HCFG.FSLSSupp bit is set by hand (what that HAL config does, usb_dwc_ll_hcfg_set_fsls_supp_only)
+// and the port is powered: the HAL's set_defaults ran at install and does not run again until a
+// port recovery, which this test does not do (IDF 6.1.1 usb_dwc_hal.c; read, not run).
 //
 // Unlike mc::UsbMidiHost (one device), this holds several; a host for fifth's real firmware will
 // grow from it into the library.
@@ -43,13 +51,25 @@ public:
 
   // Installs the host on the high-speed controller (the USB-A port) and starts its task on core 0.
   // Returns the install's error code (ESP_OK when it is up).
+  enum class Mode : uint8_t { High, FullIdf, FullRegister };
+
   esp_err_t begin(bool fslsOnly) {
-    fsls = fslsOnly;
     usb_host_config_t cfg = {};
     cfg.skip_phy_setup = false;
     cfg.intr_flags = ESP_INTR_FLAG_LEVEL1;
     cfg.fsls_only = fslsOnly;
+    mode = fslsOnly ? Mode::FullIdf : Mode::High;
     esp_err_t err = usb_host_install(&cfg);
+    if (err == ESP_ERR_NOT_SUPPORTED && fslsOnly) {
+      cfg.fsls_only = false;
+      cfg.root_port_unpowered = true;
+      err = usb_host_install(&cfg);
+      if (err != ESP_OK) return err;
+      USB_DWC_HS.hcfg_reg.fslssupp = 1;
+      err = usb_host_lib_set_root_port_power(true);
+      if (err != ESP_OK) return err;
+      mode = Mode::FullRegister;
+    }
     if (err != ESP_OK) return err;
     usb_host_client_config_t ccfg = {};
     ccfg.is_synchronous = false;
@@ -64,7 +84,16 @@ public:
   }
 
   bool isInstalled() const { return installed; }
-  bool fslsOnly() const { return fsls; }
+  bool fslsOnly() const { return mode != Mode::High; }
+  // Whether the controller really holds full-speed-only now (HCFG.FSLSSupp), whichever way it was set.
+  bool fslsBit() const { return USB_DWC_HS.hcfg_reg.fslssupp; }
+  const char* modeWord() const {
+    switch (mode) {
+      case Mode::FullIdf: return "FS-only";
+      case Mode::FullRegister: return "FS-only (HCFG)";
+      default: return "HS";
+    }
+  }
 
   uint8_t deviceCount() const {
     uint8_t n = 0;
@@ -103,7 +132,7 @@ private:
   usb_host_client_handle_t client = nullptr;
   TaskHandle_t task = nullptr;
   bool installed = false;
-  bool fsls = true;
+  Mode mode = Mode::High;
   Device devs[MAX_DEVICES];
 
   static void taskMain(void* arg) {
