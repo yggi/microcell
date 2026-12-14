@@ -75,7 +75,8 @@ class TestIni(unittest.TestCase):
     def test_the_repositorys_envs_resolve(self):
         for t in R.load_targets()["targets"]:
             flags = R.defines(t["device"], t["env"])
-            self.assertTrue(any(f.startswith("-DMIDI_RX_PIN=") for f in flags), (t["device"], t["env"]))
+            # every env sets the USB mode it runs (CDC on boot, or the device's own USB)
+            self.assertTrue(any(f.startswith("-DARDUINO_USB_MODE=") for f in flags), (t["device"], t["env"]))
 
 
 class TestImages(unittest.TestCase):
@@ -226,6 +227,8 @@ class TestManifest(unittest.TestCase):
 
     def test_every_target_dumps(self):
         for t in R.load_targets()["targets"]:
+            if "controls" not in t:  # fifth's hardware test declares no controls
+                continue
             h, text = R.manifest(t, "9.9.9")
             self.assertRegex(h, r"^[0-9a-f]{8}$")
             self.assertIn('"version":"9.9.9"', text)

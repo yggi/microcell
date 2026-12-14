@@ -75,7 +75,7 @@ inline uint32_t rd32(const uint8_t* p) {
          (uint32_t(p[3] & 0x7F) << 7) | (p[4] & 0x7F);
 }
 
-// The tag every firmware carries, "MCIMG1:<device id>", as MC_IMAGE_TAG() writes it. Kept here
+// The tag every firmware carries, "MCIMG1:<device id>", as MC_OTA_UPDATES() or MC_IMAGE_TAG() (tag.h) writes it. Kept here
 // XOR 0x55, so the receiver's own copy of the pattern isn't itself a tag in the image.
 class TagScanner {
 public:

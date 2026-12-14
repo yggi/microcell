@@ -19,7 +19,12 @@
 #include "surface.h"
 #include <microcell/surface/launchkey_mk4.h>
 #include "routes.h"
+#include <microcell/ota/tag.h>
 #include "tracks.h"
+
+// What the flasher finds in its flash over serial (ota/tag.h): its config port is DIN, too slow
+// for updates over SysEx, so it is flashed whole over USB or updated over Wi-Fi.
+MC_IMAGE_TAG("companion");
 
 // ============================================================================
 // Declarative microcell-style Wiring Manifest for AtomS3R KeyCompanion v2

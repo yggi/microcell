@@ -114,6 +114,12 @@ export class SerialSession {
     }
   }
 
+  /** The chip's revision (major × 100 + minor), where esptool reads it. */
+  async revision(): Promise<number | undefined> {
+    const l = this.loader;
+    return l.chip.getChipRevision ? await l.chip.getChipRevision(l).catch(() => undefined) : undefined;
+  }
+
   /** Chip, flash, MAC, partition table, the slot it boots and the device that app is for. */
   async identify(progress?: (done: number, total: number) => void): Promise<SerialFacts> {
     const l = this.loader;

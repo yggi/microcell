@@ -28,10 +28,16 @@
 #include "board_tab5.h"
 #include "checks.h"
 #include "usb_host_probe.h"
+#include <microcell/ota/tag.h>
 
 using namespace fifth;
 
-#define FIFTH_VERSION "0.0.2-spike"
+#ifndef FIFTH_VERSION
+#define FIFTH_VERSION "0.0.2-spike" // a release sets it (docs/releases.md)
+#endif
+
+// What the flasher finds in its flash over serial (ota/tag.h); fifth takes no updates over SysEx yet.
+MC_IMAGE_TAG("fifth");
 
 // ---------------------------------------------------------------------------------------------------
 // The checks

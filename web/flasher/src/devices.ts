@@ -13,18 +13,38 @@ export interface DeviceInfo {
   readonly chips: readonly string[];
   /** Its own network for setting it up when it can't join one (devices/<id>/src/board_*.h). */
   readonly setupNetwork?: string;
+  /** Its host name until one is set (`chipcell` for chipcell.local); none: it has no page of its own. */
+  readonly host?: string;
+  /**
+   * What it says over USB MIDI: the control protocol (hello, and updates where `updates`), only its
+   * ports (named by `name`), or nothing (no USB MIDI: found by its serial port alone).
+   */
+  readonly usb: 'protocol' | 'ports' | 'none';
+  /** It takes updates over MIDI (its firmware has MC_OTA_UPDATES). */
+  readonly updates: boolean;
+  /** How to put it in the ROM's download mode by hand, where not BOOT and RESET. */
+  readonly downloadMode?: string;
 }
 
+/** The usual way into download mode: a dev board's two buttons. */
+export const BOOT_RESET = 'hold its BOOT button, tap RESET (or plug it in while holding BOOT), then let go';
+export const downloadModeOf = (d: DeviceInfo | undefined) => d?.downloadMode ?? BOOT_RESET;
+
 export const DEVICES: readonly DeviceInfo[] = [
-  { id: 'chromafield', name: 'ChromaField', model: 1, chips: ['esp32s3', 'esp32c3'], setupNetwork: 'ChromaField-Setup',
+  { id: 'chromafield', name: 'ChromaField', model: 1, chips: ['esp32s3', 'esp32c3'], setupNetwork: 'ChromaField-Setup', host: 'chromafield', usb: 'protocol', updates: true,
     blurb: 'A field of light that plays to MIDI: melody and rhythm layers on an LED matrix.' },
-  { id: 'chipcell', name: 'ChipCell', model: 2, chips: ['esp32s3', 'esp32c3'], setupNetwork: 'ChipCell-Setup',
+  { id: 'chipcell', name: 'ChipCell', model: 2, chips: ['esp32s3', 'esp32c3'], setupNetwork: 'ChipCell-Setup', host: 'chipcell', usb: 'protocol', updates: true,
     blurb: 'A four-voice retro chip synth: melody and rhythm engines, line out or piezo.' },
-  { id: 'soundpal_color', name: 'SoundPal Color', model: 3, chips: ['esp32s3'], setupNetwork: 'SoundPal-Setup',
+  { id: 'soundpal_color', name: 'SoundPal Color', model: 3, chips: ['esp32s3'], setupNetwork: 'SoundPal-Setup', host: 'soundpal', usb: 'protocol', updates: true,
     blurb: 'A handheld: five touch pads, a joystick and an encoder playing ChipCell’s voices, with a field of light.' },
-  { id: 'companion', name: 'KeyCompanion', model: 5, chips: ['esp32s3'],
+  // AtomS3R: its configuration port is DIN, its USB a serial port; download mode by M5Stack's AtomS3R
+  // page (read, not yet done here): hold the reset button about 2 s, until the green LED lights.
+  { id: 'companion', name: 'KeyCompanion', model: 5, chips: ['esp32s3'], usb: 'none', updates: false, setupNetwork: 'AtomCompanion', host: 'keycompanion',
+    downloadMode: 'hold its reset button (on the side) for about 2 seconds, until the green LED lights, then let go',
     blurb: 'The keyboard companion: a Launchkey’s pages, sequencer and gear profiles.' },
-  { id: 'fifth', name: 'fifth', chips: ['esp32p4'],
+  // Tab5: devices/fifth/README.md. Its USB-C carries MIDI ports named fifth and a serial port.
+  { id: 'fifth', name: 'fifth', chips: ['esp32p4'], usb: 'ports', updates: false,
+    downloadMode: 'hold its power button until the green LED blinks, then let go; the screen stays dark',
     blurb: 'The brain on an M5Stack Tab5; today its hardware test.' },
 ];
 

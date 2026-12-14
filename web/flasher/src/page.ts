@@ -8,7 +8,7 @@
  *   6 its restart checked, then its host name and Wi-Fi set over the cable and tested;
  *   7 whether it is on the network, and a link to its own page.
  */
-import { DEVICES, deviceById, type DeviceInfo } from './devices';
+import { DEVICES, deviceById, deviceByPortName, downloadModeOf, type DeviceInfo } from './devices';
 import { browserEnv, canGoOn, checks, midiPermission } from './caps';
 import { fitBoards, unfit, type Facts, type Fit } from './boards';
 import { identify, type Found } from './discover';
@@ -16,7 +16,7 @@ import { updateAndKeep } from './flow';
 import { MidiLink, midiAccess, ports, waitForReturn, type Port } from './midi';
 import { confirmation, size, type Method } from './plan';
 import { Releases, fileOf, sha256, unhex, type Index, type Release, type Target } from './release';
-import { SERIAL_VENDORS, SerialSession, planFullFlash, type SerialFacts } from './serial';
+import { SERIAL_VENDORS, SerialSession, chipId, planFullFlash, type SerialFacts } from './serial';
 import { net as askNet, pageLinks, setNet, waitJoined } from './setup';
 import { Updater } from './update';
 import { validHost, type Net } from './wire';
@@ -205,7 +205,8 @@ function describe(f: Found<Port>): string {
   const info = deviceById(f.status?.device ?? f.hello?.device ?? f.guess);
   const name = info?.name ?? f.hello?.device ?? f.guess ?? f.name;
   if (f.status) return `${name} ${f.status.version}${f.status.pending ? ', new and waiting to be kept' : ''}`;
-  if (f.hello) return `${name} ${f.hello.version}, from before updates over MIDI`;
+  if (f.hello) return `${name} ${f.hello.version}, ${info?.updates === false ? 'flashed whole over USB' : 'from before updates over MIDI'}`;
+  if (info?.usb === 'ports') return `${name}, known by its ports’ names: flashed whole over USB`;
   return `${name}? It doesn’t answer: older firmware still`;
 }
 
@@ -245,7 +246,16 @@ async function look() {
     setBusy(false);
   }
   // a device answering is preferred to a guess by its port's name; its configuration port to the others
-  S.found = next.sort((a, b) => Number(!!b.status) - Number(!!a.status) || Number(!!b.hello) - Number(!!a.hello));
+  // one entry a device: its ports come configuration port first, so the first found of each is kept
+  const seen = new Set<string>();
+  S.found = next
+    .sort((a, b) => Number(!!b.status) - Number(!!a.status) || Number(!!b.hello) - Number(!!a.hello))
+    .filter((f) => {
+      const k = `${f.status?.device ?? f.hello?.device ?? f.guess}|${f.name.replace(/\s+config$/i, '')}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
   const keep = S.dev?.via === 'midi' ? S.found.find((f) => f.name === S.dev?.where.replace(/^“|”.*$/g, '')) : undefined;
   if (S.found.length && S.dev?.via !== 'serial') chooseFound(keep ?? S.found[0]);
   if (!S.found.length) {
@@ -487,7 +497,15 @@ function renderConfirm() {
   if (fit && unfit(fit, d.facts)) warnings.unshift(`This build doesn’t fit the device: ${fit.why}.`);
   if (S.method === 'full' && !env.hasSerial) warnings.unshift('A full flash needs Web Serial: Chrome or Edge on a computer.');
   if (S.method === 'full' && d.via === 'midi')
-    warnings.push(d.canUpdate ? 'The device will be rebooted into download mode, and you choose its serial port.' : 'You will put the device into download mode by hand (BOOT and RESET) and choose its serial port.');
+    warnings.push(
+      d.canUpdate
+        ? 'The device will be rebooted into download mode, and you choose its serial port.'
+        : infoOf(d)?.usb === 'ports'
+          ? `You choose its serial port, and it is reset into download mode through it. If that doesn’t connect: ${downloadModeOf(infoOf(d))}.`
+          : `You put the device into download mode by hand (${downloadModeOf(infoOf(d))}), then choose its serial port.`,
+    );
+  if (S.method === 'full' && c.target.chip === 'esp32p4' && d.facts.revision === undefined)
+    warnings.push('tab5 is for a Tab5 (ESP32-P4 v1.x), tab5x for a Tab5X (v3.x): an image for one doesn’t boot on the other. The chip’s revision is checked before anything is written.');
   $('headline').textContent = conf.headline;
   $('warnings').replaceChildren(...warnings.map((w) => h('li', {}, w)));
   $('overwrites').querySelector('tbody')!.replaceChildren(
@@ -539,9 +557,12 @@ async function start() {
       u.close();
     }
   }
+  const how = downloadModeOf(infoOf(d));
   $('serial-needed-text').textContent = d.found?.status
-    ? 'Choose its serial port to flash. If none is listed, hold BOOT, tap RESET and let go.'
-    : 'Put it in download mode: hold BOOT, tap RESET (or plug it in holding BOOT), then let go. Then choose its serial port.';
+    ? `Choose its serial port to flash. If none is listed, ${how}.`
+    : infoOf(d)?.usb === 'ports'
+      ? `Choose its serial port: it is reset into download mode through it. If that doesn’t connect, ${how}, and choose the port again.`
+      : `Put it in download mode: ${how}. Then choose its serial port.`;
   $('phase').textContent = 'Waiting for its serial port';
   $('serial-needed').hidden = false;
 }
@@ -620,6 +641,10 @@ async function runFull(c: Choice) {
       data[f.role] = await releases.file(c.release, f);
     }
     const plan = planFullFlash(t, data);
+    // an image for one ESP32-P4 revision doesn't boot on the other (devices/fifth/README.md)
+    const rev = t.chip === 'esp32p4' ? await sess.s.revision() : undefined;
+    const fit = fitBoards([t], { chip: chipId(sess.s.description), revision: rev })[0];
+    if (unfit(fit, { chip: chipId(sess.s.description), revision: rev })) throw new Error(`${fit.why}. Go back and choose the build that fits.`);
     const total = plan.files.reduce((n, f) => n + f.data.length, 0);
     const before = new Map<string, number>();
     let at = 0;
@@ -684,6 +709,17 @@ async function findAgain(device: string, timeout: number): Promise<Found<Port> |
   return null;
 }
 
+/** A port named like the device back after its restart (a device that names its ports but doesn't speak the protocol). */
+async function portsAgain(device: string, timeout: number): Promise<string | null> {
+  if (!S.access) return null;
+  for (const end = Date.now() + timeout; Date.now() < end; ) {
+    const p = ports(S.access).find((p) => deviceByPortName(p.name)?.id === device && p.input.state === 'connected');
+    if (p) return p.name;
+    await sleep(1000);
+  }
+  return null;
+}
+
 function netWords(n: Net): string {
   switch (n.state) {
     case 'joined':
@@ -712,6 +748,25 @@ async function enterRestart() {
     status.textContent = `${S.flashed ? 'Written. ' : ''}Without Web MIDI this page can’t see it restart or set its Wi-Fi.`;
     return wifiElsewhere(id);
   }
+  const info = deviceById(id);
+  if (info?.usb === 'none') {
+    status.textContent = S.flashed
+      ? `Written. ${info.name} has no USB MIDI, so this page can’t see it restart: its screen shows it.`
+      : `${info.name} has no USB MIDI, so this page can’t talk to it.`;
+    return wifiElsewhere(id);
+  }
+  if (info?.usb === 'ports') {
+    setBusy(true);
+    try {
+      const back = await portsAgain(id, S.flashed?.via === 'full' ? 40000 : 8000);
+      status.textContent = back
+        ? `✓ It restarted: its MIDI ports (“${back}”) are back.${S.flashed ? ` Its screen shows ${S.flashed.version}.` : ''}`
+        : 'It hasn’t come back over MIDI yet. Restart it (its power button), then “Look for it again”.';
+    } finally {
+      setBusy(false);
+    }
+    return wifiElsewhere(id);
+  }
   setBusy(true);
   try {
     S.after = await findAgain(id, S.flashed?.via === 'full' ? 40000 : 8000);
@@ -736,8 +791,9 @@ async function enterRestart() {
   $('wifi').hidden = false;
   const host = $<HTMLInputElement>('host');
   const ssid = $<HTMLInputElement>('ssid');
-  host.value = S.net?.host ?? id.replace(/_/g, '-');
-  host.placeholder = id.replace(/_/g, '-');
+  const fallback = deviceById(id)?.host ?? id.replace(/_/g, '-');
+  host.value = S.net?.host ?? fallback;
+  host.placeholder = fallback;
   ssid.value = S.net?.network ?? '';
   $('join-state').textContent = S.net ? `Now: ${netWords(S.net)}.` : '';
 }
@@ -746,7 +802,9 @@ function wifiElsewhere(id: string, why = '') {
   const info = deviceById(id);
   const p = $('wifi-elsewhere');
   p.hidden = false;
-  p.textContent = `${why ? `${why} ` : ''}To set its Wi-Fi, join the network “${info?.setupNetwork ?? `${info?.name ?? id}-Setup`}” it opens when it can’t join one, and open http://192.168.4.1/.`;
+  p.textContent = info?.setupNetwork
+    ? `${why ? `${why} ` : ''}To set its Wi-Fi, join the network “${info.setupNetwork}” it opens when it can’t join one, and open http://192.168.4.1/.`
+    : `${info?.name ?? id}’s firmware has no Wi-Fi to set up yet.`;
 }
 
 async function join() {
@@ -798,8 +856,14 @@ async function enterOpen() {
   const n = S.net;
   links.replaceChildren();
   if (!n) {
-    conn.textContent = `This page can’t ask ${info?.name ?? 'it'} about its network.`;
-    note.textContent = `Once it is on your Wi-Fi, its page is at http://${id.replace(/_/g, '-')}.local/ (the host name it was given).`;
+    if (!info?.host) {
+      conn.textContent = `${info?.name ?? 'It'} has no page of its own yet: it is used from its own screen and over MIDI.`;
+      note.textContent = '';
+      return;
+    }
+    conn.textContent = `This page can’t ask ${info.name} about its network.`;
+    links.replaceChildren(h('a', { href: `http://${info.host}.local/`, target: '_blank', rel: 'noopener' }, `${info.host}.local`));
+    note.textContent = `Once it is on your Wi-Fi, its page is at http://${info.host}.local/, unless it was given another host name.`;
     return;
   }
   if (n.state === 'joined') {

@@ -11,8 +11,11 @@ Firmware binaries never go in git. CI builds every target, checks it and describ
 | `chipcell/s3-devkitc`, `chromafield/s3-devkitc` | `esp32-s3` | 8 MB |
 | `chipcell/s3-supermini`, `chromafield/s3-supermini` | `s3-supermini` | 4 MB |
 | `chipcell/c3-devkitm`, `chromafield/c3-devkitm` | `esp32-c3` | 4 MB |
+| `soundpal_color/s3-supermini` | `esp32-s3` | 4 MB |
+| `companion/atoms3r` | `m5stack-atoms3r` | 8 MB |
+| `fifth/tab5`, `fifth/tab5x` | `tab5` (ESP32-P4 v1.x), `tab5x` (v3.x) | 16 MB |
 
-SoundPal Color joins when its device is on `main`. The companion is not a family device and is not released.
+ChipCell, ChromaField and SoundPal Color take updates over MIDI. The companion (its configuration port is DIN) and fifth (its hardware test, no control protocol yet) are flashed whole over USB; each still carries its tag (`MC_IMAGE_TAG`, `ota/tag.h`), so the flasher tells over serial which device a board runs. fifth declares no controls, so its builds carry no manifest, and its `model` is 0 (no identity yet). An ESP32-P4's bootloader sits at 0x2000.
 
 ## When
 
@@ -22,7 +25,7 @@ The workflow is `.github/workflows/firmware.yml`.
 - **A push to `main`:** built as `0.0.0-next.<run>` and published to Pages as `firmware/next/`. A `0.0.0` version sorts before every release, so nothing offers `next` as an update; it is chosen by hand.
 - **A tag `vX.Y.Z`:** built as `X.Y.Z` (one version for the whole family, since the devices share `microcell_core`), made a GitHub Release with every file as an asset, then Pages rebuilt from every release.
 
-The version is compiled in through each device's version macro (`CHIPCELL_VERSION`, `CHROMAFIELD_VERSION`), so the manifest and `/api/manifest` say it. The manifest's hash therefore changes with every version.
+The version is compiled in through each device's version macro (`CHIPCELL_VERSION`, `CHROMAFIELD_VERSION`, `SOUNDPAL_VERSION`, `COMPANION_VERSION`, `FIFTH_VERSION`), so the manifest and `/api/manifest` say it. The manifest's hash therefore changes with every version.
 
 ## The checks
 

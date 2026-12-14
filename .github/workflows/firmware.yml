@@ -74,8 +74,7 @@ jobs:
       - run: tools/companion_golden/run.sh
 
   companion:
-    # Companion is not released (no USB device port for updates); it is built and its tests run so
-    # its split into components stays compiling on the board.
+    # Companion's own tests (its release build is in `build`, from targets.json).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -87,12 +86,10 @@ jobs:
           path: ~/.platformio
           key: pio-companion-${{ hashFiles('devices/companion/platformio.ini') }}
       - run: pip install platformio
-      - run: pio run -d devices/companion -e m5stack-atoms3r
       - run: pio test -d devices/companion -e native
 
   fifth:
-    # fifth (the Tab5) is not released yet: its hardware test is built for both chip revisions on
-    # Arduino 4.0, and its pure part tested.
+    # fifth's pure part tested (its builds for both chip revisions are in `build`, from targets.json).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -104,7 +101,6 @@ jobs:
           path: ~/.platformio
           key: pio-fifth-${{ hashFiles('devices/fifth/platformio.ini') }}
       - run: pip install platformio
-      - run: pio run -d devices/fifth -e tab5 -e tab5x
       - run: pio test -d devices/fifth -e native
 
   flasher:

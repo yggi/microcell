@@ -66,6 +66,46 @@
       "controls": "src/controls.h",
       "decl": "chroma::CHROMAFIELD",
       "version_macro": "CHROMAFIELD_VERSION"
+    },
+    {
+      "device": "soundpal_color",
+      "name": "SoundPal Color",
+      "model": 3,
+      "env": "esp32-s3",
+      "board": "s3-supermini",
+      "chip": "esp32s3",
+      "controls": "src/controls.h",
+      "decl": "soundpal::SOUNDPAL",
+      "version_macro": "SOUNDPAL_VERSION"
+    },
+    {
+      "device": "companion",
+      "name": "KeyCompanion",
+      "model": 5,
+      "env": "m5stack-atoms3r",
+      "board": "atoms3r",
+      "chip": "esp32s3",
+      "controls": "src/controls.h",
+      "decl": "companion::COMPANION",
+      "version_macro": "COMPANION_VERSION"
+    },
+    {
+      "device": "fifth",
+      "name": "fifth",
+      "model": 0,
+      "env": "tab5",
+      "board": "tab5",
+      "chip": "esp32p4",
+      "version_macro": "FIFTH_VERSION"
+    },
+    {
+      "device": "fifth",
+      "name": "fifth",
+      "model": 0,
+      "env": "tab5x",
+      "board": "tab5x",
+      "chip": "esp32p4",
+      "version_macro": "FIFTH_VERSION"
     }
   ]
 }
