@@ -37,7 +37,7 @@
 using namespace fifth;
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.6-spike" // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.7-spike" // a release sets it (docs/releases.md)
 #endif
 
 // What the flasher finds in its flash over serial (ota/tag.h); fifth takes no updates over SysEx yet.
@@ -225,37 +225,37 @@ static void checkI2c() {
   }
 }
 
-// The card on the Tab5 sits on the P4's SDMMC slot 0 (IOMUX: CLK 43, CMD 44, D0-D3 39-42; M5Unified
-// 0.3.1 board_M5Tab5). Slot 0's pads are powered from the P4's on-chip LDO channel 4, which Arduino's
-// SD_MMC leaves off unless told (SD_MMC.h, setPowerChannel; the variant sets no
-// BOARD_SDMMC_POWER_CHANNEL): without it the card never answers (0x107, seen on a Tab5 2026-12-14).
-// Tried in order until one mounts: 4-bit with LDO 4, 1-bit with LDO 4, then SPI on the same pins
-// (CS 42, SCK 43, MOSI 44, MISO 39, as M5's Tab5 SD example has them; read, not run).
+// The card on the Tab5 sits on the P4's SDMMC slot 0 (IOMUX: CLK 43, CMD 44, D0-D3 39-42), whose pads
+// are powered by the P4's on-chip LDO channel 4: Espressif's m5stack_tab5 BSP mounts it 4-bit at
+// SDMMC_FREQ_HIGHSPEED with sd_pwr_ctrl_new_on_chip_ldo(.ldo_chan_id = 4) (esp-bsp
+// bsp/m5stack_tab5/src/bsp_storage.c @ master, 2026-12-14; read). Arduino's SD_MMC defaults the P4 to
+// SDR50 and, once a power channel is set, tries UHS-I's 1.8 V switch: a Tab5 run (2026-12-14) failed
+// there with "failed to set clk". So the frequency is given. Tried in order until one mounts:
+// 4-bit at 40 MHz, 4-bit at 20 MHz, 1-bit at 20 MHz (all with LDO 4), then SPI on the same pins as
+// M5's Tab5 example has them (CS 42, SCK 43, MOSI 44, MISO 39, 25 MHz; docs.m5stack.com).
 static SPIClass sdSpi(FSPI);
 static fs::FS* sdFs = nullptr;
 static const char* sdWay = "";
 
+static bool mountSdmmc(bool oneBit, int khz, const char* way) {
+  SD_MMC.end();
+  SD_MMC.setPowerChannel(4);
+  if (!SD_MMC.begin("/sdcard", oneBit, false, khz)) return false;
+  sdFs = &SD_MMC;
+  sdWay = way;
+  return true;
+}
+
 static bool mountSd() {
-  SD_MMC.end();
   SD.end();
-  SD_MMC.setPowerChannel(4);
-  if (SD_MMC.begin("/sdcard", false)) {
-    sdFs = &SD_MMC;
-    sdWay = "SDMMC 4-bit";
-    return true;
-  }
-  SD_MMC.end();
-  SD_MMC.setPowerChannel(4);
-  if (SD_MMC.begin("/sdcard", true)) {
-    sdFs = &SD_MMC;
-    sdWay = "SDMMC 1-bit";
-    return true;
-  }
+  if (mountSdmmc(false, SDMMC_FREQ_HIGHSPEED, "SDMMC 4-bit 40 MHz")) return true;
+  if (mountSdmmc(false, SDMMC_FREQ_DEFAULT, "SDMMC 4-bit 20 MHz")) return true;
+  if (mountSdmmc(true, SDMMC_FREQ_DEFAULT, "SDMMC 1-bit 20 MHz")) return true;
   SD_MMC.end();
   sdSpi.begin(43, 39, 44, 42);
-  if (SD.begin(42, sdSpi, 20000000)) {
+  if (SD.begin(42, sdSpi, 25000000)) {
     sdFs = &SD;
-    sdWay = "SPI";
+    sdWay = "SPI 25 MHz";
     return true;
   }
   sdSpi.end();
@@ -265,7 +265,7 @@ static bool mountSd() {
 static void checkSd() {
   sdDone = true;
   if (!mountSd()) {
-    set(C_SD, Status::Fail, "no card answers: SDMMC 4-bit, 1-bit (LDO 4) and SPI tried; see the log");
+    set(C_SD, Status::Fail, "no card answers: SDMMC 4-bit 40/20 MHz, 1-bit, SPI tried (LDO 4); see the log");
     return;
   }
   fs::FS& fs = *sdFs;
@@ -809,6 +809,17 @@ static void drawTouchView() {
   }
 }
 
+// the last errors ESP-IDF logged (this build keeps errors only)
+static void drawLog(int y) {
+  panel.setFont(&fonts::DejaVu12);
+  panel.setTextColor(pal::MUTED, pal::SURFACE);
+  panel.drawString("log:", 24, y);
+  for (uint8_t i = 0; i < LOG_LINES; ++i) {
+    const char* l = logLines[(logNext + i) % LOG_LINES];
+    if (l[0]) panel.drawString(l, 24, y += 20);
+  }
+}
+
 static void drawUsbHostView() {
   panel.setFont(&fonts::DejaVu18);
   panel.setTextColor(pal::TEXT, pal::SURFACE);
@@ -844,14 +855,7 @@ static void drawUsbHostView() {
       y += 32;
     }
   }
-  // the last errors ESP-IDF and ESP-USB logged (this build keeps errors only)
-  panel.setFont(&fonts::DejaVu12);
-  panel.setTextColor(pal::MUTED, pal::SURFACE);
-  panel.drawString("log:", 24, y);
-  for (uint8_t i = 0; i < LOG_LINES; ++i) {
-    const char* l = logLines[(logNext + i) % LOG_LINES];
-    if (l[0]) panel.drawString(l, 24, y += 20);
-  }
+  drawLog(y);
 }
 
 static void drawTimingLoad(uint32_t nowMs) {
@@ -900,6 +904,7 @@ static void drawPanel(uint32_t nowMs) {
     case C_DISPLAY: drawDisplayPattern(); break;
     case C_TOUCH: drawTouchView(); break;
     case C_USB_HOST: drawUsbHostView(); break;
+    case C_SD: drawLog(200); break;
     case C_TIMING: drawTimingLoad(nowMs); break;
     case C_HEADPHONES: {
       panel.setFont(&fonts::DejaVu24);
