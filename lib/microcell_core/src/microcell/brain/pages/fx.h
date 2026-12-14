@@ -2,6 +2,9 @@
 #include <microcell/surface/page.h>
 #include "../surface_core.h"
 
+namespace mc {
+namespace brain {
+
 class FxPage : public mc::surface::Page {
 public:
   using Mode = ux::Mode;
@@ -141,3 +144,6 @@ private:
   uint8_t fxTargets = 0xFF; // tracks receiving the performance FX
   uint8_t appliedRoll = 0, appliedRollMask = 0;
 };
+
+}  // namespace brain
+}  // namespace mc

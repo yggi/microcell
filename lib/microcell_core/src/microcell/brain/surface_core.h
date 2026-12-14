@@ -16,6 +16,9 @@
 #include "ux/colors.h"
 #include "ux/surface_map.h"
 
+namespace mc {
+namespace brain {
+
 namespace lk4 = mc::surface::lk4;
 
 // What every page of companion's surface shares: the gear it plays, where the surface stands
@@ -467,3 +470,6 @@ public:
   int         lastBarMax     = 127;
 
 };
+
+}  // namespace brain
+}  // namespace mc

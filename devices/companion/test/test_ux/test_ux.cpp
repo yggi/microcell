@@ -1,7 +1,9 @@
 #include <unity.h>
 
-#include "../../src/ux/colors.h"
-#include "../../src/ux/surface_map.h"
+#include <microcell/brain/ux/colors.h>
+#include <microcell/brain/ux/surface_map.h>
+
+using namespace mc::brain;
 
 void setUp() {}
 void tearDown() {}

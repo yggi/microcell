@@ -1,6 +1,9 @@
 #pragma once
 #include <cstdint>
 
+namespace mc {
+namespace brain {
+
 // =============================================================================================
 //  KeyCompanion surface grammar — Novation Launchkey Mini MK4 (DAW mode)
 // =============================================================================================
@@ -168,3 +171,6 @@ constexpr uint8_t TOOL_CUE_RESET   = 0; // Cells: back to the unshifted piece po
 } // namespace pad
 
 } // namespace ux
+
+}  // namespace brain
+}  // namespace mc

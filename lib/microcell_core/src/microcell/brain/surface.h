@@ -9,6 +9,9 @@
 #include "pages/cells.h"
 #include "pages/global.h"
 
+namespace mc {
+namespace brain {
+
 // Launchkey Mini MK4 surface controller.
 // The grammar (modes, banks, pad layouts, context layers, guards) is declared in ux/surface_map.h;
 // this class routes every input through that table:  input -> current BankDef -> its page.
@@ -742,3 +745,6 @@ private:
   mc::surface::Page* const bankPages[ux::BANK_COUNT] = {&trackPlay, &trackPlay, &mixer, &mixer, &fx,
                                                          &trackConfig, &steps, &euclid, &cells, &global};
 };
+
+}  // namespace brain
+}  // namespace mc

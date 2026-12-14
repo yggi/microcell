@@ -6,20 +6,30 @@
 #include <microcell/midi.h>
 #include "../tape.h"
 
+// Companion before the brain moved to lib (old.cpp) has no mc::UsbMidiLink; after, the Launchkey takes one.
+#if __has_include(<microcell/usb_midi_link.h>)
+#include <microcell/usb_midi_link.h>
+#define GOLDEN_USB_BASE UsbMidiLink
+#define GOLDEN_OVERRIDE override
+#else
+#define GOLDEN_USB_BASE MidiIn
+#define GOLDEN_OVERRIDE
+#endif
+
 namespace mc {
-class UsbMidiHost : public MidiIn {
+class UsbMidiHost : public GOLDEN_USB_BASE {
 public:
-  bool begin() { return true; }
-  void task() {}
-  bool isConnected() const { return plugged; }
+  bool begin() GOLDEN_OVERRIDE { return true; }
+  void task() GOLDEN_OVERRIDE {}
+  bool isConnected() const GOLDEN_OVERRIDE { return plugged; }
   bool poll(MidiMsg& out) override { return popEvent(out); }
-  bool popEvent(MidiMsg& out) {
+  bool popEvent(MidiMsg& out) GOLDEN_OVERRIDE {
     if (q.empty()) return false;
     out = q.front();
     q.pop_front();
     return true;
   }
-  bool send(uint8_t port, const uint8_t* data, size_t len) {
+  bool send(uint8_t port, const uint8_t* data, size_t len) GOLDEN_OVERRIDE {
     golden::tape().put("lk", port, data, len);
     return true;
   }

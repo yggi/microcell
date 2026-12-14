@@ -11,8 +11,10 @@
 #include <microcell/control_protocol.h>
 #include <microcell/controls.h>
 #include <microcell/gear/gm.h>
-#include "routes.h"
-#include "tracks.h"
+#include <microcell/brain/routes.h>
+#include <microcell/brain/tracks.h>
+
+using namespace mc::brain;  // companion is the brain on an AtomS3R: its names are companion's
 
 static const char COMPANION_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html lang="en">

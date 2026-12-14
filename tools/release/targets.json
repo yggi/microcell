@@ -92,19 +92,23 @@
     {
       "device": "fifth",
       "name": "fifth",
-      "model": 0,
+      "model": 6,
       "env": "tab5",
       "board": "tab5",
       "chip": "esp32p4",
+      "controls": "src/controls.h",
+      "decl": "fifth::FIFTH",
       "version_macro": "FIFTH_VERSION"
     },
     {
       "device": "fifth",
       "name": "fifth",
-      "model": 0,
+      "model": 6,
       "env": "tab5x",
       "board": "tab5x",
       "chip": "esp32p4",
+      "controls": "src/controls.h",
+      "decl": "fifth::FIFTH",
       "version_macro": "FIFTH_VERSION"
     },
     {

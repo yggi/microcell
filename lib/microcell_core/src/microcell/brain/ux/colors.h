@@ -2,6 +2,9 @@
 #include <cstdint>
 #include <microcell/surface/pads.h>
 
+namespace mc {
+namespace brain {
+
 // Companion's pad colours: instrument groups by GM family, drum lanes by kind. The gestures and
 // colour arithmetic are the library's (microcell/surface/pads.h), reached here as ux::.
 namespace ux {
@@ -56,3 +59,6 @@ inline Rgb drumLaneColor(uint8_t drumPadIdx) {
 }
 
 } // namespace ux
+
+}  // namespace brain
+}  // namespace mc
