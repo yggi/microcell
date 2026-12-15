@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdlib>
 #include "surface_core.h"
 #include "pages/track_play.h"
 #include "pages/mixer.h"
@@ -740,6 +741,124 @@ public:
   }
   uint8_t fxOnMask() const { return fx.onMask(); }
   uint8_t fxTargetMask() const { return fx.targetMask(); }
+
+  // A bank's encoder turned by `delta` detents, one relative turn each as the Launchkey sends them
+  // (many of the pages step by one whatever a turn's size), the bank shown unchanged. The
+  // Euclid bank's own way: `lanesView` picks the all-lanes encoders (global probability, accent, a new
+  // lane's defaults) over the selected lane's, `rate` the selected lane's rate (Func + its Steps knob).
+  void touchTurn(ux::Bank b, uint8_t enc, int delta, bool lanesView = false, bool rate = false) {
+    if (b == ux::Bank::Euclid) {
+      const bool view = euLanesView, func = funcHeld, combo = funcComboUsed, mod = heldPadUsedAsMod;
+      const int8_t held = heldPad;
+      euLanesView = lanesView;
+      funcHeld = rate;
+      heldPad = -1;
+      for (int i = 0; i < std::abs(delta); ++i) euclid.turn(rate ? 1 : enc, delta > 0 ? 1 : -1, true);
+      euLanesView = view;
+      funcHeld = func;
+      funcComboUsed = combo;
+      heldPadUsedAsMod = mod;
+      heldPad = held;
+    } else {
+      for (int i = 0; i < std::abs(delta); ++i) bankPages[static_cast<uint8_t>(b)]->turn(enc, delta > 0 ? 1 : -1, true);
+    }
+    statDirty = lcdDirty = true;
+  }
+  // What a bank's encoders show (the controller's screen grid), and the Euclid bank's in either view.
+  void bankValues(ux::Bank b, char out[8][6], bool lanesView = false) {
+    for (int i = 0; i < 8; ++i) out[i][0] = 0;
+    const bool view = euLanesView;
+    if (b == ux::Bank::Euclid) euLanesView = lanesView;
+    bankPages[static_cast<uint8_t>(b)]->values(out);
+    euLanesView = view;
+  }
+
+  // Steps by touch: a step toggled as a tap on its pad (a drum track's selected lane), a step's
+  // lock turned (Pitch, Vel, Gate, Prob, Cut, Res, FX, Ratchet, as when it is held), its locks or
+  // the whole step cleared, a drum lane chosen, and the pattern's tools.
+  void touchStep(uint8_t step) {
+    char title[22];
+    if (isDrumSeqTrack()) {
+      const bool on = seq.toggleStepNote(activeTrack, step, selectedDrumNote(), 105);
+      snprintf(title, sizeof(title), "S%02d %s", step + 1, selectedDrumName());
+      showPopup(title, on ? "ON" : "OFF");
+    } else {
+      const bool on = seq.toggleStep(activeTrack, step);
+      snprintf(title, sizeof(title), "Step %d", step + 1);
+      showPopup(title, on ? "Active" : "Off");
+    }
+    padsDirty = statDirty = true;
+  }
+  void touchStepLock(uint8_t step, uint8_t enc, int delta) {
+    for (int i = 0; i < std::abs(delta); ++i) steps.applyStepPLockEncoder(step & 0x1F, enc & 7, delta > 0 ? 1 : -1, true);
+  }
+  void touchClearStep(uint8_t step, bool whole) {
+    char title[20];
+    snprintf(title, sizeof(title), "STP %02d", step + 1);
+    if (!whole) {
+      seq.clearStepLocks(activeTrack, step);
+      showPopup(title, "Locks Cleared");
+    } else {
+      seq.clearStepNotes(activeTrack, step);
+      seq.withLock([&]() {
+        seq.track(activeTrack).steps[step & 0x1F].active = false;
+        seq.track(activeTrack).steps[step & 0x1F].tieSteps = 1;
+      });
+      showPopup(title, "Step Cleared");
+    }
+    padsDirty = true;
+  }
+  void touchDrumLane(uint8_t lane) {
+    selectDrumLane(lane & 0x0F);
+    const Track& tr = seq.track(activeTrack);
+    voices.noteOn(tr.bus, tr.midiCh, mc::gm::DRUM_PAD_NOTES[lane & 0x0F], 100);
+    voices.noteOff(tr.bus, tr.midiCh, mc::gm::DRUM_PAD_NOTES[lane & 0x0F], 0);
+  }
+  enum class Tool : uint8_t { ClearPattern, Duplicate, RotateLeft, RotateRight, ClearLane, EuclidClearLane, CellsCueReset };
+  void touchTool(Tool t) {
+    char msg[24];
+    switch (t) {
+      case Tool::ClearPattern:
+        seq.clearTrackPattern(activeTrack);
+        snprintf(msg, sizeof(msg), "T%d %s", activeTrack + 1, seq.track(activeTrack).label);
+        showPopup("Pattern Cleared", msg);
+        break;
+      case Tool::Duplicate: seq.duplicatePage1To2(activeTrack); showPopup("Page Duplicate", "1-16 -> 17-32"); break;
+      case Tool::RotateLeft: seq.rotatePattern(activeTrack, -1); showPopup("Pattern Rotate", "<< Left"); break;
+      case Tool::RotateRight: seq.rotatePattern(activeTrack, 1); showPopup("Pattern Rotate", "Right >>"); break;
+      case Tool::ClearLane:
+        if (!isDrumSeqTrack()) return;
+        seq.eraseNoteLane(activeTrack, selectedDrumNote());
+        showPopup("Lane Cleared", selectedDrumName());
+        break;
+      case Tool::EuclidClearLane: {
+        seq.clearEuclidLane(activeTrack, euclidLaneIdx());
+        char name[20];
+        euclidLaneName(euclidLaneIdx(), name, sizeof(name));
+        showPopup(name, "Lane Cleared");
+        break;
+      }
+      case Tool::CellsCueReset:
+        if (!cellsPlayer) return;
+        cellsPlayer->resetCue();
+        cellsLoopBars = 0;
+        showPopup("Cells", "Cue Reset");
+        break;
+    }
+    padsDirty = statDirty = lcdDirty = true;
+  }
+
+  // Euclid by touch: a lane chosen (its steps shown), a step of it flipped, a lane muted.
+  void touchEuclidLane(uint8_t lane) { euclid.selectEuclidLane(lane); }
+  void touchEuclidFlip(uint8_t step) { euclid.flipEuclidStep(step); }
+  void touchEuclidMute(uint8_t lane) { euclid.toggleEuclidLaneMute(lane); }
+
+  // A bar of the Cells piece pressed (jumps there and loops it while held) or let go (plays on).
+  void touchCellsBar(uint32_t bar, bool down) {
+    barPage = static_cast<uint8_t>(bar / 8);
+    if (down) cells.press(static_cast<uint8_t>(8 + bar % 8), 100);
+    else cells.release(static_cast<uint8_t>(8 + bar % 8));
+  }
 
   // The page each bank shows (ux::Bank order).
   mc::surface::Page& page() const { return *bankPages[static_cast<uint8_t>(currentBank())]; }

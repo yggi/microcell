@@ -7,6 +7,7 @@
 #include <microcell/ui/face.h>
 
 #include "../../src/controls.h"
+#include "../../src/face_names.h"
 
 using namespace fifth;
 
@@ -52,6 +53,28 @@ void test_every_binding_is_a_control() {
   TEST_ASSERT_TRUE(bound >= 19);  // transport 3, mixer 16
 }
 
+// Every encoder names a bank the screen shows and every action a tool it has: one it doesn't is a dead key.
+void test_every_encoder_and_action_is_known() {
+  mc::ui::Face f;
+  std::string err;
+  mc::ui::readFace(faceText(), f, err);
+  int encoders = 0, actions = 0;
+  for (const auto& p : f.parts)
+    for (const auto& n : p.second.nodes) {
+      if (n.type == mc::ui::NodeType::Encoder) {
+        ++encoders;
+        TEST_ASSERT_TRUE_MESSAGE(encBankOf(n.bank.c_str()) >= 0, n.id.c_str());
+        TEST_ASSERT_TRUE_MESSAGE(n.enc < 8, n.id.c_str());
+      }
+      if (n.type == mc::ui::NodeType::Action) {
+        ++actions;
+        TEST_ASSERT_TRUE_MESSAGE(toolOf(n.id.c_str()) >= 0 || isStepTool(n.id.c_str()), n.id.c_str());
+      }
+    }
+  TEST_ASSERT_TRUE(encoders >= 25);  // the step's 8, Euclid's 15, Cells' 2
+  TEST_ASSERT_EQUAL_INT(TOOL_COUNT + 2, actions);  // each tool once, and the step's two
+}
+
 // face_json.h is layouts/face.json as tools/fifth_face/embed.py wrote it: one forgotten run is a stale face.
 void test_the_embedded_face_is_the_file() { TEST_ASSERT_TRUE_MESSAGE(faceText() == FACE_JSON, "run tools/fifth_face/embed.py"); }
 
@@ -68,7 +91,7 @@ void test_the_manifest_carries_the_face() {
   mc::ui::Face f;
   std::string err;
   TEST_ASSERT_TRUE_MESSAGE(mc::ui::readFace(m.substr(start, m.size() - start - 2), f, err), err.c_str());
-  TEST_ASSERT_EQUAL_INT(9, static_cast<int>(f.choices.size()));
+  TEST_ASSERT_EQUAL_INT(11, static_cast<int>(f.choices.size()));
 }
 
 void test_it_fills_the_screen() {
@@ -89,6 +112,7 @@ int main() {
   RUN_TEST(test_the_face_reads_and_stands);
   RUN_TEST(test_every_binding_is_a_control);
   RUN_TEST(test_it_fills_the_screen);
+  RUN_TEST(test_every_encoder_and_action_is_known);
   RUN_TEST(test_the_embedded_face_is_the_file);
   RUN_TEST(test_the_manifest_carries_the_face);
   return UNITY_END();

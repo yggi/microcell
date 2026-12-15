@@ -12,9 +12,11 @@
 #include <microcell/controls.h>
 #include <microcell/ui/face.h>
 #include <microcell/gear/gm.h>
+#include <microcell/brain/ux/colors.h>
 #include <microcell/brain/ux/surface_map.h>
 
 #include "screen.h"
+#include "face_names.h"
 
 namespace fifth {
 
@@ -28,6 +30,21 @@ struct TrackView {
   bool solo = false;
   uint8_t activity = 0;  // its notes sounding, 0 none to 127
 };
+
+// A step of the active track as the steps show it.
+struct StepView {
+  enum : uint8_t { ACTIVE = 1, LOCKS = 2, TIE = 4, LANE = 8, GHOST = 16 };
+  uint8_t flags = 0;  // on; with locks; inside a tie; the chosen drum lane plays on it; other notes do
+  uint8_t vel = 100;
+};
+
+// A Euclidean lane of the active track.
+struct LaneView {
+  char name[12] = "";
+  uint8_t pulses = 0, len = 16;
+  bool live = false, muted = false;
+};
+
 
 struct FaceState {
   static constexpr uint16_t MAX_CONTROLS = 320;
@@ -48,14 +65,34 @@ struct FaceState {
   bool transposeArmed = false;
   char lastLabel[24] = "", lastValue[24] = "";  // what was changed last, as the controller's screen says it
   bool controller = false;
+  // the steps in detail, the drum lanes, the step chosen for editing (0xFF none) and its note
+  StepView stepViews[32];
+  bool drums = false;
+  uint8_t drumLane = 8;
+  uint8_t step = 0xFF;
+  char stepNote[24] = "";
+  char enc[ENC_BANKS][8][6] = {};
+  // the Euclidean lanes: the chosen one's steps, its hits and manual flips, its length and playhead
+  LaneView lanes[16];
+  uint8_t laneCount = 8, lane = 0, laneLen = 16, lanePos = 0;
+  uint32_t laneHits = 0, laneFlips = 0;
+  // the Cells piece: its bars, the one playing, a loop window held
+  uint32_t cellsBars = 0, cellsBar = 0, cellsWindowStart = 0;
+  uint8_t cellsWindow = 0;  // bars, 0 none
 };
 
 // What a touch asks of the brain.
 struct FaceAction {
   // Set: a control to a value. ToggleStep, SelectTrack: by index. Pad: a pad of a bank's page
   // (index = bank << 8 | pad, value 1 pressed, 0 released), as the Launchkey's. Key: a key of the
-  // keybed (index the note, value its velocity, 0 released), as the Launchkey's keys.
-  enum class Kind : uint8_t { None, Set, ToggleStep, SelectTrack, Pad, Key } kind = Kind::None;
+  // keybed (index the note, value its velocity, 0 released), as the Launchkey's keys. Turn: an
+  // encoder (index = EncBank << 8 | enc, value the steps turned). SelectStep: the step to edit (0xFF
+  // none). ClearStep: its locks (value 0) or all of it (1). DrumLane, EuclidLane, EuclidFlip,
+  // EuclidMute: by index. Tool: mc::brain::Surface::Tool by index. CellsBar: a bar pressed (value 1)
+  // or let go (0).
+  enum class Kind : uint8_t {
+    None, Set, ToggleStep, SelectTrack, Pad, Key, Turn, SelectStep, ClearStep, DrumLane, Tool, EuclidLane, EuclidFlip, EuclidMute, CellsBar
+  } kind = Kind::None;
   uint16_t index = 0;
   float value = 0;
 };
@@ -132,10 +169,16 @@ public:
   bool touch(int x, int y, bool pressed, bool released, const FaceState& s, FaceAction& out) {
     out = FaceAction{};
     if (released) {
-      // a key, a pad or a button let go
+      // a key, a pad or a button let go; a step let go before it was held long enough toggles
       if (held) {
+        const bool step = held->node->type == mc::ui::NodeType::Steps;
         held = nullptr;
         heldNote = -1;
+        if (step) {
+          if (heldFired) return false;
+          out = {FaceAction::Kind::ToggleStep, static_cast<uint16_t>(heldStep), 0};
+          return true;
+        }
         out = heldRelease;
         return out.kind != FaceAction::Kind::None;
       }
@@ -161,6 +204,13 @@ public:
       return false;
     }
     if (held && held->node->type == mc::ui::NodeType::Keyboard) return slideKey(*held, x, y, out);
+    if (held && held->node->type == mc::ui::NodeType::Steps) {
+      // held long enough: the step is chosen for editing (the chosen one again: none)
+      if (heldFired || millis() - heldSince < HOLD_MS) return false;
+      heldFired = true;
+      out = {FaceAction::Kind::SelectStep, static_cast<uint16_t>(heldStep == s.step ? 0xFF : heldStep), 0};
+      return true;
+    }
     if (drag) return dragNode(*drag, x, y, s, out);
     return false;
   }
@@ -312,6 +362,30 @@ private:
   PlacedNode* held = nullptr;
   FaceAction heldRelease;
   int heldNote = -1;
+  // a step held: which, since when, and whether holding it has chosen it yet
+  static constexpr uint32_t HOLD_MS = 400;
+  int heldStep = -1;
+  uint32_t heldSince = 0;
+  bool heldFired = false;
+  // an encoder turned by a finger: a step for every ENC_PX moved up or down
+  static constexpr int ENC_PX = 14;
+  int encY = 0;
+
+  // The encoder bank a node names (`"bank"`), -1 for none.
+  static int encBank(const mc::ui::Node& n) { return encBankOf(n.bank.c_str()); }
+  // A tool's action by its id.
+  static bool toolOf(const std::string& id, const FaceState& s, FaceAction& out) {
+    const int t = fifth::toolOf(id.c_str());
+    if (t >= 0) {
+      out = {FaceAction::Kind::Tool, static_cast<uint16_t>(t), 0};
+      return true;
+    }
+    if (isStepTool(id.c_str()) && s.step != 0xFF) {
+      out = {FaceAction::Kind::ClearStep, s.step, id == STEP_TOOL_IDS[1] ? 1.0f : 0.0f};
+      return true;
+    }
+    return false;
+  }
 
   // ---- what a control is bound to
 
@@ -379,6 +453,30 @@ private:
     switch (n.node->type) {
       case mc::ui::NodeType::Steps:
         h = mix(mix(mix(mix(h, s.steps), s.length), s.playing ? s.curStep : 0xFF), s.track);
+        h = mix(mix(mix(h, s.step), s.drums), s.tracks[s.track].route);
+        for (const auto& v : s.stepViews) h = mix(h, v.flags);
+        break;
+      case mc::ui::NodeType::Encoder: {
+        const int b = encBank(*n.node);
+        if (b >= 0) h = mixText(h, s.enc[b][n.node->enc & 7]);
+        if (b == ENC_STEP) h = mix(h, s.step);
+        break;
+      }
+      case mc::ui::NodeType::Drums:
+        h = mixText(mix(mix(mix(mix(h, s.drums), s.drumLane), s.track), s.step), s.stepNote);
+        break;
+      case mc::ui::NodeType::Euclid:
+        h = mix(mix(mix(mix(mix(h, s.lane), s.laneHits), s.laneFlips), s.laneLen), s.playing ? s.lanePos : 0xFF);
+        h = mix(mix(h, s.track), s.drums);
+        for (uint8_t i = 0; i < s.laneCount && i < 16; ++i)
+          h = mixText(mix(mix(h, s.lanes[i].pulses | s.lanes[i].len << 8), s.lanes[i].live | s.lanes[i].muted << 1), s.lanes[i].name);
+        break;
+      case mc::ui::NodeType::Cells:
+        h = mix(mix(mix(mix(mix(h, s.cellsLoaded), s.cellsBars), s.cellsBar), s.cellsWindow), s.cellsWindowStart);
+        h = mixText(mix(h, held == &n), s.cellsName);
+        break;
+      case mc::ui::NodeType::Action:
+        h = mix(mix(h, held == &n), s.step);
         break;
       case mc::ui::NodeType::Tracks:
         h = mix(h, s.track);
@@ -558,6 +656,9 @@ private:
       case mc::ui::NodeType::Program: return drawProgram(n, s);
       case mc::ui::NodeType::Perform: return drawPerform(r, s);
       case mc::ui::NodeType::Keyboard: return drawKeyboard(n);
+      case mc::ui::NodeType::Drums: return drawDrums(r, s);
+      case mc::ui::NodeType::Euclid: return drawEuclid(r, s);
+      case mc::ui::NodeType::Cells: return drawCells(r, s);
       default: break;
     }
     d.fillRoundRect(r.x, r.y, r.w, r.h, 8, bg);
@@ -627,6 +728,33 @@ private:
         if (mute && !on && t >= 0 && s.tracks[t].muted) d.drawRoundRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 7, col(0xE5484D));
         break;
       }
+      case mc::ui::NodeType::Encoder: {
+        // an encoder of the controller: its label left, what the controller's screen shows right
+        const int b = encBank(*n.node);
+        const bool off = b == ENC_STEP && s.step == 0xFF;
+        const char* value = b >= 0 && !off ? s.enc[b][n.node->enc & 7] : "-";
+        // side by side when both fit, else the label above and the value below
+        const bool fits = d.textWidth(n.node->label.c_str()) + d.textWidth(value) + 36 <= r.w;
+        d.setTextColor(off ? col(0x5A606A) : ink, bg);
+        d.setTextDatum(fits ? middle_left : top_left);
+        d.drawString(n.node->label.c_str(), r.x + 10, fits ? r.y + r.h / 2 : r.y + 8);
+        d.setTextDatum(fits ? middle_right : bottom_right);
+        d.setTextColor(off ? col(0x5A606A) : acc, bg);
+        d.drawString(value, r.x + r.w - 18, fits ? r.y + r.h / 2 : r.y + r.h - 8);
+        // up and down: two chevrons along the right edge say it turns
+        d.fillTriangle(r.x + r.w - 8, r.y + 6, r.x + r.w - 14, r.y + 12, r.x + r.w - 2, r.y + 12, col(face.look.line));
+        d.fillTriangle(r.x + r.w - 8, r.y + r.h - 6, r.x + r.w - 14, r.y + r.h - 12, r.x + r.w - 2, r.y + r.h - 12, col(face.look.line));
+        break;
+      }
+      case mc::ui::NodeType::Action: {
+        const bool on = held == &n;
+        const bool off = (n.node->id == "clear_locks" || n.node->id == "clear_step") && s.step == 0xFF;
+        if (on) d.fillRoundRect(r.x, r.y, r.w, r.h, 8, acc);
+        d.setTextColor(on ? col(face.look.face) : off ? col(0x5A606A) : ink, on ? acc : bg);
+        d.setTextDatum(middle_center);
+        d.drawString(n.node->label.c_str(), r.x + r.w / 2, r.y + r.h / 2);
+        break;
+      }
       case mc::ui::NodeType::Xy: {
         const float x = norm(indexOf(*n.node, s, 'x'), s), y = norm(indexOf(*n.node, s, 'y'), s);
         d.drawRect(r.x + 6, r.y + 6, r.w - 12, r.h - 12, col(face.look.line));
@@ -685,19 +813,180 @@ private:
     return out;
   }
 
+  // The active track's steps, sixteen to a row: on in its route's colour (a drum track's chosen lane
+  // in that lane's, its other notes dimmed), with locks marked, ties joined, the playhead lit and the
+  // step chosen for editing outlined.
+  static void stepGrid(const mc::ui::Rect& r, uint8_t length, int& w, int& h, int& rows) {
+    rows = length > 16 ? 2 : 1;
+    w = (r.w - 15 * 6) / 16;
+    h = (r.h - (rows - 1) * 8) / rows;
+  }
   void drawSteps(const mc::ui::Rect& r, const FaceState& s) {
     auto& d = gfx();
     d.fillRect(r.x, r.y, r.w, r.h, col(face.look.face));
-    const int per = 16, rows = s.length > 16 ? 2 : 1;
-    const int w = (r.w - (per - 1) * 6) / per, h = (r.h - (rows - 1) * 8) / rows;
-    const uint16_t acc = col(ROUTE_COLOURS[s.tracks[s.track].route & 3]);
+    int w, h, rows;
+    stepGrid(r, s.length, w, h, rows);
+    const uint16_t acc = s.drums ? col(drumColour(s.drumLane)) : col(ROUTE_COLOURS[s.tracks[s.track].route & 3]);
     for (int i = 0; i < s.length && i < 32; ++i) {
-      const int x = r.x + (i % per) * (w + 6), y = r.y + (i / per) * (h + 8);
-      const bool on = (s.steps >> i) & 1u, here = s.playing && i == s.curStep;
+      const int x = r.x + (i % 16) * (w + 6), y = r.y + (i / 16) * (h + 8);
+      const auto& v = s.stepViews[i];
+      const bool on = s.drums ? (v.flags & StepView::LANE) : (v.flags & StepView::ACTIVE), here = s.playing && i == s.curStep;
       uint16_t fill = on ? acc : col(face.look.key);
+      if (!on && s.drums && (v.flags & StepView::ACTIVE)) fill = col(0x34404E);  // other lanes play here
+      if (!on && !s.drums && (v.flags & StepView::TIE)) fill = col(0x1F6F78);     // held over from a tie
       if (here) fill = on ? col(0xFFFFFF) : col(0x8A93A0);
       d.fillRoundRect(x, y, w, h, 6, fill);
+      // velocity as the height of a bar inside a step that plays
+      if (on && !here) d.fillRect(x + 4, y + h - 8 - (h - 16) * v.vel / 127, 4, (h - 16) * v.vel / 127, col(face.look.face));
+      if (v.flags & StepView::LOCKS) d.fillCircle(x + w - 9, y + 9, 5, col(0xF5A524));
       if (i % 4 == 0) d.fillRect(x + 4, y + h - 6, w - 8, 3, col(face.look.ink));
+      if (i == s.step) {
+        d.drawRoundRect(x, y, w, h, 6, col(0xFFFFFF));
+        d.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 5, col(0xFFFFFF));
+      }
+    }
+  }
+
+  // The GM drum lanes' colours by kind, as the Launchkey's pads shade them (ux::drumLaneColor).
+  static uint32_t drumColour(uint8_t lane) {
+    const auto c = mc::brain::ux::drumLaneColor(lane & 15);
+    return static_cast<uint32_t>(std::min(255, c.r * 2)) << 16 | static_cast<uint32_t>(std::min(255, c.g * 2)) << 8 | std::min(255, c.b * 2);
+  }
+
+  // The drum lanes, two rows of eight in the Launchkey's pad order: the chosen one lit. A melodic
+  // track has none: a word on how its steps are edited instead.
+  static mc::ui::Rect drumCell(const mc::ui::Rect& r, int lane) {
+    const int w = (r.w - 7 * 6) / 8, h = (r.h - 6) / 2;
+    return {r.x + (lane % 8) * (w + 6), r.y + (lane / 8) * (h + 6), w, h};
+  }
+  void drawDrums(const mc::ui::Rect& r, const FaceState& s) {
+    auto& d = gfx();
+    const uint16_t bg = col(face.look.face);
+    d.fillRect(r.x, r.y, r.w, r.h, bg);
+    d.setFont(&fonts::DejaVu18);
+    if (!s.drums) {
+      d.setTextDatum(middle_left);
+      d.setTextColor(col(0x8A93A0), bg);
+      if (s.step == 0xFF) {
+        d.drawString("Tap a step to switch it on or off. Hold a step to choose it: the row below", r.x + 8, r.y + r.h / 2 - 14);
+        d.drawString("sets its pitch, velocity, gate (ties past 100%), probability, locks and ratchets.", r.x + 8, r.y + r.h / 2 + 14);
+      } else {
+        d.setTextColor(col(face.look.accent), bg);
+        d.drawString(s.stepNote, r.x + 8, r.y + r.h / 2 - 14);
+        d.setTextColor(col(0x8A93A0), bg);
+        d.drawString("Hold the step again, or another, to let it go or choose that one.", r.x + 8, r.y + r.h / 2 + 14);
+      }
+      return;
+    }
+    d.setTextDatum(middle_center);
+    for (int l = 0; l < 16; ++l) {
+      const auto c = drumCell(r, l);
+      const bool on = l == s.drumLane;
+      const uint16_t lc = col(drumColour(static_cast<uint8_t>(l)));
+      d.fillRoundRect(c.x, c.y, c.w, c.h, 6, on ? lc : col(face.look.key));
+      if (!on) d.fillRect(c.x + 6, c.y + c.h - 7, c.w - 12, 3, lc);
+      d.setTextColor(on ? bg : col(face.look.ink), on ? lc : col(face.look.key));
+      d.drawString(mc::gm::DRUM_PAD_NAMES[l], c.x + c.w / 2, c.y + c.h / 2 - 2);
+    }
+  }
+
+  // ---- the Euclidean lanes: the list on the left (each lane's name, its pulses over its length,
+  // a mute key), the chosen lane's steps on the right (its hits, the ones flipped by hand marked,
+  // the playhead), eight to a row
+
+  static int euclidListW(const mc::ui::Rect& r) { return r.w * 2 / 5; }
+  static mc::ui::Rect laneRow(const mc::ui::Rect& r, const FaceState& s, int lane) {
+    const int cols = s.laneCount > 8 ? 2 : 1, perCol = (s.laneCount + cols - 1) / cols;
+    const int lw = euclidListW(r), w = (lw - (cols - 1) * 6) / cols, h = (r.h - (perCol - 1) * 4) / perCol;
+    return {r.x + (lane / perCol) * (w + 6), r.y + (lane % perCol) * (h + 4), w, h};
+  }
+  static mc::ui::Rect muteKey(const mc::ui::Rect& row) { return {row.x + row.w - 44, row.y + 2, 42, row.h - 4}; }
+  static mc::ui::Rect laneStep(const mc::ui::Rect& r, int step) {
+    const int x0 = r.x + euclidListW(r) + 14, w = (r.x + r.w - x0 - 7 * 6) / 8, h = (r.h - 3 * 6) / 4;
+    return {x0 + (step % 8) * (w + 6), r.y + (step / 8) * (h + 6), w, h};
+  }
+  void drawEuclid(const mc::ui::Rect& r, const FaceState& s) {
+    auto& d = gfx();
+    const uint16_t bg = col(face.look.face), key = col(face.look.key), ink = col(face.look.ink);
+    d.fillRect(r.x, r.y, r.w, r.h, bg);
+    d.setFont(&fonts::DejaVu18);
+    char buf[24];
+    for (int l = 0; l < s.laneCount && l < 16; ++l) {
+      const auto row = laneRow(r, s, l);
+      const auto& lv = s.lanes[l];
+      const bool on = l == s.lane;
+      const uint16_t lc = s.drums ? col(drumColour(static_cast<uint8_t>(l))) : col(0x9B7BFF);
+      const uint16_t fill = on ? col(0x2C3442) : key;
+      d.fillRoundRect(row.x, row.y, row.w, row.h, 6, fill);
+      d.fillRect(row.x, row.y + 4, 5, row.h - 8, lv.live && !lv.muted ? lc : col(face.look.line));
+      d.setTextDatum(middle_left);
+      d.setTextColor(lv.muted ? col(0xE5484D) : lv.live ? ink : col(0x8A93A0), fill);
+      d.drawString(lv.name, row.x + 12, row.y + row.h / 2);
+      d.setTextDatum(middle_right);
+      if (lv.live) std::snprintf(buf, sizeof(buf), "%u/%u", lv.pulses, lv.len);
+      else std::snprintf(buf, sizeof(buf), "-");
+      d.drawString(buf, row.x + row.w - 52, row.y + row.h / 2);
+      const auto m = muteKey(row);
+      d.fillRoundRect(m.x, m.y, m.w, m.h, 5, lv.muted ? col(0xE5484D) : col(face.look.line));
+      d.setTextDatum(middle_center);
+      d.setTextColor(lv.muted ? bg : ink, lv.muted ? col(0xE5484D) : col(face.look.line));
+      d.drawString("M", m.x + m.w / 2, m.y + m.h / 2);
+    }
+    const uint16_t lc = s.drums ? col(drumColour(s.lane)) : col(0x9B7BFF);
+    for (int i = 0; i < 32; ++i) {
+      const auto c = laneStep(r, i);
+      if (i >= s.laneLen) {
+        d.fillRoundRect(c.x, c.y, c.w, c.h, 6, col(0x101218));
+        continue;
+      }
+      const bool hit = (s.laneHits >> i) & 1u, here = s.playing && i == s.lanePos;
+      uint16_t fill = hit ? lc : key;
+      if (here) fill = hit ? col(0xFFFFFF) : col(0x8A93A0);
+      d.fillRoundRect(c.x, c.y, c.w, c.h, 6, fill);
+      if ((s.laneFlips >> i) & 1u) d.fillCircle(c.x + c.w - 9, c.y + 9, 5, col(0xF5A524));
+    }
+  }
+
+  // ---- the Cells piece: its name, its bars eight to a row (the one playing lit, a loop window
+  // marked); a bar held loops it, let go plays on
+
+  static constexpr int CELLS_HEAD = 40;
+  static mc::ui::Rect barCell(const mc::ui::Rect& r, int i) {
+    const int w = (r.w - 7 * 6) / 8, h = std::min(70, (r.h - CELLS_HEAD - 3 * 6) / 4);
+    return {r.x + (i % 8) * (w + 6), r.y + CELLS_HEAD + (i / 8) * (h + 6), w, h};
+  }
+  // the first bar shown: 32 bars around the one playing
+  static uint32_t firstBar(const FaceState& s) { return s.cellsBar / 32 * 32; }
+  void drawCells(const mc::ui::Rect& r, const FaceState& s) {
+    auto& d = gfx();
+    const uint16_t bg = col(face.look.face), key = col(face.look.key), ink = col(face.look.ink);
+    d.fillRect(r.x, r.y, r.w, r.h, bg);
+    d.setFont(&fonts::DejaVu24);
+    d.setTextDatum(middle_left);
+    char buf[48];
+    if (!s.cellsLoaded) {
+      d.setTextColor(col(0x8A93A0), bg);
+      d.drawString("No Cells piece loaded: push one from cells (cells-push) or cell-universe", r.x + 8, r.y + CELLS_HEAD / 2);
+      return;
+    }
+    d.setTextColor(s.cellsMuted ? col(0xE5484D) : col(0x9B7BFF), bg);
+    std::snprintf(buf, sizeof(buf), "%s   bar %lu of %lu", s.cellsName, static_cast<unsigned long>(s.cellsBar + 1),
+                  static_cast<unsigned long>(s.cellsBars));
+    d.drawString(buf, r.x + 8, r.y + CELLS_HEAD / 2);
+    d.setFont(&fonts::DejaVu18);
+    d.setTextDatum(middle_center);
+    const uint32_t first = firstBar(s);
+    for (int i = 0; i < 32; ++i) {
+      const uint32_t bar = first + i;
+      if (bar >= s.cellsBars) break;
+      const auto c = barCell(r, i);
+      const bool cur = bar == s.cellsBar;
+      const bool win = s.cellsWindow && bar >= s.cellsWindowStart && bar < s.cellsWindowStart + s.cellsWindow;
+      const uint16_t fill = cur ? col(0xFFFFFF) : win ? col(0xF5C524) : key;
+      d.fillRoundRect(c.x, c.y, c.w, c.h, 6, fill);
+      d.setTextColor(cur || win ? bg : ink, fill);
+      std::snprintf(buf, sizeof(buf), "%lu", static_cast<unsigned long>(bar + 1));
+      d.drawString(buf, c.x + c.w / 2, c.y + c.h / 2);
     }
   }
 
@@ -961,12 +1250,59 @@ private:
         return true;
       }
       case mc::ui::NodeType::Steps: {
-        const int per = 16, rows = s.length > 16 ? 2 : 1;
-        const int w = (r.w - (per - 1) * 6) / per, h = (r.h - (rows - 1) * 8) / rows;
-        const int i = ((y - r.y) / (h + 8)) * per + (x - r.x) / (w + 6);
+        // a tap toggles it (on release), holding it chooses it for editing
+        int w, h, rows;
+        stepGrid(r, s.length, w, h, rows);
+        const int i = ((y - r.y) / (h + 8)) * 16 + (x - r.x) / (w + 6);
         if (i < 0 || i >= s.length) return false;
-        out = {FaceAction::Kind::ToggleStep, static_cast<uint16_t>(i), 0};
+        held = &n;
+        heldStep = i;
+        heldSince = millis();
+        heldFired = false;
+        return false;
+      }
+      case mc::ui::NodeType::Encoder:
+        if (encBank(*n.node) < 0) return false;
+        drag = &n;
+        encY = y;
+        return false;
+      case mc::ui::NodeType::Action:
+        if (!toolOf(n.node->id, s, out)) return false;
+        held = &n;
+        heldRelease = FaceAction{};
         return true;
+      case mc::ui::NodeType::Drums:
+        if (!s.drums) return false;
+        for (int l = 0; l < 16; ++l)
+          if (drumCell(r, l).contains(x, y)) {
+            out = {FaceAction::Kind::DrumLane, static_cast<uint16_t>(l), 0};
+            return true;
+          }
+        return false;
+      case mc::ui::NodeType::Euclid:
+        for (int l = 0; l < s.laneCount && l < 16; ++l) {
+          const auto row = laneRow(r, s, l);
+          if (!row.contains(x, y)) continue;
+          out = {muteKey(row).contains(x, y) ? FaceAction::Kind::EuclidMute : FaceAction::Kind::EuclidLane, static_cast<uint16_t>(l), 0};
+          return true;
+        }
+        for (int i = 0; i < s.laneLen && i < 32; ++i)
+          if (laneStep(r, i).contains(x, y)) {
+            out = {FaceAction::Kind::EuclidFlip, static_cast<uint16_t>(i), 0};
+            return true;
+          }
+        return false;
+      case mc::ui::NodeType::Cells: {
+        if (!s.cellsLoaded) return false;
+        const uint32_t first = firstBar(s);
+        for (int i = 0; i < 32 && first + i < s.cellsBars; ++i)
+          if (barCell(r, i).contains(x, y)) {
+            held = &n;
+            heldRelease = {FaceAction::Kind::CellsBar, static_cast<uint16_t>(first + i), 0};
+            out = {FaceAction::Kind::CellsBar, static_cast<uint16_t>(first + i), 1};
+            return true;
+          }
+        return false;
       }
       case mc::ui::NodeType::Program: return pressProgram(n, x, y, s, out);
       case mc::ui::NodeType::Perform: {
@@ -1070,7 +1406,15 @@ private:
   // A knob follows the finger up and down, relative to where it was: a full sweep is 300 px. A fader
   // is where the finger is along its track.
   bool dragNode(PlacedNode& n, int x, int y, const FaceState& s, FaceAction& out) {
-    (void)s;
+    if (n.node->type == mc::ui::NodeType::Encoder) {
+      const int steps = (encY - y) / ENC_PX;
+      if (!steps) return false;
+      encY -= steps * ENC_PX;
+      const int b = encBank(*n.node);
+      if (b == ENC_STEP && s.step == 0xFF) return false;
+      out = {FaceAction::Kind::Turn, static_cast<uint16_t>(b << 8 | (n.node->enc & 7)), static_cast<float>(steps)};
+      return true;
+    }
     if (n.node->type == mc::ui::NodeType::Knob || n.node->type == mc::ui::NodeType::Fader) {
       if (dragIndex < 0) return false;
       const auto& c = table.at(static_cast<uint16_t>(dragIndex));

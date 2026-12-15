@@ -24,10 +24,12 @@ struct Rect {
 
 // What a panel's control is. Knob, Fader, Button, Switch, Xy, Pads, Keyboard and Label are webmidi's;
 // Steps (the active track's steps), Tracks (a key per track, choosing the active one), Program (the
-// active track's sound, picked from its gear's list) and Perform (the performance effects, held or
-// latched) are a brain's, and a face that cell-universe draws shows them as it shows any type it
-// doesn't know.
-enum class NodeType : uint8_t { Knob, Fader, Button, Switch, Xy, Pads, Keyboard, Steps, Tracks, Program, Perform, Label, Unknown };
+// active track's sound, picked from its gear's list), Perform (the performance effects, held or
+// latched), Encoder (an encoder of one of the controller's banks, `bank` and `enc`, turned as the
+// controller's), Drums (the drum lanes to choose from), Euclid (the Euclidean lanes and the chosen
+// one's steps), Cells (the Cells piece's bars) and Action (a tool, by its id) are a brain's, and a
+// face that cell-universe draws shows them as it shows any type it doesn't know.
+enum class NodeType : uint8_t { Knob, Fader, Button, Switch, Xy, Pads, Keyboard, Steps, Tracks, Program, Perform, Encoder, Drums, Euclid, Cells, Action, Label, Unknown };
 
 struct Binding {
   uint16_t nrpn = 0;
@@ -43,6 +45,8 @@ struct Node {
   uint8_t size = 1;  // columns it spans
   uint8_t rows = 1;  // rows it spans (a brain's own; webmidi's Xy says size alone)
   uint8_t low = 48, high = 72;  // a keyboard's lowest and highest note (webmidi's defaults)
+  std::string bank;             // an encoder's bank, by the device's name for it
+  uint8_t enc = 0;              // an encoder's number in its bank, from 0
 };
 
 struct Panel {
@@ -121,6 +125,11 @@ inline NodeType typeOf(const std::string& t) {
   if (t == "button") return NodeType::Button;
   if (t == "program") return NodeType::Program;
   if (t == "perform") return NodeType::Perform;
+  if (t == "encoder") return NodeType::Encoder;
+  if (t == "drums") return NodeType::Drums;
+  if (t == "euclid") return NodeType::Euclid;
+  if (t == "cells") return NodeType::Cells;
+  if (t == "action") return NodeType::Action;
   if (t == "switch") return NodeType::Switch;
   if (t == "xy") return NodeType::Xy;
   if (t == "pads") return NodeType::Pads;
@@ -153,6 +162,8 @@ inline void readChildren(const json::Value& kids, Panel& out) {
     n.low = small(k["low"], 48);
     n.high = small(k["high"], 72);
     if (n.high < n.low) n.high = n.low;
+    n.bank = k["bank"].str();
+    n.enc = small(k["enc"], 0);
     for (const auto& b : k["bind"].items) {
       if (b["kind"].str() != "nrpn") continue;
       Binding bd;
