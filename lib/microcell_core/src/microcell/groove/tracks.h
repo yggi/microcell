@@ -11,10 +11,27 @@
 
 namespace mc::groove {
 
-enum Role : uint8_t { BASS = 0, CHORDS, DRUMS, MELODY, ARPS, NOISE, ROLE_COUNT };
-static const char* const ROLE_NAMES[ROLE_COUNT] = {"BASS", "CHORDS", "DRUMS", "MELODY", "ARPS", "NOISE"};
-// Voices a role's chip uses: 13 in all (docs/cell-phone.md).
-static constexpr uint8_t ROLE_VOICES[ROLE_COUNT] = {1, 3, 3, 2, 2, 2};
+enum Role : uint8_t { BASS = 0, CHORDS, DRUMS, MELODY, ARPS, NOISE, OFFICE, ROLE_COUNT };
+static const char* const ROLE_NAMES[ROLE_COUNT] = {"BASS", "CHORDS", "DRUMS", "MELODY", "ARPS", "NOISE", "OFFICE"};
+// Voices a role's chip uses (docs/cell-phone.md); NOISE and OFFICE play on synths of their own
+// (the device's line and office sounds), not on a chip.
+static constexpr uint8_t ROLE_VOICES[ROLE_COUNT] = {1, 3, 3, 2, 2, 0, 0};
+
+// The office: four machines, each with eight steps of its own and its own pace (sixteenths a
+// step), so they phase against each other and the bar. In an OFFICE track, pattern[0..7] are the
+// steps (bit i: machine i), pattern[8..11] each machine's pace as an index of OFFICE_PACES.
+static constexpr int OFFICE_MACHINES = 4, OFFICE_STEPS = 8;
+static constexpr uint8_t OFFICE_PACES[6] = {1, 2, 3, 4, 6, 8};
+static constexpr uint8_t OFFICE_PACE_COUNT = 6, OFFICE_PACE_DEFAULT = 1;  // an eighth: the eight steps are a bar
+inline int officePace(const uint8_t pattern[16], int machine) {
+  const uint8_t i = pattern[8 + machine];
+  return OFFICE_PACES[i < OFFICE_PACE_COUNT ? i : OFFICE_PACE_DEFAULT];
+}
+// The step machine `m` is on at `step` (sixteenths from the start), or -1 between its steps.
+inline int officeStep(const uint8_t pattern[16], int machine, uint32_t step) {
+  const int pace = officePace(pattern, machine);
+  return step % uint32_t(pace) ? -1 : int((step / uint32_t(pace)) % OFFICE_STEPS);
+}
 
 // Drum bits in a DRUMS step, and the General MIDI notes the chip's kits answer to.
 static constexpr uint8_t KICK = 1, SNARE = 2, HAT = 4, ZAP = 8;
@@ -57,8 +74,9 @@ inline void wheelsPattern(const uint8_t knob[KNOBS], uint8_t pattern[16]) {
 //   CHORDS  0 nothing, 1 strike the bar's chord, 2 let it ring on
 //   DRUMS   KICK | SNARE | HAT | ZAP
 //   MELODY  0 rest, 1..4 the chord's tone v - 1, an octave up
-//   ARPS    0 rest, 1 the next note of the chord, climbing
+//   ARPS    0 rest, 1 the next note of the chord's arpeggio (its shape and span: knobs 2 and 3)
 //   NOISE   0 rest, 1 a burst, 2 a long one
+//   OFFICE  see above: eight steps of four machines, and their paces
 inline void demoPattern(Role r, uint8_t out[16]) {
   static const uint8_t P[ROLE_COUNT][16] = {
       {1, 0, 1, 8, 0, 1, 0, 3, 1, 0, 8, 1, 0, 5, 8, 0},
@@ -67,6 +85,7 @@ inline void demoPattern(Role r, uint8_t out[16]) {
       {3, 0, 0, 2, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0},
       {1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 0, 1},
       {0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0},
+      {1 | 8, 0, 4, 2, 1, 2, 4 | 8, 0, 1, 1, 1, 1, 0, 0, 0, 0},  // bin, stamp, stapler, shredder; paces 1/8
   };
   for (int i = 0; i < 16; ++i) out[i] = P[r][i];
 }
@@ -79,8 +98,9 @@ inline uint8_t soundPreset(Role r, uint8_t sound) {
       {7, 4, 10},    // CHORDS: PWM Strings, C64 Chord Arp, Power Fifths
       {0, 1, 5},     // DRUMS: NES, C64, Amiga crunch kits
       {0, 8, 5},     // MELODY: NES Lead, Game Boy Wave, SID Sync Lead
-      {1, 9, 11},    // ARPS: Square Echo, Ring Bell, 1-bit Beeper
+      {1, 9, 11},    // ARPS: Square Echo, Ring Bell, 1-bit Beeper (the jets' PROP, JET, ROCKET)
       {3, 11, 9},    // NOISE: Periodic Bass, 1-bit Beeper, Ring Bell
+      {0, 1, 2},     // OFFICE: its own rooms (the office sounds' variants), not a chip preset
   };
   return M[r][sound % 3];
 }
@@ -117,10 +137,29 @@ inline void play(Role r, const Track& t, const Settings& s, uint32_t step, Out& 
       out.allNotesOff();
       out.noteOn(uint8_t(ns[(v - 1) % n] + 12), 90);
       return;
-    case ARPS:
+    case ARPS: {  // knob 2 the arp's shape, knob 3 its span (128 each as built: up, two octaves)
       if (!v) return;
       out.allNotesOff();
-      out.noteOn(uint8_t(ns[step % n] + 12 * (1 + (step / n) % 2)), 70);
+      const int len = n * (1 + t.knob[3] * 3 / 256);
+      int i;
+      switch (t.knob[2] * 4 / 256) {
+        case 0: i = len - 1 - int(step % uint32_t(len)); break;  // down
+        case 1: {                                                 // up and down
+          const int p = len > 1 ? 2 * len - 2 : 1, k = int(step % uint32_t(p));
+          i = k < len ? k : p - k;
+          break;
+        }
+        case 2: i = int(step % uint32_t(len)); break;                   // up
+        default: i = int((step * 5 + step / 3) % uint32_t(len)); break;  // leaping
+      }
+      out.noteOn(uint8_t(ns[i % n] + 12 * (1 + i / n)), 70);
+      return;
+    }
+    case OFFICE:  // a machine's hit is note 0..3
+      for (int m = 0; m < OFFICE_MACHINES; ++m) {
+        const int i = officeStep(t.pattern, m, step);
+        if (i >= 0 && (t.pattern[i] >> m & 1)) out.hit(uint8_t(m), 100);
+      }
       return;
     case NOISE:
       if (!v) return;

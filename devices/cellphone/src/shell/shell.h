@@ -34,6 +34,10 @@
 #include "dots.h"
 #include "lab.h"
 #include "look.h"
+#include "dance.h"
+#include "jets.h"
+#include "modem.h"
+#include "office.h"
 
 namespace cellphone {
 
@@ -43,7 +47,7 @@ using namespace look;
 class Host {
 public:
   virtual ~Host() = default;
-  virtual bool loadSim(int slot, groove::Sim& out) = 0;     // false: the slot is empty
+  virtual bool loadSim(int slot, groove::Sim& out) = 0;     // false: never saved to (its preset then)
   virtual bool saveSim(int slot, const groove::Sim& s) = 0;
   virtual void keep(const groove::Sim& s, int slot) = 0;    // after an edit settles (the handset keeps the slot only)
   virtual void runTest() = 0;                               // the hardware test (restarts into it)
@@ -54,11 +58,12 @@ public:
 
 class Shell {
 public:
-  static constexpr int START = -2, HOME = -1, OPTIONS = OPTIONS_APP, ABOUT = 7;
+  static constexpr int START = -2, HOME = -1, OPTIONS = 8, ABOUT = 9;  // the apps are 0..6, their tracks
   static constexpr uint32_t LONG_MS = 500, REPEAT_MS = 90, KEEP_MS = 3000;
   static constexpr uint32_t CRACK_MS = 600;   // a hold this long, the finger still, breaks the screen
   static constexpr int STILL_PX = 8;
   static constexpr uint32_t OPEN_MS = 60000;  // an app untouched this long fades out and closes
+  static constexpr uint32_t DOZE_GAP_MS = 12000;  // and never two at once: the next one this much later
   static constexpr uint32_t REOPEN_MS = 250;  // a hold this long on a crack opens it again
   static constexpr int REACH_PX = 40;         // a hold this near a crack is on it
   static constexpr int CRACKS = 2, DROPS = 11;
@@ -98,6 +103,9 @@ public:
     return n;
   }
   Arcade& arcade() { return arcade_; }  // for the tests and the walk
+  Modem& modem() { return modem_; }
+  Dance& dance() { return dance_; }
+  Jets& jets() { return jets_; }
   bool open(int t) const { return t >= 0 && t < Band::TRACKS && openUntil(t); }
 
   // The finger: down (with where) or up. Call on every read.
@@ -117,6 +125,10 @@ public:
       if (kindOf(pressed_) == K_LAB) lab_.touchedAt(x);
       if (kindOf(pressed_) == K_LAB && lab_.slide(indexOf(pressed_), y, ms)) edited(ms);
       if (kindOf(pressed_) == K_DPAD) dpad(indexOf(pressed_), ms);
+      if (kindOf(pressed_) == K_OFFICE && office_.touch(indexOf(pressed_), x, true)) edited(ms);
+      if (kindOf(pressed_) == K_MODEM && modem_.touch(indexOf(pressed_), x, true)) edited(ms);
+      if (kindOf(pressed_) == K_DANCE && dance_.touch(indexOf(pressed_), x, true, ms)) edited(ms);
+      if (kindOf(pressed_) == K_JETS && jets_.touch(indexOf(pressed_), x, y, true)) edited(ms);
       const int t = trackOf(pressed_);
       startLevel_ = t >= 0 && t < Band::TRACKS ? band_.sim.tracks[t].level : 0;
       if (kindOf(pressed_) == K_LEVEL) setLevelAt(x, ms);
@@ -133,8 +145,25 @@ public:
           band_.sim.tracks[trackOf(pressed_)].level = uint8_t(v);
           edited(ms);
         }
+      } else if (kindOf(pressed_) == K_OFFICE) {  // the knobs follow the finger
+        if (office_.touch(indexOf(pressed_), x, false)) edited(ms);
+        if (indexOf(pressed_) == Office::PAPER_ID || indexOf(pressed_) == Office::INK_ID) dragged_ = true;
+      } else if (kindOf(pressed_) == K_MODEM && modem_.isKnob(indexOf(pressed_))) {
+        if (modem_.touch(indexOf(pressed_), x, false)) edited(ms);
+        dragged_ = true;
+      } else if (kindOf(pressed_) == K_DANCE && indexOf(pressed_) >= Dance::LIGHTS_ID) {
+        if (dance_.touch(indexOf(pressed_), x, false, ms)) edited(ms);
+        dragged_ = true;
+      } else if (kindOf(pressed_) == K_JETS && indexOf(pressed_) != Jets::HANGAR_ID) {
+        if (jets_.touch(indexOf(pressed_), x, y, false)) edited(ms);
+        dragged_ = true;
+      } else if (kindOf(pressed_) == K_TOP) {  // pulled down from the status bar: Options
+        if (!dragged_ && y - startY_ > 24) dragged_ = true, openOptions();
       } else if (kindOf(pressed_) == K_LEVEL) {
         setLevelAt(x, ms);
+      } else if (kindOf(pressed_) == K_DPAD && indexOf(pressed_) >= Arcade::LAMP) {
+        if (arcade_.knob(indexOf(pressed_), x)) edited(ms);
+        dragged_ = true;
       } else if (kindOf(pressed_) == K_DPAD && indexOf(pressed_) < 4) {  // the thumb rolls round the pad
         const int d = Arcade::padAt(x, y);
         if (d >= 0 && d < 4 && d != indexOf(pressed_)) pressed_ = id(K_DPAD, d), dpad(d, ms);
@@ -155,6 +184,7 @@ public:
       down_ = false;
       band_.touchSound(Band::UP, uint8_t(ty_ * 255 / SCREEN_H));
       arcade_.steer(Arcade::NONE), arcade_.heldPad(-1), arcade_.pressAct(false);
+      jets_.lift();
       if (screen_ == START && !wipe_) {
         for (int t = 0; t < Band::TRACKS; ++t) wake(t, ms);
         go(HOME);
@@ -187,10 +217,14 @@ public:
     if (keepPending_ && ms - editedMs_ >= KEEP_MS) keepPending_ = false, host_.keep(band_.sim, slot_);
     if (ringAge_ < 99) ++ringAge_;
     touchRing(p_, 0, ringX_, ringY_, down_ ? 0 : ringAge_);
-    if (screen_ != START)
-      for (int t = 0; t < Band::TRACKS; ++t) band_.setOpen(t, openUntil(t));
+    if (screen_ != START)  // apps left alone doze off one at a time, DOZE_GAP_MS apart
+      for (int t = 0; t < Band::TRACKS; ++t) {
+        const bool want = openUntil(t);
+        if (want || !band_.isOpen(t)) band_.setOpen(t, want);
+        else if (ms - lastDoze_ >= DOZE_GAP_MS) band_.setOpen(t, false), lastDoze_ = ms;
+      }
     const int shown = wipe_ ? next_ : screen_;  // an app's screen plays it alone; home is the mixer
-    band_.solo(shown >= 0 && shown < Band::TRACKS ? shown : -1);
+    band_.solo(shown >= 0 && shown < Band::TRACKS && shown != groove::MELODY ? shown : -1);  // the dance has the band as backing
     drawCracks();
     if (whiteout_ > 0) p_.setFade(int8_t(--whiteout_ ? 3 : 0));
     if (wipe_) stepWipe();
@@ -202,7 +236,7 @@ public:
 
 private:
   // --- hit targets: a kind and an index ---
-  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE, K_PAD, K_SCREEN, K_LAB, K_DPAD };
+  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE, K_PAD, K_SCREEN, K_LAB, K_DPAD, K_TOP, K_OFFICE, K_MODEM, K_DANCE, K_JETS };
   static constexpr int NONE_HIT = 0;
   static constexpr int id(Kind k, int i) { return (int(k) << 8) | (i & 0xFF); }
   static Kind kindOf(int h) { return Kind(h >> 8); }
@@ -230,6 +264,7 @@ private:
   int hit(int x, int y) const {
     const int cx = x / TILE, cy = y / TILE;
     if (cy >= BAR_ROW) return id(K_SOFT, barButton(x));
+    if (cy < 2 && screen_ != START) return id(K_TOP, 0);  // the status bar: Options
     if (inCrackArea(x, y)) return id(K_SCREEN, 0);
     switch (screen_) {
       case START:
@@ -257,6 +292,22 @@ private:
         const int d = Arcade::padAt(x, y);
         return d < 0 ? NONE_HIT : id(K_DPAD, d);
       }
+      case groove::OFFICE: {
+        const int o = office_.hit(x, y);
+        return o < 0 ? NONE_HIT : id(K_OFFICE, o);
+      }
+      case groove::ARPS: {
+        const int o = jets_.hit(x, y);
+        return o < 0 ? NONE_HIT : id(K_JETS, o);
+      }
+      case groove::MELODY: {
+        const int o = dance_.hit(x, y);
+        return o < 0 ? NONE_HIT : id(K_DANCE, o);
+      }
+      case groove::NOISE: {
+        const int o = modem_.hit(x, y);
+        return o < 0 ? NONE_HIT : id(K_MODEM, o);
+      }
       default: {
         const int lanes = laneCount(groove::Role(screen_));
         if (cy >= 7 && cy < laneY(lanes) && cx >= stepX(0) - 1) {
@@ -280,7 +331,7 @@ private:
       case K_SOFT:
         if (i == 1 && cracks()) fix();
         else if (i == 1 && screen_ != HOME) go(HOME);
-        else if (i == 0 && screen_ != HOME) go(screen_ == ABOUT ? OPTIONS : HOME);
+        else if (i == 0 && screen_ != HOME) go(screen_ == ABOUT ? OPTIONS : (screen_ == OPTIONS ? optionsFrom_ : HOME));
         else if (i == 2 && screen_ == OPTIONS) loaded_ = 0, saved_ = host_.saveSim(slot_, sim) ? 45 : -45;
         else if (i == 2 && screen_ == HOME) goToSleep();
         else if (i == 2 && screen_ == groove::BASS) call(ms);
@@ -298,6 +349,13 @@ private:
         if (lab_.tap(i, ms)) edited(ms);
         return;
       case K_DPAD:  // handled on the touch itself
+      case K_OFFICE:
+      case K_MODEM:
+      case K_DANCE:
+      case K_JETS:
+        return;
+      case K_TOP:  // the status bar tapped: Options, or back from it
+        openOptions();
         return;
       case K_STEP: {
         const int t = screen_, lane = i / 16, s = i % 16;
@@ -379,8 +437,8 @@ private:
         slot_ = wrap(slot_ + d, groove::SIM_SLOTS);
         groove::Sim sim;
         saved_ = 0;
-        if (host_.loadSim(slot_, sim)) band_.load(sim), loaded_ = 45;
-        else loaded_ = -45;  // empty: the groove stays, SAVE puts it here
+        if (!host_.loadSim(slot_, sim)) sim = groove::presetSim(slot_);  // never saved to: the groove it came with
+        band_.load(sim), loaded_ = 45;
         break;
       }
       default: return;
@@ -391,7 +449,9 @@ private:
 
   // The arcade's pad touched: a way to steer (0-3) or the action button (4).
   void dpad(int d, uint32_t ms) {
-    if (d == 4) {
+    if (d == Arcade::LAMP || d == Arcade::AIR) {
+      if (arcade_.knob(d, tx_)) edited(ms);
+    } else if (d == Arcade::ACT) {
       arcade_.pressAct(true);
       if (arcade_.act(ms)) edited(ms);
     } else {
@@ -399,10 +459,17 @@ private:
     }
   }
 
+  // Options from anywhere (the status bar tapped or pulled down); again, back where it came from.
+  void openOptions() {
+    if (screen_ == OPTIONS || screen_ == ABOUT) return go(optionsFrom_);
+    optionsFrom_ = screen_;
+    go(OPTIONS);
+  }
+
   // --- screens ---
   void palettesFor(int screen) {
     spritePalettes(p_);
-    if (screen != START) memphis(p_, BAR_PAL, APPS[OPTIONS_APP].face, APPS[OPTIONS_APP].accent);  // the bar
+    if (screen != START) memphis(p_, BAR_PAL, OPTIONS_LOOK.face, OPTIONS_LOOK.accent);  // the bar
     if (screen == START) {
       p_.setBgPalette(6, BLACK, m(1, GREY), m(2, ORANGE), WHITE);  // the phone
       p_.setBgPalette(7, BLACK, m(0, VIOLET), BLACK, WHITE);       // PUSH SCREEN, blinking
@@ -421,6 +488,14 @@ private:
       lab_.palettes();
     } else if (screen == groove::CHORDS) {
       arcade_.palettes();
+    } else if (screen == groove::OFFICE) {
+      office_.palettes();
+    } else if (screen == groove::NOISE) {
+      modem_.palettes();
+    } else if (screen == groove::MELODY) {
+      dance_.palettes();
+    } else if (screen == groove::ARPS) {
+      jets_.palettes();
     } else {
       const App& a = APPS[screen];
       memphis(p_, 1, a.face, a.accent);
@@ -463,6 +538,27 @@ private:
         if (arcade_.draw(ox, frames_, now_)) edited(now_);
         keys(ox, "BACK", "");
         break;
+      case groove::OFFICE:
+        office_.draw(ox, frames_);
+        keys(ox, "BACK", "");
+        break;
+      case groove::MELODY:
+        if (ox == 0 && dance_.frame(now_)) edited(now_);
+        if (dance_.caught())  // the crowd keeps the band going
+          for (int t = 0; t < Band::TRACKS; ++t)
+            if (openUntil(t)) touchedAt_[t] = now_;
+        dance_.draw(ox, frames_, now_);
+        keys(ox, "BACK", "");
+        break;
+      case groove::ARPS:
+        if (ox == 0 && jets_.frame(now_)) edited(now_);
+        jets_.draw(ox, frames_);
+        keys(ox, "BACK", "");
+        break;
+      case groove::NOISE:
+        modem_.draw(ox, frames_);
+        keys(ox, "BACK", "");
+        break;
       case OPTIONS: drawOptions(ox); break;
       case ABOUT: drawAbout(ox); break;
       default: drawApp(screen, ox); break;
@@ -495,7 +591,7 @@ private:
         textCentered(p_, F, cx, 9, cy + 4, "+", 0);
         continue;
       }
-      const uint8_t pal = uint8_t(1 + i);
+      const uint8_t pal = uint8_t(1 + i);  // the office's 7 is the bar's on home: its card keeps its colours
       const bool track = i < Band::TRACKS;
       const bool muted = track && band_.sim.tracks[i].mute;
       const bool asleep = track && band_.closed(i);
@@ -510,7 +606,7 @@ private:
         if (flash_[t]) --flash_[t], face = uint8_t((face & 0x0F) | 0x30);
       }
       if (track) seenHits_[i % Band::TRACKS] = band_.hits(i);
-      memphis(p_, pal, face, APPS[i].accent);
+      if (pal != BAR_PAL) memphis(p_, pal, face, APPS[i].accent);
       block(p_, F, cx, cy, 9, 10, pal, isPressed(id(K_CARD, i)) || (down_ && pressed_ == id(K_CARD, i) && dragged_));
       mc::ppu::block(p_, F, cx + 3, cy + 2, 3, 3, T::icon(i), pal);
       textCentered(p_, F, cx, 9, cy + 6, APPS[i].name, pal, true);
@@ -644,7 +740,7 @@ private:
       textRight(p_, F, ox + (sel ? 25 : 27), y, b, sel ? 1 : 3, sel);
       if (i == ROW_SIM && (loaded_ || saved_)) {
         const int n = loaded_ ? loaded_ : saved_;
-        const char* note = loaded_ > 0 ? "LOADED" : (loaded_ < 0 ? "EMPTY" : (saved_ > 0 ? "SAVED" : "NOT SAVED"));
+        const char* note = loaded_ > 0 ? "LOADED" : (saved_ > 0 ? "SAVED" : "NOT SAVED");
         text(p_, F, ox + 12, y, note, pal, sel);
         if (n > 0) --(loaded_ ? loaded_ : saved_);
         else ++(loaded_ ? loaded_ : saved_);
@@ -710,8 +806,8 @@ private:
   static int keyX(int k) { return 2 + (k % 3) * 9; }
   static int keyY(int k) { return 15 + (k / 3) * 5; }
   static constexpr int SOFT_X[3] = {1, 11, 20}, SOFT_W[3] = {10, 9, 9};  // the other page, STORE, CLEAR
-  static constexpr const char* CONTACT_NAMES[groove::SIM_CONTACTS] = {"MOM", "PIZZA", "TAXI", "DR ACID", "BANK",
-                                                                      "RADIO", "HOTLINE", "AUNT", "ALIENS"};
+  static constexpr const char* CONTACT_NAMES[groove::SIM_CONTACTS] = {"MOM", "PIZZA", "TAXI", "MATE", "DR ACID",
+                                                                      "BANK", "RADIO", "HOTLINE", "ALIENS"};
   static constexpr uint32_t SHOW_MS = 1500;  // a message on the LCD
 
   using Lcd = dots::Panel<24, 8>;
@@ -811,6 +907,7 @@ private:
   void keyDown(int k, uint32_t ms) {
     const char key = KEYS[k];
     keyAppended_ = false;
+    band_.dtmf(key);  // the key's own two tones, as a real keypad sends them
     if (storing_) {  // STORE, then the key to keep the number on
       storing_ = false;
       char b[32];
@@ -1147,6 +1244,10 @@ private:
       case OPTIONS: x = 16, y = 24, w = 112, h = 24; return true;                 // the title block
       case groove::DRUMS: x = 64, y = 20, w = 72, h = 16; return true;           // the shelf of flasks
       case groove::CHORDS: x = Arcade::FX, y = Arcade::FY, w = 224, h = 192; return true;  // the dig
+      case groove::OFFICE: x = 8, y = 24, w = 224, h = 48; return true;                    // the wall over the desk
+      case groove::ARPS: x = 8, y = Jets::HEAD_ROW * TILE, w = 224, h = 16; return true;  // the scoreboard
+      case groove::MELODY: x = 8, y = Dance::HEAD_ROW * TILE, w = 224, h = 24; return true;  // the scoreboard
+      case groove::NOISE: x = 16, y = (Modem::TERM_ROW + 1) * TILE, w = 208, h = Modem::LINES * TILE; return true;  // the terminal
       case ABOUT: x = 16, y = 64, w = 208, h = 176; return true;                  // the lines
       default: x = 40, y = 24, w = 184, h = 24; return true;                      // the app's header
     }
@@ -1277,7 +1378,19 @@ private:
                      "HOLD THE SHELF TO CRACK IT"});
       case groove::CHORDS:
         return pick({"STEER THE DIGGER WITH THE PAD", "FLAG: THIS SPOT IS THE BAR NOW", "DEEPER EARTH, RICHER CHORDS", "PUMP A BUG FOUR TIMES",
-                     "A GEM PICKS THE STYLE", "HOLD THE DIG TO CRACK IT"});
+                     "A GEM PICKS THE STYLE", "LAMP AND AIR: THE SOUND", "HOLD THE DIG TO CRACK IT"});
+      case groove::OFFICE:
+        return pick({"TAP A SLOT: A SHEET IN OR OUT", "- AND +: A MACHINE'S PACE", "PAPER AND INK: THE SOUND", "ROOM: WHERE THE DESK IS",
+                     "HOLD THE WALL TO CRACK IT"});
+      case groove::ARPS:
+        return pick({"DRAG THE PLANE: IT FIRES", "SHOOT AN ALIEN: A NOTE", "SHOOT A STAR: NOTE OFF", "LEFT-RIGHT: THE ARP'S SHAPE",
+                     "UP-DOWN: THE ARP'S SPAN", "HANGAR: ANOTHER PLANE", "HOLD THE SCORE TO CRACK IT"});
+      case groove::MELODY:
+        return pick({"TAP A LANE AS ITS ARROW HITS", "A COMBO MAKES THE MELODY LUSH", "CAUGHT STEPS STAY IN THE LOOP", "LIGHTS AND SMOKE: THE SOUND",
+                     "HOLD THE SCORE TO CRACK IT"});
+      case groove::NOISE:
+        return pick({"ATDT DIALS THE BBS, ATA ANSWERS", "TAP A BIT: 0, 1, HELD", "+++ ESCAPES; AGAIN: ONLINE", "BAUD AND ENCODING: THE NOISE",
+                     "ATH HANGS UP, ATZ RETRAINS", "HOLD THE TERMINAL TO CRACK IT"});
       case HOME: return pick({"TAP AN APP TO OPEN IT", "DRAG AN APP UP: LOUDER", "HOLD THE TOP TO CRACK IT"});
       case OPTIONS: return pick({"TAP A ROW, THEN - OR +", "SAVE KEEPS IT ON THE SIM"});
       case ABOUT: return "HOLD THE TEXT TO CRACK IT";
@@ -1305,6 +1418,9 @@ private:
     p_.hideSprites(1, CRACK_SPRITE);  // the cracks stay: the glass is broken, not the app
     lab_.leave();
     arcade_.leave();
+    office_.leave();
+    dance_.leave();
+    jets_.leave();
     // out: the bare backdrop with the bars as they are
     backdrop(p_, 32);
     p_.fill(F, 32, 2, COLS, 36, 0);
@@ -1320,6 +1436,10 @@ private:
         if (screen_ == OPTIONS) row_ = ROW_TEMPO;
         if (screen_ == groove::DRUMS) lab_.enter();
         if (screen_ == groove::CHORDS) arcade_.enter();
+        if (screen_ == groove::OFFICE) office_.enter();
+        if (screen_ == groove::NOISE) modem_.enter();
+        if (screen_ == groove::MELODY) dance_.enter(now_);
+        if (screen_ == groove::ARPS) jets_.enter();
         palettesFor(screen_);
         drawScreen(screen_, 32);
       }
@@ -1338,7 +1458,8 @@ private:
   tiles::Chr& chr_;
   Band& band_;
   Host& host_;
-  int screen_ = HOME, next_ = HOME, slot_ = 0, row_ = ROW_TEMPO;
+  uint32_t lastDoze_ = 0;
+  int screen_ = HOME, next_ = HOME, slot_ = 0, row_ = ROW_TEMPO, optionsFrom_ = HOME;
   int wipe_ = 0;
   uint32_t frames_ = 0;
   // the finger
@@ -1359,6 +1480,10 @@ private:
   Pad pad_[2];
   Lab lab_{p_, chr_, band_};
   Arcade arcade_{p_, band_};
+  Office office_{p_, chr_, band_};
+  Modem modem_{p_, band_};
+  Dance dance_{p_, band_};
+  Jets jets_{p_, band_};
   bool shaken_ = false;
   // the apps' minute
   uint32_t now_ = 0, touchedAt_[Band::TRACKS] = {};

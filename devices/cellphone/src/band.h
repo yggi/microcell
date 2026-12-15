@@ -20,7 +20,10 @@
 #include <microcell/groove/tracks.h>
 #include <microcell/mix/sum.h>
 
+#include "dialup.h"
+#include "foley.h"
 #include "glitch.h"
+#include "line.h"
 
 namespace cellphone {
 
@@ -41,17 +44,29 @@ public:
 
   // An app open (it plays, fading in) or closed (it fades out, then stops). From the shell.
   void setOpen(int t, bool open) { open_[t] = open; }
+  bool isOpen(int t) const { return open_[t]; }
   bool closed(int t) const { return !open_[t] && life_[t] == 0; }
   int life(int t) const { return life_[t]; }  // 0..LIFE
 
   // The touch sounds, minimal: a click for a finger down, a softer tick when lifted, a short
   // crunch for a crack, a click for the screen fixed. `y` the height on the screen (0 top .. 255
   // bottom): a little brighter higher up.
-  enum Touch : uint8_t { DOWN = 0, UP, CRACK, FIX, NOTE };
+  enum Touch : uint8_t { DOWN = 0, UP, CRACK, FIX, NOTE, DTMF, AT };
   void touchSound(Touch kind, uint8_t y) { queue(uint16_t(kind << 12 | y)); }
+  // A keypad key's DTMF tone ('0'..'9', '*', '#'), on the line, heard over everything.
+  void dtmf(char key) { queue(uint16_t(DTMF << 12 | uint8_t(key))); }
+  // An AT command typed on the modem (Dialup::Command).
+  void modem(uint8_t command) { queue(uint16_t(AT << 12 | command)); }
+  // The modem's line as the screen reads it: its state, where its script is, the data going by.
+  const Dialup& line() const { return dialup_; }
   // A step value played now on track `t`'s chip, as its pattern would (an app's key pressed).
   void preview(int t, uint8_t value) { queue(uint16_t(NOTE << 12 | (t & 7) << 8 | value)); }
 
+  // The dancer's form (0 plain .. 3 the lushest): the melody's chip grows vibrato, a longer
+  // release, unison, then echo and pulse-width motion. From the dance's combo.
+  static constexpr uint8_t LUSH_MAX = 3;
+  void setLush(uint8_t level) { lush_ = level > LUSH_MAX ? LUSH_MAX : level; }
+  uint8_t lush() const { return lush_; }
   // An app's screen open: it plays alone (the others go quiet, still stepping); -1: home and the
   // rest, the whole mix.
   void solo(int t) { solo_ = int8_t(t >= 0 && t < TRACKS ? t : -1); }
@@ -66,6 +81,10 @@ public:
   // any app on the way calls it off.
   void sleep() { sleepAsked_ = true; }
   bool sleeping() const { return sleepAsked_ || (sleepPhase_ != AWAKE && sleepPhase_ != ASLEEP); }
+
+  Band() {
+    for (int t = 0; t < TRACKS; ++t) open_[t] = true, life_[t] = LIFE, soloGain_[t] = LIFE;
+  }
 
   void begin() {
     for (int t = 0; t < TRACKS; ++t) {
@@ -103,6 +122,7 @@ public:
       sim = pending_;
       hasPending_.store(false, std::memory_order_relaxed);
       for (auto& c : chip_) c.allNotesOff();
+      dialup_.restart();
       clock_.restart();
       applySounds();
       clock_.set(sim.settings);
@@ -110,6 +130,7 @@ public:
     }
     applySounds();
     clock_.set(sim.settings);
+    dialup_.setStepLength((clock_.length(0) + clock_.length(1)) / 2);
     touchSounds();
     bool anyOpen = false;
     for (int t = 0; t < TRACKS; ++t) anyOpen |= open_[t];
@@ -136,14 +157,18 @@ public:
       for (int t = 0; t < TRACKS; ++t) {
         if (closed(t)) continue;  // a closed app costs nothing
         int16_t* tmp = scratch_;
-        chip_[t].render(tmp, k);
+        if (t == groove::OFFICE) foley_.render(tmp, k);
+        else if (t == groove::NOISE) dialup_.render(tmp, k);
+        else chip_[t].render(tmp, k);
         const groove::Track& tr = sim.tracks[t];
         const uint16_t pk = mc::mix::peak(tmp, k);
         if (pk > peaks[t]) peaks[t] = pk;
-        if (!tr.mute) mc::mix::add(bus + done, tmp, k, (((tr.level * life_[t]) >> 12) * soloGain_[t]) >> 12);
+        const int32_t life = (life_[t] * life_[t]) >> 12;  // eased: a fade's tail is long and soft
+        if (!tr.mute) mc::mix::add(bus + done, tmp, k, (((tr.level * life) >> 12) * soloGain_[t]) >> 12);
         if (t == groove::BASS) capture(tmp, k);
       }
       ui_.render(scratch_, k);
+      dtmf_.add(scratch_, k, 0.22f);
       mc::mix::add(bus + done, scratch_, k, 40);
       done += k;
       if (clock_.advance(k)) playStep(clock_.step());
@@ -186,6 +211,17 @@ private:
     void allNotesOff() { c.allNotesOff(); }
   };
 
+  // Anything that plays, counted the same way.
+  template <class I>
+  struct Played {
+    I& i;
+    bool any = false;
+    void noteOn(uint8_t n, uint8_t v) { i.noteOn(n, v), any = true; }
+    void noteOff(uint8_t n) { i.noteOff(n); }
+    void hit(uint8_t n, uint8_t v) { i.hit(n, v), any = true; }
+    void allNotesOff() { i.allNotesOff(); }
+  };
+
   enum SleepPhase : uint8_t { AWAKE = 0, ASKED, CADENCE, FINAL, ASLEEP };
   int32_t fadeOut() const { return sleepPhase_ == ASLEEP ? FADE_OUT * 4 : FADE_OUT; }  // after the cadence: 2 s
 
@@ -209,9 +245,7 @@ private:
         groove::Track last = tr;
         memset(last.pattern, 0, sizeof last.pattern);
         last.pattern[0] = t == groove::DRUMS ? uint8_t(groove::KICK | groove::ZAP) : (t == groove::NOISE ? 0 : 1);
-        Counted out{chip_[t]};
-        groove::play(groove::Role(t), last, s, step, out);
-        if (out.any) ++hits_[t];
+        if (playOn(t, last, s, step)) ++hits_[t];
       }
       return;
     }
@@ -222,10 +256,25 @@ private:
         continue;
       }
       mutedSeen_[t] = false;
-      Counted out{chip_[t]};
-      groove::play(groove::Role(t), tr, s, step, out);
-      if (out.any) ++hits_[t];
+      if (playOn(t, tr, s, step)) ++hits_[t];
     }
+  }
+
+  // A step of track `t` on its instrument (a chip, the office's machines, or the modem's line); true if it played.
+  bool playOn(int t, const groove::Track& tr, const groove::Settings& s, uint32_t step) {
+    if (t == groove::OFFICE) {
+      Played<Foley> out{foley_};
+      groove::play(groove::OFFICE, tr, s, step, out);
+      return out.any;
+    }
+    if (t == groove::NOISE) {
+      Played<Dialup> out{dialup_};
+      groove::play(groove::NOISE, tr, s, step, out);
+      return out.any;
+    }
+    Counted out{chip_[t]};
+    groove::play(groove::Role(t), tr, s, step, out);
+    return out.any;
   }
 
   // Asleep: every app told closed (the shell's own minute is cleared by the shell), fading out.
@@ -242,6 +291,16 @@ private:
     for (int t = 0; t < TRACKS; ++t) {
       const groove::Track& tr = sim.tracks[t];
       const uint8_t s = tr.sound % 3;
+      if (t == groove::OFFICE) {  // the machines: PAPER, INK, the room
+        if (s != applied_[t] || appliedKnob_[t][0] != tr.knob[0] || appliedKnob_[t][1] != tr.knob[1])
+          applied_[t] = s, appliedKnob_[t][0] = tr.knob[0], appliedKnob_[t][1] = tr.knob[1], foley_.setMacros(tr.knob[0], tr.knob[1], s);
+        continue;
+      }
+      if (t == groove::NOISE) {  // the modem: BAUD, ENCODING, the line
+        if (s != applied_[t] || appliedKnob_[t][0] != tr.knob[0] || appliedKnob_[t][1] != tr.knob[1])
+          applied_[t] = s, appliedKnob_[t][0] = tr.knob[0], appliedKnob_[t][1] = tr.knob[1], dialup_.setMacros(tr.knob[0], tr.knob[1], s);
+        continue;
+      }
       const uint8_t preset = groove::soundPreset(groove::Role(t), s);
       bool knobs = s != applied_[t];
       if (s != applied_[t]) {
@@ -257,7 +316,15 @@ private:
         chip_[t].setRhythmParam(RP_DECAY, rhythmPresetValue(preset, RP_DECAY) + (tr.slide[1] - 128) / 128.0f);
         continue;
       }
+      if (t == groove::ARPS) {  // the plane's THROTTLE and FLAPS (knobs 2 and 3 are the arp's, in the groove)
+        if (knobs || appliedKnob_[t][0] != tr.knob[0] || appliedKnob_[t][1] != tr.knob[1]) {
+          appliedKnob_[t][0] = tr.knob[0], appliedKnob_[t][1] = tr.knob[1];
+          planeMacros(chip_[t], preset, s, tr.knob[0] / 255.0f, tr.knob[1] / 255.0f);
+        }
+        continue;
+      }
       for (int k = 0; k < groove::KNOBS; ++k) knobs |= appliedKnob_[t][k] != tr.knob[k];
+      if (t == groove::MELODY) knobs |= appliedLush_ != lush_ || (lush_ >= LUSH_MAX && appliedBpm_ != sim.settings.bpm);
       if (!knobs) continue;
       for (int k = 0; k < groove::KNOBS; ++k) {
         appliedKnob_[t][k] = tr.knob[k];
@@ -266,8 +333,55 @@ private:
         float v = melodyPresetValue(preset, param) + (tr.knob[k] - 128) / 128.0f * (r.hi - r.lo) * 0.5f;
         chip_[t].setMelodyParam(param, v);
       }
+      if (t == groove::MELODY) lushOver(chip_[t], preset);
       if (t == groove::BASS && melodyPresetValue(preset, MP_FILTER) == FILTER_OFF) chip_[t].setMelodyParam(MP_FILTER, FILTER_LP);
     }
+  }
+
+  // The jets' planes (the ARPS track's sound) and their two macros, 0..1 each (0.5 as built):
+  //   PROP    THROTTLE revs the engine (pulse width wobbling faster, deeper; longer notes),
+  //           FLAPS down darken it (the cutoff falls)
+  //   JET     THROTTLE spools up (each note sweeps up to an octave, faster), FLAPS whistle
+  //           (resonance up, the cutoff down)
+  //   ROCKET  THROTTLE burns (crushed, rougher), FLAPS swoop (glide between notes, vibrato)
+  void planeMacros(mc::chip::Chip& c, uint8_t preset, uint8_t plane, float throttle, float flaps) {
+    using namespace mc::chip;
+    auto base = [&](uint8_t p) { return melodyPresetValue(preset, p); };
+    switch (plane % 3) {
+      case 0:
+        c.setMelodyParam(MP_PWM_DEPTH, 0.05f + throttle * 0.3f);
+        c.setMelodyParam(MP_PWM_RATE, 0.5f + throttle * 7.5f);
+        c.setMelodyParam(MP_DECAY, base(MP_DECAY) + (throttle - 0.5f) * 20.0f);
+        if (base(MP_FILTER) == FILTER_OFF) c.setMelodyParam(MP_FILTER, FILTER_LP);
+        c.setMelodyParam(MP_CUTOFF, 0.95f - flaps * 0.7f);
+        break;
+      case 1:
+        c.setMelodyParam(MP_SWEEP, throttle * 12.0f);
+        c.setMelodyParam(MP_SWEEP_TIME, 24.0f - throttle * 18.0f);
+        if (base(MP_FILTER) == FILTER_OFF) c.setMelodyParam(MP_FILTER, FILTER_LP);
+        c.setMelodyParam(MP_RESONANCE, 0.1f + flaps * 0.75f);
+        c.setMelodyParam(MP_CUTOFF, 0.9f - flaps * 0.5f);
+        break;
+      default:
+        c.setMelodyParam(MP_CRUSH, throttle * 0.7f);
+        c.setMelodyParam(MP_GLIDE, flaps * 0.25f);
+        c.setMelodyParam(MP_VIB_DEPTH, base(MP_VIB_DEPTH) + flaps * 0.8f);
+        break;
+    }
+  }
+
+  // The lush form over the melody's preset (see setLush).
+  void lushOver(mc::chip::Chip& c, uint8_t preset) {
+    using namespace mc::chip;
+    const uint8_t l = lush_;
+    appliedLush_ = l, appliedBpm_ = sim.settings.bpm;
+    c.setMelodyParam(MP_VIB_DEPTH, melodyPresetValue(preset, MP_VIB_DEPTH) + (l >= 1 ? 0.25f : 0.0f));
+    c.setMelodyParam(MP_RELEASE, melodyPresetValue(preset, MP_RELEASE) + l * 6.0f);
+    c.setMelodyParam(MP_PLAY_MODE, l >= 3 ? float(PLAY_ECHO) : (l >= 2 ? float(PLAY_UNISON) : melodyPresetValue(preset, MP_PLAY_MODE)));
+    c.setMelodyParam(MP_DETUNE, l >= 2 ? 16.0f : melodyPresetValue(preset, MP_DETUNE));
+    c.setMelodyParam(MP_PWM_DEPTH, l >= 3 ? 0.18f : melodyPresetValue(preset, MP_PWM_DEPTH));
+    const int echo = int(60.0f * 60.0f / float(sim.settings.bpm ? sim.settings.bpm : 100) * 0.75f);  // a dotted eighth, in 60 Hz frames
+    c.setMelodyParam(MP_ECHO_DELAY, float(echo < 1 ? 1 : (echo > 30 ? 30 : echo)));
   }
 
   void touchSounds() {
@@ -280,11 +394,28 @@ private:
         const int tr = (e >> 8) & 7;
         if (tr >= TRACKS) continue;
         if (open_[tr]) life_[tr] = LIFE;  // heard at once
+        if (tr == groove::OFFICE) {  // a machine tried: its number
+          foley_.hit(uint8_t(e & 3), 100);
+          continue;
+        }
         groove::Track one = sim.tracks[tr];
         memset(one.pattern, 0, sizeof one.pattern);
         one.pattern[step_ % 16] = uint8_t(e & 0xFF);
+        if (tr == groove::NOISE) {
+          Played<Dialup> out{dialup_};
+          groove::play(groove::NOISE, one, sim.settings, step_, out);
+          continue;
+        }
         Counted out{chip_[tr]};
         groove::play(groove::Role(tr), one, sim.settings, step_, out);
+        continue;
+      }
+      if ((e >> 12) == AT) {
+        dialup_.command(uint8_t(e & 0xFF));
+        continue;
+      }
+      if ((e >> 12) == DTMF) {
+        dtmf_.press(char(e & 0xFF));
         continue;
       }
       ui_.setRhythmParam(mc::chip::RP_PITCH, 18 - (e & 0xFF) * 12 / 256.0f);  // higher up, brighter
@@ -323,11 +454,17 @@ private:
   volatile uint8_t sleepPhase_ = AWAKE;
   uint16_t appliedKnob_[TRACKS][groove::KNOBS];
   uint16_t appliedSlide_[groove::Track::SLIDES] = {0xFFFF, 0xFFFF};
-  int32_t soloGain_[TRACKS] = {LIFE, LIFE, LIFE, LIFE, LIFE, LIFE};
+  int32_t soloGain_[TRACKS];
   volatile int8_t solo_ = -1;
+  volatile uint8_t lush_ = 0;
+  uint8_t appliedLush_ = 0xFF;
+  uint16_t appliedBpm_ = 0;
+  Foley foley_{float(RATE)};
+  Dialup dialup_{float(RATE)};
+  Dtmf dtmf_{float(RATE)};
   std::atomic<uint8_t> uiHead_{0}, uiTail_{0};
-  volatile bool open_[TRACKS] = {true, true, true, true, true, true};
-  volatile int32_t life_[TRACKS] = {LIFE, LIFE, LIFE, LIFE, LIFE, LIFE};
+  volatile bool open_[TRACKS];
+  volatile int32_t life_[TRACKS];
 
   mc::chip::Chip chip_[TRACKS];
   groove::Clock clock_{RATE};

@@ -12,7 +12,7 @@
 namespace mc::groove {
 
 static constexpr int SIM_TRACKS = 8;  // six apps today, room for two more
-static constexpr int SIM_SLOTS = 4;
+static constexpr int SIM_SLOTS = 5;
 static constexpr int SIM_CONTACTS = 9;  // the phone's speed-dial keys 1..9
 
 // A contact on the SIM, as a real phone keeps them there: a number, stored as the bassline it
@@ -102,17 +102,67 @@ inline bool unpack(const uint8_t* in, size_t n, Sim& sim) {
 inline bool unpack(const uint8_t in[SIM_BYTES], Sim& sim) { return unpack(in, SIM_BYTES, sim); }
 
 // A new SIM: every voice empty (no steps, the lab's wheels without pegs), the shared defaults,
-// and three contacts a new phone knows. The handset starts with one at every power-on.
+// and four contacts a new phone knows. The handset starts with one at every power-on.
 inline Sim freshSim() {
   Sim sim;
   sim.tracks[NOISE].mute = 1;  // the modem waits to be let in
+  for (int m = 0; m < OFFICE_MACHINES; ++m) sim.tracks[OFFICE].pattern[8 + m] = OFFICE_PACE_DEFAULT;
   for (int v = 0; v < KNOBS; ++v) sim.tracks[DRUMS].knob[v] = wheel(0, wheelTurn(DRUM_WHEELS[v]));
-  static const uint8_t BOOK[3][16] = {
+  static const uint8_t BOOK[4][16] = {
       {1, 0, 1, 0x88, 0, 1, 0x45, 0, 1, 0, 1, 0x88, 0, 3, 0x44, 0},           // octave jumps
       {0x81, 0x41, 3, 0, 5, 0x44, 0x83, 0, 1, 0x41, 7, 0, 0x85, 0x44, 3, 0},  // acid, slides
       {1, 1, 0, 1, 0, 0x81, 0, 1, 5, 5, 0, 5, 0, 0x85, 0, 4},                 // pumping
+      {0x81, 0, 0, 1, 0, 0, 5, 0, 0x81, 0, 0, 1, 0, 0x46, 0x45, 0},           // a mate: easy, a slide home
   };
-  for (int k = 0; k < 3; ++k) sim.book[k].used = 1, memcpy(sim.book[k].pattern, BOOK[k], 16);
+  for (int k = 0; k < 4; ++k) sim.book[k].used = 1, memcpy(sim.book[k].pattern, BOOK[k], 16);
+  return sim;
+}
+
+// The five SIM slots as a new phone has them: a groove each, to load from Options and play over.
+// A slot saved to holds the saved groove instead.
+static const char* const SIM_NAMES[SIM_SLOTS] = {"NIGHT DRIVE", "ARCADE", "BOSS FIGHT", "SUNDAY", "DIAL-UP"};
+inline Sim presetSim(int slot) {
+  struct Preset {
+    uint8_t bpm, swing, key, scale, loop;
+    uint8_t sounds[ROLE_COUNT];
+    uint8_t wheels[KNOBS];
+    uint8_t bass[16], chords[16], melody[16], arps[16], noise[16], office[16];
+    bool modem;
+  };
+  static const Preset P[SIM_SLOTS] = {
+      {96, 50, 9, MINOR, 1, {0, 0, 0, 0, 0, 0, 0}, {0x40, 0x24, 0x80, 0x00},
+       {1, 0, 0, 1, 0, 0, 8, 0, 1, 0, 0, 1, 0, 5, 0, 0}, {1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2},
+       {3, 0, 0, 2, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0}, {1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1},
+       {}, {0, 8, 2, 8, 0, 8, 2, 8, 1, 1, 1, 1, 0, 0, 0, 0}, false},
+      {112, 54, 0, MAJOR, 0, {1, 2, 0, 0, 0, 0, 0}, {0x40, 0x24, 0xB0, 0x1A},
+       {1, 0, 8, 0, 1, 0, 8, 0, 5, 0, 0x85, 0, 6, 0, 0x45, 0}, {1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0},
+       {1, 0, 2, 0, 3, 0, 4, 0, 3, 0, 2, 0, 1, 0, 0, 0}, {}, {},
+       {0, 2, 0, 2, 0, 2, 0, 2, 0, 1, 2, 1, 0, 0, 0, 0}, false},
+      {124, 50, 4, HARMONIC_MINOR, 2, {0, 2, 2, 2, 0, 0, 2}, {0x60, 0x23, 0xC0, 0x31},
+       {0x81, 0x41, 1, 0, 0x81, 0x41, 2, 0, 0x81, 0x41, 1, 0, 0x88, 0x47, 0x46, 0x45}, {1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0},
+       {4, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0}, {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, {},
+       {1, 0, 1, 2, 1, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0}, false},
+      {88, 60, 5, MAJOR, 3, {1, 0, 1, 1, 1, 0, 0}, {0x30, 0x22, 0x60, 0x00},
+       {1, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 3, 0, 0, 5, 0}, {1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2},
+       {0, 0, 3, 0, 0, 2, 0, 0, 0, 0, 3, 0, 4, 0, 0, 0}, {1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0}, {},
+       {4, 0, 4, 2, 4, 0, 4, 2, 3, 3, 3, 3, 0, 0, 0, 0}, false},
+      {100, 52, 2, DORIAN, 1, {0, 1, 1, 2, 1, 0, 1}, {0x40, 0x14, 0x90, 0x22},
+       {1, 0, 1, 0, 0, 1, 0, 0x87, 1, 0, 1, 0, 0, 0x85, 0x44, 0}, {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0},
+       {2, 0, 0, 3, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0}, {1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0},
+       {3, 0, 0, 0, 1, 1, 0, 1, 2, 0, 0, 0, 1, 0, 1, 1}, {1, 0, 4, 2, 9, 0, 4, 2, 1, 1, 1, 1, 0, 0, 0, 0}, true},
+  };
+  Sim sim = freshSim();
+  if (slot < 0 || slot >= SIM_SLOTS) return sim;
+  const Preset& p = P[slot];
+  Settings& st = sim.settings;
+  st.bpm = p.bpm, st.swing = p.swing, st.key = p.key, st.scale = p.scale, st.loopPreset = p.loop, st.loop = LOOPS[p.loop].loop;
+  for (int t = 0; t < ROLE_COUNT; ++t) sim.tracks[t].sound = p.sounds[t];
+  memcpy(sim.tracks[DRUMS].knob, p.wheels, KNOBS);
+  wheelsPattern(sim.tracks[DRUMS].knob, sim.tracks[DRUMS].pattern);
+  memcpy(sim.tracks[BASS].pattern, p.bass, 16), memcpy(sim.tracks[CHORDS].pattern, p.chords, 16);
+  memcpy(sim.tracks[MELODY].pattern, p.melody, 16), memcpy(sim.tracks[ARPS].pattern, p.arps, 16);
+  memcpy(sim.tracks[NOISE].pattern, p.noise, 16), memcpy(sim.tracks[OFFICE].pattern, p.office, 16);
+  sim.tracks[NOISE].mute = p.modem ? 0 : 1;
   return sim;
 }
 

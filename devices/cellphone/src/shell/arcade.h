@@ -82,11 +82,13 @@ public:
   // --- input ---
   // The D-pad held one way (or let go: NONE).
   void steer(Dir d) { want_ = d; }
-  // Where on the screen is the D-pad's way, or -1 outside it; the action button is 4.
+  // Where on the screen is the D-pad's way, or -1 outside it; the action button is 4, the
+  // knobs under it LAMP 5 and AIR 6.
+  static constexpr int ACT = 4, LAMP = 5, AIR = 6;
   static int padAt(int x, int y) {
     const int cx = x / TILE, cy = y / TILE;
     if (cy < PAD_ROW || cy > 35) return -1;
-    if (cx >= 18 && cx <= 28) return 4;
+    if (cx >= 18 && cx <= 28) return cy < PAD_ROW + 4 ? ACT : (cy < PAD_ROW + 6 ? LAMP : AIR);
     if (cx > 16) return -1;
     const int dx = x - 68, dy = y - 256;
     if (dx * dx + dy * dy < 64) return -1;  // the hub
@@ -181,12 +183,30 @@ public:
     text(p_, F, ox + 8, PAD_ROW + 6, "V", 6, true);
     p_.put(F, ox + 3, PAD_ROW + 3, cell(tiles::ARROW_L, 6));
     p_.put(F, ox + 13, PAD_ROW + 3, cell(tiles::ARROW_R, 6));
-    block(p_, F, ox + 18, PAD_ROW, 11, 8, 6, actDown_);
-    p_.fill(F, ox + 19, PAD_ROW + 1, 9, 5, cell(' ', 6));
+    block(p_, F, ox + 18, PAD_ROW, 11, 4, 6, actDown_);
+    p_.fill(F, ox + 19, PAD_ROW + 1, 9, 2, cell(' ', 6));
     const char* label = bugAhead() >= 0 ? "PUMP" : "FLAG";
-    textCentered(p_, F, ox + 19, 9, PAD_ROW + 2, label, 6, true);
-    textCentered(p_, F, ox + 19, 9, PAD_ROW + 4, bugAhead() >= 0 ? "THE BUG" : "BAR HERE", 6, true);
+    textCentered(p_, F, ox + 19, 9, PAD_ROW + 1, label, 6, true);
+    textCentered(p_, F, ox + 19, 9, PAD_ROW + 2, bugAhead() >= 0 ? "THE BUG" : "BAR HERE", 6, true);
+    const groove::Track& ch = band_.sim.tracks[groove::CHORDS];
+    for (int k = 0; k < 2; ++k) {  // the lamp and the air hose
+      const int y = PAD_ROW + 5 + k * 2;
+      const uint8_t v = ch.knob[k ? 3 : 0];
+      text(p_, F, ox + 18, y, k ? "AIR" : "LAMP", 0);
+      p_.fill(F, ox + 22, y, 7, 1, cell(tiles::RULE, 0));
+      p_.put(F, ox + 22 + v * 6 / 255, y, cell(tiles::SOLID3, 0));
+    }
     return changed;
+  }
+  // The digger's knobs, dragged at x: LAMP (the headlamp: the chords' cutoff, knob 0) and AIR
+  // (the air hose: how long they breathe, their decay, knob 3). True if the groove changed.
+  bool knob(int which, int x) {
+    int v = (x - 22 * TILE) * 255 / (6 * TILE);
+    v = v < 0 ? 0 : (v > 255 ? 255 : v);
+    uint8_t& k = band_.sim.tracks[groove::CHORDS].knob[which == LAMP ? 0 : 3];
+    if (k == v) return false;
+    k = uint8_t(v);
+    return true;
   }
   void pressAct(bool down) { actDown_ = down; }
   void heldPad(int d) { held_ = d; }

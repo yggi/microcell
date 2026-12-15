@@ -36,23 +36,29 @@ static constexpr uint16_t SLIDER = 0xB0;      // track, knob, track lit
 static constexpr uint16_t DIRT = 0xD0, DIRT2 = 0xD1, GRASS = 0xD2;  // the arcade's ground: earth (two), the grass edge
 // the button bar's icons, dark on the button: back, home, fix, sleep, call, redial, save
 static constexpr uint16_t BAR_ICON = 0xD3, BAR_ICONS = 7;
+// the office's trays, 2 x 2 tiles a slot (top left, top right, bottom left, bottom right): an
+// empty slot, a sheet in it
+static constexpr uint16_t TRAY = 0xDA, SHEET = 0xDE;
 // bank 1: icon i at its 3 x 3 block; a dark font (ink 1, shadow 2) for text on neon faces
 static constexpr uint16_t ICONS = 0x100;
 static constexpr uint16_t DARK_FONT = 0x1A0;  // its first glyph (a space)
 static constexpr uint16_t POOL1 = 0x160, POOL1_N = 0x40;  // free for baked scenes
 static constexpr uint16_t POOL2 = 0x260, POOL2_N = 0xA0;
+static constexpr int GEAR_ICON = 7;  // Options
 inline constexpr uint16_t icon(int i) { return uint16_t(ICONS + (i / 5) * 48 + (i % 5) * 3); }
 // bank 2: sprites (16 x 16 blocks)
 static constexpr uint16_t SPR = 0x200;
 static constexpr uint16_t SPR_RING = SPR + 0, SPR_RING2 = SPR + 2, SPR_HAND = SPR + 4, SPR_HERO = SPR + 6, SPR_SCI = SPR + 8;  // sci: +32 its legs
 static constexpr uint16_t SPR_NOTE = SPR + 10, SPR_PISTON = SPR + 12, SPR_STEAM = SPR + 14, SPR_BOLT = SPR + 32, SPR_BUBBLE = SPR + 34;
 static constexpr uint16_t SPR_BLOB = SPR + 36, SPR_DROP = SPR + 38, SPR_CRACK = SPR + 42, SPR_CRACK_ARM = SPR + 44;  // the broken screen
-static constexpr uint16_t SPR_BUG = SPR + 64, SPR_BUG2 = SPR + 66, SPR_PUFF = SPR + 68, SPR_ROCK = SPR + 70, SPR_GEM = SPR + 72, SPR_FLAG = SPR + 74, SPR_ORB = SPR + 76;  // the arcade
+static constexpr uint16_t SPR_BUG = SPR + 64, SPR_BUG2 = SPR + 66, SPR_PUFF = SPR + 68, SPR_ROCK = SPR + 70, SPR_GEM = SPR + 72, SPR_FLAG = SPR + 74, SPR_ORB = SPR + 76, SPR_PAPER = SPR + 78;  // the arcade
 static constexpr uint16_t TITLE = POOL2;  // the start screen's big letters, inked when it shows
 // bank 3
 static constexpr uint16_t BIG = 0x300;  // big glyphs "0123456789*#" 2 x 2 tiles, 8 to a sheet row
 inline constexpr uint16_t big(int g) { return uint16_t(BIG + (g / 8) * 32 + (g % 8) * 2); }
 static constexpr uint16_t BRICK = 0x340, FLOOR = 0x341, STARS = 0x342, WINDOWS = 0x343, ROOF = 0x344, GROUND = 0x345, SKY = 0x346, PIPE = 0x347, TABLE = 0x348;
+static constexpr uint16_t SPR_ARROW_UP = 0x350, SPR_ARROW_LEFT = 0x352;  // the dance's arrows (16 x 16, in bank 3's gap)
+static constexpr uint16_t SPR_PLANE = 0x354, SPR_ALIEN = 0x35A, SPR_ALIEN2 = 0x35C, SPR_SHOT = 0x35E, SPR_STAR = 0x35F;  // the jets: planes 0x354 0x356 0x358
 static constexpr uint16_t SURFACE = 0x370;  // 144 tiles, 12 x 12, row-major
 static constexpr int SURFACE_W = 12;
 
@@ -218,13 +224,23 @@ inline void ink(Chr& c) {
       ".........111111.11........1111.......11...1111..11111111",
   };
   inkTiles(c.tile(BAR_ICON), barIcons, BAR_ICONS, 1);
+  for (int q = 0; q < 4; ++q) {  // a 16 x 16 slot: edged dark all round, a sheet white with lines of type
+    const int ox = (q & 1) * 8, oy = (q >> 1) * 8;
+    auto edge = [ox, oy](int x, int y) { return ox + x == 0 || oy + y == 0 || ox + x == 15 || oy + y == 15; };
+    for (int y = 0; y < TILE; ++y)
+      for (int x = 0; x < TILE; ++x) {
+        const int X = ox + x, Y = oy + y;
+        plot(c.tile(uint16_t(TRAY + q)), x, y, edge(x, y) ? 1 : 0);
+        plot(c.tile(uint16_t(SHEET + q)), x, y, edge(x, y) ? 1 : ((Y % 4 == 3 && X > 2 && X < 13 && Y < 13) ? 2 : 3));
+      }
+  }
   fillTile(c.tile(SLIDER), [](int, int y) -> uint8_t { return y == 3 ? 1 : (y == 4 ? 2 : 0); });
   fillTile(c.tile(SLIDER + 1), [](int x, int y) -> uint8_t { return (x >= 1 && x <= 6 && y >= 0 && y <= 7) ? ((x == 1 || y == 0) ? 3 : (x == 6 || y == 7 ? 1 : 2)) : 0; });
   fillTile(c.tile(SLIDER + 2), [](int, int y) -> uint8_t { return (y == 3 || y == 4) ? 3 : 0; });
 
   // icons and sprites
-  const char* const* iconArt[] = {art::ICON_PHONE, art::ICON_ARCADE, art::ICON_ADVENTURE, art::ICON_DANCE, art::ICON_JETS, art::ICON_MODEM, art::ICON_GEAR};
-  for (int i = 0; i < 7; ++i) {
+  const char* const* iconArt[] = {art::ICON_PHONE, art::ICON_ARCADE, art::ICON_ADVENTURE, art::ICON_DANCE, art::ICON_JETS, art::ICON_MODEM, art::ICON_OFFICE, art::ICON_GEAR};
+  for (int i = 0; i < 8; ++i) {
     uint16_t tmp[9 * TILE_WORDS];
     inkTiles(tmp, iconArt[i], 3, 3);
     for (int k = 0; k < 9; ++k) memcpy(c.tile(uint16_t(icon(i) + (k / 3) * 16 + k % 3)), tmp + k * TILE_WORDS, TILE_WORDS * 2);
@@ -251,7 +267,17 @@ inline void ink(Chr& c) {
   sprite(SPR_ROCK, art::SPR_ROCK, 2);
   sprite(SPR_GEM, art::SPR_GEM, 2);
   sprite(SPR_ORB, art::SPR_ORB, 2);
+  sprite(SPR_PAPER, art::SPR_PAPER, 2);
   sprite(SPR_FLAG, art::SPR_FLAG, 2);
+  sprite(SPR_ARROW_UP, art::SPR_ARROW_UP, 2);
+  sprite(SPR_ARROW_LEFT, art::SPR_ARROW_LEFT, 2);
+  sprite(SPR_PLANE, art::SPR_PLANE_PROP, 2);
+  sprite(SPR_PLANE + 2, art::SPR_PLANE_JET, 2);
+  sprite(SPR_PLANE + 4, art::SPR_PLANE_ROCKET, 2);
+  sprite(SPR_ALIEN, art::SPR_ALIEN, 2);
+  sprite(SPR_ALIEN2, art::SPR_ALIEN2, 2);
+  inkTiles(c.tile(SPR_SHOT), art::SPR_SHOT, 1, 1);
+  inkTiles(c.tile(SPR_STAR), art::SPR_STAR, 1, 1);
   // earth: a dark face with pebbles (2) and their shadows (1); grass over the top row
   fillTile(c.tile(DIRT), [](int x, int y) -> uint8_t { return ((x == 1 && y == 1) || (x == 5 && y == 4) || (x == 2 && y == 6)) ? 2 : (((x == 1 && y == 2) || (x == 5 && y == 5) || (x == 2 && y == 7)) ? 1 : 0); });
   fillTile(c.tile(DIRT2), [](int x, int y) -> uint8_t { return ((x == 6 && y == 1) || (x == 3 && y == 3) || (x == 0 && y == 5)) ? 2 : (((x == 6 && y == 2) || (x == 3 && y == 4)) ? 1 : (x == 7 && y == 7 ? 3 : 0)); });

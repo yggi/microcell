@@ -139,17 +139,32 @@ void test_hold_breaks_the_screen_and_fix_mends_it() {
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
+int dozing() {
+  int n = 0;
+  for (int t = 0; t < cellphone::Band::TRACKS; ++t) n += !band.isOpen(t);
+  return n;
+}
+
 void test_untouched_apps_fade_and_close() {
   start();
   frames(30 * 50);
   tap(cardX(2), cardY(2));  // LAB, touched at 50 s
   frames(10);
   tap(16, 39 * 8 + 4);      // BACK
-  frames(30 * 25);          // 75 s: the rest closed, LAB still open
-  TEST_ASSERT_TRUE(band.closed(groove::BASS));
-  TEST_ASSERT_FALSE(band.closed(groove::DRUMS));
-  frames(30 * 45);          // LAB's minute is over too
+  frames(30 * 12);          // 62 s: the first app dozes off, alone
+  TEST_ASSERT_EQUAL(1, dozing());
+  int first = -1;
+  for (int t = 0; t < cellphone::Band::TRACKS; ++t)
+    if (!band.isOpen(t)) first = t;
+  frames(30 * 2);  // two seconds into its fade: still half there (a gentle fade)
+  TEST_ASSERT_TRUE(band.life(first) > cellphone::Band::LIFE / 2);
+  frames(30 * 11);  // 75 s: the next one, twelve seconds later
+  TEST_ASSERT_EQUAL(2, dozing());
+  TEST_ASSERT_TRUE(band.closed(first));
+  TEST_ASSERT_TRUE(band.isOpen(groove::DRUMS));
+  frames(30 * 75);  // 150 s: every app asleep, the LAB too
   TEST_ASSERT_TRUE(band.closed(groove::DRUMS));
+  TEST_ASSERT_EQUAL(cellphone::Band::TRACKS, dozing());
   tap(cardX(0), cardY(0));  // touching PHONE opens it again
   frames(10);
   TEST_ASSERT_FALSE(band.closed(groove::BASS));
@@ -168,24 +183,78 @@ void test_mixer_sets_levels() {
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
-void test_app_screen_edits_its_track() {
+// The jets: aliens shot down are the arp's steps (stars), a star shot brings the alien back; the
+// plane's place is the arp's shape and span; the hangar changes the plane.
+void test_jets_squadron_is_the_arp() {
   start();
-  tap(cardX(3), cardY(3));  // DANCE, still its track's editor
+  tap(cardX(4), cardY(4));
+  frames(10);
+  TEST_ASSERT_EQUAL(groove::ARPS, shell->screen());
+  Jets& j = shell->jets();
+  groove::Track& tr = band.sim.tracks[groove::ARPS];
+  for (uint8_t v : tr.pattern) TEST_ASSERT_EQUAL(0, v);  // a new SIM: the whole squadron
+  // fly to the far left, low, and fire for two seconds
+  for (int i = 0; i < 60; ++i) shell->touch(true, 10, 254, now), frame();
+  shell->touch(false, 0, 0, now), frame();
+  int stars = 0;
+  for (uint8_t v : tr.pattern) stars += v != 0;
+  TEST_ASSERT_TRUE(stars >= 1);
+  TEST_ASSERT_TRUE(j.score() >= 100);
+  TEST_ASSERT_TRUE(tr.knob[2] < 32);  // far left: the arp goes down
+  TEST_ASSERT_TRUE(tr.knob[3] < 32);  // low: one octave
+  // to the right, high
+  for (int i = 0; i < 20; ++i) shell->touch(true, 230, 200, now), frame();
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(tr.knob[2] > 200);
+  TEST_ASSERT_TRUE(tr.knob[3] > 200);
+  tap(24 * 8, 33 * 8);  // the hangar: the jet
+  TEST_ASSERT_EQUAL(1, tr.sound);
+  for (int i = 0; i < 8; ++i) shell->touch(true, 40 + i * 14, 33 * 8 + 4, now), frame();  // THROTTLE up
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(tr.knob[0] > 128);
+  frames(30);
+  TEST_ASSERT_TRUE(band.peak(groove::ARPS) > 0 || band.hits(groove::ARPS) > 0);
+  hold(120, 20, 25);  // the scoreboard is glass
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
+// The dance: arrows rise, a lane tapped as its arrow arrives catches it (a note in the melody's
+// loop), the combo grows the form; the band plays along (not alone); missing resets the form.
+void test_dance_rewards_skill() {
+  start();
+  tap(cardX(3), cardY(3));
   frames(10);
   TEST_ASSERT_EQUAL(groove::MELODY, shell->screen());
-  const uint8_t step7 = band.sim.tracks[3].pattern[7];
-  tap((7 + 7 + 1) * 8 + 4, 8 * 8 + 4);  // the top lane, step 8 (index 7)
-  TEST_ASSERT_EQUAL((step7 & 0x7F) == 4 ? 0 : 4, band.sim.tracks[3].pattern[7]);
-  tap(15 * 8, 26 * 8);  // the second sound
-  TEST_ASSERT_EQUAL(1, band.sim.tracks[3].sound);
-  tap(25 * 8, 31 * 8);  // MUTE
-  TEST_ASSERT_EQUAL(1, band.sim.tracks[3].mute);
-  tap(20 * 8, 35 * 8);  // CLEAR
-  for (uint8_t v : band.sim.tracks[3].pattern) TEST_ASSERT_EQUAL(0, v);
-  tap(5 * 8, 35 * 8);  // DEMO
-  uint8_t demo[16];
-  groove::demoPattern(groove::MELODY, demo);
-  TEST_ASSERT_EQUAL_MEMORY(demo, band.sim.tracks[3].pattern, 16);
+  TEST_ASSERT_EQUAL(-1, band.soloed());  // the others are the backing
+  Dance& d = shell->dance();
+  // a perfect dancer: tap each lane when its next arrow's step begins
+  int caught = 0;
+  for (int f = 0; f < 600 && caught < 14; ++f) {
+    frame();
+    for (int l = 0; l < Dance::LANES; ++l) {
+      const int64_t n = d.nextIn(l);
+      if (n >= 0 && int64_t(band.step()) == n) {
+        tap(Dance::laneX(l), 150);
+        ++caught;
+        break;
+      }
+    }
+  }
+  TEST_ASSERT_TRUE(d.combo() >= 12);
+  TEST_ASSERT_EQUAL(2, band.lush());  // twelve in a row: doubled
+  int notes = 0;
+  for (uint8_t v : band.sim.tracks[groove::MELODY].pattern) notes += v != 0;
+  TEST_ASSERT_TRUE(notes >= 3);
+  TEST_ASSERT_TRUE(d.score() > 0);
+  frames(60);  // stop dancing: arrows go by
+  TEST_ASSERT_EQUAL(0, d.combo());
+  TEST_ASSERT_EQUAL(0, band.lush());
+  for (int i = 0; i < 8; ++i) shell->touch(true, 110 - i * 10, 33 * 8 + 4, now), frame();  // LIGHTS down
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(band.sim.tracks[groove::MELODY].knob[0] < 128);
+  hold(120, 24, 25);  // the scoreboard is glass
+  TEST_ASSERT_EQUAL(1, shell->cracks());
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
@@ -261,8 +330,8 @@ void test_arcade_digs_for_chords() {
   TEST_ASSERT_EQUAL(48, a.diggerY());
   TEST_ASSERT_TRUE(a.dugAt(7, 1) && a.dugAt(7, 2) && a.dugAt(7, 3));
   // FLAG: the bar playing now becomes the spot's chord (column 7: degree 4; topsoil: a triad)
-  act();
   const int bar = int((band.step() / 16) % groove::LOOP_BARS);
+  act();
   TEST_ASSERT_EQUAL(3, band.sim.settings.loop.bar[bar].degree);
   TEST_ASSERT_EQUAL(groove::TRIAD, band.sim.settings.loop.bar[bar].kind);
   int notes = 0;
@@ -282,18 +351,24 @@ void test_arcade_digs_for_chords() {
   TEST_ASSERT_EQUAL(7 * 16, a.rockY(2));
   hold(120, 100, 25);  // the dig is glass too
   TEST_ASSERT_EQUAL(1, shell->cracks());
+  for (int i = 0; i < 8; ++i) shell->touch(true, 226 - i * 6, 33 * 8 + 4, now), frame();  // the LAMP dimmed
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(band.sim.tracks[groove::CHORDS].knob[0] < 128);
+  for (int i = 0; i < 8; ++i) shell->touch(true, 190 + i * 6, 35 * 8 + 4, now), frame();  // more AIR
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(band.sim.tracks[groove::CHORDS].knob[3] > 128);
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
 void test_options_change_the_groove_and_keep_sims() {
   start();
-  tap(cardX(6), cardY(6));
+  tap(120, 8);  // the status bar: Options
   frames(10);
   TEST_ASSERT_EQUAL(Shell::OPTIONS, shell->screen());
   tap(200, 7 * 8 + 4);  // TEMPO +
-  TEST_ASSERT_EQUAL(121, band.sim.settings.bpm);
+  TEST_ASSERT_EQUAL(101, band.sim.settings.bpm);  // from 100
   hold(200, 7 * 8 + 4, 30);  // held: repeats
-  TEST_ASSERT_TRUE(band.sim.settings.bpm > 123);
+  TEST_ASSERT_TRUE(band.sim.settings.bpm > 103);
   tap(40, 10 * 8 + 4);  // select SWING
   tap(30, 10 * 8 + 4);  // SWING -: stays straight at 50
   TEST_ASSERT_EQUAL(50, band.sim.settings.swing);
@@ -301,9 +376,10 @@ void test_options_change_the_groove_and_keep_sims() {
   TEST_ASSERT_TRUE(host->slots[0]);
   const uint8_t saved = band.sim.settings.bpm;
   tap(40, 28 * 8 + 4);   // select SIM
-  tap(200, 28 * 8 + 4);  // slot 2: empty, the groove stays
+  tap(200, 28 * 8 + 4);  // slot 2: never saved to, its own groove (ARCADE)
+  frames(2);
   TEST_ASSERT_EQUAL(1, shell->slot());
-  TEST_ASSERT_EQUAL(saved, band.sim.settings.bpm);
+  TEST_ASSERT_EQUAL(groove::presetSim(1).settings.bpm, band.sim.settings.bpm);
   band.sim.settings.bpm = 90;
   tap(30, 28 * 8 + 4);  // back to slot 1: loaded at the next block
   frames(2);
@@ -393,18 +469,105 @@ void test_sleep_plays_a_cadence_and_closes_all() {
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
+// The office: a sheet in a slot is the machine's step, each machine on its own pace.
+void test_office_processes_paper() {
+  start();
+  tap(cardX(6), cardY(6));
+  frames(10);
+  TEST_ASSERT_EQUAL(groove::OFFICE, shell->screen());
+  TEST_ASSERT_EQUAL(groove::OFFICE, band.soloed());
+  const uint8_t* pat = band.sim.tracks[groove::OFFICE].pattern;
+  tap((6 + 0) * 8 + 8, 14 * 8 + 4);       // the bin's first slot
+  tap((6 + 4 * 2 + 1) * 8 + 8, 18 * 8 + 4);  // the stapler's fifth
+  TEST_ASSERT_EQUAL(1, pat[0]);
+  TEST_ASSERT_EQUAL(2, pat[4]);
+  tap(29 * 8, 18 * 8 + 4);  // the stapler faster: x2
+  TEST_ASSERT_EQUAL(0, pat[9]);
+  tap(23 * 8 + 4, 14 * 8 + 4);  // the bin slower: 2:3
+  TEST_ASSERT_EQUAL(2, pat[8]);
+  // PAPER dragged right: the machines higher
+  for (int i = 0; i < 8; ++i) shell->touch(true, 40 + i * 16, 31 * 8 + 4, now), frame();
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(band.sim.tracks[groove::OFFICE].knob[0] > 128);
+  tap(24 * 8, 32 * 8);  // ROOM: the open-plan floor
+  TEST_ASSERT_EQUAL(1, band.sim.tracks[groove::OFFICE].sound);
+  const uint8_t hits = band.hits(groove::OFFICE);
+  frames(90);  // three seconds: the bin and the stapler at work
+  TEST_ASSERT_TRUE(uint8_t(band.hits(groove::OFFICE) - hits) >= 2);
+  TEST_ASSERT_TRUE(band.peak(groove::OFFICE) > 0 || band.mixPeak() > 0);
+  hold(120, 40, 25);  // the wall is glass
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
+// The modem: ATDT dials (DTMF, the handshake) and connects; bits are the packets; ATH hangs up.
+void test_modem_dials_the_bbs() {
+  start();
+  tap(cardX(5), cardY(5));
+  frames(10);
+  TEST_ASSERT_EQUAL(groove::NOISE, shell->screen());
+  groove::Track& tr = band.sim.tracks[groove::NOISE];
+  TEST_ASSERT_EQUAL(1, tr.mute);  // a new SIM: the modem waits
+  tap(3 * 8, 33 * 8 + 4);         // ATDT
+  frames(3);
+  TEST_ASSERT_EQUAL(0, tr.mute);
+  TEST_ASSERT_EQUAL(Dialup::DIALING, band.line().state());
+  bool connected = false;
+  for (int i = 0; i < 400 && !connected; ++i) frame(), connected = band.line().state() == Dialup::ONLINE;
+  TEST_ASSERT_TRUE(connected);
+  frames(2);
+  bool said = false;
+  for (int l = 0; l < Modem::LINES; ++l) said |= strncmp(shell->modem().lineAt(l), "CONNECT", 7) == 0;
+  TEST_ASSERT_TRUE(said);
+  tap(7 * 8 + 4, 27 * 8 + 4);  // the first byte's second bit: a burst, then held
+  TEST_ASSERT_EQUAL(1, tr.pattern[1]);
+  tap(7 * 8 + 4, 27 * 8 + 4);
+  TEST_ASSERT_EQUAL(2, tr.pattern[1]);
+  for (int i = 0; i < 8; ++i) shell->touch(true, 150 - i * 12, 22 * 8 + 4, now), frame();  // BAUD down
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(tr.knob[0] < 128);
+  frames(30);
+  TEST_ASSERT_TRUE(band.peak(groove::NOISE) > 0);
+  tap(15 * 8, 33 * 8 + 4);  // +++
+  frames(2);
+  TEST_ASSERT_EQUAL(Dialup::ESCAPED, band.line().state());
+  tap(21 * 8, 33 * 8 + 4);  // ATH
+  frames(6);
+  TEST_ASSERT_EQUAL(Dialup::HUNG_UP, band.line().state());
+  TEST_ASSERT_EQUAL_STRING("NO CARRIER", shell->modem().lineAt(Modem::LINES - 1));
+  hold(120, 60, 25);  // the terminal is glass
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
+// Options from the status bar: tapped, or pulled down; BACK returns to the app.
+void test_options_from_the_status_bar() {
+  start();
+  tap(cardX(0), cardY(0));
+  frames(10);
+  for (int i = 0; i < 8; ++i) shell->touch(true, 120, 6 + i * 6, now), frame();
+  shell->touch(false, 0, 0, now), frame();
+  frames(10);
+  TEST_ASSERT_EQUAL(Shell::OPTIONS, shell->screen());
+  tap(16, 39 * 8 + 4);  // BACK: the phone again
+  frames(10);
+  TEST_ASSERT_EQUAL(groove::BASS, shell->screen());
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
 void test_band_plays_in_time() {
   band.sim = groove::freshSim();
   for (int t = 0; t < groove::ROLE_COUNT; ++t) TEST_ASSERT_EQUAL(0, band.sim.tracks[t].pattern[0]);  // a new SIM is silent
   for (int t = 0; t < groove::ROLE_COUNT; ++t) groove::demoPattern(groove::Role(t), band.sim.tracks[t].pattern);
   band.sim.settings.bpm = 120;
   band.begin();
+  const uint8_t modemHits = band.hits(groove::NOISE);
   int16_t buf[cellphone::Band::BLOCK];
   for (int i = 0; i < 500; ++i) band.render(buf, cellphone::Band::BLOCK);  // 1 s: 8 sixteenths at 120
   TEST_ASSERT_EQUAL(8, band.step());
   TEST_ASSERT_TRUE(band.hits(groove::DRUMS) > 0);
   TEST_ASSERT_TRUE(band.mixPeak() > 0 || band.peak(groove::BASS) > 0);
-  TEST_ASSERT_EQUAL(0, band.hits(groove::NOISE));  // the modem starts muted
+  TEST_ASSERT_EQUAL(modemHits, band.hits(groove::NOISE));  // the modem starts muted
 }
 
 void test_glitch_effects() {
@@ -446,12 +609,16 @@ int main() {
   RUN_TEST(test_hold_breaks_the_screen_and_fix_mends_it);
   RUN_TEST(test_untouched_apps_fade_and_close);
   RUN_TEST(test_mixer_sets_levels);
-  RUN_TEST(test_app_screen_edits_its_track);
+  RUN_TEST(test_jets_squadron_is_the_arp);
   RUN_TEST(test_lab_machine_plays_the_drums);
   RUN_TEST(test_options_change_the_groove_and_keep_sims);
   RUN_TEST(test_phone_dials_a_bassline);
   RUN_TEST(test_sleep_plays_a_cadence_and_closes_all);
   RUN_TEST(test_arcade_digs_for_chords);
+  RUN_TEST(test_office_processes_paper);
+  RUN_TEST(test_dance_rewards_skill);
+  RUN_TEST(test_modem_dials_the_bbs);
+  RUN_TEST(test_options_from_the_status_bar);
   RUN_TEST(test_band_plays_in_time);
   RUN_TEST(test_glitch_effects);
   return UNITY_END();

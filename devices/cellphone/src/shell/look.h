@@ -24,17 +24,19 @@ static constexpr Ppu::Layer B = Ppu::BACK, F = Ppu::FORE;
 inline constexpr uint8_t m(int row, int col) { return uint8_t((row << 4) | col); }
 enum Hue { GREY = 0, BLUE, INDIGO, VIOLET, MAGENTA, ROSE, RED, ORANGE, AMBER, LIME, GREEN, TEAL, CYAN, WOOD, NONE, LCD };
 
-// The home grid's apps in the order of their tracks (groove::Role), then Options.
+// The home grid's apps in the order of their tracks (groove::Role). Options is not one of them:
+// the status bar opens it.
 struct App {
   const char* name;
   uint8_t face, accent;
 };
-static constexpr int APP_COUNT = 7, OPTIONS_APP = 6, GRID = 9;
+static constexpr int APP_COUNT = 7, GRID = 9;
 static const App APPS[APP_COUNT] = {
     {"PHONE", m(2, ORANGE), m(2, CYAN)}, {"ARCADE", m(2, MAGENTA), m(2, AMBER)}, {"LAB", m(2, LIME), m(1, VIOLET)},
     {"DANCE", m(2, CYAN), m(2, MAGENTA)}, {"JETS", m(2, AMBER), m(1, BLUE)},      {"MODEM", m(1, GREY), m(0, GREY)},
-    {"OPTIONS", m(2, VIOLET), m(2, AMBER)},
+    {"OFFICE", m(3, WOOD), m(1, WOOD)},
 };
+static const App OPTIONS_LOOK = {"OPTIONS", m(2, VIOLET), m(2, AMBER)};  // the bar, Options and About
 
 // A Memphis palette.
 inline void memphis(Ppu& p, uint8_t pal, uint8_t face, uint8_t accent) { p.setBgPalette(pal, face, BLACK, accent, WHITE); }
