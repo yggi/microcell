@@ -1,7 +1,8 @@
 #pragma once
 // fifth's hardware test mode: every part a brain needs (screen, touch, audio, sensors, power, SD,
 // radio, both USB ports, the MIDI buses and the timing under load) checked one by one, on screen, with
-// a report on the USB-C port's serial and UART0. It was fifth's first firmware (the bring-up spike,
+// a report on the USB-C port's serial and UART0, run by mc::hwtest (the library's hardware test, which
+// grew out of this one). It was fifth's first firmware (the bring-up spike,
 // all 17 checks passed on a Tab5 on 2026-12-14); it runs when the screen is held at boot or Settings
 // asks for it, and leaves by its header. Only main.cpp includes it.
 #include <Arduino.h>
@@ -22,16 +23,25 @@
 #include "esp32-hal-hosted.h"
 #include "soc/lp_system_struct.h"
 
+#include <microcell/hwtest/suite.h>
 #include <microcell/uart_midi.h>
 #include <microcell/usb_device_midi.h>
 
 #include "../board_tab5.h"
-#include "../checks.h"
 #include "../common.h"
 #include "../usb_host_probe.h"
 
 namespace fifth {
 namespace test {
+
+using mc::hwtest::CheckDecl;
+using mc::hwtest::CheckState;
+using mc::hwtest::JitterMeter;
+using mc::hwtest::Status;
+using mc::hwtest::Verdict;
+using mc::hwtest::levelBar;
+using Gfx = lgfx::LovyanGFX;
+using Suite = mc::hwtest::Suite<Gfx>;
 
 // ---------------------------------------------------------------------------------------------------
 // The checks
@@ -62,8 +72,9 @@ static const CheckDecl CHECKS[C_COUNT] = {
 };
 
 static CheckState states[C_COUNT];
-static uint8_t selected = C_CHIP;
-static bool listDirty = true;
+static Suite* suite = nullptr;
+// The check open now, or C_COUNT when none is (the report shows)
+static uint8_t openId() { return suite && suite->inCheck() && !suite->reportShown() ? suite->selected() : C_COUNT; }
 
 // ---------------------------------------------------------------------------------------------------
 // Hardware the checks share
@@ -109,7 +120,6 @@ static uint32_t rtcFirstSec = 0, rtcFirstMs = 0;
 // ---------------------------------------------------------------------------------------------------
 // Report
 
-static bool showReport = false;
 
 // ESP-IDF's log, kept on the screen too: the last LOG_LINES lines, for errors no terminal sees
 static constexpr uint8_t LOG_LINES = 10;
@@ -134,27 +144,8 @@ static void printLine(const char* line) {
   if (usbSerial) usbSerial.println(line);
 }
 
-static void report(uint8_t id) {
-  char line[200];
-  reportLine(line, sizeof(line), CHECKS[id], states[id]);
-  printLine(line);
-}
-
-static void reportAll() {
-  char line[200];
-  std::snprintf(line, sizeof(line), "fifth hardware test %s, board %s", FIFTH_VERSION,
-                M5.getBoard() == m5::board_t::board_M5Tab5X ? "Tab5X" : "Tab5");
-  printLine(line);
-  for (uint8_t i = 0; i < C_COUNT; ++i) report(i);
-  summaryLine(line, sizeof(line), tally(states, C_COUNT));
-  printLine(line);
-}
-
 static void set(uint8_t id, Status s, const char* detail) {
-  if (setStatus(states[id], s, detail, millis())) {
-    listDirty = true;
-    if (s != Status::Running) report(id);
-  }
+  if (suite) suite->set(id, s, detail);
 }
 
 static void detail(uint8_t id, const char* fmt, ...) {
@@ -163,8 +154,7 @@ static void detail(uint8_t id, const char* fmt, ...) {
   va_start(ap, fmt);
   vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
-  if (states[id].status == Status::Untested) set(id, Status::Running, buf);
-  else if (setDetail(states[id], buf)) listDirty = true;
+  if (suite) suite->detail(id, "%s", buf);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -308,7 +298,7 @@ static void pollUsbHost() {
     HostProbe::portLine(port, sizeof(port));
     std::snprintf(d, sizeof(d), "%s: none; %lu new; port %s", usbHost->modeWord(), (unsigned long)usbHost->newDevents(), port);
   }
-  if (n > 0 && states[C_USB_HOST].status != Status::Pass && states[C_USB_HOST].status != Status::Skipped)
+  if (n > 0 && suite->status(C_USB_HOST) != Status::Pass && suite->status(C_USB_HOST) != Status::Skipped)
     set(C_USB_HOST, Status::Pass, d);
   else
     detail(C_USB_HOST, "%s", d);
@@ -341,7 +331,7 @@ static void pollUsbDevice() {
     std::snprintf(d, sizeof(d), "not mounted: %s; USB %s, PHY sel %u", tud_connected() ? "attached, no config" : "no host seen",
                   usbStarted ? "started" : "DID NOT START", phySel);
   // the computer enumerated it and either sent MIDI or opened the terminal: both ways round work
-  if (mounted && (usbDevIn > 0 || terminal) && states[C_USB_DEVICE].status == Status::Running)
+  if (mounted && (usbDevIn > 0 || terminal) && suite->status(C_USB_DEVICE) == Status::Running)
     set(C_USB_DEVICE, Status::Pass, d);
   else
     detail(C_USB_DEVICE, "%s", d);
@@ -368,7 +358,7 @@ static void pollMidiIn() {
   std::snprintf(d, sizeof(d), "Port A (RX G%d) %lu, M5-Bus G7 %lu; last %02X %02X %02X",
                 portASwapped ? board::BUS_A_TX : board::BUS_A_RX, (unsigned long)midiInCountA,
                 (unsigned long)midiInCountBus, lastMidiIn.status, lastMidiIn.data1, lastMidiIn.data2);
-  if ((midiInCountA || midiInCountBus) && states[C_MIDI_IN].status == Status::Running)
+  if ((midiInCountA || midiInCountBus) && suite->status(C_MIDI_IN) == Status::Running)
     set(C_MIDI_IN, Status::Pass, d);
   else
     detail(C_MIDI_IN, "%s", d);
@@ -409,12 +399,12 @@ static void pollTiming() {
   char d[96];
   std::snprintf(d, sizeof(d), "worst %lu us, mean %lu us over %lu s; 24 ppqn pulses on G16",
                 (unsigned long)jitter.worstUs(), (unsigned long)jitter.meanUs(), (unsigned long)secs);
-  if (selected == C_TIMING && secs >= 10 && states[C_TIMING].status == Status::Running) {
+  if (openId() == C_TIMING && secs >= 10 && suite->status(C_TIMING) == Status::Running) {
     // a 24 ppqn tick at 300 bpm is 8.3 ms: 500 us late is 6 % of it, 2 ms a quarter, which a
     // listener hears as a loose clock
     set(C_TIMING, jitter.worstUs() < 500 ? Status::Pass : Status::Fail, d);
   } else {
-    detail(C_TIMING, "%s%s", d, selected == C_TIMING ? "" : " (open this check to load the screen)");
+    detail(C_TIMING, "%s%s", d, openId() == C_TIMING ? "" : " (open this check to load the screen)");
   }
 }
 
@@ -456,9 +446,9 @@ static void pollSensors() {
     const float g = sqrtf(ax * ax + ay * ay + az * az);
     char d[96];
     std::snprintf(d, sizeof(d), "%.2f g (x %.2f, y %.2f, z %.2f)", g, ax, ay, az);
-    if (g > 0.85f && g < 1.15f && states[C_IMU].status != Status::Pass) set(C_IMU, Status::Pass, d);
+    if (g > 0.85f && g < 1.15f && suite->status(C_IMU) != Status::Pass) set(C_IMU, Status::Pass, d);
     else detail(C_IMU, "%s", d);
-  } else if (states[C_IMU].status == Status::Untested) {
+  } else if (suite->status(C_IMU) == Status::Untested) {
     set(C_IMU, Status::Fail, "no IMU found");
   }
 
@@ -505,14 +495,14 @@ static void pollSensors() {
       std::snprintf(d, sizeof(d), "%04d-%02d-%02d %02d:%02d:%02d%s%s", dt.date.year, dt.date.month, dt.date.date,
                     dt.time.hours, dt.time.minutes, dt.time.seconds, dt.date.year < 2025 ? " (not set yet)" : "",
                     rtcWasSet ? " (set to the build time)" : "");
-      if (millis() - rtcFirstMs > 3000 && s != rtcFirstSec && states[C_RTC].status != Status::Pass)
+      if (millis() - rtcFirstMs > 3000 && s != rtcFirstSec && suite->status(C_RTC) != Status::Pass)
         set(C_RTC, Status::Pass, d);
       else if (millis() - rtcFirstMs > 6000 && s == rtcFirstSec)
         set(C_RTC, Status::Fail, "time does not advance");
       else
         detail(C_RTC, "%s", d);
     }
-  } else if (states[C_RTC].status == Status::Untested) {
+  } else if (suite->status(C_RTC) == Status::Untested) {
     set(C_RTC, Status::Fail, "no RTC found");
   }
 
@@ -522,7 +512,7 @@ static void pollSensors() {
   char d[96];
   std::snprintf(d, sizeof(d), "battery %d mV %ld mA, %ld%%%s; VBUS %d mV", vb, (long)ib,
                 (long)M5.Power.getBatteryLevel(), M5.Power.isCharging() ? " charging" : "", vbus);
-  if ((vb > 3000 || vbus > 3000) && states[C_POWER].status != Status::Pass) set(C_POWER, Status::Pass, d);
+  if ((vb > 3000 || vbus > 3000) && suite->status(C_POWER) != Status::Pass) set(C_POWER, Status::Pass, d);
   else detail(C_POWER, "%s", d);
 
   const bool hp = M5.getIOExpander(0).digitalRead(board::IOE1_HP_DETECT);
@@ -605,7 +595,7 @@ static void playTone() {
   M5.Speaker.tone(440, 300);
   delay(320);
   M5.Speaker.tone(660, 300);
-  audioDiag(selected);
+  audioDiag(C_SPEAKER);
 }
 
 static void pollMic() {
@@ -614,7 +604,7 @@ static void pollMic() {
   int32_t peak = 0;
   for (size_t i = 0; i < MIC_SAMPLES; ++i) peak = max(peak, (int32_t)abs(micBuf[i]));
   micPeak = micPeak * 0.8f + (peak / 32768.0f) * 0.2f;
-  if (peak > 16000 && states[C_MIC].status != Status::Pass) {
+  if (peak > 16000 && suite->status(C_MIC) != Status::Pass) {
     char d[96];
     std::snprintf(d, sizeof(d), "heard a peak of %ld / 32767", (long)peak);
     set(C_MIC, Status::Pass, d);
@@ -627,26 +617,13 @@ static void pollMic() {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The screen: the list of checks on the left, the open check on the right, its buttons below it
+// The screen: mc::hwtest's wide layout (the list on the left, the open check on the right, its buttons
+// below it), which is this test's own to the pixel; each check's view drawn here into the panel canvas.
 
-
-static constexpr int HEAD_H = 56, LIST_W = 440, ROW_H = 36, LIST_Y = 64, REPORT_W = 160;
-static constexpr int PANEL_X = 456, PANEL_Y = 64, PANEL_W = W - PANEL_X - 8, PANEL_H = 560;
-static constexpr int BTN_Y = 640, BTN_H = 72, BTN_W = 190, BTN_GAP = 12;
+static const mc::hwtest::Layout LAYOUT(W, H);
+static const int PANEL_X = LAYOUT.panel.x, PANEL_Y = LAYOUT.panel.y, PANEL_W = LAYOUT.panel.w, PANEL_H = LAYOUT.panel.h;
 
 static M5Canvas panel(&M5.Display);
-
-enum Button : uint8_t { B_PASS, B_FAIL, B_SKIP, B_ACTION, B_COUNT };
-
-static uint16_t statusColour(Status s) {
-  switch (s) {
-    case Status::Pass: return pal::GREEN;
-    case Status::Fail: return pal::RED;
-    case Status::Running: return pal::AMBER;
-    case Status::Skipped: return pal::MUTED;
-    default: return pal::DIM;
-  }
-}
 
 static const char* actionLabel(uint8_t id) {
   switch (id) {
@@ -666,80 +643,6 @@ static const char* actionLabel(uint8_t id) {
     case C_I2C: return "Scan again";
     default: return nullptr;
   }
-}
-
-static void drawHeader() {
-  auto& d = M5.Display;
-  d.fillRect(0, 0, W, HEAD_H, pal::SURFACE);
-  d.setFont(&fonts::DejaVu24);
-  d.setTextColor(pal::TEXT, pal::SURFACE);
-  d.setTextDatum(middle_left);
-  d.drawString("fifth  hardware test", 16, HEAD_H / 2);
-  const int titleW = d.textWidth("fifth  hardware test  ");
-  d.setFont(&fonts::DejaVu12);
-  d.setTextColor(pal::MUTED, pal::SURFACE);
-  d.drawString("tap here to leave", 16 + titleW, HEAD_H / 2);
-  const Tally t = tally(states, C_COUNT);
-  char s[96];
-  std::snprintf(s, sizeof(s), "%u pass  %u fail  %u skipped  %u open", t.pass, t.fail, t.skipped, t.open);
-  d.setFont(&fonts::DejaVu18);
-  d.setTextDatum(middle_right);
-  d.drawString(s, W - REPORT_W - 32, HEAD_H / 2);
-  d.fillRoundRect(W - REPORT_W - 8, 8, REPORT_W, HEAD_H - 16, 8, showReport ? pal::BORDER : pal::BG);
-  d.setTextDatum(middle_center);
-  d.setTextColor(pal::TEXT, showReport ? pal::BORDER : pal::BG);
-  d.drawString("Report", W - REPORT_W / 2 - 8, HEAD_H / 2);
-}
-
-static void drawList() {
-  auto& d = M5.Display;
-  d.setFont(&fonts::DejaVu18);
-  for (uint8_t i = 0; i < C_COUNT; ++i) {
-    const int y = LIST_Y + i * ROW_H;
-    const bool sel = i == selected;
-    const uint16_t bg = sel ? pal::BORDER : pal::BG;
-    d.fillRect(0, y, LIST_W, ROW_H - 2, bg);
-    d.fillRoundRect(12, y + 9, 16, 16, 4, statusColour(states[i].status));
-    d.setTextColor(pal::TEXT, bg);
-    d.setTextDatum(middle_left);
-    d.drawString(CHECKS[i].label, 40, y + ROW_H / 2);
-    d.setTextColor(statusColour(states[i].status), bg);
-    d.setTextDatum(middle_right);
-    d.drawString(statusWord(states[i].status), LIST_W - 12, y + ROW_H / 2);
-  }
-}
-
-static void drawButtons() {
-  auto& d = M5.Display;
-  d.fillRect(PANEL_X, BTN_Y, PANEL_W, BTN_H, pal::BG);
-  d.setFont(&fonts::DejaVu24);
-  d.setTextDatum(middle_center);
-  const bool yours = CHECKS[selected].verdict == Verdict::Yours;
-  const char* labels[B_COUNT] = {yours ? "Pass" : nullptr, yours ? "Fail" : nullptr, "Skip", actionLabel(selected)};
-  const uint16_t fills[B_COUNT] = {pal::GREEN, pal::RED, pal::DIM, pal::CYAN};
-  for (uint8_t b = 0; b < B_COUNT; ++b) {
-    if (!labels[b]) continue;
-    const int x = PANEL_X + b * (BTN_W + BTN_GAP);
-    d.fillRoundRect(x, BTN_Y, BTN_W, BTN_H, 10, fills[b]);
-    d.setTextColor(pal::BG, fills[b]);
-    d.drawString(labels[b], x + BTN_W / 2, BTN_Y + BTN_H / 2);
-  }
-}
-
-static void drawPanelText(const char* title, const char* what) {
-  panel.fillScreen(pal::SURFACE);
-  panel.setFont(&fonts::DejaVu40);
-  panel.setTextColor(pal::TEXT, pal::SURFACE);
-  panel.setTextDatum(top_left);
-  panel.drawString(title, 24, 20);
-  panel.setFont(&fonts::DejaVu18);
-  panel.setTextColor(pal::MUTED, pal::SURFACE);
-  panel.drawString(what, 24, 76);
-  panel.setFont(&fonts::DejaVu24);
-  panel.setTextColor(statusColour(states[selected].status), pal::SURFACE);
-  panel.drawString(statusWord(states[selected].status), 24, 116);
-  panel.setTextColor(pal::TEXT, pal::SURFACE);
-  panel.drawString(states[selected].detail, 24, 152);
 }
 
 static void drawDisplayPattern() {
@@ -846,39 +749,9 @@ static void drawTimingLoad(uint32_t nowMs) {
   }
 }
 
-// The report as it went out, on the screen too: it needs neither a terminal nor a cable.
-static void drawReport() {
-  panel.fillScreen(pal::SURFACE);
-  panel.setFont(&fonts::DejaVu24);
-  panel.setTextColor(pal::TEXT, pal::SURFACE);
-  panel.setTextDatum(top_left);
-  panel.drawString("Report", 24, 16);
-  panel.setFont(&fonts::DejaVu12);
-  panel.setTextColor(pal::MUTED, pal::SURFACE);
-  char line[200];
-  std::snprintf(line, sizeof(line), "also sent to UART0 (M5-Bus G37) and to the USB-C terminal (%s); tap a check to go back",
-                usbSerial ? "open" : "not open");
-  panel.drawString(line, 24, 50);
-  panel.setTextColor(pal::TEXT, pal::SURFACE);
-  int y = 80;
-  for (uint8_t i = 0; i < C_COUNT; ++i, y += 24) {
-    reportLine(line, sizeof(line), CHECKS[i], states[i]);
-    panel.setTextColor(statusColour(states[i].status), pal::SURFACE);
-    panel.drawString(line, 24, y);
-  }
-  summaryLine(line, sizeof(line), tally(states, C_COUNT));
-  panel.setTextColor(pal::TEXT, pal::SURFACE);
-  panel.drawString(line, 24, y + 8);
-}
-
-static void drawPanel(uint32_t nowMs) {
-  if (showReport) {
-    drawReport();
-    panel.pushSprite(PANEL_X, PANEL_Y);
-    return;
-  }
-  drawPanelText(CHECKS[selected].label, CHECKS[selected].what);
-  switch (selected) {
+// A check's own view, below the lines mc::hwtest draws for every check (title, what, status, detail)
+static void drawView(uint8_t id, uint32_t nowMs) {
+  switch (id) {
     case C_DISPLAY: drawDisplayPattern(); break;
     case C_TOUCH: drawTouchView(); break;
     case C_USB_HOST: drawUsbHostView(); break;
@@ -903,17 +776,6 @@ static void drawPanel(uint32_t nowMs) {
     }
     default: break;
   }
-  panel.pushSprite(PANEL_X, PANEL_Y);
-}
-
-static void openCheck(uint8_t id) {
-  selected = id;
-  audioFor(id);
-  if (states[id].status == Status::Untested) set(id, Status::Running, "");
-  if (id == C_TIMING) restartTiming();
-  if (id == C_WIFI && !wifiStarted && states[id].status != Status::Pass) startWifiScan();
-  listDirty = true;
-  drawButtons();
 }
 
 static void action(uint8_t id) {
@@ -941,50 +803,60 @@ static void action(uint8_t id) {
   }
 }
 
-static void handleTouch() {
-  if (M5.Touch.getCount() == 0) return;
+// The touch check reads every point itself; the rest of the screen is mc::hwtest's.
+static void pollTouchCheck() {
+  const uint8_t n = M5.Touch.getCount();
+  if (n == 0 || openId() != C_TOUCH) return;
   const auto& t = M5.Touch.getDetail(0);
-  if (selected == C_TOUCH) {
-    const uint8_t n = M5.Touch.getCount();
-    if (n > touchMax) touchMax = n;
-    if (t.size) touchSize = t.size;
-    char d[96];
-    std::snprintf(d, sizeof(d), "%u points now, %u at most; contact size %u", n, touchMax, touchSize);
-    if (touchMax >= 2 && states[C_TOUCH].status != Status::Pass) set(C_TOUCH, Status::Pass, d);
-    else detail(C_TOUCH, "%s", d);
+  if (n > touchMax) touchMax = n;
+  if (t.size) touchSize = t.size;
+  char d[96];
+  std::snprintf(d, sizeof(d), "%u points now, %u at most; contact size %u", n, touchMax, touchSize);
+  if (touchMax >= 2 && suite->status(C_TOUCH) != Status::Pass) set(C_TOUCH, Status::Pass, d);
+  else detail(C_TOUCH, "%s", d);
+}
+
+// Each of the checks above as mc::hwtest sees it: its declaration, and the probes it opens, acts on
+// and draws with, by its id.
+class FifthCheck : public mc::hwtest::Check<Gfx> {
+public:
+  explicit FifthCheck(uint8_t id) : Check(CHECKS[id]), id_(id) {}
+  void open(Suite&) override {
+    audioFor(id_);
+    if (id_ == C_TIMING) restartTiming();
+    if (id_ == C_WIFI && !wifiStarted && suite->status(C_WIFI) != Status::Pass) startWifiScan();
   }
-  if (!t.wasPressed()) return;
-  if (t.y < HEAD_H && t.x < W / 3) {
-    // back to the brain: the mode is kept, so a restart lands there
-    prefs.putUChar("mode", MODE_BRAIN);
-    printLine("fifth leaving the hardware test");
-    delay(200);
-    ESP.restart();
+  uint8_t actions() const override { return actionLabel(id_) ? 1 : 0; }
+  const char* actionLabel(uint8_t) const override { return test::actionLabel(id_); }
+  void action(Suite& s, uint8_t) override {
+    test::action(id_);
+    s.buttonsChanged();
   }
-  if (t.y < HEAD_H && t.x > W / 2) {
-    reportAll();
-    showReport = true;
-    drawHeader();
-    return;
+  void draw(Suite&, Gfx&, const mc::hwtest::Rect&, uint32_t now) override { drawView(id_, now); }
+  uint16_t frameMs() const override { return id_ == C_TIMING ? 0 : 33; }
+
+private:
+  uint8_t id_;
+};
+
+static mc::hwtest::Check<Gfx>* checkList[C_COUNT];
+static char headline[96];
+
+static void font(Gfx& g, mc::hwtest::Role r) {
+  switch (r) {
+    case mc::hwtest::Role::Small: g.setFont(&fonts::DejaVu12); break;
+    case mc::hwtest::Role::Body: g.setFont(&fonts::DejaVu18); break;
+    default: g.setFont(&fonts::DejaVu24); break;
   }
-  if (t.x < LIST_W && t.y >= LIST_Y) {
-    if (showReport) {
-      showReport = false;
-      drawHeader();
-    }
-    const int row = (t.y - LIST_Y) / ROW_H;
-    if (row >= 0 && row < C_COUNT) openCheck(static_cast<uint8_t>(row));
-    return;
-  }
-  if (t.y >= BTN_Y && t.y < BTN_Y + BTN_H && t.x >= PANEL_X) {
-    const int b = (t.x - PANEL_X) / (BTN_W + BTN_GAP);
-    const bool yours = CHECKS[selected].verdict == Verdict::Yours;
-    if (b == B_PASS && yours) set(selected, Status::Pass, nullptr);
-    else if (b == B_FAIL && yours) set(selected, Status::Fail, nullptr);
-    else if (b == B_SKIP) set(selected, Status::Skipped, nullptr);
-    else if (b == B_ACTION && actionLabel(selected)) action(selected);
-    drawButtons();
-  }
+}
+
+static void pushPanel(const mc::hwtest::Rect& at) { panel.pushSprite(at.x, at.y); }
+
+// back to the brain: the mode is kept, so a restart lands there
+static void leaveTest() {
+  prefs.putUChar("mode", MODE_BRAIN);
+  delay(200);
+  ESP.restart();
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1017,6 +889,22 @@ inline void setup() {
   midiInBus.begin(uartB, board::MIDI_IN_RX, board::BUS_B_TX);
   uartC.begin(31250, SERIAL_8N1, -1, board::BUS_C_TX);
 
+  std::snprintf(headline, sizeof(headline), "fifth hardware test %s, board %s", FIFTH_VERSION,
+                M5.getBoard() == m5::board_t::board_M5Tab5X ? "Tab5X" : "Tab5");
+  mc::hwtest::Host<Gfx> host;
+  host.device = "fifth";
+  host.title = "fifth  hardware test";
+  host.headline = headline;
+  host.print = printLine;
+  host.font = font;
+  host.pushPanel = pushPanel;
+  host.leave = leaveTest;
+  host.pal.bg = pal::BG, host.pal.surface = pal::SURFACE, host.pal.border = pal::BORDER, host.pal.text = pal::TEXT;
+  host.pal.muted = pal::MUTED, host.pal.dim = pal::DIM, host.pal.green = pal::GREEN, host.pal.red = pal::RED;
+  host.pal.amber = pal::AMBER, host.pal.cyan = pal::CYAN;
+  for (uint8_t i = 0; i < C_COUNT; ++i) checkList[i] = new FifthCheck(i);
+  suite = new Suite(host, checkList, C_COUNT, states, M5.Display, &panel, W, H);
+
   checkChip();
   checkI2c();
   checkSd();
@@ -1024,15 +912,17 @@ inline void setup() {
   set(C_USB_DEVICE, Status::Running, "waiting for a computer on USB-C");
   set(C_MIDI_IN, Status::Running, "waiting for MIDI on Port A or G7");
 
-  drawHeader();
-  openCheck(C_CHIP);
-  reportAll();
+  suite->begin(millis());  // opens the first check, prints the report
 }
 
 inline void loop() {
   M5.update();
   const uint32_t now = millis();
-  handleTouch();
+  if (M5.Touch.getCount()) {
+    const auto& t = M5.Touch.getDetail(0);
+    if (t.wasPressed()) suite->press(t.x, t.y);
+  }
+  pollTouchCheck();
   pollUsbDevice();
   pollMidiIn();
   pollMic();
@@ -1045,18 +935,7 @@ inline void loop() {
     pollUsbHost();
     pollTiming();
   }
-
-  static uint32_t frameMs = 0;
-  const uint32_t frameEvery = selected == C_TIMING ? 0 : 33;
-  if (now - frameMs >= frameEvery) {
-    frameMs = now;
-    drawPanel(now);
-  }
-  if (listDirty) {
-    listDirty = false;
-    drawList();
-    drawHeader();
-  }
+  suite->loop(now);
 }
 
 }  // namespace test

@@ -75,7 +75,10 @@ class TestIni(unittest.TestCase):
     def test_the_repositorys_envs_resolve(self):
         for t in R.load_targets()["targets"]:
             flags = R.defines(t["device"], t["env"])
-            # every env sets the USB mode it runs (CDC on boot, or the device's own USB)
+            # every env sets the USB mode it runs (CDC on boot, or the device's own USB); a classic
+            # ESP32 has no USB of its own (a serial bridge chip), so nothing to set
+            if t["chip"] == "esp32":
+                continue
             self.assertTrue(any(f.startswith("-DARDUINO_USB_MODE=") for f in flags), (t["device"], t["env"]))
 
 
