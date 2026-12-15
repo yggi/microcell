@@ -316,6 +316,13 @@ private:
         chip_[t].setRhythmParam(RP_DECAY, rhythmPresetValue(preset, RP_DECAY) + (tr.slide[1] - 128) / 128.0f);
         continue;
       }
+      if (t == groove::ARPS) {  // the plane's THROTTLE and FLAPS (knobs 2 and 3 are the arp's, in the groove)
+        if (knobs || appliedKnob_[t][0] != tr.knob[0] || appliedKnob_[t][1] != tr.knob[1]) {
+          appliedKnob_[t][0] = tr.knob[0], appliedKnob_[t][1] = tr.knob[1];
+          planeMacros(chip_[t], preset, s, tr.knob[0] / 255.0f, tr.knob[1] / 255.0f);
+        }
+        continue;
+      }
       for (int k = 0; k < groove::KNOBS; ++k) knobs |= appliedKnob_[t][k] != tr.knob[k];
       if (t == groove::MELODY) knobs |= appliedLush_ != lush_ || (lush_ >= LUSH_MAX && appliedBpm_ != sim.settings.bpm);
       if (!knobs) continue;
@@ -328,6 +335,38 @@ private:
       }
       if (t == groove::MELODY) lushOver(chip_[t], preset);
       if (t == groove::BASS && melodyPresetValue(preset, MP_FILTER) == FILTER_OFF) chip_[t].setMelodyParam(MP_FILTER, FILTER_LP);
+    }
+  }
+
+  // The jets' planes (the ARPS track's sound) and their two macros, 0..1 each (0.5 as built):
+  //   PROP    THROTTLE revs the engine (pulse width wobbling faster, deeper; longer notes),
+  //           FLAPS down darken it (the cutoff falls)
+  //   JET     THROTTLE spools up (each note sweeps up to an octave, faster), FLAPS whistle
+  //           (resonance up, the cutoff down)
+  //   ROCKET  THROTTLE burns (crushed, rougher), FLAPS swoop (glide between notes, vibrato)
+  void planeMacros(mc::chip::Chip& c, uint8_t preset, uint8_t plane, float throttle, float flaps) {
+    using namespace mc::chip;
+    auto base = [&](uint8_t p) { return melodyPresetValue(preset, p); };
+    switch (plane % 3) {
+      case 0:
+        c.setMelodyParam(MP_PWM_DEPTH, 0.05f + throttle * 0.3f);
+        c.setMelodyParam(MP_PWM_RATE, 0.5f + throttle * 7.5f);
+        c.setMelodyParam(MP_DECAY, base(MP_DECAY) + (throttle - 0.5f) * 20.0f);
+        if (base(MP_FILTER) == FILTER_OFF) c.setMelodyParam(MP_FILTER, FILTER_LP);
+        c.setMelodyParam(MP_CUTOFF, 0.95f - flaps * 0.7f);
+        break;
+      case 1:
+        c.setMelodyParam(MP_SWEEP, throttle * 12.0f);
+        c.setMelodyParam(MP_SWEEP_TIME, 24.0f - throttle * 18.0f);
+        if (base(MP_FILTER) == FILTER_OFF) c.setMelodyParam(MP_FILTER, FILTER_LP);
+        c.setMelodyParam(MP_RESONANCE, 0.1f + flaps * 0.75f);
+        c.setMelodyParam(MP_CUTOFF, 0.9f - flaps * 0.5f);
+        break;
+      default:
+        c.setMelodyParam(MP_CRUSH, throttle * 0.7f);
+        c.setMelodyParam(MP_GLIDE, flaps * 0.25f);
+        c.setMelodyParam(MP_VIB_DEPTH, base(MP_VIB_DEPTH) + flaps * 0.8f);
+        break;
     }
   }
 

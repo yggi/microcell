@@ -183,24 +183,39 @@ void test_mixer_sets_levels() {
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
-void test_app_screen_edits_its_track() {
+// The jets: aliens shot down are the arp's steps (stars), a star shot brings the alien back; the
+// plane's place is the arp's shape and span; the hangar changes the plane.
+void test_jets_squadron_is_the_arp() {
   start();
-  tap(cardX(4), cardY(4));  // JETS, still its track's editor
+  tap(cardX(4), cardY(4));
   frames(10);
   TEST_ASSERT_EQUAL(groove::ARPS, shell->screen());
-  const uint8_t step7 = band.sim.tracks[4].pattern[7];
-  tap((7 + 7 + 1) * 8 + 4, 8 * 8 + 4);  // the one lane, step 8 (index 7)
-  TEST_ASSERT_EQUAL((step7 & 0x7F) == 1 ? 0 : 1, band.sim.tracks[4].pattern[7]);
-  tap(15 * 8, 26 * 8);  // the second sound
-  TEST_ASSERT_EQUAL(1, band.sim.tracks[4].sound);
-  tap(25 * 8, 31 * 8);  // MUTE
-  TEST_ASSERT_EQUAL(1, band.sim.tracks[4].mute);
-  tap(20 * 8, 35 * 8);  // CLEAR
-  for (uint8_t v : band.sim.tracks[4].pattern) TEST_ASSERT_EQUAL(0, v);
-  tap(5 * 8, 35 * 8);  // DEMO
-  uint8_t demo[16];
-  groove::demoPattern(groove::ARPS, demo);
-  TEST_ASSERT_EQUAL_MEMORY(demo, band.sim.tracks[4].pattern, 16);
+  Jets& j = shell->jets();
+  groove::Track& tr = band.sim.tracks[groove::ARPS];
+  for (uint8_t v : tr.pattern) TEST_ASSERT_EQUAL(0, v);  // a new SIM: the whole squadron
+  // fly to the far left, low, and fire for two seconds
+  for (int i = 0; i < 60; ++i) shell->touch(true, 10, 254, now), frame();
+  shell->touch(false, 0, 0, now), frame();
+  int stars = 0;
+  for (uint8_t v : tr.pattern) stars += v != 0;
+  TEST_ASSERT_TRUE(stars >= 1);
+  TEST_ASSERT_TRUE(j.score() >= 100);
+  TEST_ASSERT_TRUE(tr.knob[2] < 32);  // far left: the arp goes down
+  TEST_ASSERT_TRUE(tr.knob[3] < 32);  // low: one octave
+  // to the right, high
+  for (int i = 0; i < 20; ++i) shell->touch(true, 230, 200, now), frame();
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(tr.knob[2] > 200);
+  TEST_ASSERT_TRUE(tr.knob[3] > 200);
+  tap(24 * 8, 33 * 8);  // the hangar: the jet
+  TEST_ASSERT_EQUAL(1, tr.sound);
+  for (int i = 0; i < 8; ++i) shell->touch(true, 40 + i * 14, 33 * 8 + 4, now), frame();  // THROTTLE up
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(tr.knob[0] > 128);
+  frames(30);
+  TEST_ASSERT_TRUE(band.peak(groove::ARPS) > 0 || band.hits(groove::ARPS) > 0);
+  hold(120, 20, 25);  // the scoreboard is glass
+  TEST_ASSERT_EQUAL(1, shell->cracks());
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
@@ -588,7 +603,7 @@ int main() {
   RUN_TEST(test_hold_breaks_the_screen_and_fix_mends_it);
   RUN_TEST(test_untouched_apps_fade_and_close);
   RUN_TEST(test_mixer_sets_levels);
-  RUN_TEST(test_app_screen_edits_its_track);
+  RUN_TEST(test_jets_squadron_is_the_arp);
   RUN_TEST(test_lab_machine_plays_the_drums);
   RUN_TEST(test_options_change_the_groove_and_keep_sims);
   RUN_TEST(test_phone_dials_a_bassline);

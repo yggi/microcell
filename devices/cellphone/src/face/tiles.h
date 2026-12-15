@@ -58,6 +58,7 @@ static constexpr uint16_t BIG = 0x300;  // big glyphs "0123456789*#" 2 x 2 tiles
 inline constexpr uint16_t big(int g) { return uint16_t(BIG + (g / 8) * 32 + (g % 8) * 2); }
 static constexpr uint16_t BRICK = 0x340, FLOOR = 0x341, STARS = 0x342, WINDOWS = 0x343, ROOF = 0x344, GROUND = 0x345, SKY = 0x346, PIPE = 0x347, TABLE = 0x348;
 static constexpr uint16_t SPR_ARROW_UP = 0x350, SPR_ARROW_LEFT = 0x352;  // the dance's arrows (16 x 16, in bank 3's gap)
+static constexpr uint16_t SPR_PLANE = 0x354, SPR_ALIEN = 0x35A, SPR_ALIEN2 = 0x35C, SPR_SHOT = 0x35E, SPR_STAR = 0x35F;  // the jets: planes 0x354 0x356 0x358
 static constexpr uint16_t SURFACE = 0x370;  // 144 tiles, 12 x 12, row-major
 static constexpr int SURFACE_W = 12;
 
@@ -270,6 +271,13 @@ inline void ink(Chr& c) {
   sprite(SPR_FLAG, art::SPR_FLAG, 2);
   sprite(SPR_ARROW_UP, art::SPR_ARROW_UP, 2);
   sprite(SPR_ARROW_LEFT, art::SPR_ARROW_LEFT, 2);
+  sprite(SPR_PLANE, art::SPR_PLANE_PROP, 2);
+  sprite(SPR_PLANE + 2, art::SPR_PLANE_JET, 2);
+  sprite(SPR_PLANE + 4, art::SPR_PLANE_ROCKET, 2);
+  sprite(SPR_ALIEN, art::SPR_ALIEN, 2);
+  sprite(SPR_ALIEN2, art::SPR_ALIEN2, 2);
+  inkTiles(c.tile(SPR_SHOT), art::SPR_SHOT, 1, 1);
+  inkTiles(c.tile(SPR_STAR), art::SPR_STAR, 1, 1);
   // earth: a dark face with pebbles (2) and their shadows (1); grass over the top row
   fillTile(c.tile(DIRT), [](int x, int y) -> uint8_t { return ((x == 1 && y == 1) || (x == 5 && y == 4) || (x == 2 && y == 6)) ? 2 : (((x == 1 && y == 2) || (x == 5 && y == 5) || (x == 2 && y == 7)) ? 1 : 0); });
   fillTile(c.tile(DIRT2), [](int x, int y) -> uint8_t { return ((x == 6 && y == 1) || (x == 3 && y == 3) || (x == 0 && y == 5)) ? 2 : (((x == 6 && y == 2) || (x == 3 && y == 4)) ? 1 : (x == 7 && y == 7 ? 3 : 0)); });
