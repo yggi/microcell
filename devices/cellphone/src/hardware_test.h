@@ -1,5 +1,5 @@
 #pragma once
-// pocketcell's hardware and capabilities test: every part of the classic Cheap Yellow Display the
+// cellphone's hardware and capabilities test: every part of the classic Cheap Yellow Display the
 // groove phone would use, checked one by one on its own screen (mc::hwtest), with a report on the
 // USB serial port. Beyond "does it work", three checks measure what the concept depends on: how many
 // chip voices render in time (Synth budget), how fast a paletted full-screen sprite reaches the panel
@@ -21,7 +21,7 @@
 #include "board_cyd.h"
 #include "display_cyd.h"
 
-namespace pocketcell {
+namespace cellphone {
 
 using Gfx = lgfx::LovyanGFX;
 using mc::hwtest::Check;
@@ -182,7 +182,7 @@ struct DisplayCheck : Check<Gfx> {
     }
     const uint8_t next = (hw.display->variant() + 1) % cyd::PANEL_VARIANTS;
     hw.prefs->putUChar("panel", next);
-    s.print("pocketcell display: restarting with panel %s", cyd::PANEL_NAMES[next]);
+    s.print("cellphone display: restarting with panel %s", cyd::PANEL_NAMES[next]);
     delay(200);
     ESP.restart();
   }
@@ -347,7 +347,7 @@ struct FrameCheck : Check<Gfx> {
     sprite->setColorDepth(depth);
     if (!sprite->createSprite(cyd::W, cyd::H)) {
       s.set(*this, Status::Fail, depth == 4 ? "no room for a 38 KB sprite" : "no room for a 77 KB sprite");
-      s.print("pocketcell frames: largest block %u bytes", static_cast<unsigned>(block));
+      s.print("cellphone frames: largest block %u bytes", static_cast<unsigned>(block));
       delete sprite;
       sprite = nullptr;
       return;
@@ -485,20 +485,20 @@ struct SdCheck : Check<Gfx> {
       return;
     }
     static uint8_t block[512];
-    File f = SD.open("/pocketcell-test.bin", FILE_WRITE);
+    File f = SD.open("/cellphone-test.bin", FILE_WRITE);
     bool ok = f;
     for (int i = 0; ok && i < 64; ++i) {
       for (int k = 0; k < 512; ++k) block[k] = static_cast<uint8_t>(i * 7 + k);
       ok = f.write(block, sizeof(block)) == sizeof(block);
     }
     if (f) f.close();
-    f = SD.open("/pocketcell-test.bin", FILE_READ);
+    f = SD.open("/cellphone-test.bin", FILE_READ);
     for (int i = 0; ok && i < 64; ++i) {
       ok = f.read(block, sizeof(block)) == sizeof(block);
       for (int k = 0; ok && k < 512; ++k) ok = block[k] == static_cast<uint8_t>(i * 7 + k);
     }
     if (f) f.close();
-    SD.remove("/pocketcell-test.bin");
+    SD.remove("/cellphone-test.bin");
     char d[96];
     std::snprintf(d, sizeof(d), "%s card, %llu MB%s", SD.cardType() == CARD_SDHC ? "SDHC" : "SD",
                   static_cast<unsigned long long>(SD.cardSize() >> 20), ok ? ", 32 KB read back" : ", read back FAILED");
@@ -551,22 +551,22 @@ struct SerialCheck : Check<Gfx> {
         unsigned v = 0;
         if (std::sscanf(line, "panel %u", &v) == 1 && v < cyd::PANEL_VARIANTS) {
           hw.prefs->putUChar("panel", static_cast<uint8_t>(v));
-          s.print("pocketcell panel: restarting with %s (%u)", cyd::PANEL_NAMES[v], v);
+          s.print("cellphone panel: restarting with %s (%u)", cyd::PANEL_NAMES[v], v);
           delay(200);
           ESP.restart();
         }
         if (std::sscanf(line, "spi %u", &v) == 1 && v >= 10 && v <= 80) {
           hw.prefs->putUChar("spi", static_cast<uint8_t>(v));
-          s.print("pocketcell panel: restarting with SPI at %u MHz", v);
+          s.print("cellphone panel: restarting with SPI at %u MHz", v);
           delay(200);
           ESP.restart();
         }
         if (std::strcmp(line, "calibrate") == 0) {
           hw.calibrateAsked = true;
-          s.print("pocketcell touch: calibrating again");
+          s.print("cellphone touch: calibrating again");
           continue;
         }
-        s.print("pocketcell serial heard: %s", line);
+        s.print("cellphone serial heard: %s", line);
         char d[96];
         std::snprintf(d, sizeof(d), "heard \"%s\"", line);
         s.set(*this, Status::Pass, d);
@@ -642,4 +642,4 @@ inline Check<Gfx>* const CHECKS[] = {&chipCheck,  &displayCheck, &touchCheck, &s
 inline constexpr uint8_t CHECK_COUNT = sizeof(CHECKS) / sizeof(CHECKS[0]);
 inline mc::hwtest::CheckState states[CHECK_COUNT];
 
-}  // namespace pocketcell
+}  // namespace cellphone

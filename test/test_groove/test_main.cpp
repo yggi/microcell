@@ -1,0 +1,199 @@
+#include <unity.h>
+
+#include <cstring>
+
+#include <microcell/groove/groove.h>
+#include <microcell/groove/sim.h>
+#include <microcell/groove/tracks.h>
+#include <microcell/mix/sum.h>
+
+using namespace mc::groove;
+
+namespace {
+
+struct Recorder {
+  int ons = 0, offs = 0, hits = 0, alls = 0;
+  uint8_t lastNote = 0, lastVel = 0, notes[8] = {};
+  void noteOn(uint8_t n, uint8_t v) {
+    if (ons < 8) notes[ons] = n;
+    ++ons, lastNote = n, lastVel = v;
+  }
+  void noteOff(uint8_t) { ++offs; }
+  void hit(uint8_t n, uint8_t v) { ++hits, lastNote = n, lastVel = v; }
+  void allNotesOff() { ++alls; }
+};
+
+void test_note_in_key_and_scale() {
+  Settings s;
+  s.key = 0, s.scale = MAJOR;
+  TEST_ASSERT_EQUAL(60, note(s, 0, 4));
+  TEST_ASSERT_EQUAL(64, note(s, 2, 4));
+  TEST_ASSERT_EQUAL(72, note(s, 7, 4));
+  TEST_ASSERT_EQUAL(59, note(s, -1, 4));  // B below
+  s.key = 9, s.scale = MINOR;               // A minor
+  TEST_ASSERT_EQUAL(57, note(s, 0, 3));
+  TEST_ASSERT_EQUAL(60, note(s, 2, 3));
+}
+
+void test_chords_and_names() {
+  Settings s;
+  s.key = 0, s.scale = MAJOR;
+  uint8_t ns[4];
+  TEST_ASSERT_EQUAL(3, chordNotes(s, {0, TRIAD}, 4, ns));
+  TEST_ASSERT_EQUAL(60, ns[0]);
+  TEST_ASSERT_EQUAL(64, ns[1]);
+  TEST_ASSERT_EQUAL(67, ns[2]);
+  TEST_ASSERT_EQUAL(4, chordNotes(s, {4, SEVENTH}, 4, ns));
+  TEST_ASSERT_EQUAL(77, ns[3]);  // G7's F
+  char name[8];
+  chordName(s, {0, TRIAD}, name);
+  TEST_ASSERT_EQUAL_STRING("C", name);
+  chordName(s, {5, TRIAD}, name);
+  TEST_ASSERT_EQUAL_STRING("Am", name);
+  chordName(s, {6, TRIAD}, name);
+  TEST_ASSERT_EQUAL_STRING("Bdim", name);
+  chordName(s, {4, SEVENTH}, name);
+  TEST_ASSERT_EQUAL_STRING("G7", name);
+  chordName(s, {0, SEVENTH}, name);
+  TEST_ASSERT_EQUAL_STRING("CM7", name);
+  chordName(s, {1, SEVENTH}, name);
+  TEST_ASSERT_EQUAL_STRING("Dm7", name);
+  chordName(s, {1, SUS4}, name);
+  TEST_ASSERT_EQUAL_STRING("Dsus", name);
+}
+
+void test_clock_straight() {
+  Settings s;
+  s.bpm = 120, s.swing = 50;
+  Clock c(32000);
+  c.set(s);
+  TEST_ASSERT_EQUAL(4000, c.length(0));  // a sixteenth at 120 is 125 ms
+  TEST_ASSERT_EQUAL(4000, c.length(1));
+  uint32_t samples = 0;
+  int steps = 0;
+  while (steps < 16) {
+    const uint32_t n = c.untilStep() < 64 ? c.untilStep() : 64;
+    samples += n;
+    if (c.advance(n)) ++steps;
+  }
+  TEST_ASSERT_EQUAL(64000, samples);  // a bar: two seconds
+  TEST_ASSERT_EQUAL(16, c.step());
+  TEST_ASSERT_EQUAL(1, c.bar());
+  TEST_ASSERT_EQUAL(0, c.sixteenth());
+}
+
+void test_clock_swing_keeps_pairs() {
+  Settings s;
+  s.bpm = 100, s.swing = 66;
+  Clock c(32000);
+  c.set(s);
+  TEST_ASSERT_TRUE(c.length(0) > c.length(1));
+  TEST_ASSERT_EQUAL(uint32_t(32000 * 30 / 100), c.length(0) + c.length(1));
+  c.advance(c.untilStep());
+  TEST_ASSERT_EQUAL(1, c.step());
+  TEST_ASSERT_EQUAL(c.length(1), c.untilStep());
+}
+
+void test_play_by_role() {
+  Settings s;
+  s.key = 0, s.scale = MAJOR;
+  s.loop = LOOPS[0].loop;  // I V vi IV
+  Track t;
+  Recorder r;
+  t.pattern[0] = KICK | HAT;
+  play(DRUMS, t, s, 0, r);
+  TEST_ASSERT_EQUAL(2, r.hits);
+  r = Recorder();
+  t.pattern[0] = 1;
+  play(BASS, t, s, 16, r);  // bar 1: V = G
+  TEST_ASSERT_EQUAL(1, r.ons);
+  TEST_ASSERT_EQUAL(note(s, 4, 2), r.lastNote);
+  r = Recorder();
+  play(CHORDS, t, s, 32, r);  // bar 2: vi = Am
+  TEST_ASSERT_EQUAL(3, r.ons);
+  TEST_ASSERT_EQUAL(69, r.notes[0]);
+  r = Recorder();
+  t.pattern[1] = 0;
+  play(MELODY, t, s, 1, r);  // a rest plays nothing
+  TEST_ASSERT_EQUAL(0, r.ons + r.alls);
+}
+
+void test_sim_round_trip() {
+  Sim a = freshSim();
+  a.settings.bpm = 133, a.settings.key = 7, a.settings.loop.bar[2] = {3, SUS2};
+  a.tracks[2].level = 17, a.tracks[5].sound = 2, a.tracks[1].pattern[9] = 2;
+  uint8_t bytes[SIM_BYTES];
+  pack(a, bytes);
+  Sim b;
+  TEST_ASSERT_TRUE(unpack(bytes, b));
+  TEST_ASSERT_EQUAL(133, b.settings.bpm);
+  TEST_ASSERT_EQUAL(7, b.settings.key);
+  TEST_ASSERT_EQUAL(3, b.settings.loop.bar[2].degree);
+  TEST_ASSERT_EQUAL(SUS2, b.settings.loop.bar[2].kind);
+  TEST_ASSERT_EQUAL(17, b.tracks[2].level);
+  TEST_ASSERT_EQUAL(2, b.tracks[5].sound);
+  TEST_ASSERT_EQUAL(1, b.tracks[NOISE].mute);
+  TEST_ASSERT_EQUAL_MEMORY(a.tracks[0].pattern, b.tracks[0].pattern, 16);
+  TEST_ASSERT_EQUAL(2, b.tracks[1].pattern[9]);
+}
+
+void test_sim_rejects_damage() {
+  Sim a = freshSim();
+  uint8_t bytes[SIM_BYTES];
+  pack(a, bytes);
+  Sim b;
+  b.settings.bpm = 77;
+  bytes[30] ^= 1;
+  TEST_ASSERT_FALSE(unpack(bytes, b));
+  TEST_ASSERT_EQUAL(77, b.settings.bpm);  // untouched
+  uint8_t empty[SIM_BYTES];
+  memset(empty, 0xFF, sizeof empty);  // an erased slot
+  TEST_ASSERT_FALSE(unpack(empty, b));
+}
+
+void test_mix_knee() {
+  using mc::mix::knee;
+  TEST_ASSERT_EQUAL(1000, knee(1000));
+  TEST_ASSERT_EQUAL(-16384, knee(-16384));
+  TEST_ASSERT_EQUAL(32767, knee(3 * 16384));
+  TEST_ASSERT_EQUAL(32767, knee(1 << 30));
+  TEST_ASSERT_EQUAL(-32767, knee(-(1 << 30)));
+  int prev = 0;
+  for (int v = 0; v < 60000; v += 97) {  // rises, never falls
+    const int k = knee(v);
+    TEST_ASSERT_TRUE(k >= prev);
+    prev = k;
+  }
+}
+
+void test_mix_sum() {
+  int32_t bus[4] = {};
+  const int16_t a[4] = {1000, -1000, 30000, 0}, b[4] = {1000, -1000, 30000, 5};
+  mc::mix::add(bus, a, 4, 64);
+  mc::mix::add(bus, b, 4, 32);
+  int16_t out[4];
+  mc::mix::finish(bus, out, 4, 64);
+  TEST_ASSERT_EQUAL(1500, out[0]);
+  TEST_ASSERT_EQUAL(-1500, out[1]);
+  TEST_ASSERT_TRUE(out[2] > 30000 && out[2] <= 32767);  // bent, not wrapped
+  TEST_ASSERT_EQUAL(30000, mc::mix::peak(a, 4));
+}
+
+}  // namespace
+
+void setUp() {}
+void tearDown() {}
+
+int main() {
+  UNITY_BEGIN();
+  RUN_TEST(test_note_in_key_and_scale);
+  RUN_TEST(test_chords_and_names);
+  RUN_TEST(test_clock_straight);
+  RUN_TEST(test_clock_swing_keeps_pairs);
+  RUN_TEST(test_play_by_role);
+  RUN_TEST(test_sim_round_trip);
+  RUN_TEST(test_sim_rejects_damage);
+  RUN_TEST(test_mix_knee);
+  RUN_TEST(test_mix_sum);
+  return UNITY_END();
+}

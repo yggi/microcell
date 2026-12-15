@@ -1,4 +1,4 @@
-// pocketcell: the groove phone on a classic Cheap Yellow Display (ESP32-2432S028R). Today it is its
+// cellphone: the groove phone on a classic Cheap Yellow Display (ESP32-2432S028R). Today it is its
 // hardware and capabilities test (hardware_test.h, on mc::hwtest), the board's bring-up before the
 // phone's apps; it stays as the phone's test mode once they exist. Concept:
 // https://claude.ai/artifact/CM22ZC3bVvPcP7RTTSmkzB
@@ -9,13 +9,13 @@
 
 #include "hardware_test.h"
 
-#ifndef POCKETCELL_VERSION
-#define POCKETCELL_VERSION "0.0.1-test"
+#ifndef CELLPHONE_VERSION
+#define CELLPHONE_VERSION "0.0.1-test"
 #endif
 
-MC_IMAGE_TAG("pocketcell");
+MC_IMAGE_TAG("cellphone");
 
-using namespace pocketcell;
+using namespace cellphone;
 
 static Preferences prefs;
 static cyd::Display* display = nullptr;
@@ -40,7 +40,7 @@ static void pollPanelCommand();
 static void nextPanel() {
   const uint8_t next = (display->variant() + 1) % cyd::PANEL_VARIANTS;
   prefs.putUChar("panel", next);
-  Serial.printf("pocketcell panel: restarting with %s (%u)\n", cyd::PANEL_NAMES[next], next);
+  Serial.printf("cellphone panel: restarting with %s (%u)\n", cyd::PANEL_NAMES[next], next);
   delay(200);
   ESP.restart();
 }
@@ -85,7 +85,7 @@ static void pollPanelCommand() {
     unsigned v = 0;
     if (std::sscanf(line, "panel %u", &v) == 1 && v < cyd::PANEL_VARIANTS) {
       prefs.putUChar("panel", static_cast<uint8_t>(v));
-      Serial.printf("pocketcell panel: restarting with %s (%u)\n", cyd::PANEL_NAMES[v], v);
+      Serial.printf("cellphone panel: restarting with %s (%u)\n", cyd::PANEL_NAMES[v], v);
       delay(200);
       ESP.restart();
     }
@@ -113,18 +113,18 @@ static void calibrate() {
       display->drawFastHLine(tx[i] - 12, ty[i], 25, pal::CYAN);
       display->drawFastVLine(tx[i], ty[i] - 12, 25, pal::CYAN);
       waitTap(raw[i]);
-      Serial.printf("pocketcell touch raw %d: %d %d\n", i, raw[i].x, raw[i].y);
+      Serial.printf("cellphone touch raw %d: %d %d\n", i, raw[i].x, raw[i].y);
     }
     if (calibration.fit(cyd::W, cyd::H, INSET, raw)) break;
   }
   prefs.putBytes("touchcal", &calibration, sizeof(calibration));
-  Serial.printf("pocketcell touch calibrated: swap %d, x %d..%d, y %d..%d\n", calibration.swap, calibration.xr0,
+  Serial.printf("cellphone touch calibrated: swap %d, x %d..%d, y %d..%d\n", calibration.swap, calibration.xr0,
                 calibration.xr1, calibration.yr0, calibration.yr1);
 }
 
 void setup() {
   Serial.begin(115200);
-  prefs.begin("pocketcell");
+  prefs.begin("cellphone");
   hw.spiMHz = prefs.getUChar("spi", 40);
   display = new cyd::Display(prefs.getUChar("panel", 0), hw.spiMHz);
   display->init();
@@ -134,7 +134,7 @@ void setup() {
   hw.prefs = &prefs;
 
   pinMode(cyd::BOOT_BUTTON, INPUT_PULLUP);
-  Serial.printf("pocketcell panel %s (%u); another: BOOT on the calibration screen, or type \"panel N\" (0-%u); "
+  Serial.printf("cellphone panel %s (%u); another: BOOT on the calibration screen, or type \"panel N\" (0-%u); "
                 "touch again: BOOT within 2 s of starting, or type \"calibrate\"; panels:",
                 cyd::PANEL_NAMES[display->variant()], display->variant(), cyd::PANEL_VARIANTS - 1);
   for (uint8_t i = 0; i < cyd::PANEL_VARIANTS; ++i) Serial.printf(" %u %s%s", i, cyd::PANEL_NAMES[i], i + 1 < cyd::PANEL_VARIANTS ? "," : "\n");
@@ -155,9 +155,9 @@ void setup() {
     else if (seenHigh) bootHeld = true;
     delay(10);
   }
-  if (!seenHigh) Serial.println("pocketcell: BOOT (GPIO0) reads low throughout; ignored");
+  if (!seenHigh) Serial.println("cellphone: BOOT (GPIO0) reads low throughout; ignored");
   if (bootHeld) {
-    Serial.println("pocketcell touch: BOOT at start, calibrating again");
+    Serial.println("cellphone touch: BOOT at start, calibrating again");
     for (int i = 0; i < 300 && digitalRead(cyd::BOOT_BUTTON) == LOW; ++i) delay(10);  // let go, at most 3 s
   }
   if (bootHeld || prefs.getBytes("touchcal", &calibration, sizeof(calibration)) != sizeof(calibration) ||
@@ -170,11 +170,11 @@ void setup() {
   panel->setColorDepth(8);
   if (!panel->createSprite(layout.panel.w, layout.panel.h)) delete panel, panel = nullptr;
 
-  std::snprintf(headline, sizeof(headline), "pocketcell hardware test %s, board CYD (panel %s)", POCKETCELL_VERSION,
+  std::snprintf(headline, sizeof(headline), "cellphone hardware test %s, board CYD (panel %s)", CELLPHONE_VERSION,
                 cyd::PANEL_NAMES[display->variant()]);
   mc::hwtest::Host<Gfx> host;
-  host.device = "pocketcell";
-  host.title = "pocketcell test";
+  host.device = "cellphone";
+  host.title = "cellphone test";
   host.headline = headline;
   host.print = printLine;
   host.font = font;

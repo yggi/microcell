@@ -112,13 +112,13 @@
       "version_macro": "FIFTH_VERSION"
     },
     {
-      "device": "pocketcell",
-      "name": "pocketcell",
+      "device": "cellphone",
+      "name": "cell-phone",
       "model": 0,
       "env": "cyd",
       "board": "cyd",
       "chip": "esp32",
-      "version_macro": "POCKETCELL_VERSION"
+      "version_macro": "CELLPHONE_VERSION"
     }
   ]
 }
