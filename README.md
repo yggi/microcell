@@ -17,7 +17,7 @@ devices/
   chipcell/               ESP32-S3/C3 four-voice retro chip synth: MIDI in, 1-bit PDM line out or piezo
   soundpal_color/         ESP32-S3 Super Mini handheld: touch pads, joystick, encoder; the chip synth and an 8x8 chroma field
   fifth/                  M5Stack Tab5 (ESP32-P4): the DAW-less brain; today its hardware test
-  pocketcell/             classic Cheap Yellow Display (ESP32): the groove phone; today its hardware and capabilities test
+  pocketcell/             classic Cheap Yellow Display (ESP32): the groove phone; today its hardware and capabilities test (plan: docs/cell-phone.md)
 examples/
   input_monitor/          the input modules on real pins, printed over USB serial (bring-up of a device's controls)
   light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)
