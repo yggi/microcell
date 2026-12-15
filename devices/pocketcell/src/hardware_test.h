@@ -511,6 +511,13 @@ struct SerialCheck : Check<Gfx> {
         if (!len) continue;
         line[len] = '\0';
         len = 0;
+        unsigned v = 0;
+        if (std::sscanf(line, "panel %u", &v) == 1 && v < cyd::PANEL_VARIANTS) {
+          hw.prefs->putUChar("panel", static_cast<uint8_t>(v));
+          s.print("pocketcell panel: restarting with %s (%u)", cyd::PANEL_NAMES[v], v);
+          delay(200);
+          ESP.restart();
+        }
         s.print("pocketcell serial heard: %s", line);
         char d[96];
         std::snprintf(d, sizeof(d), "heard \"%s\"", line);
