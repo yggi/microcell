@@ -7,7 +7,7 @@
 #include "face_json.h"
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.0-next.3"  // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.0-next.4"  // a release sets it (docs/releases.md)
 #endif
 
 namespace fifth {

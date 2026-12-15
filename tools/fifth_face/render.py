@@ -15,11 +15,13 @@ for line in open(sys.argv[1]):
     if '\t' in line: head,text=line.rstrip('\n').split('\t',1)
     else: head,text=line.strip(),''
     p=head.split(); k=p[0]; a=[float(x) for x in p[1:]]
+    if k in ('rect','rrect','orrect','orect') and (a[2]<1 or a[3]<1): continue
     if k=='rect': d.rectangle([a[0],a[1],a[0]+a[2]-1,a[1]+a[3]-1],fill=rgb(a[4]))
     elif k=='rrect': d.rounded_rectangle([a[0],a[1],a[0]+a[2]-1,a[1]+a[3]-1],radius=a[4],fill=rgb(a[5]))
     elif k=='orrect': d.rounded_rectangle([a[0],a[1],a[0]+a[2]-1,a[1]+a[3]-1],radius=a[4],outline=rgb(a[5]))
     elif k=='orect': d.rectangle([a[0],a[1],a[0]+a[2]-1,a[1]+a[3]-1],outline=rgb(a[4]))
     elif k=='tri': d.polygon([(a[0],a[1]),(a[2],a[3]),(a[4],a[5])],fill=rgb(a[6]))
+    elif k=='wline': d.line([(a[0],a[1]),(a[2],a[3])],fill=rgb(a[5]),width=max(1,int(round(a[4]*2))))
     elif k=='circle': d.ellipse([a[0]-a[2],a[1]-a[2],a[0]+a[2],a[1]+a[2]],fill=rgb(a[3]))
     elif k=='arc':
         x,y,r0,r1,a0,a1,c=a; d.arc([x-r0,y-r0,x+r0,y+r0],a0,a1,fill=rgb(c),width=int(r0-r1))

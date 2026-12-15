@@ -464,8 +464,8 @@ inline void handleTouch(const Snapshot& s) {
     }
     return;
   }
-  FaceAction a;
-  if (view->touch(t.x, t.y, t.wasPressed(), t.wasReleased(), s.face, a)) ask(a);
+  const int asked = view->touch(t.x, t.y, t.wasPressed(), t.wasReleased(), s.face);
+  for (int i = 0; i < asked; ++i) ask(view->action(i));
 }
 
 // ---------------------------------------------------------------------------------------------------
