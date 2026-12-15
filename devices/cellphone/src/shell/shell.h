@@ -161,6 +161,9 @@ public:
         if (!dragged_ && y - startY_ > 24) dragged_ = true, openOptions();
       } else if (kindOf(pressed_) == K_LEVEL) {
         setLevelAt(x, ms);
+      } else if (kindOf(pressed_) == K_DPAD && indexOf(pressed_) >= Arcade::LAMP) {
+        if (arcade_.knob(indexOf(pressed_), x)) edited(ms);
+        dragged_ = true;
       } else if (kindOf(pressed_) == K_DPAD && indexOf(pressed_) < 4) {  // the thumb rolls round the pad
         const int d = Arcade::padAt(x, y);
         if (d >= 0 && d < 4 && d != indexOf(pressed_)) pressed_ = id(K_DPAD, d), dpad(d, ms);
@@ -446,7 +449,9 @@ private:
 
   // The arcade's pad touched: a way to steer (0-3) or the action button (4).
   void dpad(int d, uint32_t ms) {
-    if (d == 4) {
+    if (d == Arcade::LAMP || d == Arcade::AIR) {
+      if (arcade_.knob(d, tx_)) edited(ms);
+    } else if (d == Arcade::ACT) {
       arcade_.pressAct(true);
       if (arcade_.act(ms)) edited(ms);
     } else {
@@ -1373,7 +1378,7 @@ private:
                      "HOLD THE SHELF TO CRACK IT"});
       case groove::CHORDS:
         return pick({"STEER THE DIGGER WITH THE PAD", "FLAG: THIS SPOT IS THE BAR NOW", "DEEPER EARTH, RICHER CHORDS", "PUMP A BUG FOUR TIMES",
-                     "A GEM PICKS THE STYLE", "HOLD THE DIG TO CRACK IT"});
+                     "A GEM PICKS THE STYLE", "LAMP AND AIR: THE SOUND", "HOLD THE DIG TO CRACK IT"});
       case groove::OFFICE:
         return pick({"TAP A SLOT: A SHEET IN OR OUT", "- AND +: A MACHINE'S PACE", "PAPER AND INK: THE SOUND", "ROOM: WHERE THE DESK IS",
                      "HOLD THE WALL TO CRACK IT"});

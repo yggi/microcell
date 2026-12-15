@@ -351,6 +351,12 @@ void test_arcade_digs_for_chords() {
   TEST_ASSERT_EQUAL(7 * 16, a.rockY(2));
   hold(120, 100, 25);  // the dig is glass too
   TEST_ASSERT_EQUAL(1, shell->cracks());
+  for (int i = 0; i < 8; ++i) shell->touch(true, 226 - i * 6, 33 * 8 + 4, now), frame();  // the LAMP dimmed
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(band.sim.tracks[groove::CHORDS].knob[0] < 128);
+  for (int i = 0; i < 8; ++i) shell->touch(true, 190 + i * 6, 35 * 8 + 4, now), frame();  // more AIR
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(band.sim.tracks[groove::CHORDS].knob[3] > 128);
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
