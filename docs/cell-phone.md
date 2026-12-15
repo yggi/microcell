@@ -4,14 +4,14 @@ cell-phone is a retrofuturistic 8-bit pseudo-smartphone on the classic Cheap Yel
 Its apps are sound toys on the chip synth, and each one keeps playing in the background, so switching between them composes a groove.
 The goal is a catchy 8-bit groove from someone with no musical background; the apps only need to be barely playable, and sound comes first.
 
-Its name is **cell-phone** (Sebastian, 2026-12-15); in code the device is `cellphone`. The hardware test still lives in `devices/pocketcell/` under its working name, and step 2 renames it (directory, release target, flasher entry and image tag).
+Its name is **cell-phone** (Sebastian, 2026-12-15); in code the device is `cellphone` (`devices/cellphone/`, target `cellphone/cyd`), renamed from its working name `pocketcell` in step 2.
 
 This page is the plan after the hardware test, and what the test changed in the concept (Sebastian's concept doc of 2026-12-14).
 Progress is tracked in [issue #42](https://github.com/yggi/microcell/issues/42).
 
 ## What the hardware test showed
 
-Run on Sebastian's unit (USB-C revision, panel `ILI9342 inv`) on 2026-12-15 with `devices/pocketcell` (PRs #33, #35, #37, #38, #40, #41):
+Run on Sebastian's unit (USB-C revision, panel `ILI9342 inv`) on 2026-12-15 with the hardware test, then `devices/pocketcell` (PRs #33, #35, #37, #38, #40, #41):
 
 | Area | Result | What it means for the plan |
 | --- | --- | --- |
@@ -78,16 +78,16 @@ Everything a call does is pattern-level (sequencer events replayed, levels, one 
 
 ## How it fits microcell
 
-- **Library, pure and tested natively**: the shared groove (clock with swing, key and scale from `scales.h`, chord loop), the apps' music logic (dial sequencer, chord grid, Euclidean machine on `seq/euclid.h`, melody catcher, arp ghost, modem modes), the mix of several chips with headroom, and the SIM format.
-- **Library, drawn**: the touch-feedback layer and the retro widgets (keypad, wheel, slider, LED row, terminal, button grid, lanes) on `mc::ui`, drawn into a LovyanGFX sprite; the hardware test's `in/resistive_touch.h` and `out/audio_dac.h` as they are.
-- **Device** (`devices/cellphone/`, today `devices/pocketcell/`): the shell, the apps' graphics, the CYD's panel and pins.
-- **Releases**: the `pocketcell/cyd` target already exists (`cellphone/cyd` after step 2) (model 0, full flash only over the CH340). It gets a real version line once the shell runs.
+- **Library, pure and tested natively**: the shared groove (`groove/`: clock with swing counted in samples, key and seven-note scales, the chord loop, tracks and the SIM format; `mix/sum.h` sums the chips with a soft knee), the apps' music logic (dial sequencer, chord grid, Euclidean machine on `seq/euclid.h`, melody catcher, arp ghost, modem modes).
+- **Library, drawn**: the picture chip (`ppu/`), an NES-like engine for the whole UI: 8×8 tiles of 2 bits, a 64-colour master palette, 8 + 8 palettes of four, two background layers and 64 sprites, rendered line by line into the cells that changed (no frame buffer); palette effects and tile wipes instead of costly transitions. The hardware test's `in/resistive_touch.h` and `out/audio_dac.h` as they are.
+- **Device** (`devices/cellphone/`): the band (`band.h`: a chip a track on the groove's clock), the shell (`shell/`: the Memphis look on the picture chip, home, Options, About, the apps' screens), the CYD's panel and pins; the shell and band run on the computer too (`test/test_shell`, `tools/shell_walk.cpp`).
+- **Releases**: the `cellphone/cyd` target (model 0, full flash only over the CH340). It gets a real version line in step 8.
 - **cell-universe**: nothing until there is a transport (MIDI over Web Serial, BLE MIDI or a TRS jack on CN1's GPIO22/27). The device declares a control table anyway.
 
 ## Order of work
 
 1. ~~Hardware and capabilities test~~ (done 2026-12-15).
-2. **Shell**: home screen as mixer, app switching with a push transition, touch feedback, the Settings app, the shared groove, the audio task mixing several chips with the idle-off DAC, SIM slots in NVS, the hardware test as a test mode, and a measured budget with every app's voices sounding.
+2. **Shell** (built, waiting for its first run on the CYD): home screen as mixer, app switching with a push transition, touch feedback, the Settings app, the shared groove, the audio task mixing several chips with the idle-off DAC, SIM slots in NVS, the hardware test as a test mode, and a measured budget with every app's voices sounding.
 3. **Phone and Adventure**: bass and drums, a groove on their own.
 4. **Arcade**: chords and pads, and the chord loop played by hand.
 5. **Dance, then Jets**.

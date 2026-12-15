@@ -1,0 +1,104 @@
+#pragma once
+// A track: one app's part of the shared groove, its level, mute, sound and a pattern of 16 steps,
+// and what a step of it plays on its chip. Until an app's own screen exists, its track plays the
+// pattern below (a demo of its role), so the shell already composes a groove by mixing. Pure.
+#include <cstdint>
+
+#include "groove.h"
+
+namespace mc::groove {
+
+enum Role : uint8_t { BASS = 0, CHORDS, DRUMS, MELODY, ARPS, NOISE, ROLE_COUNT };
+static const char* const ROLE_NAMES[ROLE_COUNT] = {"BASS", "CHORDS", "DRUMS", "MELODY", "ARPS", "NOISE"};
+// Voices a role's chip uses: 13 in all (docs/cell-phone.md).
+static constexpr uint8_t ROLE_VOICES[ROLE_COUNT] = {1, 3, 3, 2, 2, 2};
+
+// Drum bits in a DRUMS step, and the General MIDI notes the chip's kits answer to.
+static constexpr uint8_t KICK = 1, SNARE = 2, HAT = 4, ZAP = 8;
+static constexpr uint8_t DRUM_NOTES[4] = {36, 38, 42, 60};
+
+struct Track {
+  uint8_t level = 48;  // 0..64
+  uint8_t mute = 0;
+  uint8_t sound = 0;   // the role's sound (a chip preset, see soundPreset)
+  uint8_t pattern[16] = {};
+};
+
+// What a step holds, by role:
+//   BASS    0 rest, 1..14 the chord's root + (v - 1) scale degrees; +0x80 accent
+//   CHORDS  0 nothing, 1 strike the bar's chord, 2 let it ring on
+//   DRUMS   KICK | SNARE | HAT | ZAP
+//   MELODY  0 rest, 1..4 the chord's tone v - 1, an octave up
+//   ARPS    0 rest, 1 the next note of the chord, climbing
+//   NOISE   0 rest, 1 a burst, 2 a long one
+inline void demoPattern(Role r, uint8_t out[16]) {
+  static const uint8_t P[ROLE_COUNT][16] = {
+      {1, 0, 1, 8, 0, 1, 0, 3, 1, 0, 8, 1, 0, 5, 8, 0},
+      {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+      {KICK | HAT, 0, HAT, 0, SNARE | HAT, 0, HAT, KICK, KICK | HAT, 0, HAT | ZAP, 0, SNARE | HAT, 0, HAT, HAT},
+      {3, 0, 0, 2, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0},
+      {1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 0, 1},
+      {0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0},
+  };
+  for (int i = 0; i < 16; ++i) out[i] = P[r][i];
+}
+
+// The chip preset a role's sound number picks: melody presets (chip/presets.h order) for the
+// pitched roles, rhythm kits for DRUMS.
+inline uint8_t soundPreset(Role r, uint8_t sound) {
+  static const uint8_t M[ROLE_COUNT][3] = {
+      {6, 2, 3},     // BASS: SID Filter Bass, Triangle Bass, Periodic Bass
+      {7, 4, 10},    // CHORDS: PWM Strings, C64 Chord Arp, Power Fifths
+      {0, 1, 5},     // DRUMS: NES, C64, Amiga crunch kits
+      {0, 8, 5},     // MELODY: NES Lead, Game Boy Wave, SID Sync Lead
+      {1, 9, 11},    // ARPS: Square Echo, Ring Bell, 1-bit Beeper
+      {3, 11, 9},    // NOISE: Periodic Bass, 1-bit Beeper, Ring Bell
+  };
+  return M[r][sound % 3];
+}
+
+// What one step of a track plays, into anything with noteOn(note, vel), noteOff(note),
+// hit(note, vel) and allNotesOff() (a chip, or a recorder in tests). `step` counts from the start.
+template <class Out>
+inline void play(Role r, const Track& t, const Settings& s, uint32_t step, Out& out) {
+  const uint8_t v = t.pattern[step % 16];
+  const Chord chord = s.loop.bar[(step / 16) % LOOP_BARS];
+  uint8_t ns[4];
+  const int n = chordNotes(s, chord, 4, ns);
+  switch (r) {
+    case BASS:
+      if (!v) return;
+      out.allNotesOff();
+      out.noteOn(uint8_t(note(s, chord.degree + ((v & 0x7F) - 1), 2)), (v & 0x80) ? 127 : 96);
+      return;
+    case CHORDS:
+      if (v == 1 || (step % 16 == 0 && v)) {
+        out.allNotesOff();
+        for (int i = 0; i < n && i < 3; ++i) out.noteOn(ns[i], 80);
+      }
+      return;
+    case DRUMS:
+      for (int i = 0; i < 4; ++i)
+        if (v >> i & 1) out.hit(DRUM_NOTES[i], i == 2 ? 70 : 110);
+      return;
+    case MELODY:
+      if (!v) return;
+      out.allNotesOff();
+      out.noteOn(uint8_t(ns[(v - 1) % n] + 12), 90);
+      return;
+    case ARPS:
+      if (!v) return;
+      out.allNotesOff();
+      out.noteOn(uint8_t(ns[step % n] + 12 * (1 + (step / n) % 2)), 70);
+      return;
+    case NOISE:
+      if (!v) return;
+      out.allNotesOff();
+      out.noteOn(uint8_t(note(s, chord.degree, v == 2 ? 3 : 5)), v == 2 ? 60 : 50);
+      return;
+    default:
+      return;
+  }
+}
+
+}  // namespace mc::groove

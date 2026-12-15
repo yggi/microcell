@@ -1,0 +1,117 @@
+# cell-phone
+
+The groove phone on a classic **Cheap Yellow Display** (ESP32-2432S028R): a retrofuturistic 8-bit pseudo-smartphone whose apps are sound toys on the chip synth, each playing on in the background so switching between them builds a groove. The plan: [docs/cell-phone.md](../../docs/cell-phone.md), tracked in [#42](https://github.com/yggi/microcell/issues/42). In code the device is `cellphone` (its working name was `pocketcell`).
+
+Its look: an NES as the operating system of a 90s feature phone, dressed by the Memphis group. The whole screen is drawn by the **picture chip** (`lib/microcell_core/src/microcell/ppu/`), an NES-like engine: 8 × 8 tiles of 2 bits, a 64-colour master palette, eight background and eight sprite palettes of four colours, two background layers and 64 sprites, rendered line by line into only the cells that changed, so there is no frame buffer and the panel gets little to redraw. Changes of screen are tile wipes; flashes are palette effects.
+
+The board: an ESP32 (4 MB flash, no PSRAM), a 2.8" 320 × 240 SPI panel held upright, an XPT2046 resistive touch panel, a CH340 USB serial bridge (so no USB MIDI, ever), a speaker plug behind an SC8002B amplifier on the DAC's GPIO26, a microSD slot, an RGB LED, a light sensor. Pins in `src/board_cyd.h`.
+
+## Build and flash
+
+```bash
+nix-shell ../../shell.nix
+pio run -e cyd -t upload
+pio device monitor              # at 115200
+pio test -e native              # the shell and the band on the computer
+```
+
+Or from a browser: the flasher (microcell's Pages, `/flasher/`) lists cell-phone once a build is published.
+
+The first start (and the first after the rename) asks for the touch calibration upright: tap the centre of four crosses (a stylus or a fingernail is best). It is kept; to redo it, press **BOOT** within two seconds of starting, while the screen asks (not held through reset: that is the ROM's download mode), or type **`calibrate`** on the serial port. The panel type and SPI clock chosen under the working name are taken over.
+
+## Using it
+
+- **Home is the mixer**: a 3 × 3 grid, one card an app (six apps and Options; two places for apps to come). Each app is a track of the groove and plays all the time; its card flashes on its notes. **Tap** opens it, a **long press** mutes it (the card greys), a **vertical drag** sets its level (the meter). The block on top shows the SIM, the chord loop and the bar playing.
+- **An app**, until its own screen exists (steps 3 to 6 of the plan), is its track's editor: the 16 steps on lanes (drums: kick, snare, hat, zap; bass: scale degrees over the bar's chord; melody: the chord's tones; chords: hit or hold; arps; noise), its three sounds (chip presets), the level, mute, *Demo* and *Clear*.
+- **Options** holds what every app shares: tempo, swing, key, scale, the chord loop, the volume (1/16 to start), how often a call rings (step 7), the SIM slot, and *About + Test*. Tap a row to pick it; then its left half lowers the value and its right half raises it (hold to repeat). *SAVE* keeps the groove in the SIM slot shown; choosing a slot loads it, and an empty slot keeps the groove playing for *SAVE* to put there.
+- **About** shows the version, the panel, the audio task's budget and the voices sounding, and the button into the hardware test.
+- **BOOT** and the house at the bottom are home; *BACK* at the bottom left goes back.
+- Every press answers at once: a ring at the finger, the block it hit sunk into its shadow.
+- The groove as it is (every track, the settings, the slot) is kept three seconds after the last change and comes back at the next start. Four SIM slots live in NVS.
+
+### Sound and budget
+
+Six chips (one a track, 13 voices as planned: phone 1, arcade 3, lab 3, dance 2, jets 2, modem 2) render on core 0 at 32 kHz in blocks of 64 samples, stepped by the groove's clock exactly where each sixteenth begins, summed with a soft knee and played through the DAC at the master volume. After 0.2 s of silence the DAC turns off (it hisses when idle) while the clock runs on. The budget is printed every ten seconds and on **`budget`**:
+
+```
+cellphone budget: render <avg> us (at most <max>) of 2000 us = <n>% of a core; voices <v> at most
+```
+
+### Serial commands (115200, then Enter)
+
+| Command | What it does |
+| --- | --- |
+| `panel N` | the panel type (below), kept, with a restart |
+| `spi N` | the panel's SPI clock in MHz (10..80), kept, with a restart |
+| `turn` | the picture upside down (and a new calibration) |
+| `calibrate` | the touch calibration again |
+| `test` | the hardware test, once |
+| `budget` | the audio task's budget now |
+
+### The panel type
+
+Revisions carry different panel controllers, and the wrong one shows a scrambled, mirrored or inverted picture rather than failing. The type is kept in prefs; change it without touch in either of two ways:
+
+- **BOOT** on the test mode's calibration screen tries the next type and restarts;
+- **`panel N`** typed on the serial port (115200, then Enter), from any screen.
+
+| N | Panel | Seen on |
+| --- | --- | --- |
+| 0 | ILI9341 | the original micro-USB board |
+| 1 | ILI9341, colours inverted | |
+| 2 | ST7789, colours inverted | some later batches |
+| 3 | ST7789 | |
+| 4 | ILI9342 (320 × 240 natively) | the USB-C revision (openHASP issue 544, ESPHome users); as ILI9341 it shows a mirrored portrait picture with noise along the bottom |
+| 5 | ILI9342, colours inverted | |
+
+The test's Display check has a *Panel* button that cycles the same list.
+
+The panel's SPI write clock is 80 MHz (Sebastian's unit ran it in the hardware test); **`spi 40`** on the serial port goes back to the safe clock (kept, with a restart). The CYD has no tearing-effect line from the panel, so the shell redraws only the cells that change.
+
+## Test mode: the hardware test
+
+*Options > About + Test > Hardware test* (or **`test`** on the serial port) restarts into the hardware and capabilities test, landscape, with its own touch calibration; the next restart is the phone again. The list of checks fills the screen in two columns; tap one to open it. **< label** at the top left goes back to the list, **Report** at the top right shows the whole report (and prints it). Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply (no card, no jumper).
+
+| Check | What it proves | How it decides |
+| --- | --- | --- |
+| Chip | ESP32 revision, cores and clock, flash, PSRAM, free heap and its largest block, the app against its slot | auto, at start |
+| Display | colour bars, gradients per channel, a 10 px grid; what the controller answers to RDDID and ID4 | yours; *Next*; *Panel* tries the next panel type and restarts |
+| Touch | three taps in a row within 12 px of a target | auto; *Calibrate* |
+| Speaker | two bars of bass, kick and hat from the chip synth, 32 kHz, through the DAC and the amplifier; the DAC off after half a second of silence (an idle DAC hisses through the amplifier) | yours; *Play*; *Volume* (1/64 to ×2 in doublings, 1/16 to start) |
+| Synth budget | one chip (4 voices, all sounding) rendered for a second of audio: its share of a core, and how many voices fit in 60 % of one at 32, 22 and 16 kHz | auto: pass when 10 voices fit at 32 or 22 kHz (the concept's five apps) |
+| Frame rate | a 320 × 240 sprite pushed to the panel, 16 colours (38 KB) or 8 bits (77 KB); the time a full frame takes at the SPI clock set | auto: pass at 25 fps or more; *8 bit* / *4 bit* |
+| Timing | a 1 ms tick's worst and mean lateness while the screen redraws every loop (and the audio runs, once the Speaker check started it) | auto after 10 s: pass under 500 µs |
+| RGB LED | red, green, blue and white in turn | yours |
+| Light sensor | the reading moves when you cover the sensor and light it | auto: a span over 200 |
+| microSD | a card mounts on VSPI, 32 KB written and read back | auto, at start; *Again* |
+| Wi-Fi | a scan sees networks | auto; *Scan* |
+| USB serial | a line typed in a terminal at 115200 comes back: the way a browser would talk to it (Web Serial) | auto |
+| CN1 pins | with a jumper from GPIO22 to GPIO27, each drives the other high and low | auto; *Again*; Skip without a jumper |
+| BOOT button | the BOOT button reads pressed and released | auto |
+
+The test itself is `mc::hwtest` (`lib/microcell_core/src/microcell/hwtest/`), the mechanism fifth's spike introduced, made general: a device declares its checks and hands over its screen.
+
+## The report
+
+Every result is also a line on the USB serial port; *Report* prints them all:
+
+```
+cellphone hardware test 0.0.2-shell, board CYD (panel ILI9341)
+cellphone check chip pass: ESP32 rev 3.1, 2 cores 240 MHz, flash 4 MB, PSRAM 0 KB, ...
+cellphone check budget pass: a chip takes 9.5% of a core; voices in 60%: 24 at 32k, ...
+...
+cellphone summary 12 pass, 0 FAIL, 2 skipped, 0 open
+```
+
+It ran on a USB-C CYD (panel `ILI9342 inv`) on 2026-12-15; the results are in the plan.
+
+## On the computer
+
+`tools/shell_walk.cpp` runs the handset's own shell and band with a scripted finger at 30 frames a second: every frame pushed through the same `flush()` the panel gets, checked against a full render, written as a picture, and the groove written as a WAV. `tools/render_screens.cpp` draws the concept art (the apps' screens to come) the same way:
+
+```bash
+g++ -std=c++17 -O2 -I ../../lib/microcell_core/src -I src tools/shell_walk.cpp -o /tmp/shell_walk
+mkdir -p /tmp/shell && /tmp/shell_walk /tmp/shell                 # frame-NNNN.ppm, groove.wav
+g++ -std=c++17 -O2 -I ../../lib/microcell_core/src -I src tools/render_screens.cpp -o /tmp/render_screens
+mkdir -p /tmp/cellphone && /tmp/render_screens /tmp/cellphone   # PPM stills, a walk-through, the CHR sheet
+```

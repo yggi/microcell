@@ -47,10 +47,10 @@ export const DEVICES: readonly DeviceInfo[] = [
   { id: 'fifth', name: 'fifth', model: 6, chips: ['esp32p4'], usb: 'protocol', updates: false,
     downloadMode: 'hold its power button until the green LED blinks, then let go; the screen stays dark',
     blurb: 'The brain on an M5Stack Tab5: companion’s pages, sequencer and gear on a touchscreen, with its hardware test.' },
-  // The classic Cheap Yellow Display (devices/pocketcell/README.md): a CH340 serial bridge, no USB MIDI;
+  // The classic Cheap Yellow Display (devices/cellphone/README.md): a CH340 serial bridge, no USB MIDI;
   // its BOOT and RST buttons, and esptool resets it by DTR/RTS as a dev board.
-  { id: 'pocketcell', name: 'pocketcell', chips: ['esp32'], usb: 'none', updates: false,
-    blurb: 'The groove phone on a Cheap Yellow Display; today its hardware test.' },
+  { id: 'cellphone', name: 'cell-phone', chips: ['esp32'], usb: 'none', updates: false,
+    blurb: 'The groove phone on a Cheap Yellow Display: 8-bit apps that are sound toys, each playing on in the background.' },
 ];
 
 export const deviceById = (id: string | undefined) => DEVICES.find((d) => d.id === id);

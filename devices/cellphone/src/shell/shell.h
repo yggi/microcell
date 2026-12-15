@@ -1,0 +1,591 @@
+#pragma once
+// cell-phone's shell on the picture chip: the home screen as the mixer, a screen for each app,
+// Options (what every app shares) and About (the budget, and the way into the hardware test).
+// Every frame it draws the current screen whole into the layers; the picture chip pushes only
+// the cells that changed, so drawing stays simple and the panel sees little. A change of screen
+// is a tile wipe out to the backdrop, the palettes changed while nothing shows them, and a wipe
+// in. Every press gets an answer at once: a ring at the finger, the block it hit sunk into its
+// shadow. Pure: the handset and the desktop tool (tools/render_screens.cpp) run the same code.
+//
+// Until the apps' own screens exist (steps 3 to 6 of docs/cell-phone.md), each app's screen is
+// its track's editor: the 16 steps on lanes, the three sounds, the level, mute, demo and clear.
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#include "../band.h"
+#include "look.h"
+
+namespace cellphone {
+
+using namespace look;
+
+// What the shell asks of the handset.
+class Host {
+public:
+  virtual ~Host() = default;
+  virtual bool loadSim(int slot, groove::Sim& out) = 0;     // false: the slot is empty
+  virtual bool saveSim(int slot, const groove::Sim& s) = 0;
+  virtual void keep(const groove::Sim& s, int slot) = 0;    // the groove as it is now, for the next start
+  virtual void runTest() = 0;                               // the hardware test (restarts into it)
+  virtual int load() = 0;                                   // the audio task's share of its core, 0..100
+  virtual int loadPeak() { return load(); }
+  virtual const char* about(int line) { (void)line; return nullptr; }  // About's lines, until nullptr
+};
+
+class Shell {
+public:
+  static constexpr int HOME = -1, OPTIONS = OPTIONS_APP, ABOUT = 7;
+  static constexpr uint32_t LONG_MS = 500, REPEAT_MS = 90, KEEP_MS = 3000;
+  static constexpr int WIPE_FRAMES = 4;
+
+  Shell(Ppu& p, tiles::Chr& chr, Band& band, Host& host) : p_(p), chr_(chr), band_(band), host_(host) {}
+
+  void begin(int slot) {
+    slot_ = slot;
+    p_.reset();
+    for (uint8_t b = 0; b < BANKS; ++b) p_.setBank(b, chr_.bank[b]);
+    basePalettes(p_);
+    screen_ = HOME;
+    palettesFor(screen_);
+    backdrop(p_, 0);
+    draw(0);
+  }
+
+  int screen() const { return screen_; }
+  int slot() const { return slot_; }
+
+  // BOOT, or the home key: back to the mixer.
+  void home() {
+    if (screen_ != HOME) go(HOME);
+  }
+
+  // The finger: down (with where) or up. Call on every read.
+  void touch(bool down, int x, int y, uint32_t ms) {
+    if (down && !down_) {
+      down_ = true, downMs_ = ms, lastRepeat_ = ms;
+      tx_ = x, ty_ = y, startY_ = y;
+      dragged_ = longDone_ = false;
+      ringAge_ = 0, ringX_ = x, ringY_ = y;
+      pressed_ = wipe_ ? NONE_HIT : hit(x, y);
+      const int t = trackOf(pressed_);
+      startLevel_ = t >= 0 && t < Band::TRACKS ? band_.sim.tracks[t].level : 0;
+      if (kindOf(pressed_) == K_LEVEL) setLevelAt(x, ms);
+    } else if (down) {
+      tx_ = x, ty_ = y;
+      if (kindOf(pressed_) == K_CARD && trackOf(pressed_) >= 0) {
+        const int dy = startY_ - y;
+        if (!dragged_ && (dy > 10 || dy < -10)) dragged_ = true;
+        if (dragged_ && !longDone_) {
+          int v = startLevel_ + dy / 2;
+          v = v < 0 ? 0 : (v > 64 ? 64 : v);
+          band_.sim.tracks[trackOf(pressed_)].level = uint8_t(v);
+          edited(ms);
+        }
+      } else if (kindOf(pressed_) == K_LEVEL) {
+        setLevelAt(x, ms);
+      }
+    } else if (down_) {
+      down_ = false;
+      if (!dragged_ && !longDone_ && pressed_ != NONE_HIT && hit(tx_, ty_) == pressed_) tap(pressed_, ms);
+      pressed_ = NONE_HIT;
+    }
+  }
+
+  // A frame (about 30 a second): time-driven things, then the screen drawn.
+  void frame(uint32_t ms) {
+    ++frames_;
+    if (down_ && !longDone_ && !dragged_ && ms - downMs_ >= LONG_MS) longPress(pressed_, ms);
+    if (down_ && repeats(pressed_) && ms - downMs_ >= LONG_MS && ms - lastRepeat_ >= REPEAT_MS) {
+      lastRepeat_ = ms;
+      tap(pressed_, ms);
+    }
+    if (keepPending_ && ms - editedMs_ >= KEEP_MS) keepPending_ = false, host_.keep(band_.sim, slot_);
+    if (ringAge_ < 99) ++ringAge_;
+    touchRing(p_, 0, ringX_, ringY_, down_ ? 0 : ringAge_);
+    if (wipe_) stepWipe();
+    else draw(0);
+    statusBar(p_, chr_, 0, status());
+  }
+
+private:
+  // --- hit targets: a kind and an index ---
+  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST };
+  static constexpr int NONE_HIT = 0;
+  static constexpr int id(Kind k, int i) { return (int(k) << 8) | (i & 0xFF); }
+  static Kind kindOf(int h) { return Kind(h >> 8); }
+  static int indexOf(int h) { return h & 0xFF; }
+  int trackOf(int h) const {
+    if (kindOf(h) == K_CARD) return indexOf(h) < Band::TRACKS ? indexOf(h) : -1;
+    return screen_ >= 0 && screen_ < Band::TRACKS ? screen_ : -1;
+  }
+  bool repeats(int h) const { return kindOf(h) == K_MINUS || kindOf(h) == K_PLUS; }
+
+  // The home grid's card i: its top left cell.
+  static int cardX(int i) { return 1 + (i % 3) * 10; }
+  static int cardY(int i) { return 7 + (i / 3) * 10; }
+  // An app screen's step i: its column. Lane l: its row.
+  static int stepX(int i) { return 7 + i + i / 4; }
+  static int laneY(int l) { return 8 + l * 2; }
+
+  int hit(int x, int y) const {
+    const int cx = x / TILE, cy = y / TILE;
+    if (cy >= 38) return id(K_SOFT, cx < 10 ? 0 : (cx < 20 ? 1 : 2));
+    switch (screen_) {
+      case HOME:
+        for (int i = 0; i < APP_COUNT; ++i)
+          if (cx >= cardX(i) && cx < cardX(i) + 9 && cy >= cardY(i) && cy < cardY(i) + 10) return id(K_CARD, i);
+        return NONE_HIT;
+      case OPTIONS: {
+        if (cy < 6 || cy > 33) return NONE_HIT;
+        const int row = (cy - 6) / 3;
+        if (row != row_ || row == ROW_ABOUT) return id(K_ROW, row);
+        return id(x < SCREEN_W / 2 ? K_MINUS : K_PLUS, row);
+      }
+      case ABOUT:
+        if (cy >= 31 && cy < 35 && cx >= 7 && cx < 23) return id(K_TEST, 0);
+        return NONE_HIT;
+      default: {
+        const int lanes = laneCount(groove::Role(screen_));
+        if (cy >= 7 && cy < laneY(lanes) && cx >= stepX(0) - 1) {
+          const int lane = (cy - 7) / 2;
+          for (int i = 0; i < 16; ++i)
+            if (cx == stepX(i)) return id(K_STEP, lane * 16 + i);
+          return NONE_HIT;
+        }
+        if (cy >= 25 && cy < 29) return id(K_SOUND, cx / 10);
+        if (cy >= 30 && cy < 33) return cx >= 22 ? id(K_MUTE, 0) : (cx >= 1 ? id(K_LEVEL, 0) : NONE_HIT);
+        if (cy >= 34 && cy < 37) return id(cx < 15 ? K_DEMO : K_CLEAR, 0);
+        return NONE_HIT;
+      }
+    }
+  }
+
+  void tap(int h, uint32_t ms) {
+    const int i = indexOf(h);
+    groove::Sim& sim = band_.sim;
+    switch (kindOf(h)) {
+      case K_SOFT:
+        if (i == 1 && screen_ != HOME) go(HOME);
+        else if (i == 0 && screen_ != HOME) go(screen_ == ABOUT ? OPTIONS : HOME);
+        else if (i == 2 && screen_ == OPTIONS) loaded_ = 0, saved_ = host_.saveSim(slot_, sim) ? 45 : -45;
+        return;
+      case K_CARD:
+        go(i);
+        return;
+      case K_STEP: {
+        const int t = screen_, lane = i / 16, s = i % 16;
+        uint8_t& v = sim.tracks[t].pattern[s];
+        const uint8_t want = laneValue(groove::Role(t), lane);
+        if (t == groove::DRUMS) v ^= want;
+        else v = (v & 0x7F) == want ? 0 : want;
+        edited(ms);
+        return;
+      }
+      case K_SOUND:
+        sim.tracks[screen_].sound = uint8_t(i % 3);
+        edited(ms);
+        return;
+      case K_MUTE:
+        sim.tracks[screen_].mute ^= 1;
+        edited(ms);
+        return;
+      case K_DEMO:
+        groove::demoPattern(groove::Role(screen_), sim.tracks[screen_].pattern);
+        edited(ms);
+        return;
+      case K_CLEAR:
+        memset(sim.tracks[screen_].pattern, 0, 16);
+        edited(ms);
+        return;
+      case K_ROW:
+        if (i == ROW_ABOUT) go(ABOUT);
+        else row_ = i;
+        return;
+      case K_MINUS:
+      case K_PLUS:
+        change(i, kindOf(h) == K_PLUS ? 1 : -1, ms);
+        return;
+      case K_TEST:
+        host_.runTest();
+        return;
+      default:
+        return;
+    }
+  }
+
+  void longPress(int h, uint32_t ms) {
+    longDone_ = true;
+    if (kindOf(h) == K_CARD && trackOf(h) >= 0) {  // mute from the mixer
+      band_.sim.tracks[trackOf(h)].mute ^= 1;
+      edited(ms);
+    } else if (!repeats(h)) {
+      longDone_ = false;  // nothing of its own: let it be a tap when it lifts
+      downMs_ = ms;
+    }
+  }
+
+  void setLevelAt(int x, uint32_t ms) {
+    int v = (x - 2 * TILE) * 64 / (19 * TILE);
+    v = v < 0 ? 0 : (v > 64 ? 64 : v);
+    band_.sim.tracks[screen_].level = uint8_t(v);
+    edited(ms);
+  }
+
+  void edited(uint32_t ms) { keepPending_ = true, editedMs_ = ms; }
+
+  // --- Options: the shared settings ---
+  enum Row { ROW_TEMPO = 0, ROW_SWING, ROW_KEY, ROW_SCALE, ROW_CHORDS, ROW_VOLUME, ROW_CALLS, ROW_SIM, ROW_ABOUT, ROW_COUNT };
+  static constexpr uint8_t VOLUMES[12] = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64};
+
+  void change(int row, int d, uint32_t ms) {
+    groove::Settings& s = band_.sim.settings;
+    auto wrap = [](int v, int n) { return uint8_t(((v % n) + n) % n); };
+    switch (row) {
+      case ROW_TEMPO: s.bpm = uint8_t(s.bpm + d); break;
+      case ROW_SWING: s.swing = uint8_t(s.swing + d); break;
+      case ROW_KEY: s.key = wrap(s.key + d, 12); break;
+      case ROW_SCALE: s.scale = wrap(s.scale + d, groove::SCALE_COUNT); break;
+      case ROW_CHORDS:
+        s.loopPreset = wrap(s.loopPreset + d, groove::LOOP_COUNT);
+        s.loop = groove::LOOPS[s.loopPreset].loop;
+        break;
+      case ROW_VOLUME: {
+        int k = 0;
+        while (k < 11 && VOLUMES[k] < s.volume) ++k;
+        k += d;
+        s.volume = VOLUMES[k < 0 ? 0 : (k > 11 ? 11 : k)];
+        break;
+      }
+      case ROW_CALLS: s.calls = wrap(s.calls + d, 3); break;
+      case ROW_SIM: {
+        slot_ = wrap(slot_ + d, groove::SIM_SLOTS);
+        groove::Sim sim;
+        saved_ = 0;
+        if (host_.loadSim(slot_, sim)) band_.load(sim), loaded_ = 45;
+        else loaded_ = -45;  // empty: the groove stays, SAVE puts it here
+        break;
+      }
+      default: return;
+    }
+    s.clamp();
+    edited(ms);
+  }
+
+  // --- screens ---
+  void palettesFor(int screen) {
+    if (screen == HOME) {
+      for (int i = 0; i < APP_COUNT; ++i) memphis(p_, uint8_t(1 + i), APPS[i].face, APPS[i].accent);
+    } else if (screen == OPTIONS || screen == ABOUT) {
+      memphis(p_, 1, m(2, MAGENTA), m(2, AMBER));                     // the row being changed
+      p_.setBgPalette(2, BLACK, m(0, GREY), m(2, CYAN), WHITE);       // sliders
+      p_.setBgPalette(3, BLACK, m(0, CYAN), m(1, CYAN), m(2, CYAN));  // values
+      p_.setBgPalette(4, BLACK, m(0, LIME), m(1, LIME), m(2, LIME));  // the volume
+      memphis(p_, 5, m(2, AMBER), m(2, MAGENTA));                     // the title block
+      memphis(p_, 6, m(2, LIME), m(2, MAGENTA));                      // the test button
+    } else {
+      const App& a = APPS[screen];
+      memphis(p_, 1, a.face, a.accent);
+      p_.setBgPalette(2, BLACK, m(0, VIOLET), a.accent, a.face);      // lanes: off, rim, now, on
+      memphis(p_, 3, m(2, MAGENTA), m(2, AMBER));                     // a sound chosen
+      memphis(p_, 4, m(0, VIOLET), m(2, CYAN));                       // sounds, buttons
+      p_.setBgPalette(5, BLACK, m(0, LIME), m(1, LIME), m(2, LIME));  // the level
+      memphis(p_, 6, m(2, RED), m(2, AMBER));                         // muted
+    }
+  }
+
+  void draw(int ox) { drawScreen(screen_, ox); }
+
+  void drawScreen(int screen, int ox) {
+    switch (screen) {
+      case HOME: drawHome(ox); break;
+      case OPTIONS: drawOptions(ox); break;
+      case ABOUT: drawAbout(ox); break;
+      default: drawApp(screen, ox); break;
+    }
+  }
+
+  bool isPressed(int h) const { return down_ && pressed_ == h && !dragged_; }
+
+  void drawHome(int ox) {
+    const groove::Settings& s = band_.sim.settings;
+    block(p_, F, ox + 1, 2, 28, 5, 0);
+    char b[24];
+    snprintf(b, sizeof b, "SIM %d", slot_ + 1);
+    text(p_, F, ox + 2, 3, b, 0);
+    p_.fill(F, ox + 8, 3, 20, 1, cell(' ', 0));
+    const bool edited = memcmp(&s.loop, &groove::LOOPS[s.loopPreset].loop, sizeof s.loop) != 0;
+    textRight(p_, F, ox + 27, 3, edited ? "MY LOOP" : groove::LOOPS[s.loopPreset].name, 0);
+    const int now = int((band_.step() / 16) % groove::LOOP_BARS);
+    p_.fill(F, ox + 2, 4, 26, 1, cell(' ', 0));
+    for (int i = 0; i < groove::LOOP_BARS; ++i) {
+      const int x = ox + 3 + i * 6;
+      p_.put(F, x - 1, 4, cell(i == now ? T::ARROW_R : ' ', 0));
+      groove::chordName(s, s.loop.bar[i], b);
+      text(p_, F, x, 4, b, 0);
+    }
+    for (int i = 0; i < GRID; ++i) {
+      const int cx = ox + cardX(i), cy = cardY(i);
+      if (i >= APP_COUNT) {  // room for an app to come
+        mc::ppu::frame(p_, F, cx, cy, 9, 10, T::CARD, 0);
+        textCentered(p_, F, cx, 9, cy + 4, "+", 0);
+        continue;
+      }
+      const uint8_t pal = uint8_t(1 + i);
+      const bool track = i < Band::TRACKS;
+      const bool muted = track && band_.sim.tracks[i].mute;
+      // a palette effect, no redraw: the face flashes on its notes, greys when muted
+      uint8_t face = APPS[i].face;
+      if (muted) face = m(0, GREY);
+      else if (track) {
+        const int t = i % Band::TRACKS;
+        if (uint8_t(band_.hits(t) - seenHits_[t]) != 0) flash_[t] = 2;
+        if (flash_[t]) --flash_[t], face = uint8_t((face & 0x0F) | 0x30);
+      }
+      if (track) seenHits_[i % Band::TRACKS] = band_.hits(i);
+      memphis(p_, pal, face, APPS[i].accent);
+      block(p_, F, cx, cy, 9, 10, pal, isPressed(id(K_CARD, i)) || (down_ && pressed_ == id(K_CARD, i) && dragged_));
+      zigzag(p_, F, cx + 1, cy + 1, 7, pal);
+      mc::ppu::block(p_, F, cx + 3, cy + 2, 3, 3, T::icon(i), pal);
+      textCentered(p_, F, cx, 9, cy + 6, APPS[i].name, pal, true);
+      p_.fill(F, cx + 1, cy + 8, 7, 1, cell(' ', pal));
+      if (muted) textCentered(p_, F, cx, 9, cy + 8, "MUTE", pal, true);
+      else if (track) meter(p_, F, cx + 1, cy + 8, 7, band_.sim.tracks[i].level * 56 / 64, T::METER, pal);
+    }
+    p_.fill(F, ox, 37, COLS, 1, 0);
+    softKeys(p_, ox, "", "");
+  }
+
+  static const char* laneName(groove::Role r, int lane) {
+    static const char* const DRUMS[4] = {"KICK", "SNARE", "HAT", "ZAP"};
+    static const char* const BASS[8] = {"8", "7", "6", "5", "4", "3", "2", "ROOT"};
+    static const char* const MEL[4] = {"TOP", "5TH", "3RD", "ROOT"};
+    switch (r) {
+      case groove::DRUMS: return DRUMS[lane];
+      case groove::BASS: return BASS[lane];
+      case groove::MELODY: return MEL[lane];
+      case groove::CHORDS: return lane ? "HOLD" : "HIT";
+      case groove::NOISE: return lane ? "BURST" : "LONG";
+      default: return "ARP";
+    }
+  }
+  static int laneCount(groove::Role r) {
+    static const uint8_t N[groove::ROLE_COUNT] = {8, 2, 4, 4, 1, 2};
+    return N[r];
+  }
+  // The step value lane `lane` stands for (top lane first).
+  static uint8_t laneValue(groove::Role r, int lane) {
+    switch (r) {
+      case groove::DRUMS: return uint8_t(1 << lane);
+      case groove::BASS: return uint8_t(8 - lane);
+      case groove::MELODY: return uint8_t(4 - lane);
+      case groove::CHORDS: return uint8_t(lane ? 2 : 1);
+      case groove::NOISE: return uint8_t(lane ? 1 : 2);
+      default: return 1;
+    }
+  }
+
+  void drawApp(int t, int ox) {
+    const groove::Role r = groove::Role(t);
+    const groove::Track& tr = band_.sim.tracks[t];
+    block(p_, F, ox + 1, 2, 28, 5, 1);
+    mc::ppu::block(p_, F, ox + 2, 3, 3, 3, T::icon(t), 1);
+    p_.fill(F, ox + 5, 3, 22, 3, cell(' ', 1));
+    text(p_, F, ox + 6, 3, APPS[t].name, 1, true);
+    text(p_, F, ox + 6, 5, soundName(r, tr.sound), 1, true);
+    textRight(p_, F, ox + 27, 3, groove::ROLE_NAMES[r], 1, true);
+    // the lanes
+    const int lanes = laneCount(r), now = int(band_.step() % 16);
+    p_.fill(F, ox, 7, COLS, 18, 0);
+    block(p_, F, ox + 1, 7, 28, 2 * lanes + 1, 0);
+    for (int l = 0; l < lanes; ++l) {
+      const int y = laneY(l);
+      p_.fill(F, ox + 2, y, 26, 1, cell(' ', 0));
+      text(p_, F, ox + 2, y, laneName(r, l), 0);
+      const uint8_t want = laneValue(r, l);
+      for (int i = 0; i < 16; ++i) {
+        const uint8_t v = tr.pattern[i];
+        const bool on = r == groove::DRUMS ? (v & want) != 0 : (v & 0x7F) == want;
+        const uint16_t tile = on ? (i == now ? T::STEP_ACCENT : T::STEP_ON) : (i == now ? T::STEP_NOW : T::STEP_OFF);
+        p_.put(F, ox + stepX(i), y, cell(tile, 2));
+      }
+    }
+    // the three sounds
+    for (int k = 0; k < 3; ++k) {
+      const int x = ox + 1 + k * 10;
+      const bool sel = tr.sound % 3 == k;
+      const uint8_t pal = sel ? 3 : 4;
+      block(p_, F, x, 25, 9, 4, pal, isPressed(id(K_SOUND, k)));
+      char b[8];
+      snprintf(b, sizeof b, "%.7s", soundName(r, uint8_t(k)));
+      p_.fill(F, x + 1, 26, 7, 2, cell(' ', pal));
+      textCentered(p_, F, x + 1, 7, 26, b, pal, true);
+      snprintf(b, sizeof b, "%d", k + 1);
+      textCentered(p_, F, x + 1, 7, 27, b, pal, true);
+    }
+    // the level and mute
+    p_.fill(F, ox, 29, COLS, 1, 0);
+    text(p_, F, ox + 1, 30, "LEVEL", 0);
+    p_.fill(F, ox + 1, 31, 20, 2, 0);
+    meter(p_, F, ox + 2, 31, 19, tr.level * 152 / 64, T::METER, 5);
+    block(p_, F, ox + 22, 30, 7, 3, tr.mute ? 6 : 4, isPressed(id(K_MUTE, 0)));
+    textCentered(p_, F, ox + 22, 6, 31, "MUTE", tr.mute ? 6 : 4, true);
+    p_.fill(F, ox, 33, COLS, 1, 0);
+    block(p_, F, ox + 1, 34, 13, 3, 4, isPressed(id(K_DEMO, 0)));
+    textCentered(p_, F, ox + 1, 12, 35, "DEMO", 4, true);
+    block(p_, F, ox + 15, 34, 14, 3, 4, isPressed(id(K_CLEAR, 0)));
+    textCentered(p_, F, ox + 15, 13, 35, "CLEAR", 4, true);
+    p_.fill(F, ox, 37, COLS, 1, 0);
+    softKeys(p_, ox, "BACK", groove::ROLE_NAMES[r]);
+  }
+
+  static const char* soundName(groove::Role r, uint8_t sound) {
+    const uint8_t preset = groove::soundPreset(r, sound % 3);
+    return r == groove::DRUMS ? mc::chip::RHYTHM_PRESET_NAMES[preset] : mc::chip::MELODY_PRESET_NAMES[preset];
+  }
+
+  void drawOptions(int ox) {
+    const groove::Settings& s = band_.sim.settings;
+    block(p_, F, ox + 1, 2, 28, 35, 0);
+    block(p_, F, ox + 2, 3, 14, 3, 5);
+    text(p_, F, ox + 4, 4, "OPTIONS", 5, true);
+    char b[24];
+    snprintf(b, sizeof b, "SIM %d", slot_ + 1);
+    p_.fill(F, ox + 17, 4, 10, 1, cell(' ', 0));
+    textRight(p_, F, ox + 27, 4, b, 3);
+    for (int i = 0; i < ROW_COUNT; ++i) {
+      const int y = 7 + i * 3;
+      const bool sel = i == row_ && i != ROW_ABOUT;
+      p_.fill(F, ox + 2, y - 1, 26, 3, cell(' ', 0));
+      if (sel) block(p_, F, ox + 2, y - 1, 26, 3, 1);
+      const uint8_t pal = sel ? 1 : 0;
+      int kind = 0, pos = 0;  // 1 slider, 2 volume meter
+      switch (i) {
+        case ROW_TEMPO: snprintf(b, sizeof b, "%d", s.bpm), kind = 1, pos = (s.bpm - 60) * 21 / 140; break;
+        case ROW_SWING: snprintf(b, sizeof b, "%d%%", s.swing), kind = 1, pos = (s.swing - 50) * 21 / 25; break;
+        case ROW_KEY: snprintf(b, sizeof b, "%s", groove::KEY_NAMES[s.key]); break;
+        case ROW_SCALE: snprintf(b, sizeof b, "%s", groove::SCALE_NAMES[s.scale]); break;
+        case ROW_CHORDS: snprintf(b, sizeof b, "%s", groove::LOOPS[s.loopPreset].name); break;
+        case ROW_VOLUME: volumeText(s.volume, b), kind = 2; break;
+        case ROW_CALLS: snprintf(b, sizeof b, "%s", s.calls == 0 ? "NEVER" : (s.calls == 1 ? "RARELY" : "OFTEN")); break;
+        case ROW_SIM: snprintf(b, sizeof b, "%d", slot_ + 1); break;
+        default: snprintf(b, sizeof b, ">"); break;
+      }
+      static const char* const LABELS[ROW_COUNT] = {"TEMPO", "SWING", "KEY", "SCALE", "CHORDS", "VOLUME", "CALLS", "SIM", "ABOUT + TEST"};
+      if (sel) {
+        p_.put(F, ox + 3, y, cell(T::ARROW_L, pal));
+        p_.put(F, ox + 26, y, cell(T::ARROW_R, pal));
+      }
+      text(p_, F, ox + (sel ? 5 : 3), y, LABELS[i], pal, sel);
+      textRight(p_, F, ox + (sel ? 25 : 27), y, b, sel ? 1 : 3, sel);
+      if (i == ROW_SIM && (loaded_ || saved_)) {
+        const int n = loaded_ ? loaded_ : saved_;
+        const char* note = loaded_ > 0 ? "LOADED" : (loaded_ < 0 ? "EMPTY" : (saved_ > 0 ? "SAVED" : "NOT SAVED"));
+        text(p_, F, ox + 12, y, note, pal, sel);
+        if (n > 0) --(loaded_ ? loaded_ : saved_);
+        else ++(loaded_ ? loaded_ : saved_);
+      }
+      if (sel) continue;
+      if (kind == 1)
+        for (int k = 0; k < 22; ++k)
+          p_.put(F, ox + 4 + k, y + 1, cell(uint16_t(k == pos ? T::SLIDER + 1 : (k < pos ? T::SLIDER + 2 : T::SLIDER)), 2));
+      else if (kind == 2)
+        meter(p_, F, ox + 4, y + 1, 22, s.volume * 176 / 64, T::METER, 4);
+    }
+    softKeys(p_, ox, "BACK", "SAVE");
+  }
+
+  static void volumeText(uint8_t v, char* b) {
+    int num = v, den = 64;
+    while (num % 2 == 0 && den > 1) num /= 2, den /= 2;
+    if (den == 1) snprintf(b, 24, "%d", num);
+    else snprintf(b, 24, "%d/%d", num, den);
+  }
+
+  void drawAbout(int ox) {
+    block(p_, F, ox + 1, 2, 28, 35, 0);
+    block(p_, F, ox + 2, 3, 14, 3, 5);
+    text(p_, F, ox + 4, 4, "ABOUT", 5, true);
+    for (int i = 0; i < 20; ++i) {
+      const int y = 8 + i;
+      if (y >= 30) break;
+      p_.fill(F, ox + 2, y, 26, 1, cell(' ', 0));
+      const char* line = host_.about(i);
+      if (!line) continue;
+      char b[27];
+      snprintf(b, sizeof b, "%.26s", line);
+      text(p_, F, ox + 2, y, b, i == 0 ? 3 : 0);
+    }
+    block(p_, F, ox + 7, 31, 16, 4, 6, isPressed(id(K_TEST, 0)));
+    p_.fill(F, ox + 8, 32, 14, 2, cell(' ', 6));
+    textCentered(p_, F, ox + 7, 15, 32, "HARDWARE", 6, true);
+    textCentered(p_, F, ox + 7, 15, 33, "TEST", 6, true);
+    softKeys(p_, ox, "BACK", "");
+  }
+
+  StatusLine status() {
+    static const char* const SHORT[groove::SCALE_COUNT] = {"MAJ", "MIN", "DOR", "MIX", "PHR", "HMN"};
+    const groove::Settings& s = band_.sim.settings;
+    snprintf(key_, sizeof key_, "%s %s", groove::KEY_NAMES[s.key], SHORT[s.scale % groove::SCALE_COUNT]);
+    const uint32_t step = band_.step();
+    // the signal bars: the mix's loudness, falling back slowly
+    const int pk = band_.mixPeak();
+    const int lv = pk > 20000 ? 4 : pk > 8000 ? 3 : pk > 2000 ? 2 : pk > 200 ? 1 : 0;
+    level_ = lv > level_ ? lv : (frames_ % 4 == 0 && level_ > lv ? level_ - 1 : level_);
+    return StatusLine{key_, s.bpm, int((step / 16) % 4) + 1, int((step / 4) % 4) + 1, level_, host_.load()};
+  }
+
+  // --- changing screens ---
+  void go(int screen) {
+    if (wipe_) return;
+    next_ = screen;
+    wipe_ = 1;
+    p_.hideSprites(1);
+    // out: the bare backdrop with the bars as they are
+    backdrop(p_, 32);
+    p_.fill(F, 32, 2, COLS, 36, 0);
+    for (int x = 0; x < COLS; ++x) p_.put(F, 32 + x, 38, p_.at(F, x, 38)), p_.put(F, 32 + x, 39, p_.at(F, x, 39));
+  }
+
+  void stepWipe() {
+    if (wipe_ <= WIPE_FRAMES) {
+      wipeStep(wipe_);
+      if (++wipe_ > WIPE_FRAMES) {  // out: nothing on screen uses the apps' palettes now
+        screen_ = next_;
+        if (screen_ == OPTIONS) row_ = ROW_TEMPO;
+        palettesFor(screen_);
+        drawScreen(screen_, 32);
+      }
+      return;
+    }
+    drawScreen(screen_, 32);
+    wipeStep(wipe_ - WIPE_FRAMES);
+    if (++wipe_ > 2 * WIPE_FRAMES) wipe_ = 0;
+  }
+  void wipeStep(int s) {
+    wipe(p_, F, 32, 2, 0, 2, COLS, 38, Wipe::Diagonal, s, WIPE_FRAMES);
+    wipe(p_, B, 32, 2, 0, 2, COLS, 38, Wipe::Diagonal, s, WIPE_FRAMES);
+  }
+
+  Ppu& p_;
+  tiles::Chr& chr_;
+  Band& band_;
+  Host& host_;
+  int screen_ = HOME, next_ = HOME, slot_ = 0, row_ = ROW_TEMPO;
+  int wipe_ = 0;
+  uint32_t frames_ = 0;
+  // the finger
+  bool down_ = false, dragged_ = false, longDone_ = false;
+  int tx_ = 0, ty_ = 0, startY_ = 0, startLevel_ = 0, pressed_ = NONE_HIT;
+  uint32_t downMs_ = 0, lastRepeat_ = 0;
+  int ringX_ = -32, ringY_ = -32, ringAge_ = 99;
+  // the groove kept
+  bool keepPending_ = false;
+  uint32_t editedMs_ = 0;
+  int loaded_ = 0, saved_ = 0;
+  uint8_t seenHits_[Band::TRACKS] = {}, flash_[Band::TRACKS] = {};
+  char key_[12] = {};
+  int level_ = 0;
+};
+
+}  // namespace cellphone
