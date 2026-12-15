@@ -30,6 +30,7 @@
 #include <microcell/ui/curves.h>
 
 #include "../band.h"
+#include "arcade.h"
 #include "dots.h"
 #include "lab.h"
 #include "look.h"
@@ -44,7 +45,7 @@ public:
   virtual ~Host() = default;
   virtual bool loadSim(int slot, groove::Sim& out) = 0;     // false: the slot is empty
   virtual bool saveSim(int slot, const groove::Sim& s) = 0;
-  virtual void keep(const groove::Sim& s, int slot) = 0;    // the groove as it is now, for the next start
+  virtual void keep(const groove::Sim& s, int slot) = 0;    // after an edit settles (the handset keeps the slot only)
   virtual void runTest() = 0;                               // the hardware test (restarts into it)
   virtual int load() = 0;                                   // the audio task's share of its core, 0..100
   virtual int loadPeak() { return load(); }
@@ -96,6 +97,7 @@ public:
     for (const Crack& c : crack_) n += c.on;
     return n;
   }
+  Arcade& arcade() { return arcade_; }  // for the tests and the walk
   bool open(int t) const { return t >= 0 && t < Band::TRACKS && openUntil(t); }
 
   // The finger: down (with where) or up. Call on every read.
@@ -113,6 +115,7 @@ public:
       if (kindOf(pressed_) == K_WHEEL) startContrast_ = contrast_;
       if (kindOf(pressed_) == K_PAD) padAt(indexOf(pressed_), x, y, ms);
       if (kindOf(pressed_) == K_LAB) lab_.touchedAt(x);
+      if (kindOf(pressed_) == K_DPAD) dpad(indexOf(pressed_), ms);
       const int t = trackOf(pressed_);
       startLevel_ = t >= 0 && t < Band::TRACKS ? band_.sim.tracks[t].level : 0;
       if (kindOf(pressed_) == K_LEVEL) setLevelAt(x, ms);
@@ -131,6 +134,10 @@ public:
         }
       } else if (kindOf(pressed_) == K_LEVEL) {
         setLevelAt(x, ms);
+      } else if (kindOf(pressed_) == K_DPAD && indexOf(pressed_) < 4) {  // the thumb rolls round the pad
+        const int d = Arcade::padAt(x, y);
+        if (d >= 0 && d < 4 && d != indexOf(pressed_)) pressed_ = id(K_DPAD, d), dpad(d, ms);
+        dragged_ = true;
       } else if (kindOf(pressed_) == K_PAD) {
         padAt(indexOf(pressed_), x, y, ms);
         dragged_ = true;
@@ -143,6 +150,7 @@ public:
     } else if (down_) {
       down_ = false;
       band_.touchSound(Band::UP, uint8_t(ty_ * 255 / SCREEN_H));
+      arcade_.steer(Arcade::NONE), arcade_.heldPad(-1), arcade_.pressAct(false);
       if (screen_ == START && !wipe_) {
         for (int t = 0; t < Band::TRACKS; ++t) wake(t, ms);
         go(HOME);
@@ -188,7 +196,7 @@ public:
 
 private:
   // --- hit targets: a kind and an index ---
-  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE, K_PAD, K_SCREEN, K_LAB };
+  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE, K_PAD, K_SCREEN, K_LAB, K_DPAD };
   static constexpr int NONE_HIT = 0;
   static constexpr int id(Kind k, int i) { return (int(k) << 8) | (i & 0xFF); }
   static Kind kindOf(int h) { return Kind(h >> 8); }
@@ -239,6 +247,10 @@ private:
         const int l = lab_.hit(x, y);
         return l < 0 ? NONE_HIT : id(K_LAB, l);
       }
+      case groove::CHORDS: {
+        const int d = Arcade::padAt(x, y);
+        return d < 0 ? NONE_HIT : id(K_DPAD, d);
+      }
       default: {
         const int lanes = laneCount(groove::Role(screen_));
         if (cy >= 7 && cy < laneY(lanes) && cx >= stepX(0) - 1) {
@@ -277,6 +289,8 @@ private:
         return;
       case K_LAB:
         if (lab_.tap(i, ms)) edited(ms);
+        return;
+      case K_DPAD:  // handled on the touch itself
         return;
       case K_STEP: {
         const int t = screen_, lane = i / 16, s = i % 16;
@@ -368,8 +382,19 @@ private:
     edited(ms);
   }
 
+  // The arcade's pad touched: a way to steer (0-3) or the action button (4).
+  void dpad(int d, uint32_t ms) {
+    if (d == 4) {
+      arcade_.pressAct(true);
+      if (arcade_.act(ms)) edited(ms);
+    } else {
+      arcade_.steer(Arcade::Dir(d)), arcade_.heldPad(d);
+    }
+  }
+
   // --- screens ---
   void palettesFor(int screen) {
+    spritePalettes(p_);
     if (screen != START) memphis(p_, BAR_PAL, APPS[OPTIONS_APP].face, APPS[OPTIONS_APP].accent);  // the bar
     if (screen == START) {
       p_.setBgPalette(6, BLACK, m(1, GREY), m(2, ORANGE), WHITE);  // the phone
@@ -387,6 +412,8 @@ private:
       phonePalettes();
     } else if (screen == groove::DRUMS) {
       lab_.palettes();
+    } else if (screen == groove::CHORDS) {
+      arcade_.palettes();
     } else {
       const App& a = APPS[screen];
       memphis(p_, 1, a.face, a.accent);
@@ -423,6 +450,10 @@ private:
       case groove::BASS: drawPhone(ox); break;
       case groove::DRUMS:
         lab_.draw(ox, frames_, now_);
+        keys(ox, "BACK", "");
+        break;
+      case groove::CHORDS:
+        if (arcade_.draw(ox, frames_, now_)) edited(now_);
         keys(ox, "BACK", "");
         break;
       case OPTIONS: drawOptions(ox); break;
@@ -1094,6 +1125,7 @@ private:
       case groove::BASS: x = LCD_X * TILE, y = LCD_Y * TILE, w = 192, h = 64; return true;  // the LCD
       case OPTIONS: x = 16, y = 24, w = 112, h = 24; return true;                 // the title block
       case groove::DRUMS: x = 64, y = 20, w = 72, h = 16; return true;           // the shelf of flasks
+      case groove::CHORDS: x = Arcade::FX, y = Arcade::FY, w = 224, h = 192; return true;  // the dig
       case ABOUT: x = 16, y = 64, w = 208, h = 176; return true;                  // the lines
       default: x = 40, y = 24, w = 184, h = 24; return true;                      // the app's header
     }
@@ -1222,6 +1254,9 @@ private:
       case groove::DRUMS:
         return pick({"PICK A VERB, THEN A PART", "TAP A CARTRIDGE TO LOAD IT", "USE THE FLYWHEEL: ON, OFF", "KICK IT IF IT MISBEHAVES",
                      "HOLD THE SHELF TO CRACK IT"});
+      case groove::CHORDS:
+        return pick({"STEER THE DIGGER WITH THE PAD", "FLAG: THIS SPOT IS THE BAR NOW", "DEEPER EARTH, RICHER CHORDS", "PUMP A BUG FOUR TIMES",
+                     "A GEM PICKS THE STYLE", "HOLD THE DIG TO CRACK IT"});
       case HOME: return pick({"TAP AN APP TO OPEN IT", "DRAG AN APP UP: LOUDER", "HOLD THE TOP TO CRACK IT"});
       case OPTIONS: return pick({"TAP A ROW, THEN - OR +", "SAVE KEEPS IT ON THE SIM"});
       case ABOUT: return "HOLD THE TEXT TO CRACK IT";
@@ -1248,6 +1283,7 @@ private:
     wipe_ = 1;
     p_.hideSprites(1, CRACK_SPRITE);  // the cracks stay: the glass is broken, not the app
     lab_.leave();
+    arcade_.leave();
     // out: the bare backdrop with the bars as they are
     backdrop(p_, 32);
     p_.fill(F, 32, 2, COLS, 36, 0);
@@ -1262,6 +1298,7 @@ private:
         screen_ = next_;
         if (screen_ == OPTIONS) row_ = ROW_TEMPO;
         if (screen_ == groove::DRUMS) lab_.enter();
+        if (screen_ == groove::CHORDS) arcade_.enter();
         palettesFor(screen_);
         drawScreen(screen_, 32);
       }
@@ -1300,6 +1337,7 @@ private:
   Lcd lcd_;
   Pad pad_[2];
   Lab lab_{p_, chr_, band_};
+  Arcade arcade_{p_, band_};
   bool shaken_ = false;
   // the apps' minute
   uint32_t now_ = 0, touchedAt_[Band::TRACKS] = {};

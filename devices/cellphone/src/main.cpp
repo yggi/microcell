@@ -98,11 +98,9 @@ public:
     snprintf(key, sizeof key, "sim%d", slot);
     return prefs.putBytes(key, b, sizeof b) == sizeof b;
   }
-  void keep(const groove::Sim& s, int slot) override {
-    uint8_t b[groove::SIM_BYTES];
-    groove::pack(s, b);
-    prefs.putBytes("now", b, sizeof b);
-    prefs.putUChar("slot", uint8_t(slot));
+  // the phone starts with a new SIM every time; only the slot chosen is kept
+  void keep(const groove::Sim&, int slot) override {
+    if (prefs.getUChar("slot", 0) != slot) prefs.putUChar("slot", uint8_t(slot));
   }
   void runTest() override {
     prefs.putUChar("test", 1);
@@ -283,10 +281,9 @@ void setup() {
     for (;;) delay(1000);
   }
 
-  // the groove as it was left, or a fresh one
-  uint8_t b[groove::SIM_BYTES];
-  groove::Sim sim;
-  if (prefs.getBytes("now", b, sizeof b) == sizeof b && groove::unpack(b, sim)) band->sim = sim;
+  // a new SIM, every voice empty; saved ones are loaded from Options
+  prefs.remove("now");  // what older firmware kept of the last groove
+  band->sim = groove::freshSim();
   band->begin();
   if (!dac.begin(cellphone::Band::RATE, cyd::AUDIO_DAC_CHANNEL)) Serial.println("cellphone: the DAC did not start");
   // core 0: free with the radio off, so the shell has core 1 to itself

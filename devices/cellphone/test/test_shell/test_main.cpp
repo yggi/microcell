@@ -1,7 +1,7 @@
 // The shell driven by a finger and the band it plays, on the computer: what is pushed always
 // equals a full render, the start screen gives way to a push, a tap opens an app through its wipe,
 // the mixer sets levels, a hold breaks the screen into an effect and FIX SCREEN mends it, untouched
-// apps close, the phone dials a bassline, SLEEP plays a cadence out, Options changes the shared groove and keeps SIMs through the host.
+// apps close, the phone dials a bassline, SLEEP plays a cadence out, the arcade digs for chords, Options changes the shared groove and keeps SIMs through the host.
 #include <unity.h>
 
 #include <cstring>
@@ -229,6 +229,51 @@ void test_lab_machine_plays_the_drums() {
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
+// The arcade's pad: a way (0 up, 1 right, 2 down, 3 left) held for n frames, then let go.
+void steer(int d, int n) {
+  static const int X[4] = {68, 92, 68, 44}, Y[4] = {236, 256, 276, 256};
+  for (int i = 0; i < n; ++i) shell->touch(true, X[d], Y[d], now), frame();
+  shell->touch(false, 0, 0, now);
+  frame();
+}
+void act() { tap(200, 30 * 8 + 4); }
+
+void test_arcade_digs_for_chords() {
+  start();
+  tap(cardX(1), cardY(1));
+  frames(10);
+  TEST_ASSERT_EQUAL(groove::CHORDS, shell->screen());
+  Arcade& a = shell->arcade();
+  a.putGem(0, 12, 11), a.putGem(1, 13, 11), a.putGem(2, 0, 11);  // out of the way
+  TEST_ASSERT_EQUAL(0, a.diggerY());
+  steer(2, 48);  // down through the topsoil: a tunnel behind him
+  TEST_ASSERT_EQUAL(48, a.diggerY());
+  TEST_ASSERT_TRUE(a.dugAt(7, 1) && a.dugAt(7, 2) && a.dugAt(7, 3));
+  // FLAG: the bar playing now becomes the spot's chord (column 7: degree 4; topsoil: a triad)
+  act();
+  const int bar = int((band.step() / 16) % groove::LOOP_BARS);
+  TEST_ASSERT_EQUAL(3, band.sim.settings.loop.bar[bar].degree);
+  TEST_ASSERT_EQUAL(groove::TRIAD, band.sim.settings.loop.bar[bar].kind);
+  int notes = 0;
+  for (uint8_t v : band.sim.tracks[groove::CHORDS].pattern) notes += v != 0;
+  TEST_ASSERT_TRUE(notes > 0);  // an empty voice starts stabbing
+  // a bug in the tunnel ahead: four pumps and it pops
+  a.digAt(7, 4), a.digAt(7, 5), a.placeBug(0, 7, 5);
+  for (int i = 0; i < 4; ++i) act();
+  TEST_ASSERT_EQUAL(1, a.pops());
+  // a gem dug up picks the style
+  a.putGem(0, 8, 3);
+  steer(1, 16);
+  TEST_ASSERT_EQUAL(1, a.found());
+  // the earth under a rock dug away: it wobbles, falls, lands
+  a.digAt(6, 7);
+  frames(80);
+  TEST_ASSERT_EQUAL(7 * 16, a.rockY(2));
+  hold(120, 100, 25);  // the dig is glass too
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
 void test_options_change_the_groove_and_keep_sims() {
   start();
   tap(cardX(6), cardY(6));
@@ -331,6 +376,8 @@ void test_sleep_plays_a_cadence_and_closes_all() {
 
 void test_band_plays_in_time() {
   band.sim = groove::freshSim();
+  for (int t = 0; t < groove::ROLE_COUNT; ++t) TEST_ASSERT_EQUAL(0, band.sim.tracks[t].pattern[0]);  // a new SIM is silent
+  for (int t = 0; t < groove::ROLE_COUNT; ++t) groove::demoPattern(groove::Role(t), band.sim.tracks[t].pattern);
   band.sim.settings.bpm = 120;
   band.begin();
   int16_t buf[cellphone::Band::BLOCK];
@@ -385,6 +432,7 @@ int main() {
   RUN_TEST(test_options_change_the_groove_and_keep_sims);
   RUN_TEST(test_phone_dials_a_bassline);
   RUN_TEST(test_sleep_plays_a_cadence_and_closes_all);
+  RUN_TEST(test_arcade_digs_for_chords);
   RUN_TEST(test_band_plays_in_time);
   RUN_TEST(test_glitch_effects);
   return UNITY_END();
