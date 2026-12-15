@@ -565,14 +565,15 @@ struct PinsCheck : Check<Gfx> {
 
 struct BootButtonCheck : Check<Gfx> {
   BootButtonCheck() : Check({"boot", "BOOT button", "the BOOT button reads pressed and released", Verdict::Auto}) {}
-  bool seenDown = false;
+  bool seenDown = false, seenUp = false;
   void start(Suite& s) override {
     pinMode(cyd::BOOT_BUTTON, INPUT_PULLUP);
     s.detail(*this, "press BOOT once");
   }
   void poll(Suite& s, uint32_t) override {
     const bool down = digitalRead(cyd::BOOT_BUTTON) == LOW;
-    if (down && !seenDown) seenDown = true, s.detail(*this, "pressed");
+    if (!down) seenUp = true;
+    if (down && seenUp && !seenDown) seenDown = true, s.detail(*this, "pressed");
     if (!down && seenDown && s.status(*this) != Status::Pass) s.set(*this, Status::Pass, "pressed and released");
   }
 };
