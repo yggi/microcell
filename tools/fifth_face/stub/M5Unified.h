@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
-namespace lgfx { inline uint16_t color565(uint8_t r, uint8_t g, uint8_t b) { return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)); } }
+namespace lgfx { struct swap565_t { uint16_t raw; }; inline uint16_t color565(uint8_t r, uint8_t g, uint8_t b) { return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)); } }
 struct Font { int px; };
 namespace fonts { inline const Font DejaVu12{12}, DejaVu18{18}, DejaVu24{24}, DejaVu40{40}, DejaVu72{72}; }
 enum Datum { top_left, middle_left, middle_center, middle_right, bottom_center };
@@ -22,13 +22,20 @@ struct Gfx {
   void drawString(const char* s, int x, int y) { printf("text %d %d %d %d %u\t%s\n", x, y, font, datum, fg, s); }
   int textWidth(const char* s) const { return (int)(std::string(s).size() * font * 0.6); }
   void setClipRect(int, int, int, int) {} void clearClipRect() {}
+  struct PanelCfg { int offset_rotation = 0, panel_width = 720, panel_height = 1280; };
+  struct Panel { PanelCfg c; const PanelCfg& config() const { return c; } };
+  Panel* getPanel() { return nullptr; } int getRotation() const { return 1; } void setRotation(int) {}
+  void pushImage(int, int, int, int, const lgfx::swap565_t*) {}
 };
 namespace lgfx { using LovyanGFX = Gfx; }
+inline uint32_t millis() { return 0; }
 // The back buffer: no buffer here, so the view draws straight into the printed calls.
 struct M5Canvas : Gfx {
   explicit M5Canvas(Gfx*) {}
-  void setColorDepth(int) {} void setPsram(bool) {} void createSprite(int, int) {}
+  void setColorDepth(int) {} void setPsram(bool) {} void* createSprite(int, int) { return nullptr; }
   void* getBuffer() const { return nullptr; }
+  bool deleteSprite() { return true; } void setRotation(int) {} int width() const { return 0; } int height() const { return 0; }
+  void fillScreen(uint16_t) {} void drawPixel(int, int, uint16_t) {}
   void pushSprite(Gfx*, int, int) {}
 };
 struct M5Class { Gfx Display; };

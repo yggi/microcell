@@ -102,7 +102,14 @@ public:
   bool touch(int x, int y, bool pressed, bool released, const FaceState& s, FaceAction& out) {
     out = FaceAction{};
     if (released) {
+      // the value the finger stopped at, if the last move was held back
+      const bool owe = drag && dragOwed;
       drag = nullptr;
+      dragOwed = false;
+      if (owe) {
+        out = {FaceAction::Kind::Set, static_cast<uint16_t>(dragIndex), dragPending};
+        return true;
+      }
       return false;
     }
     if (pressed) {
@@ -145,38 +152,107 @@ private:
   bool full = true;
 
   // The back buffer: the whole screen, 16-bit, in PSRAM (1.8 MB); without it (no memory) the face
-  // draws straight on the screen as before.
+  // draws straight on the screen as before. The panel is portrait and fifth turns it: M5GFX copies
+  // into a turned frame buffer a pixel at a time, a column of the screen per row of the image, which
+  // took about 300 ms for a page (Tab5, 2026-12-15). So the buffer is kept as the panel lies (its own
+  // size, turned as the panel is turned): what is drawn landscape lands in the panel's order, and a
+  // changed rectangle goes to the screen a row of the panel at a time, with the screen unturned
+  // while it does. A check at boot proves the two orders agree, else the slow way stays.
   M5Canvas back{&M5.Display};
-  bool backTried = false;
+  bool backTried = false, fast = false;
+  int nativeW = 0, nativeH = 0;
+  uint8_t turn = 0;  // the panel's own rotation for fifth's (offset included), the buffer's too
   std::vector<mc::ui::Rect> dirty;
 
-  lgfx::LovyanGFX& gfx() {
-    if (!backTried) {
-      backTried = true;
-      back.setColorDepth(16);
-      back.setPsram(true);
-      back.createSprite(W, H);
+  // A landscape rectangle where it lies in the panel's memory (LovyanGFX's own mapping, from
+  // Panel_FrameBufferBase::display @ M5GFX 0.3.1).
+  mc::ui::Rect toNative(mc::ui::Rect r) const {
+    if ((1u << turn) & 0b10010110) r.y = H - (r.y + r.h);
+    if (turn & 2) r.x = W - (r.x + r.w);
+    if (turn & 1) {
+      std::swap(r.x, r.y);
+      std::swap(r.w, r.h);
     }
+    return r;
+  }
+
+  void makeBack() {
+    backTried = true;
+    back.setColorDepth(16);
+    back.setPsram(true);
+    auto* panel = M5.Display.getPanel();
+    if (panel) {
+      const auto& cfg = panel->config();
+      const uint8_t rot = M5.Display.getRotation(), off = cfg.offset_rotation;
+      turn = static_cast<uint8_t>(((rot + off) & 3) | ((rot & 4) ^ (off & 4)));
+      nativeW = cfg.panel_width;
+      nativeH = cfg.panel_height;
+      if (back.createSprite(nativeW, nativeH)) {
+        back.setRotation(turn);
+        fast = back.width() == W && back.height() == H && checkOrder();
+        if (fast) return;
+        back.deleteSprite();
+      }
+    }
+    // the slow way: a landscape buffer, copied through M5GFX's turn
+    back.setRotation(0);
+    back.createSprite(W, H);
+  }
+
+  // Two pixels drawn landscape are where toNative says they are.
+  bool checkOrder() {
+    back.fillScreen(0);
+    const auto* buf = static_cast<const uint16_t*>(back.getBuffer());
+    for (const auto& p : {mc::ui::Rect{37, 11, 1, 1}, mc::ui::Rect{W - 5, H - 300, 1, 1}}) {
+      back.drawPixel(p.x, p.y, 0xFFFF);
+      const auto n = toNative(p);
+      if (n.x < 0 || n.y < 0 || n.x >= nativeW || n.y >= nativeH || buf[n.y * nativeW + n.x] != 0xFFFF) return false;
+      back.drawPixel(p.x, p.y, 0);
+    }
+    return true;
+  }
+
+  lgfx::LovyanGFX& gfx() {
+    if (!backTried) makeBack();
     if (back.getBuffer()) return back;
     return M5.Display;
   }
 
-  // Copies what changed from the back buffer to the screen, each rectangle in one go.
+  // Copies what changed from the back buffer to the screen.
   void present() {
     if (!back.getBuffer()) return;
     auto& d = M5.Display;
     d.startWrite();
-    for (const auto& r : dirty) {
-      d.setClipRect(r.x, r.y, r.w, r.h);
-      back.pushSprite(&d, 0, 0);
+    if (fast) {
+      const uint8_t rot = d.getRotation();
+      d.setRotation(0);  // the panel as it lies: each row a plain copy into the frame buffer
+      const auto* buf = static_cast<const lgfx::swap565_t*>(back.getBuffer());
+      for (const auto& r : dirty) {
+        const auto n = toNative(r);
+        for (int y = n.y; y < n.y + n.h; ++y) d.pushImage(n.x, y, n.w, 1, buf + y * nativeW + n.x);
+      }
+      d.setRotation(rot);
+    } else {
+      for (const auto& r : dirty) {
+        d.setClipRect(r.x, r.y, r.w, r.h);
+        back.pushSprite(&d, 0, 0);
+      }
+      d.clearClipRect();
     }
-    d.clearClipRect();
     d.endWrite();
   }
 
+  // A knob's drag sends a value only when it changes, and at most every DRAG_MS, so the brain (and the
+  // gear the brain sends it to over 31250 baud) is not flooded: a flood held up the clock (Tab5,
+  // 2026-12-15). The value held back last goes out on release.
+  static constexpr uint32_t DRAG_MS = 20;
   PlacedNode* drag = nullptr;
   int dragY0 = 0, dragX0 = 0;
   float dragV0 = 0;
+  int dragIndex = -1;
+  float dragSent = 0, dragPending = 0;
+  uint32_t dragSentMs = 0;
+  bool dragOwed = false;
 
   int indexOf(const mc::ui::Node& n, char axis = 0) const {
     for (const auto& b : n.bind)
@@ -391,6 +467,9 @@ private:
         dragX0 = x;
         dragY0 = y;
         dragV0 = s.values[i];
+        dragIndex = i;
+        dragSent = dragV0;
+        dragOwed = false;
         return false;
       }
       case mc::ui::NodeType::Xy:
@@ -424,8 +503,21 @@ private:
       float v = dragV0 + (dragY0 - y) * (c.hi - c.lo) / 300.0f;
       v = mc::clampControl(c, v);
       if (c.type != mc::CtlType::Float) v = std::round(v);
-      out = {FaceAction::Kind::Set, static_cast<uint16_t>(i), v};
       (void)x;
+      if (v == dragSent) {
+        dragOwed = false;
+        return false;
+      }
+      const uint32_t now = millis();
+      if (now - dragSentMs < DRAG_MS) {
+        dragPending = v;
+        dragOwed = true;
+        return false;
+      }
+      dragSent = v;
+      dragSentMs = now;
+      dragOwed = false;
+      out = {FaceAction::Kind::Set, static_cast<uint16_t>(i), v};
       return true;
     }
     if (n.node->type == mc::ui::NodeType::Xy) {
