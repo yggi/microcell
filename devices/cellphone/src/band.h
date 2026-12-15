@@ -7,8 +7,8 @@
 // Between the two cores: the shell writes single bytes of `sim` (a level, a mute, a step, the
 // tempo), which the band reads at its next step or block; a whole SIM changes hands through
 // load(), taken at the start of a block. Also from the shell: which apps are open (an app left
-// alone fades out over seconds and closes: its chip stops), the touch sounds (a seventh chip, in
-// the key, outside the groove), and the broken screen's effects on the mix (glitch.h).
+// alone fades out over seconds and closes: its chip stops), which app's screen is open (it plays
+// alone), the touch sounds (a seventh chip's clicks, outside the groove), and the broken screen's effects on the mix (glitch.h).
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -44,12 +44,18 @@ public:
   bool closed(int t) const { return !open_[t] && life_[t] == 0; }
   int life(int t) const { return life_[t]; }  // 0..LIFE
 
-  // The touch sounds: a finger down, lifted, a crack, the screen fixed. `y` the height on the
-  // screen (0 top .. 255 bottom): higher is higher in the scale.
+  // The touch sounds, minimal: a click for a finger down, a softer tick when lifted, a short
+  // crunch for a crack, a click for the screen fixed. `y` the height on the screen (0 top .. 255
+  // bottom): a little brighter higher up.
   enum Touch : uint8_t { DOWN = 0, UP, CRACK, FIX, NOTE };
   void touchSound(Touch kind, uint8_t y) { queue(uint16_t(kind << 12 | y)); }
   // A step value played now on track `t`'s chip, as its pattern would (an app's key pressed).
   void preview(int t, uint8_t value) { queue(uint16_t(NOTE << 12 | (t & 7) << 8 | value)); }
+
+  // An app's screen open: it plays alone (the others go quiet, still stepping); -1: home and the
+  // rest, the whole mix.
+  void solo(int t) { solo_ = int8_t(t >= 0 && t < TRACKS ? t : -1); }
+  int soloed() const { return solo_; }
 
   // Every app closed, at once (the start screen).
   void silence() {
@@ -70,10 +76,12 @@ public:
       mutedSeen_[t] = false;
     }
     ui_.reset();
-    ui_.setMelodyVoices(2);
-    mc::chip::applyMelodyPreset(ui_, 9);   // Ring Bell: it rings out by itself
-    mc::chip::applyRhythmPreset(ui_, 3);   // Sci-Fi: the crack, the fix
-    ui_.setVolume(0.5f);
+    mc::chip::applyRhythmPreset(ui_, 0);  // the NES kit's hat, short and bright: a click
+    ui_.setMelodyVoices(1);  // three voices for the clicks
+    ui_.setRhythmParam(mc::chip::RP_DECAY, -0.5f);
+    ui_.setRhythmParam(mc::chip::RP_PITCH, 12);
+    ui_.setVolume(0.35f);
+    for (auto& g : soloGain_) g = LIFE;
     glitch.clear();
     for (auto& k : appliedKnob_)
       for (auto& v : k) v = 0xFFFF;
@@ -113,6 +121,11 @@ public:
       if (open_[t]) life_[t] = life_[t] + FADE_IN > LIFE ? LIFE : life_[t] + FADE_IN;
       else life_[t] = life_[t] > fadeOut() ? life_[t] - fadeOut() : 0;
     }
+    const int solo = solo_;
+    for (int t = 0; t < TRACKS; ++t) {  // the others step aside in 0.2 s, and come back as fast
+      const bool heard = solo < 0 || solo == t;
+      soloGain_[t] = heard ? (soloGain_[t] + FADE_IN > LIFE ? LIFE : soloGain_[t] + FADE_IN) : (soloGain_[t] > FADE_IN ? soloGain_[t] - FADE_IN : 0);
+    }
     int32_t bus[BLOCK];
     memset(bus, 0, sizeof bus);
     uint16_t peaks[TRACKS] = {};
@@ -127,7 +140,7 @@ public:
         const groove::Track& tr = sim.tracks[t];
         const uint16_t pk = mc::mix::peak(tmp, k);
         if (pk > peaks[t]) peaks[t] = pk;
-        if (!tr.mute) mc::mix::add(bus + done, tmp, k, (tr.level * life_[t]) >> 12);
+        if (!tr.mute) mc::mix::add(bus + done, tmp, k, (((tr.level * life_[t]) >> 12) * soloGain_[t]) >> 12);
         if (t == groove::BASS) capture(tmp, k);
       }
       ui_.render(scratch_, k);
@@ -237,7 +250,13 @@ private:
         else applyMelodyPreset(chip_[t], preset);
         if (t == groove::BASS) chip_[t].setMelodyParam(MP_GLIDE, 0.05f);  // what a slide glides by
       }
-      if (t == groove::DRUMS) continue;
+      if (t == groove::DRUMS) {  // the lab's coils: the kit's pitch (+-12 semitones) and decay (+-1)
+        if (!knobs && appliedSlide_[0] == tr.slide[0] && appliedSlide_[1] == tr.slide[1]) continue;
+        appliedSlide_[0] = tr.slide[0], appliedSlide_[1] = tr.slide[1];
+        chip_[t].setRhythmParam(RP_PITCH, rhythmPresetValue(preset, RP_PITCH) + (tr.slide[0] - 128) * 12 / 128.0f);
+        chip_[t].setRhythmParam(RP_DECAY, rhythmPresetValue(preset, RP_DECAY) + (tr.slide[1] - 128) / 128.0f);
+        continue;
+      }
       for (int k = 0; k < groove::KNOBS; ++k) knobs |= appliedKnob_[t][k] != tr.knob[k];
       if (!knobs) continue;
       for (int k = 0; k < groove::KNOBS; ++k) {
@@ -268,14 +287,13 @@ private:
         groove::play(groove::Role(tr), one, sim.settings, step_, out);
         continue;
       }
-      const int degree = 13 - ((e & 0xFF) * 14) / 256;  // the top of the screen two octaves up
+      ui_.setRhythmParam(mc::chip::RP_PITCH, 18 - (e & 0xFF) * 12 / 256.0f);  // higher up, brighter
       switch (e >> 12) {
-        case DOWN: ui_.noteOn(uint8_t(groove::note(sim.settings, degree, 5)), 90); break;
-        case UP: ui_.noteOn(uint8_t(groove::note(sim.settings, degree - 2, 5)), 60); break;
-        case CRACK: ui_.hit(38, 127), ui_.hit(60, 110); break;
-        default: ui_.hit(42, 100), ui_.noteOn(uint8_t(groove::note(sim.settings, 7, 5)), 80); break;
+        case DOWN: ui_.hit(42, 46); break;   // a click
+        case UP: ui_.hit(42, 18); break;     // a tick
+        case CRACK: ui_.hit(38, 60); break;  // a short crunch
+        default: ui_.hit(42, 40); break;     // the glass mended
       }
-      ui_.allNotesOff();  // the bell rings out on its own
     }
   }
 
@@ -304,6 +322,9 @@ private:
   std::atomic<bool> sleepAsked_{false};
   volatile uint8_t sleepPhase_ = AWAKE;
   uint16_t appliedKnob_[TRACKS][groove::KNOBS];
+  uint16_t appliedSlide_[groove::Track::SLIDES] = {0xFFFF, 0xFFFF};
+  int32_t soloGain_[TRACKS] = {LIFE, LIFE, LIFE, LIFE, LIFE, LIFE};
+  volatile int8_t solo_ = -1;
   std::atomic<uint8_t> uiHead_{0}, uiTail_{0};
   volatile bool open_[TRACKS] = {true, true, true, true, true, true};
   volatile int32_t life_[TRACKS] = {LIFE, LIFE, LIFE, LIFE, LIFE, LIFE};

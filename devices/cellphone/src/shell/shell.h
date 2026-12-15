@@ -13,7 +13,7 @@
 // (its crackable area: the phone's LCD, home's top block) breaks the glass there: a crack, which
 // is an effect on the mix (glitch.h) for as long as it stays, with the finger dragged around it
 // shifting the effect while liquid crystal oozes out. Two cracks at most; lifting the finger
-// closes a crack partly, holding it again opens it wider; FIX SCREEN mends them. One line of tips
+// closes a crack partly, holding it again opens it wider; FIX mends them. One line of tips
 // above the button bar says what a screen does.
 //
 // Each app is a game or a gadget first, its music what it leaves behind (the phone dials numbers;
@@ -115,6 +115,7 @@ public:
       if (kindOf(pressed_) == K_WHEEL) startContrast_ = contrast_;
       if (kindOf(pressed_) == K_PAD) padAt(indexOf(pressed_), x, y, ms);
       if (kindOf(pressed_) == K_LAB) lab_.touchedAt(x);
+      if (kindOf(pressed_) == K_LAB && lab_.slide(indexOf(pressed_), y, ms)) edited(ms);
       if (kindOf(pressed_) == K_DPAD) dpad(indexOf(pressed_), ms);
       const int t = trackOf(pressed_);
       startLevel_ = t >= 0 && t < Band::TRACKS ? band_.sim.tracks[t].level : 0;
@@ -137,6 +138,9 @@ public:
       } else if (kindOf(pressed_) == K_DPAD && indexOf(pressed_) < 4) {  // the thumb rolls round the pad
         const int d = Arcade::padAt(x, y);
         if (d >= 0 && d < 4 && d != indexOf(pressed_)) pressed_ = id(K_DPAD, d), dpad(d, ms);
+        dragged_ = true;
+      } else if (kindOf(pressed_) == K_LAB && indexOf(pressed_) >= Lab::COIL_ID && indexOf(pressed_) < Lab::COIL_ID + 2) {
+        if (lab_.slide(indexOf(pressed_), y, ms)) edited(ms);
         dragged_ = true;
       } else if (kindOf(pressed_) == K_PAD) {
         padAt(indexOf(pressed_), x, y, ms);
@@ -185,6 +189,8 @@ public:
     touchRing(p_, 0, ringX_, ringY_, down_ ? 0 : ringAge_);
     if (screen_ != START)
       for (int t = 0; t < Band::TRACKS; ++t) band_.setOpen(t, openUntil(t));
+    const int shown = wipe_ ? next_ : screen_;  // an app's screen plays it alone; home is the mixer
+    band_.solo(shown >= 0 && shown < Band::TRACKS ? shown : -1);
     drawCracks();
     if (whiteout_ > 0) p_.setFade(int8_t(--whiteout_ ? 3 : 0));
     if (wipe_) stepWipe();
@@ -280,8 +286,9 @@ private:
         else if (i == 2 && screen_ == groove::BASS) call(ms);
         return;
       case K_PAGE:
-        if (i < 2) phonePage_ = i, storing_ = false, phonePalettes();
-        else if (phonePage_ == 0) storing_ = !storing_;
+        if (i == 0) phonePage_ ^= 1, storing_ = false, phonePalettes();
+        else if (phonePage_ == 0 && i == 1) storing_ = !storing_;
+        else if (phonePage_ == 0 && i == 2) clearKey(ms);
         return;
       case K_CARD:
         wake(i, ms);
@@ -512,7 +519,7 @@ private:
       else if (muted) textCentered(p_, F, cx, 9, cy + 8, "MUTE", pal, true);
       else if (track) meter(p_, F, cx + 1, cy + 8, 7, band_.sim.tracks[i].level * 56 / 64, T::METER, pal);
     }
-    keys(ox, "", band_.sleeping() ? "Z Z Z" : "SLEEP");
+    keys(ox, "", band_.sleeping() ? "ZZZ" : "SLEEP");
   }
 
   static const char* laneName(groove::Role r, int lane) {
@@ -702,7 +709,7 @@ private:
   static int padX(int i) { return 2 + i * 14; }
   static int keyX(int k) { return 2 + (k % 3) * 9; }
   static int keyY(int k) { return 15 + (k / 3) * 5; }
-  static constexpr int SOFT_X[3] = {1, 10, 20}, SOFT_W[3] = {9, 10, 9};
+  static constexpr int SOFT_X[3] = {1, 11, 20}, SOFT_W[3] = {10, 9, 9};  // the other page, STORE, CLEAR
   static constexpr const char* CONTACT_NAMES[groove::SIM_CONTACTS] = {"MOM", "PIZZA", "TAXI", "DR ACID", "BANK",
                                                                       "RADIO", "HOTLINE", "AUNT", "ALIENS"};
   static constexpr uint32_t SHOW_MS = 1500;  // a message on the LCD
@@ -730,7 +737,7 @@ private:
   int phoneHit(int cx, int cy) const {
     if (cx >= 27 && cy >= 2 && cy <= 11) return id(K_WHEEL, 0);  // the contrast wheel
     if (cy >= 12 && cy <= 14)
-      for (int i = 0; i < 3; ++i)
+      for (int i = 0; i < (phonePage_ == 0 ? 3 : 1); ++i)
         if (cx >= SOFT_X[i] && cx < SOFT_X[i] + SOFT_W[i]) return id(K_PAGE, i);
     if (phonePage_ == 0) {
       for (int k = 0; k < 12; ++k)
@@ -857,6 +864,20 @@ private:
     snprintf(b, sizeof b, "CALLING %s", CONTACT_NAMES[d]);
     show(b, ms);
     band_.touchSound(Band::FIX, 40);
+    edited(ms);
+  }
+
+  // CLEAR: dialing, the last key taken back; on a call, the call ended (the line goes quiet).
+  void clearKey(uint32_t ms) {
+    storing_ = false;
+    const int n = int(strlen(dial_));
+    if (dialing_ && n) {
+      dial_[n - 1] = 0;
+      return;
+    }
+    memset(band_.sim.tracks[groove::BASS].pattern, 0, 16);
+    dial_[0] = 0, dialing_ = true, contact_ = -1;
+    show("CALL ENDED", ms);
     edited(ms);
   }
 
@@ -1010,12 +1031,12 @@ private:
       p_.put(F, ox + 27, y, cell(lit ? T::SOLID3 : t, turning ? 6 : 4));
       p_.put(F, ox + 28, y, cell(lit ? T::SOLID3 : t, turning ? 6 : 4));
     }
-    // the soft keys under the LCD: the pages, and STORE
-    static const char* const SOFT[2][3] = {{"NUMBER", "DIALTONE", "STORE"}, {"NUMBER", "DIALTONE", ""}};
+    // the soft keys under the LCD: the other page; on NUMBER, STORE and CLEAR
+    static const char* const SOFT[2][3] = {{"DIALTONE", "STORE", "CLEAR"}, {"NUMBER", "", ""}};
     for (int i = 0; i < 3; ++i) {
       const char* label = SOFT[phonePage_][i];
       if (!*label) continue;
-      const bool sel = i == phonePage_ || (i == 2 && storing_);
+      const bool sel = i == 1 && storing_;
       const uint8_t pal = sel ? 6 : 4;
       block(p_, F, ox + SOFT_X[i], 12, SOFT_W[i], 3, pal, isPressed(id(K_PAGE, i)));
       p_.fill(F, ox + SOFT_X[i] + 1, 13, SOFT_W[i] - 2, 1, cell(' ', pal));
@@ -1064,7 +1085,7 @@ private:
   void keys(int ox, const char* left, const char* right) {
     p_.fill(F, ox, TIP_ROW, COLS, 1, cell(' ', 0));
     textCentered(p_, F, ox, COLS, TIP_ROW, tip(), 0);
-    const char* middle = cracks() ? "FIX SCREEN" : (screen_ == HOME && !wipe_ ? "" : "HOME");
+    const char* middle = cracks() ? "FIX" : (screen_ == HOME && !wipe_ ? "" : "HOME");
     const int pressed = down_ && kindOf(pressed_) == K_SOFT && cracking_ < 0 ? indexOf(pressed_) : -1;
     buttonBar(p_, ox, left, middle, right, pressed);
   }
@@ -1249,10 +1270,10 @@ private:
                                 "HOLD THE LCD TO CRACK IT", "THE WHEEL: LCD CONTRAST"});
       return pick({"DRAG TONE AND RING", "LINE: ANOTHER DIAL TONE", "HOLD THE LCD TO CRACK IT"});
     }
-    if (cracks()) return pick({"HOLD A CRACK TO OPEN IT", "FIX SCREEN MENDS THE GLASS"});
+    if (cracks()) return pick({"HOLD A CRACK TO OPEN IT", "FIX MENDS THE GLASS"});
     switch (screen_) {
       case groove::DRUMS:
-        return pick({"PICK A VERB, THEN A PART", "TAP A CARTRIDGE TO LOAD IT", "USE THE FLYWHEEL: ON, OFF", "KICK IT IF IT MISBEHAVES",
+        return pick({"PICK A VERB, THEN A PART", "TAP A CARTRIDGE TO LOAD IT", "DRAG A COIL: PITCH, DECAY", "USE THE FLYWHEEL: ON, OFF", "KICK IT IF IT MISBEHAVES",
                      "HOLD THE SHELF TO CRACK IT"});
       case groove::CHORDS:
         return pick({"STEER THE DIGGER WITH THE PAD", "FLAG: THIS SPOT IS THE BAR NOW", "DEEPER EARTH, RICHER CHORDS", "PUMP A BUG FOUR TIMES",

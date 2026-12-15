@@ -1,6 +1,6 @@
 // The shell driven by a finger and the band it plays, on the computer: what is pushed always
 // equals a full render, the start screen gives way to a push, a tap opens an app through its wipe,
-// the mixer sets levels, a hold breaks the screen into an effect and FIX SCREEN mends it, untouched
+// the mixer sets levels, a hold breaks the screen into an effect and FIX mends it, untouched
 // apps close, the phone dials a bassline, SLEEP plays a cadence out, the arcade digs for chords, Options changes the shared groove and keeps SIMs through the host.
 #include <unity.h>
 
@@ -161,6 +161,8 @@ void test_mixer_sets_levels() {
   hold(cardX(3), cardY(3), 10, -30);  // dragged up
   TEST_ASSERT_TRUE(band.sim.tracks[3].level > before);
   TEST_ASSERT_EQUAL(Shell::HOME, shell->screen());
+  TEST_ASSERT_EQUAL(-1, band.soloed());  // home is the mixer: every app heard
+  TEST_ASSERT_EQUAL(32, band.sim.tracks[0].level);  // levels start at half
   frames(100);  // three seconds after the last edit: kept
   TEST_ASSERT_TRUE(host->keeps >= 1);
   TEST_ASSERT_EQUAL(0, wrongFrames);
@@ -195,6 +197,7 @@ void test_lab_machine_plays_the_drums() {
   tap(cardX(2), cardY(2));
   frames(10);
   TEST_ASSERT_EQUAL(groove::DRUMS, shell->screen());
+  TEST_ASSERT_EQUAL(groove::DRUMS, band.soloed());  // an open app plays alone
   groove::Track& tr = band.sim.tracks[groove::DRUMS];
   const uint8_t kick = tr.knob[0];
   tap(100, 46);  // LOOK at the hammer: nothing changes
@@ -223,6 +226,14 @@ void test_lab_machine_plays_the_drums() {
   for (int v = 0; v < 4; ++v) TEST_ASSERT_EQUAL(pegs[v], groove::wheelPegs(tr.knob[v]));
   frames(30);  // the room shakes and settles
   TEST_ASSERT_EQUAL(0, ppu.band(Ppu::BACK, 0).sx);
+  // the coils are sliders: the left one's charge is the kit's pitch, the right one's its decay
+  for (int i = 0; i < 10; ++i) shell->touch(true, 20, 150 - i * 8, now), frame();
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(tr.slide[0] > 200);
+  TEST_ASSERT_EQUAL(128, tr.slide[1]);
+  for (int i = 0; i < 10; ++i) shell->touch(true, 220, 100 + i * 8, now), frame();
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(tr.slide[1] < 60);
   hold(100, 28, 25);  // the shelf is glass
   TEST_ASSERT_EQUAL(1, shell->cracks());
   frames(200);  // the machine runs: its wheels turn, frames stay right
@@ -333,7 +344,7 @@ void test_phone_dials_a_bassline() {
   TEST_ASSERT_EQUAL(0x81, pat[15]);
   // STORE, then 5: the number is a contact on the SIM
   TEST_ASSERT_EQUAL(0, band.sim.book[4].used);
-  tap(24 * 8, SOFT_Y);
+  tap(15 * 8, SOFT_Y);
   tap(keyPx(4), keyPy(4));
   TEST_ASSERT_EQUAL(1, band.sim.book[4].used);
   TEST_ASSERT_EQUAL_MEMORY(pat, band.sim.book[4].pattern, 16);
@@ -346,8 +357,16 @@ void test_phone_dials_a_bassline() {
   TEST_ASSERT_EQUAL(1, shell->cracks());
   hold(keyPx(4), keyPy(4) + 8, 25);  // nor do the keys
   TEST_ASSERT_EQUAL(1, shell->cracks());
+  // CLEAR: on a call, the call ends; dialing, the last key is taken back
+  tap(24 * 8, SOFT_Y);
+  for (int i = 0; i < 16; ++i) TEST_ASSERT_EQUAL(0, pat[i]);
+  tap(keyPx(0), keyPy(0));  // 1
+  tap(keyPx(1), keyPy(1));  // 2
+  tap(24 * 8, SOFT_Y);      // CLEAR: the 2 taken back
+  tap(BAR_RIGHT, BAR_Y);    // CALL
+  for (int i = 0; i < 16; ++i) TEST_ASSERT_EQUAL(1, pat[i]);
   // DIALTONE: the TONE pad up and right raises cutoff and resonance
-  tap(15 * 8, SOFT_Y);
+  tap(5 * 8, SOFT_Y);
   const uint8_t* knob = band.sim.tracks[groove::BASS].knob;
   for (int i = 0; i < 10; ++i) shell->touch(true, 60 + 4 * i, 180 - 4 * i, now), frame();
   shell->touch(false, 0, 0, now), frame();

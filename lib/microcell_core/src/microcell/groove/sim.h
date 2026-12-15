@@ -29,9 +29,12 @@ struct Sim {
 };
 
 static constexpr uint32_t SIM_MAGIC = 0x314D4953;  // "SIM1"
-static constexpr uint8_t SIM_VERSION = 3;  // 2: each track's knobs; 3: the contacts
-// magic 4, version 1, settings 16, tracks 8 x 23, contacts 9 x 17, crc 2
-static constexpr size_t SIM_BYTES = 4 + 1 + 16 + SIM_TRACKS * 23 + SIM_CONTACTS * 17 + 2;
+static constexpr uint8_t SIM_VERSION = 4;  // 2: each track's knobs; 3: the contacts; 4: each track's two sliders
+// magic 4, version 1, settings 16, tracks 8 x 25, contacts 9 x 17, crc 2
+static constexpr size_t SIM_TRACK_BYTES = 25;
+static constexpr size_t SIM_BYTES = 4 + 1 + 16 + SIM_TRACKS * SIM_TRACK_BYTES + SIM_CONTACTS * 17 + 2;
+// a version 3 SIM (no sliders) is still read
+static constexpr size_t SIM_BYTES_V3 = 4 + 1 + 16 + SIM_TRACKS * 23 + SIM_CONTACTS * 17 + 2;
 
 inline uint16_t crc16(const uint8_t* p, size_t n) {
   uint16_t c = 0xFFFF;
@@ -54,6 +57,7 @@ inline void pack(const Sim& sim, uint8_t out[SIM_BYTES]) {
     out[i++] = t.level, out[i++] = t.mute, out[i++] = t.sound;
     for (uint8_t v : t.pattern) out[i++] = v;
     for (uint8_t v : t.knob) out[i++] = v;
+    for (uint8_t v : t.slide) out[i++] = v;
   }
   for (const Contact& c : sim.book) {
     out[i++] = c.used;
@@ -63,12 +67,16 @@ inline void pack(const Sim& sim, uint8_t out[SIM_BYTES]) {
   out[i++] = uint8_t(c), out[i++] = uint8_t(c >> 8);
 }
 
-// False, and `sim` untouched, unless the bytes are a SIM of this version.
-inline bool unpack(const uint8_t in[SIM_BYTES], Sim& sim) {
+// False, and `sim` untouched, unless the `n` bytes are a SIM of this version (or of version 3,
+// its sliders then as the presets have them).
+inline bool unpack(const uint8_t* in, size_t n, Sim& sim) {
+  if (n < 5) return false;
   uint32_t magic = 0;
   for (int k = 0; k < 4; ++k) magic |= uint32_t(in[k]) << (8 * k);
-  if (magic != SIM_MAGIC || in[4] != SIM_VERSION) return false;
-  if (crc16(in, SIM_BYTES - 2) != uint16_t(in[SIM_BYTES - 2] | (in[SIM_BYTES - 1] << 8))) return false;
+  const bool v3 = in[4] == 3;
+  const size_t size = v3 ? SIM_BYTES_V3 : SIM_BYTES;
+  if (magic != SIM_MAGIC || (in[4] != SIM_VERSION && !v3) || n != size) return false;
+  if (crc16(in, size - 2) != uint16_t(in[size - 2] | (in[size - 1] << 8))) return false;
   Sim r;
   size_t i = 5;
   Settings& s = r.settings;
@@ -80,6 +88,8 @@ inline bool unpack(const uint8_t in[SIM_BYTES], Sim& sim) {
     t.level = in[i++], t.mute = in[i++], t.sound = in[i++];
     for (uint8_t& v : t.pattern) v = in[i++];
     for (uint8_t& v : t.knob) v = in[i++];
+    if (!v3)
+      for (uint8_t& v : t.slide) v = in[i++];
   }
   for (Contact& c : r.book) {
     c.used = in[i++] ? 1 : 0;
@@ -89,6 +99,7 @@ inline bool unpack(const uint8_t in[SIM_BYTES], Sim& sim) {
   sim = r;
   return true;
 }
+inline bool unpack(const uint8_t in[SIM_BYTES], Sim& sim) { return unpack(in, SIM_BYTES, sim); }
 
 // A new SIM: every voice empty (no steps, the lab's wheels without pegs), the shared defaults,
 // and three contacts a new phone knows. The handset starts with one at every power-on.
