@@ -16,7 +16,7 @@ pio device monitor              # the report, at 115200
 
 Or from a browser: the flasher (microcell's Pages, `/flasher/`) lists pocketcell once a build is published.
 
-The first start asks for the touch calibration: tap the centre of four crosses (a stylus or a fingernail is best). It is kept, and the Touch check can redo it.
+The first start asks for the touch calibration: tap the centre of four crosses (a stylus or a fingernail is best). It is kept; to redo it, press **BOOT** within two seconds of it starting, while the screen asks (not held through reset: that is the ROM's download mode), type **`calibrate`** on the serial port, or tap *Calibrate* in the Touch check.
 
 ### The panel type
 
