@@ -1,6 +1,6 @@
 # pocketcell
 
-The groove phone on a classic **Cheap Yellow Display** (ESP32-2432S028R): a retrofuturistic 8-bit pseudo-smartphone whose apps are sound toys on the chip synth, each playing on in the background so switching between them builds a groove. The plan: [docs/pocketcell.md](../../docs/pocketcell.md), tracked in [#42](https://github.com/yggi/microcell/issues/42). `pocketcell` is a working name.
+The groove phone on a classic **Cheap Yellow Display** (ESP32-2432S028R): a retrofuturistic 8-bit pseudo-smartphone whose apps are sound toys on the chip synth, each playing on in the background so switching between them builds a groove. The plan: [docs/cell-phone.md](../../docs/cell-phone.md), tracked in [#42](https://github.com/yggi/microcell/issues/42). `pocketcell` is a working name.
 
 **Today pocketcell is its hardware and capabilities test**: one firmware that checks every part of the board the phone would use, on its own screen, one by one, and measures what the concept depends on. It stays as the phone's test mode once the apps exist. It has run on a USB-C CYD (panel `ILI9342 inv`); the results are in the plan.
 

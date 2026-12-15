@@ -1,8 +1,10 @@
-# pocketcell: the plan
+# cell-phone: the plan
 
-pocketcell is a retrofuturistic 8-bit pseudo-smartphone on the classic Cheap Yellow Display (ESP32-2432S028R).
+cell-phone is a retrofuturistic 8-bit pseudo-smartphone on the classic Cheap Yellow Display (ESP32-2432S028R).
 Its apps are sound toys on the chip synth, and each one keeps playing in the background, so switching between them composes a groove.
 The goal is a catchy 8-bit groove from someone with no musical background; the apps only need to be barely playable, and sound comes first.
+
+Its name is **cell-phone** (Sebastian, 2026-12-15); in code the device is `cellphone`. The hardware test still lives in `devices/pocketcell/` under its working name, and step 2 renames it (directory, release target, flasher entry and image tag).
 
 This page is the plan after the hardware test, and what the test changed in the concept (Sebastian's concept doc of 2026-12-14).
 Progress is tracked in [issue #42](https://github.com/yggi/microcell/issues/42).
@@ -29,6 +31,8 @@ Run on Sebastian's unit (USB-C revision, panel `ILI9342 inv`) on 2026-12-15 with
 - **Settings is a global app.** It holds what every app shares: tempo (tap and wheel), swing, key, scale, master volume, the SIM slots, and the handset's own settings (panel, SPI clock, touch calibration, night mode, and the hardware test under *About*). The phone's bass macros (cutoff, resonance, env, decay) move into the phone app as its own "volume wheels" screen.
 - **A sixth app for chords and pads.** It plays the chords and owns the shared chord loop (below), so the harmony is something you play, not only a preset.
 - **Touch answers every press.** A pressed widget inverts or sinks at once; anywhere else a small ring marks the touch point and fades within 200 ms; a long press fills a ring around the finger before it fires; a drag shows its value next to the finger. The shell does this, so every app gets it.
+- **An incoming call** rings now and then (below): a fill or a break the groove takes, played live by how you pick up.
+- **No headphone out** for now: the speaker plug alone.
 - **The DAC turns off sooner**, after 0.2 s of silence instead of 0.5 s, and only when every app is silent or muted.
 
 ## The apps
@@ -50,6 +54,20 @@ Whether an instance with fewer voices sounding costs proportionally less is meas
 
 The chord loop has two sources: a named preset chosen in Settings ("Arcade", "Night drive", "Boss fight", "Sunday"), and Arcade, which edits it bar by bar. Editing in Arcade copies the preset into the SIM.
 
+## The incoming call
+
+Now and then the phone rings: a ringtone in the key, on a phrase boundary, ringing for up to two bars wherever you are. The call screen slides over the current app with four buttons, and each one plays the next bars differently, live:
+
+| Button | What the groove does |
+| --- | --- |
+| **Answer** | a fill: the drums and bass play a variation for a bar or two while the caller "talks" as a DTMF melody in the key, then the groove comes back on the one |
+| **Drop** | a break: everything but the drums cuts out for a bar, then drops back in at once |
+| **Speaker** | speakerphone: the whole mix goes through a narrow telephone band-pass that opens back up over the call, a build-up |
+| **Mailbox** | the answering machine: the last beat repeats in halving slices (a stutter), then the groove carries on |
+
+Not picking up lets the ringtone ring out as its own two-bar phrase. Settings sets how often it rings (never, rarely, often) and has a *Call me* button that rings now.
+Everything a call does is pattern-level (sequencer events replayed, levels, one filter on the mix), not recorded audio, so it costs no RAM for buffers.
+
 ## The handset
 
 - Held upright (240×320) with a status bar (master level as signal bars, CPU load as the battery, bar:beat, key and tempo) and a drawn home/back bar; BOOT is home too.
@@ -62,8 +80,8 @@ The chord loop has two sources: a named preset chosen in Settings ("Arcade", "Ni
 
 - **Library, pure and tested natively**: the shared groove (clock with swing, key and scale from `scales.h`, chord loop), the apps' music logic (dial sequencer, chord grid, Euclidean machine on `seq/euclid.h`, melody catcher, arp ghost, modem modes), the mix of several chips with headroom, and the SIM format.
 - **Library, drawn**: the touch-feedback layer and the retro widgets (keypad, wheel, slider, LED row, terminal, button grid, lanes) on `mc::ui`, drawn into a LovyanGFX sprite; the hardware test's `in/resistive_touch.h` and `out/audio_dac.h` as they are.
-- **Device** (`devices/pocketcell/`): the shell, the apps' graphics, the CYD's panel and pins.
-- **Releases**: the `pocketcell/cyd` target already exists (model 0, full flash only over the CH340). It gets a real version line once the shell runs.
+- **Device** (`devices/cellphone/`, today `devices/pocketcell/`): the shell, the apps' graphics, the CYD's panel and pins.
+- **Releases**: the `pocketcell/cyd` target already exists (`cellphone/cyd` after step 2) (model 0, full flash only over the CH340). It gets a real version line once the shell runs.
 - **cell-universe**: nothing until there is a transport (MIDI over Web Serial, BLE MIDI or a TRS jack on CN1's GPIO22/27). The device declares a control table anyway.
 
 ## Order of work
@@ -74,12 +92,7 @@ The chord loop has two sources: a named preset chosen in Settings ("Arcade", "Ni
 4. **Arcade**: chords and pads, and the chord loop played by hand.
 5. **Dance, then Jets**.
 6. **Modem**.
-7. **Release**: a version line, flasher text, a short how-to-play in the README.
+7. **Incoming call**: the ring, the call screen and its four variations.
+8. **Release**: a version line, flasher text, a short how-to-play in the README.
 
 Each step is one pull request, run on Sebastian's CYD before the next one starts.
-
-## Still open
-
-- The name: `pocketcell`, or something else.
-- An "incoming call" that rings now and then as a fill or a break the groove takes.
-- A headphone out (a few parts on the speaker plug), or the speaker alone.
