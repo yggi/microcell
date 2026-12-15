@@ -17,6 +17,7 @@ devices/
   chipcell/               ESP32-S3/C3 four-voice retro chip synth: MIDI in, 1-bit PDM line out or piezo
   soundpal_color/         ESP32-S3 Super Mini handheld: touch pads, joystick, encoder; the chip synth and an 8x8 chroma field
   fifth/                  M5Stack Tab5 (ESP32-P4): the DAW-less brain; today its hardware test
+  pocketcell/             classic Cheap Yellow Display (ESP32): the groove phone; today its hardware and capabilities test
 examples/
   input_monitor/          the input modules on real pins, printed over USB serial (bring-up of a device's controls)
   light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)
@@ -71,6 +72,9 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `chroma/field.h` | `mc::chroma::Field`: ChromaField's engine (`chroma_melody` and `chroma_rhythm` over one frame), pure, any WxH at run time up to its capacity; its rhythm pushes the light output's gamma (`gammaPush`) |
 | `ota/health.h`, `ota/health_esp.h` | a new firmware proves itself before it is kept: its checks, a settle time and a deadline, else the bootloader rolls back to the previous one ([docs/releases.md](docs/releases.md)) |
 | `ota/receiver.h`, `ota/receiver_esp.h`, `ota/sha256.h`, `ota/keys.h` | updates over SysEx on the configuration port: a new app into the spare slot, checked for chip, device, size, SHA-256 and a trusted signature, then booted and confirmed by the host ([docs/control-protocol.md](docs/control-protocol.md)) |
+| `hwtest/checks.h`, `hwtest/layout.h`, `hwtest/suite.h` | a device's hardware test on its own screen: checks declared as objects, opened one by one, decided by themselves or by your Pass or Fail, a report on serial; one layout for wide screens (fifth's) and one for 320 × 240 (a list, then a check); pure, tested natively |
+| `in/resistive_touch.h` | an XPT2046 resistive panel read by bit-banged SPI, and its four-cross calibration (pure) |
+| `out/audio_dac.h` | the classic ESP32's 8-bit DAC as an audio output, streamed by DMA (the CYD's speaker on GPIO26) |
 
 ## Develop
 

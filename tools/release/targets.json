@@ -110,6 +110,15 @@
       "controls": "src/controls.h",
       "decl": "fifth::FIFTH",
       "version_macro": "FIFTH_VERSION"
+    },
+    {
+      "device": "pocketcell",
+      "name": "pocketcell",
+      "model": 0,
+      "env": "cyd",
+      "board": "cyd",
+      "chip": "esp32",
+      "version_macro": "POCKETCELL_VERSION"
     }
   ]
 }

@@ -1,0 +1,56 @@
+# pocketcell
+
+The groove phone on a classic **Cheap Yellow Display** (ESP32-2432S028R): a retrofuturistic 8-bit pseudo-smartphone whose apps are sound toys on the chip synth, each playing on in the background so switching between them builds a groove. The concept: [Pocket groove phone](https://claude.ai/artifact/CM22ZC3bVvPcP7RTTSmkzB). `pocketcell` is a working name.
+
+**Today pocketcell is its hardware and capabilities test**: one firmware that checks every part of the board the phone would use, on its own screen, one by one, and measures what the concept depends on. It stays as the phone's test mode once the apps exist. Nothing here has run on a CYD yet; running it is how we find out.
+
+The board: an ESP32 (4 MB flash, no PSRAM), a 2.8" 320 × 240 SPI panel, an XPT2046 resistive touch panel, a CH340 USB serial bridge (so no USB MIDI, ever), a speaker plug behind an SC8002B amplifier on the DAC's GPIO26, a microSD slot, an RGB LED, a light sensor. Pins in `src/board_cyd.h`, from cheapyellowdisplay.co.uk and espboards.dev, not yet confirmed on a unit.
+
+## Build and flash
+
+```bash
+nix-shell ../../shell.nix
+pio run -e cyd -t upload
+pio device monitor              # the report, at 115200
+```
+
+Or from a browser: the flasher (microcell's Pages, `/flasher/`) lists pocketcell once a build is published.
+
+The first start asks for the touch calibration: tap the centre of four crosses (a stylus or a fingernail is best). It is kept, and the Touch check can redo it.
+
+## The test
+
+The list of checks fills the screen in two columns; tap one to open it. **< label** at the top left goes back to the list, **Report** at the top right shows the whole report (and prints it). Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply (no card, no jumper).
+
+| Check | What it proves | How it decides |
+| --- | --- | --- |
+| Chip | ESP32 revision, cores and clock, flash, PSRAM, free heap and its largest block, the app against its slot | auto, at start |
+| Display | colour bars, gradients per channel, a 10 px grid; what the controller answers to RDDID and ID4 | yours; *Next*; *Panel* switches ILI9341 / inverted / ST7789 and restarts |
+| Touch | three taps in a row within 12 px of a target | auto; *Calibrate* |
+| Speaker | two bars of bass, kick and hat from the chip synth, 32 kHz, through the DAC and the amplifier | yours; *Play*; *Gain* (×1 to ×8) |
+| Synth budget | one chip (4 voices, all sounding) rendered for a second of audio: its share of a core, and how many voices fit in 60 % of one at 32, 22 and 16 kHz | auto: pass when 10 voices fit at 32 or 22 kHz (the concept's five apps) |
+| Frame rate | a 16-colour 320 × 240 sprite (38 KB) pushed to the panel; the time a full frame takes | auto: pass at 25 fps or more |
+| Timing | a 1 ms tick's worst and mean lateness while the screen redraws every loop (and the audio runs, once the Speaker check started it) | auto after 10 s: pass under 500 µs |
+| RGB LED | red, green, blue and white in turn | yours |
+| Light sensor | the reading moves when you cover the sensor and light it | auto: a span over 200 |
+| microSD | a card mounts on VSPI, 32 KB written and read back | auto, at start; *Again* |
+| Wi-Fi | a scan sees networks | auto; *Scan* |
+| USB serial | a line typed in a terminal at 115200 comes back: the way a browser would talk to it (Web Serial) | auto |
+| CN1 pins | with a jumper from GPIO22 to GPIO27, each drives the other high and low | auto; *Again*; Skip without a jumper |
+| BOOT button | the BOOT button reads pressed and released | auto |
+
+The test itself is `mc::hwtest` (`lib/microcell_core/src/microcell/hwtest/`), the mechanism fifth's spike introduced, made general: a device declares its checks and hands over its screen.
+
+## The report
+
+Every result is also a line on the USB serial port; *Report* prints them all:
+
+```
+pocketcell hardware test 0.0.1-test, board CYD (panel ILI9341)
+pocketcell check chip pass: ESP32 rev 3.1, 2 cores 240 MHz, flash 4 MB, PSRAM 0 KB, ...
+pocketcell check budget pass: a chip takes 9.5% of a core; voices in 60%: 24 at 32k, ...
+...
+pocketcell summary 12 pass, 0 FAIL, 2 skipped, 0 open
+```
+
+Paste the report into the project thread: the groove phone's sample rate, voice count and frame budget are planned from it.

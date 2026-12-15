@@ -1,0 +1,134 @@
+// pocketcell: the groove phone on a classic Cheap Yellow Display (ESP32-2432S028R). Today it is its
+// hardware and capabilities test (hardware_test.h, on mc::hwtest), the board's bring-up before the
+// phone's apps; it stays as the phone's test mode once they exist. Concept:
+// https://claude.ai/artifact/CM22ZC3bVvPcP7RTTSmkzB
+#include <Arduino.h>
+#include <Preferences.h>
+
+#include <microcell/ota/tag.h>
+
+#include "hardware_test.h"
+
+#ifndef POCKETCELL_VERSION
+#define POCKETCELL_VERSION "0.0.1-test"
+#endif
+
+MC_IMAGE_TAG("pocketcell");
+
+using namespace pocketcell;
+
+static Preferences prefs;
+static cyd::Display* display = nullptr;
+static lgfx::LGFX_Sprite* panel = nullptr;
+static mc::in::Xpt2046 touch;
+static mc::in::TouchCalibration calibration;
+static Suite* suite = nullptr;
+static char headline[96];
+
+static void printLine(const char* line) { Serial.println(line); }
+
+static void font(Gfx& g, mc::hwtest::Role r) {
+  g.setTextSize(1);
+  g.setFont(r == mc::hwtest::Role::Small ? static_cast<const lgfx::IFont*>(&fonts::Font0) : &fonts::Font2);
+}
+
+static void pushPanel(const Rect& at) { panel->pushSprite(at.x, at.y); }
+
+// A touch held long enough to read: the raw point averaged over its first reads, once lifted.
+static bool waitTap(mc::in::RawTouch& out) {
+  while (touch.read().z) delay(10);  // a finger still down from before
+  int32_t sx = 0, sy = 0, n = 0;
+  for (;;) {
+    const mc::in::RawTouch t = touch.read();
+    if (t.z) {
+      if (n < 16) sx += t.x, sy += t.y, ++n;
+    } else if (n >= 4) {
+      out.x = static_cast<int16_t>(sx / n);
+      out.y = static_cast<int16_t>(sy / n);
+      return true;
+    } else {
+      sx = sy = n = 0;
+    }
+    delay(10);
+  }
+}
+
+// Four crosses near the corners, tapped in turn; kept in prefs ("touchcal").
+static void calibrate() {
+  constexpr int INSET = 20;
+  int16_t tx[4], ty[4];
+  mc::in::TouchCalibration::targets(cyd::W, cyd::H, INSET, tx, ty);
+  for (;;) {
+    mc::in::RawTouch raw[4];
+    for (int i = 0; i < 4; ++i) {
+      display->fillScreen(pal::BG);
+      display->setFont(&fonts::Font2);
+      display->setTextColor(pal::TEXT, pal::BG);
+      display->setTextDatum(middle_center);
+      display->drawString("Touch: tap the centre of each cross", cyd::W / 2, cyd::H / 2 - 10);
+      display->setTextColor(pal::MUTED, pal::BG);
+      display->drawString("a stylus or a fingernail is best", cyd::W / 2, cyd::H / 2 + 10);
+      display->drawFastHLine(tx[i] - 12, ty[i], 25, pal::CYAN);
+      display->drawFastVLine(tx[i], ty[i] - 12, 25, pal::CYAN);
+      waitTap(raw[i]);
+      Serial.printf("pocketcell touch raw %d: %d %d\n", i, raw[i].x, raw[i].y);
+    }
+    if (calibration.fit(cyd::W, cyd::H, INSET, raw)) break;
+  }
+  prefs.putBytes("touchcal", &calibration, sizeof(calibration));
+  Serial.printf("pocketcell touch calibrated: swap %d, x %d..%d, y %d..%d\n", calibration.swap, calibration.xr0,
+                calibration.xr1, calibration.yr0, calibration.yr1);
+}
+
+void setup() {
+  Serial.begin(115200);
+  prefs.begin("pocketcell");
+  display = new cyd::Display(prefs.getUChar("panel", 0));
+  display->init();
+  display->setRotation(1);
+  display->setBrightness(255);
+  hw.display = display;
+  hw.prefs = &prefs;
+
+  touch.begin(cyd::TOUCH_CLK, cyd::TOUCH_MOSI, cyd::TOUCH_MISO, cyd::TOUCH_CS, cyd::TOUCH_IRQ);
+  if (prefs.getBytes("touchcal", &calibration, sizeof(calibration)) != sizeof(calibration) || !calibration.valid) calibrate();
+
+  // The panel drawn off screen, 8 bits a pixel (about 57 KB); without the room, straight on the panel.
+  const mc::hwtest::Layout layout(cyd::W, cyd::H);
+  panel = new lgfx::LGFX_Sprite(display);
+  panel->setColorDepth(8);
+  if (!panel->createSprite(layout.panel.w, layout.panel.h)) delete panel, panel = nullptr;
+
+  std::snprintf(headline, sizeof(headline), "pocketcell hardware test %s, board CYD (panel %s)", POCKETCELL_VERSION,
+                cyd::PANEL_NAMES[display->variant()]);
+  mc::hwtest::Host<Gfx> host;
+  host.device = "pocketcell";
+  host.title = "pocketcell test";
+  host.headline = headline;
+  host.print = printLine;
+  host.font = font;
+  host.pushPanel = panel ? pushPanel : nullptr;
+  suite = new Suite(host, CHECKS, CHECK_COUNT, states, *display, panel, cyd::W, cyd::H);
+  suite->begin(millis());
+}
+
+void loop() {
+  // a touch: pressed once two reads in a row agree it is down, then held until it lifts
+  static uint8_t downReads = 0;
+  const mc::in::RawTouch t = touch.read();
+  if (t.z) {
+    int x, y;
+    calibration.map(t, cyd::W, cyd::H, x, y);
+    if (++downReads == 2) suite->press(x, y);
+    else if (downReads > 2) suite->hold(x, y), downReads = 3;
+  } else {
+    downReads = 0;
+  }
+  if (hw.calibrateAsked) {
+    hw.calibrateAsked = false;
+    calibrate();
+    suite->invalidate();
+  }
+  suite->loop(millis());
+  delay(1);
+}

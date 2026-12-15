@@ -1,19 +1,21 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 
-// The hardware test's bookkeeping, pure: which checks there are, how each one stands, and the
-// lines the report prints. The probes that drive real hardware live in probes.h; this part is
-// tested on the computer (test/test_checks).
-namespace fifth {
+// A hardware test's bookkeeping, pure: how each check stands, and the lines the report prints.
+// Moved from devices/fifth/src/checks.h @ 7eb0874 (fifth's bring-up spike), the device's name now a
+// parameter of the report lines so every device's test speaks the same way:
+//   "<device> check <id> <status>: <detail>"  and  "<device> summary 12 pass, 1 FAIL, 2 skipped, 1 open"
+namespace mc::hwtest {
 
 enum class Status : uint8_t {
   Untested = 0,  // not opened yet
   Running,       // opened, waiting for the hardware (or for you)
   Pass,
   Fail,
-  Skipped,       // you said it doesn't apply to this unit (no card, no MIDI breakout yet)
+  Skipped,       // you said it doesn't apply to this unit (no card, nothing wired to it yet)
 };
 
 // How a check decides: by itself from what it reads, or by your word (you see or hear it).
@@ -83,14 +85,14 @@ inline Tally tally(const CheckState* states, size_t n) {
 }
 
 // One report line: "fifth check usb_host pass: 2 devices, 1 MIDI (Launchkey Mini MK4) at 12 Mbit/s"
-inline int reportLine(char* out, size_t cap, const CheckDecl& d, const CheckState& st) {
-  return std::snprintf(out, cap, "fifth check %s %s%s%s", d.id, statusWord(st.status),
+inline int reportLine(char* out, size_t cap, const char* device, const CheckDecl& d, const CheckState& st) {
+  return std::snprintf(out, cap, "%s check %s %s%s%s", device, d.id, statusWord(st.status),
                        st.detail[0] ? ": " : "", st.detail);
 }
 
 // The summary line: "fifth summary 12 pass, 1 FAIL, 2 skipped, 1 open"
-inline int summaryLine(char* out, size_t cap, const Tally& t) {
-  return std::snprintf(out, cap, "fifth summary %u pass, %u FAIL, %u skipped, %u open", t.pass,
+inline int summaryLine(char* out, size_t cap, const char* device, const Tally& t) {
+  return std::snprintf(out, cap, "%s summary %u pass, %u FAIL, %u skipped, %u open", device, t.pass,
                        t.fail, t.skipped, t.open);
 }
 
@@ -145,4 +147,4 @@ private:
   uint32_t count = 0;
 };
 
-}  // namespace fifth
+}  // namespace mc::hwtest
