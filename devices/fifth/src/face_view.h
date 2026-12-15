@@ -2,6 +2,8 @@
 // fifth's face on its screen: a face in cell-universe's DeviceFace shape (mc::ui::Face, read from
 // layouts/face.json) laid out on the 1280 x 720 screen, drawn from the brain's snapshot and played by
 // touch. Each control is drawn again only when what it shows changed; a change of page draws all.
+// Everything is drawn into a back buffer in PSRAM first and only then copied to the screen, a
+// rectangle at a time, so a control never shows half drawn (cleared, then filled in).
 // A touch becomes a write the brain applies (brain_mode.h); this file only says which.
 #include <M5Unified.h>
 #include <cmath>
@@ -66,14 +68,19 @@ public:
   }
 
   void draw(const FaceState& s) {
-    auto& d = M5.Display;
-    d.startWrite();
-    if (full) d.fillRect(bounds.x, bounds.y, bounds.w, bounds.h, col(face.look.face));
+    auto& d = gfx();
+    dirty.clear();
+    if (full) {
+      d.fillRect(bounds.x, bounds.y, bounds.w, bounds.h, col(face.look.face));
+      dirty.push_back(bounds);
+    }
     for (auto& a : placed) {
       if (!a.cell) continue;
       switch (a.cell->kind) {
         case mc::ui::Cell::Kind::Keys: if (full) drawKeys(a); break;
-        case mc::ui::Cell::Kind::Screen: drawScreen(a, s); break;
+        case mc::ui::Cell::Kind::Screen:
+          if (drawScreen(a, s) && !full) dirty.push_back(a.r);
+          break;
         case mc::ui::Cell::Kind::Part:
           if (full) drawPanelFrame(a);
           for (auto& n : a.nodes) {
@@ -81,12 +88,13 @@ public:
             if (k == n.drawn && !full) continue;
             n.drawn = k;
             drawNode(n, s);
+            if (!full) dirty.push_back(n.r);
           }
           break;
       }
     }
     full = false;
-    d.endWrite();
+    present();
   }
 
   // A touch at (x, y): pressed this frame, held (dragging), or released. Fills `out` when the brain
@@ -136,6 +144,36 @@ private:
   std::vector<Area> placed;
   bool full = true;
 
+  // The back buffer: the whole screen, 16-bit, in PSRAM (1.8 MB); without it (no memory) the face
+  // draws straight on the screen as before.
+  M5Canvas back{&M5.Display};
+  bool backTried = false;
+  std::vector<mc::ui::Rect> dirty;
+
+  lgfx::LovyanGFX& gfx() {
+    if (!backTried) {
+      backTried = true;
+      back.setColorDepth(16);
+      back.setPsram(true);
+      back.createSprite(W, H);
+    }
+    if (back.getBuffer()) return back;
+    return M5.Display;
+  }
+
+  // Copies what changed from the back buffer to the screen, each rectangle in one go.
+  void present() {
+    if (!back.getBuffer()) return;
+    auto& d = M5.Display;
+    d.startWrite();
+    for (const auto& r : dirty) {
+      d.setClipRect(r.x, r.y, r.w, r.h);
+      back.pushSprite(&d, 0, 0);
+    }
+    d.clearClipRect();
+    d.endWrite();
+  }
+
   PlacedNode* drag = nullptr;
   int dragY0 = 0, dragX0 = 0;
   float dragV0 = 0;
@@ -178,7 +216,7 @@ private:
   // ---- drawing
 
   void drawKeys(const Area& a) {
-    auto& d = M5.Display;
+    auto& d = gfx();
     const int n = static_cast<int>(a.cell->keys.size());
     if (!n) return;
     const int cols = a.cell->columns ? a.cell->columns : 1, rows = (n + cols - 1) / cols;
@@ -204,21 +242,22 @@ private:
     return k.choice;
   }
 
-  void drawScreen(const Area& a, const FaceState& s) {
+  bool drawScreen(const Area& a, const FaceState& s) {
     static char last[64] = "\x01";
-    if (!full && std::strcmp(last, s.screen) == 0) return;
+    if (!full && std::strcmp(last, s.screen) == 0) return false;
     std::snprintf(last, sizeof(last), "%s", s.screen);
-    auto& d = M5.Display;
+    auto& d = gfx();
     d.fillRoundRect(a.r.x, a.r.y, a.r.w, a.r.h, 10, col(0x000000));
     d.drawRoundRect(a.r.x, a.r.y, a.r.w, a.r.h, 10, col(face.look.line));
     d.setFont(&fonts::DejaVu40);
     d.setTextDatum(middle_left);
     d.setTextColor(col(face.look.accent), col(0x000000));
     d.drawString(s.screen, a.r.x + 24, a.r.y + a.r.h / 2);
+    return true;
   }
 
   void drawPanelFrame(const Area& a) {
-    auto& d = M5.Display;
+    auto& d = gfx();
     d.drawRoundRect(a.r.x, a.r.y, a.r.w, a.r.h, 10, col(face.look.line));
     d.setFont(&fonts::DejaVu18);
     d.setTextDatum(top_left);
@@ -227,7 +266,7 @@ private:
   }
 
   void drawNode(const PlacedNode& n, const FaceState& s) {
-    auto& d = M5.Display;
+    auto& d = gfx();
     const auto& r = n.r;
     const uint16_t bg = col(face.look.key), ink = col(face.look.ink), acc = col(face.look.accent);
     d.fillRoundRect(r.x, r.y, r.w, r.h, 8, bg);
@@ -237,15 +276,38 @@ private:
       case mc::ui::NodeType::Knob: {
         const int i = indexOf(*n.node);
         const float v = norm(i, s);
+        char val[24];
+        if (i < 0) std::snprintf(val, sizeof(val), "-");
+        else {
+          // an Enum shows its option's label (value lo + k), anything else the number
+          const auto& c = table.at(static_cast<uint16_t>(i));
+          const int iv = static_cast<int>(std::lround(s.values[i]));
+          const int k = iv - static_cast<int>(c.lo);
+          if (c.type == mc::CtlType::Enum && c.options && k >= 0 && k < c.optionCount) std::snprintf(val, sizeof(val), "%s", c.options[k]);
+          else std::snprintf(val, sizeof(val), "%d", iv);
+        }
+        if (r.h < 100) {
+          // too short for a dial: the label left, the value right, a bar along the bottom
+          d.setTextDatum(middle_left);
+          d.drawString(n.node->label.c_str(), r.x + 10, r.y + (r.h - 8) / 2);
+          d.setTextDatum(middle_right);
+          d.drawString(val, r.x + r.w - 10, r.y + (r.h - 8) / 2);
+          const int bw = r.w - 20;
+          d.fillRect(r.x + 10, r.y + r.h - 12, bw, 4, col(face.look.line));
+          if (bw * v >= 1) d.fillRect(r.x + 10, r.y + r.h - 12, static_cast<int>(bw * v), 4, acc);
+          break;
+        }
         const int cx = r.x + r.w / 2, cy = r.y + r.h / 2 - 6, rad = std::max(8, std::min(r.w, r.h - 40) / 2 - 6);
         // a 270° arc from 7:30 to 4:30, filled as far as the value
         d.fillArc(cx, cy, rad, rad - 8, 135, 405, col(face.look.line));
         if (v > 0) d.fillArc(cx, cy, rad, rad - 8, 135, 135 + 270 * v, acc);
-        char val[12];
-        if (i >= 0) std::snprintf(val, sizeof(val), "%d", static_cast<int>(std::lround(s.values[i])));
-        else std::snprintf(val, sizeof(val), "-");
         d.setTextDatum(middle_center);
-        d.drawString(val, cx, cy);
+        if (d.textWidth(val) > 2 * (rad - 10)) {
+          // a word too wide for the dial goes under it, above the label
+          d.drawString(val, cx, cy + rad - 4);
+        } else {
+          d.drawString(val, cx, cy);
+        }
         d.setTextDatum(bottom_center);
         d.drawString(n.node->label.c_str(), cx, r.y + r.h - 6);
         break;

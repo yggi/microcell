@@ -210,6 +210,23 @@ void test_sysex_assembler_from_a_stream() {
   TEST_ASSERT_FALSE(a.feed(0xF7));
 }
 
+// A device with a face: the manifest carries it last, under "layouts", its whitespace dropped and its
+// strings (spaces, escapes) whole; the length and the hash count what is sent.
+void test_manifest_carries_the_layout_face() {
+  static const char FACE[] = "{\n  \"choices\": [ {\"id\": \"play\", \"label\": \"Play \\\"it\\\"\"} ],\n\t\"chosen\": \"play\"\n}\n";
+  static const mc::DeviceDecl WITH_FACE = {"testdev", "Test Device", "0.1.0", 7, CONTROLS, 5, ENGINES, 1, {0, 4, true},
+                                           nullptr, 0, nullptr, 0, FACE};
+  mc::ControlTable plain(DEVICE), faced(WITH_FACE);
+  std::string a, b;
+  plain.appendManifest(a);
+  faced.appendManifest(b);
+  TEST_ASSERT_TRUE(a.find("layouts") == std::string::npos);
+  const std::string tail = ",\"layouts\":{\"face\":{\"choices\":[{\"id\":\"play\",\"label\":\"Play \\\"it\\\"\"}],\"chosen\":\"play\"}}}";
+  TEST_ASSERT_EQUAL_STRING((a.substr(0, a.size() - 1) + tail).c_str(), b.c_str());
+  TEST_ASSERT_EQUAL_UINT32(b.size(), faced.manifestLength());
+  TEST_ASSERT_TRUE(plain.manifestHash() != faced.manifestHash());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_table_is_sound_and_manifest_lists_everything);
@@ -219,5 +236,6 @@ int main(int, char**) {
   RUN_TEST(test_sysex_hello_identity_manifest);
   RUN_TEST(test_sysex_get_values_names_dump_store);
   RUN_TEST(test_sysex_assembler_from_a_stream);
+  RUN_TEST(test_manifest_carries_the_layout_face);
   return UNITY_END();
 }

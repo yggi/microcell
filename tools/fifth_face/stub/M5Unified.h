@@ -20,6 +20,16 @@ struct Gfx {
   void fillCircle(int x, int y, int r, uint16_t c) { printf("circle %d %d %d %u\n", x, y, r, c); }
   void fillArc(int x, int y, int r0, int r1, float a0, float a1, uint16_t c) { printf("arc %d %d %d %d %f %f %u\n", x, y, r0, r1, a0, a1, c); }
   void drawString(const char* s, int x, int y) { printf("text %d %d %d %d %u\t%s\n", x, y, font, datum, fg, s); }
+  int textWidth(const char* s) const { return (int)(std::string(s).size() * font * 0.6); }
+  void setClipRect(int, int, int, int) {} void clearClipRect() {}
+};
+namespace lgfx { using LovyanGFX = Gfx; }
+// The back buffer: no buffer here, so the view draws straight into the printed calls.
+struct M5Canvas : Gfx {
+  explicit M5Canvas(Gfx*) {}
+  void setColorDepth(int) {} void setPsram(bool) {} void createSprite(int, int) {}
+  void* getBuffer() const { return nullptr; }
+  void pushSprite(Gfx*, int, int) {}
 };
 struct M5Class { Gfx Display; };
 inline M5Class M5;
