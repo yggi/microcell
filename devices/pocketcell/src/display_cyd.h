@@ -19,11 +19,12 @@ static const char* const PANEL_NAMES[PANEL_VARIANTS] = {"ILI9341", "ILI9341 inv"
 
 class Display : public lgfx::LGFX_Device {
 public:
-  explicit Display(uint8_t variant) : variant_(variant % PANEL_VARIANTS) {
+  // `spiMHz`: the write clock; 40 is safe, 55 and 80 faster where the wiring allows (prefs "spi").
+  Display(uint8_t variant, uint32_t spiMHz) : variant_(variant % PANEL_VARIANTS) {
     auto b = bus_.config();
     b.spi_host = HSPI_HOST;
     b.spi_mode = 0;
-    b.freq_write = 40000000;
+    b.freq_write = spiMHz * 1000000;
     b.freq_read = 16000000;
     b.spi_3wire = false;
     b.use_lock = true;

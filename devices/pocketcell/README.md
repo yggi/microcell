@@ -36,6 +36,8 @@ Revisions carry different panel controllers, and the wrong one shows a scrambled
 
 Once the picture is right, the Display check's *Panel* button cycles the same list.
 
+The panel's SPI write clock is 40 MHz; **`spi 55`** or **`spi 80`** on the serial port tries faster (kept, with a restart; `spi 40` goes back). The CYD has no tearing-effect line from the panel, so a full-frame redraw tears whatever the clock; the phone will redraw only what moves.
+
 ## The test
 
 The list of checks fills the screen in two columns; tap one to open it. **< label** at the top left goes back to the list, **Report** at the top right shows the whole report (and prints it). Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply (no card, no jumper).
@@ -45,9 +47,9 @@ The list of checks fills the screen in two columns; tap one to open it. **< labe
 | Chip | ESP32 revision, cores and clock, flash, PSRAM, free heap and its largest block, the app against its slot | auto, at start |
 | Display | colour bars, gradients per channel, a 10 px grid; what the controller answers to RDDID and ID4 | yours; *Next*; *Panel* tries the next panel type and restarts |
 | Touch | three taps in a row within 12 px of a target | auto; *Calibrate* |
-| Speaker | two bars of bass, kick and hat from the chip synth, 32 kHz, through the DAC and the amplifier | yours; *Play*; *Gain* (×1 to ×8) |
+| Speaker | two bars of bass, kick and hat from the chip synth, 32 kHz, through the DAC and the amplifier; the DAC off after half a second of silence (an idle DAC hisses through the amplifier) | yours; *Play*; *Volume* (1/8 to ×2, ½ to start) |
 | Synth budget | one chip (4 voices, all sounding) rendered for a second of audio: its share of a core, and how many voices fit in 60 % of one at 32, 22 and 16 kHz | auto: pass when 10 voices fit at 32 or 22 kHz (the concept's five apps) |
-| Frame rate | a 16-colour 320 × 240 sprite (38 KB) pushed to the panel; the time a full frame takes | auto: pass at 25 fps or more |
+| Frame rate | a 320 × 240 sprite pushed to the panel, 16 colours (38 KB) or 8 bits (77 KB); the time a full frame takes at the SPI clock set | auto: pass at 25 fps or more; *8 bit* / *4 bit* |
 | Timing | a 1 ms tick's worst and mean lateness while the screen redraws every loop (and the audio runs, once the Speaker check started it) | auto after 10 s: pass under 500 µs |
 | RGB LED | red, green, blue and white in turn | yours |
 | Light sensor | the reading moves when you cover the sensor and light it | auto: a span over 200 |

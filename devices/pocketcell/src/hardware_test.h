@@ -37,6 +37,7 @@ struct Shared {
   cyd::Display* display = nullptr;
   Preferences* prefs = nullptr;
   bool calibrateAsked = false;  // the Touch check asks main.cpp for the calibration screen
+  uint32_t spiMHz = 40;          // the panel's SPI write clock (prefs "spi")
 };
 inline Shared hw;
 
@@ -47,9 +48,13 @@ struct Audio {
   mc::chip::Chip chip;
   mc::out::AudioDac out;
   volatile bool started = false, paused = false, playing = false;
-  volatile uint8_t gain = 16;  // eighths: x2, since the chip's mix sits low (ChipCell's piezo run)
+  // eighths: x1/2 to start (x2 was far too loud on the CYD's amplifier, Sebastian's first run)
+  volatile uint8_t gain = 4;
+  volatile bool idle = false;  // the DAC off: nothing played for a while (an idle DAC hisses through the amp)
+  static constexpr uint32_t IDLE_AFTER = mc::chip::SAMPLE_RATE / 2;  // samples of silence
   volatile uint32_t renderUsAvg = 0, renderUsMax = 0, step = 0;
   uint32_t sampleInStep = 0;
+  volatile uint32_t quiet = 0;  // samples since the last one above the noise floor
 
   // A bar of 16 sixteenths at 120 bpm: a bassline on the melody voice, kick and hat on the rhythm ones.
   static constexpr uint32_t SAMPLES_A_STEP = mc::chip::SAMPLE_RATE / 8;  // a sixteenth at 120 bpm
@@ -66,6 +71,7 @@ struct Audio {
   }
 
   void playPhrase() {
+    quiet = 0;
     step = 0;
     sampleInStep = 0;
     playing = true;
@@ -86,6 +92,14 @@ struct Audio {
     int16_t buf[mc::out::AudioDac::BLOCK];
     uint32_t n = 0, acc = 0, peak = 0;
     for (;;) {
+      // nothing to play for half a second: the DAC off until the next phrase
+      if (!a.playing && a.quiet >= IDLE_AFTER) {
+        a.out.stop();
+        a.idle = true;
+        vTaskDelay(pdMS_TO_TICKS(10));
+        continue;
+      }
+      if (a.out.isStopped()) a.out.start(), a.idle = false;
       if (a.paused) {
         std::memset(buf, 0, sizeof(buf));
       } else {
@@ -103,6 +117,9 @@ struct Audio {
         acc += us;
         if (us > peak) peak = us;
         if (++n == 500) a.renderUsAvg = acc / n, a.renderUsMax = peak, acc = n = peak = 0;
+        bool loud = false;
+        for (int16_t v : buf) loud |= v > 256 || v < -256;
+        a.quiet = loud ? 0 : a.quiet + mc::out::AudioDac::BLOCK;
       }
       a.out.write(buf, mc::out::AudioDac::BLOCK, a.gain);
     }
@@ -237,12 +254,12 @@ struct SpeakerCheck : Check<Gfx> {
   }
   void play(Suite& s) {
     audio.playPhrase();
-    s.detail(*this, "two bars at 32 kHz, gain x%u", audio.gain / 8);
+    s.detail(*this, "two bars at 32 kHz, volume %u/8", audio.gain);
   }
   uint8_t actions() const override { return 2; }
-  const char* actionLabel(uint8_t i) const override { return i ? "Gain" : "Play"; }
+  const char* actionLabel(uint8_t i) const override { return i ? "Volume" : "Play"; }
   void action(Suite& s, uint8_t i) override {
-    if (i == 1) audio.gain = audio.gain >= 64 ? 8 : audio.gain * 2;
+    if (i == 1) audio.gain = audio.gain >= 16 ? 1 : audio.gain * 2;  // 1/8, 1/4, 1/2, 1, 2
     play(s);
   }
   void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {
@@ -251,7 +268,7 @@ struct SpeakerCheck : Check<Gfx> {
                   static_cast<unsigned long>(audio.renderUsMax));
     g.setTextColor(pal::TEXT, pal::SURFACE);
     g.drawString(l, v.x, v.y);
-    g.drawString(audio.playing ? "playing" : "Play again, or Gain for louder", v.x, v.y + 14);
+    g.drawString(audio.playing ? "playing" : audio.idle ? "DAC off while silent" : "Play again; Volume steps", v.x, v.y + 14);
   }
 };
 
@@ -307,8 +324,17 @@ struct BudgetCheck : Check<Gfx> {
 // A 4-bit paletted sprite the size of the screen (the groove phone's frame), pushed through the panel
 // rect: its time per pixel says what a full frame would take.
 struct FrameCheck : Check<Gfx> {
-  FrameCheck() : Check({"frames", "Frame rate", "a 16-colour full-screen sprite reaches the panel fast", Verdict::Auto}) {}
+  FrameCheck() : Check({"frames", "Frame rate", "a full-screen sprite (4 or 8 bits) reaches the panel fast", Verdict::Auto}) {}
   lgfx::LGFX_Sprite* sprite = nullptr;
+  uint8_t depth = 4;
+  uint8_t actions() const override { return 1; }
+  const char* actionLabel(uint8_t) const override { return depth == 4 ? "8 bit" : "4 bit"; }
+  void action(Suite& s, uint8_t) override {
+    close(s);
+    depth = depth == 4 ? 8 : 4;
+    s.set(*this, Status::Running, "");
+    open(s);
+  }
   uint32_t frames = 0;
   int64_t pushUs = 0;
   uint32_t pixels = 0;
@@ -316,15 +342,16 @@ struct FrameCheck : Check<Gfx> {
     frames = 0, pushUs = 0;
     const size_t block = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
     sprite = new lgfx::LGFX_Sprite(hw.display);
-    sprite->setColorDepth(4);
+    sprite->setColorDepth(depth);
     if (!sprite->createSprite(cyd::W, cyd::H)) {
-      s.set(*this, Status::Fail, "no room for a 38 KB sprite");
+      s.set(*this, Status::Fail, depth == 4 ? "no room for a 38 KB sprite" : "no room for a 77 KB sprite");
       s.print("pocketcell frames: largest block %u bytes", static_cast<unsigned>(block));
       delete sprite;
       sprite = nullptr;
       return;
     }
-    for (uint8_t i = 0; i < 16; ++i) sprite->setPaletteColor(i, lgfx::color888(i * 16, 255 - i * 12, (i * 53) & 255));
+    if (depth == 4)
+      for (uint8_t i = 0; i < 16; ++i) sprite->setPaletteColor(i, lgfx::color888(i * 16, 255 - i * 12, (i * 53) & 255));
   }
   void close(Suite&) override {
     if (sprite) sprite->deleteSprite(), delete sprite, sprite = nullptr;
@@ -333,7 +360,8 @@ struct FrameCheck : Check<Gfx> {
   uint16_t frameMs() const override { return 0; }
   void draw(Suite& s, Gfx& g, const Rect& v, uint32_t now) override {
     if (!sprite) return;
-    for (int i = 0; i < 16; ++i) sprite->fillRect(((i * 20 + now / 8) % cyd::W), 0, 20, cyd::H, i);
+    for (int i = 0; i < 16; ++i)
+      sprite->fillRect(((i * 20 + now / 8) % cyd::W), 0, 20, cyd::H, depth == 4 ? i : lgfx::color332(i * 16, 255 - i * 12, (i * 53) & 255));
     hw.display->setClipRect(v.x, v.y, v.w, v.h);
     const int64_t t0 = esp_timer_get_time();
     sprite->pushSprite(0, 0);
@@ -344,7 +372,8 @@ struct FrameCheck : Check<Gfx> {
       const float usFull = static_cast<float>(pushUs) / frames * (cyd::W * cyd::H) / pixels;
       const float fps = 1e6f / usFull;
       char d[96];
-      std::snprintf(d, sizeof(d), "full frame %.1f ms, %.0f fps; heap left %u KB", usFull / 1000, fps,
+      std::snprintf(d, sizeof(d), "%u bit, SPI %lu MHz: full frame %.1f ms, %.0f fps; heap left %u KB", depth,
+                    static_cast<unsigned long>(hw.spiMHz), usFull / 1000, fps,
                     static_cast<unsigned>(ESP.getFreeHeap() >> 10));
       if (frames >= 60) s.set(*this, fps >= 25 ? Status::Pass : Status::Fail, d);
       else s.detail(*this, "%s", d);
@@ -496,6 +525,7 @@ struct WifiCheck : Check<Gfx> {
       s.set(*this, Status::Pass, d);
     }
     WiFi.scanDelete();
+    WiFi.mode(WIFI_OFF);  // the radio off again: its bursts are noise on the speaker
   }
 };
 
@@ -515,6 +545,12 @@ struct SerialCheck : Check<Gfx> {
         if (std::sscanf(line, "panel %u", &v) == 1 && v < cyd::PANEL_VARIANTS) {
           hw.prefs->putUChar("panel", static_cast<uint8_t>(v));
           s.print("pocketcell panel: restarting with %s (%u)", cyd::PANEL_NAMES[v], v);
+          delay(200);
+          ESP.restart();
+        }
+        if (std::sscanf(line, "spi %u", &v) == 1 && v >= 10 && v <= 80) {
+          hw.prefs->putUChar("spi", static_cast<uint8_t>(v));
+          s.print("pocketcell panel: restarting with SPI at %u MHz", v);
           delay(200);
           ESP.restart();
         }

@@ -10,6 +10,7 @@
 #include <soc/soc_caps.h>
 #if SOC_DAC_SUPPORTED
 #include <driver/dac_continuous.h>
+#include <driver/gpio.h>
 
 namespace mc::out {
 
@@ -21,6 +22,7 @@ public:
   bool begin(uint32_t sampleRate, uint8_t channel) {
     dac_continuous_config_t cfg = {};
     cfg.chan_mask = channel ? DAC_CHANNEL_MASK_CH1 : DAC_CHANNEL_MASK_CH0;
+    pin = channel ? 26 : 25;  // the ESP32's DAC pins
     cfg.desc_num = 4;
     cfg.buf_size = BLOCK;
     cfg.freq_hz = sampleRate;
@@ -52,11 +54,28 @@ public:
     }
   }
 
+  // The DAC off (its pin let go, pulled low) and back on: a DAC holding mid-scale still feeds an
+  // amplifier its noise, so a device turns it off while it has nothing to play.
+  void stop() {
+    if (!ok || stopped) return;
+    dac_continuous_disable(handle);
+    gpio_pulldown_en(static_cast<gpio_num_t>(pin));
+    stopped = true;
+  }
+  void start() {
+    if (!ok || !stopped) return;
+    gpio_pulldown_dis(static_cast<gpio_num_t>(pin));
+    dac_continuous_enable(handle);
+    stopped = false;
+  }
+  bool isStopped() const { return stopped; }
+
   bool running() const { return ok; }
 
 private:
   dac_continuous_handle_t handle = nullptr;
-  bool ok = false;
+  int pin = 25;
+  bool ok = false, stopped = false;
 };
 
 }  // namespace mc::out
