@@ -25,19 +25,24 @@ static constexpr uint16_t RAISED = 1, PRESSED = 10, INSET = 19, CARD = 0xC0;  //
 static constexpr uint16_t FONT = 0x20;                                       // at their ASCII codes
 static constexpr uint16_t METER = 0x80;                                      // nine: 0..8 pixels
 static constexpr uint16_t DOTS = 0x90, CHECKER = 0x91, RULE = 0x92, SOLID1 = 0x93, SOLID2 = 0x94, SOLID3 = 0x95;
+static constexpr uint16_t ZIGZAG = 0x96, CHECK4 = 0x97;  // Memphis strips: a zigzag in 2, a 4 px checker in 1 and 3
+static constexpr uint16_t CONFETTI = 0xB8;  // eight: squiggle (two), triangle, circle, cross, dash, dot grid, stripes
 static constexpr uint16_t STEP_OFF = 0x98, STEP_ON = 0x99, STEP_ACCENT = 0x9A, STEP_NOW = 0x9B;
 static constexpr uint16_t MINI_STEPS = 0x9C;  // four: two half-width steps a tile (00 01 10 11)
 static constexpr uint16_t SIGNAL = 0xA0;      // five: 0..4 bars
 static constexpr uint16_t BATTERY = 0xA5;     // two, redrawn with the load (CHR-RAM)
 static constexpr uint16_t NOTE = 0xA8, ARROW_L = 0xA9, ARROW_R = 0xAA, HOME = 0xAB, SPEAKER = 0xAC, DOT = 0xAD;
 static constexpr uint16_t SLIDER = 0xB0;      // track, knob, track lit
-// bank 1: icon i at its 3 x 3 block
+// bank 1: icon i at its 3 x 3 block; a dark font (ink 1, shadow 2) for text on neon faces
 static constexpr uint16_t ICONS = 0x100;
+static constexpr uint16_t DARK_FONT = 0x1A0;  // its first glyph (a space)
+static constexpr uint16_t POOL1 = 0x160, POOL1_N = 0x40;  // free for baked scenes
+static constexpr uint16_t POOL2 = 0x260, POOL2_N = 0xA0;
 inline constexpr uint16_t icon(int i) { return uint16_t(ICONS + (i / 5) * 48 + (i % 5) * 3); }
 // bank 2: sprites (16 x 16 blocks)
 static constexpr uint16_t SPR = 0x200;
 static constexpr uint16_t SPR_RING = SPR + 0, SPR_RING2 = SPR + 2, SPR_HAND = SPR + 4, SPR_HERO = SPR + 6, SPR_SCI = SPR + 8;  // sci: +32 its legs
-static constexpr uint16_t SPR_NOTE = SPR + 10;
+static constexpr uint16_t SPR_NOTE = SPR + 10, SPR_PISTON = SPR + 12, SPR_STEAM = SPR + 14, SPR_BOLT = SPR + 32, SPR_BUBBLE = SPR + 34;
 // bank 3
 static constexpr uint16_t BIG = 0x300;  // big glyphs "0123456789*#" 2 x 2 tiles, 8 to a sheet row
 inline constexpr uint16_t big(int g) { return uint16_t(BIG + (g / 8) * 32 + (g % 8) * 2); }
@@ -58,27 +63,20 @@ inline void inkFrame(uint16_t* dst, FrameStyle st) {
   for (int y = 0; y < 24; ++y) {
     for (int x = 0; x < 24; ++x) {
       char c = '.';
-      const bool corner = (x == 0 || x == 23) && (y == 0 || y == 23);
       switch (st) {
-        case FrameStyle::Raised:
-          if (corner || ((x == 0 || x == 23) && y >= 21)) c = '1';
-          else if (x == 0 || x == 23 || y == 0 || y >= 21) c = '3';
-          else if (y == 1 || x == 1) c = '2';
+        case FrameStyle::Raised:  // Memphis block: flat face, black outline, a hard shadow 3 px
+          if (x >= 21 || y >= 21 || x == 0 || y == 0 || x == 20 || y == 20) c = '1';
           break;
-        case FrameStyle::Pressed:
-          if (y < 2 || ((x == 0 || x == 23) && (y == 2 || y == 23))) c = '1';
-          else if (x == 0 || x == 23 || y == 2 || y == 23) c = '3';
-          else if (y == 3 || x == 1) c = '1';
+        case FrameStyle::Pressed:  // the block pushed into its shadow
+          if (x < 2 || y < 2 || x == 2 || y == 2 || x >= 22 || y >= 22) c = '1';
           break;
         case FrameStyle::Inset:
           if (x == 0 || x == 23 || y == 0 || y == 23) c = '3';
           else if (y == 1 || x == 1) c = '1';
           else if (y == 22 || x == 22) c = '2';
           break;
-        case FrameStyle::Card:
-          if (corner) c = '1';
-          else if (x == 0 || x == 23 || y == 0 || y == 23) c = '2';
-          else if (y == 1 && x > 1 && x < 22) c = '3';
+        case FrameStyle::Card:  // an empty slot: a dashed outline in colour 2
+          if ((x == 1 || x == 22 || y == 1 || y == 22) && ((x + y) / 3) % 2 == 0 && x >= 1 && x <= 22 && y >= 1 && y <= 22) c = '2';
           break;
       }
       g[y][x] = c;
@@ -133,10 +131,27 @@ inline void ink(Chr& c) {
   inkFrame(c.tile(INSET), FrameStyle::Inset);
   inkFrame(c.tile(CARD), FrameStyle::Card);
   inkFont(c.tile(FONT), 3, 1);
+  inkFont(c.tile(DARK_FONT), 1, 2);
   inkMeter(c.tile(METER));
   fillTile(c.tile(DOTS), [](int x, int y) -> uint8_t { return (x == 1 && y == 1) || (x == 5 && y == 5) ? 1 : 0; });
   fillTile(c.tile(CHECKER), [](int x, int y) -> uint8_t { return ((x + y) & 1) ? 1 : 0; });
   fillTile(c.tile(RULE), [](int, int y) -> uint8_t { return y == 3 ? 2 : (y == 4 ? 1 : 0); });
+  fillTile(c.tile(ZIGZAG), [](int x, int y) -> uint8_t { const int k = x & 7; const int h = k < 4 ? k : 7 - k; return (y == 2 + h || y == 3 + h) ? 2 : 0; });
+  fillTile(c.tile(CHECK4), [](int x, int y) -> uint8_t { return ((x / 4 + y / 4) & 1) ? 3 : 1; });
+  {
+    static const char* const confetti[8] = {
+        "........................................................2.......",
+        "..22............................3......................2.2......",
+        ".2..2.....22..........3.....333.3......................2..2..2..",
+        "2....2...2..2........33....33333333..33333......2.2....2...2..2.",
+        "......2.2....2......3.3....33333.3....3333.............2....2..2",
+        ".......2......2....3333.....333..3.............2.2...2.2.....2..",
+        "...............2..................................2..2...2...2..",
+        "................................................................",
+    };
+    const char* const* rows = confetti;
+    inkTiles(c.tile(CONFETTI), rows, 8, 1);
+  }
   fillTile(c.tile(SOLID1), [](int, int) -> uint8_t { return 1; });
   fillTile(c.tile(SOLID2), [](int, int) -> uint8_t { return 2; });
   fillTile(c.tile(SOLID3), [](int, int) -> uint8_t { return 3; });
@@ -190,8 +205,8 @@ inline void ink(Chr& c) {
   fillTile(c.tile(SLIDER + 2), [](int, int y) -> uint8_t { return (y == 3 || y == 4) ? 3 : 0; });
 
   // icons and sprites
-  const char* const* iconArt[] = {art::ICON_PHONE, art::ICON_ARCADE, art::ICON_ADVENTURE, art::ICON_DANCE, art::ICON_JETS, art::ICON_MODEM};
-  for (int i = 0; i < 6; ++i) {
+  const char* const* iconArt[] = {art::ICON_PHONE, art::ICON_ARCADE, art::ICON_ADVENTURE, art::ICON_DANCE, art::ICON_JETS, art::ICON_MODEM, art::ICON_GEAR};
+  for (int i = 0; i < 7; ++i) {
     uint16_t tmp[9 * TILE_WORDS];
     inkTiles(tmp, iconArt[i], 3, 3);
     for (int k = 0; k < 9; ++k) memcpy(c.tile(uint16_t(icon(i) + (k / 3) * 16 + k % 3)), tmp + k * TILE_WORDS, TILE_WORDS * 2);
@@ -206,6 +221,13 @@ inline void ink(Chr& c) {
   sprite(SPR_HAND, art::SPR_HAND, 2);
   sprite(SPR_HERO, art::SPR_HERO, 2);
   sprite(SPR_SCI, art::SPR_SCI, 4);
+  sprite(SPR_PISTON, art::SPR_PISTON, 2);
+  sprite(SPR_STEAM, art::SPR_STEAM, 2);
+  sprite(SPR_BOLT, art::SPR_BOLT, 2);
+  {
+    const char* const* rows = art::SPR_BUBBLE;
+    inkTiles(c.tile(SPR_BUBBLE), rows, 1, 1);
+  }
   {  // a note as a 16 x 16 sprite: the 8 x 8 glyph twice the size
     uint16_t* q[4] = {c.tile(SPR_NOTE), c.tile(SPR_NOTE + 1), c.tile(SPR_NOTE + 16), c.tile(SPR_NOTE + 17)};
     const uint16_t* n = c.tile(NOTE);

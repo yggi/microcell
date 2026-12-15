@@ -1,11 +1,12 @@
 #pragma once
-// cell-phone's hand-drawn art, a character a pixel: '.' colour 0 (the face or clear), '1' '2' '3'
-// the palette's other three, dark to light as the screens' palettes go. Inked into CHR at start
-// (mc::ppu::inkTiles); procedural tiles (frames, meters, steps, big digits) are in tiles.h.
+// cell-phone's hand-drawn art, a character a pixel: '.' colour 0 (the face, or clear in a sprite),
+// '1' '2' '3' the palette's others. On the Memphis faces 1 is black, 2 the card's accent, 3 white.
+// Inked into CHR at start (mc::ppu::inkTiles); procedural tiles (frames, meters, steps, big
+// digits, confetti) are in tiles.h, and painted scenes in tools/.
 
 namespace cellphone::art {
 
-// phone: 24 x 24, the home screen's icon
+// phone: 24 x 24, an app's icon
 static const char* const ICON_PHONE[24] = {
   "................33......",
   "................32......",
@@ -33,7 +34,7 @@ static const char* const ICON_PHONE[24] = {
   "........................",
 };
 
-// arcade: 24 x 24, the home screen's icon
+// arcade: 24 x 24, an app's icon
 static const char* const ICON_ARCADE[24] = {
   "........................",
   "..........1111..........",
@@ -61,7 +62,7 @@ static const char* const ICON_ARCADE[24] = {
   "........................",
 };
 
-// adventure: 24 x 24, the home screen's icon
+// adventure: 24 x 24, an app's icon
 static const char* const ICON_ADVENTURE[24] = {
   "........................",
   ".........111111.........",
@@ -89,7 +90,7 @@ static const char* const ICON_ADVENTURE[24] = {
   "........................",
 };
 
-// dance: 24 x 24, the home screen's icon
+// dance: 24 x 24, an app's icon
 static const char* const ICON_DANCE[24] = {
   "........................",
   "..........1111..........",
@@ -117,7 +118,7 @@ static const char* const ICON_DANCE[24] = {
   "........................",
 };
 
-// jets: 24 x 24, the home screen's icon
+// jets: 24 x 24, an app's icon
 static const char* const ICON_JETS[24] = {
   "...........11...........",
   "..........1331..........",
@@ -145,7 +146,7 @@ static const char* const ICON_JETS[24] = {
   "........................",
 };
 
-// modem: 24 x 24, the home screen's icon
+// modem: 24 x 24, an app's icon
 static const char* const ICON_MODEM[24] = {
   "........................",
   "........................",
@@ -170,6 +171,34 @@ static const char* const ICON_MODEM[24] = {
   "........................",
   "........................",
   "........................",
+  "........................",
+};
+
+// gear: 24 x 24, an app's icon
+static const char* const ICON_GEAR[24] = {
+  "........................",
+  "..........1111..........",
+  "..........1331..........",
+  "....111...1331...111....",
+  "...1333111133111133311..",
+  "...133333333333333331...",
+  "....1333322222233331....",
+  "....133322222222331.....",
+  "...133322211112223331...",
+  ".1113332211..1122333111.",
+  ".133332211....112233331.",
+  ".13333211......11233331.",
+  ".13333211......11233331.",
+  ".133332211....112233331.",
+  ".1113332211..1122333111.",
+  "...133322211112223331...",
+  "....133322222222331.....",
+  "....1333322222233331....",
+  "...133333333333333331...",
+  "...1333111133111133311..",
+  "....111...1331...111....",
+  "..........1331..........",
+  "..........1111..........",
   "........................",
 };
 
@@ -287,6 +316,78 @@ static const char* const SPR_SCI[32] = {
   "...111....111...",
   "..1111....1111..",
   "................",
+};
+
+// piston: 16 x 16, a sprite
+static const char* const SPR_PISTON[16] = {
+  "..111111111111..",
+  ".13333333333331.",
+  ".12222222222221.",
+  ".13333333333331.",
+  ".12222222222221.",
+  ".11111111111111.",
+  "......1321......",
+  "......1321......",
+  "......1321......",
+  "......1321......",
+  "......1321......",
+  "......1321......",
+  "......1321......",
+  "......1321......",
+  ".....113211.....",
+  ".....122221.....",
+};
+
+// steam: 16 x 16, a sprite
+static const char* const SPR_STEAM[16] = {
+  "................",
+  ".....2222.......",
+  "...22333322.....",
+  "..2333333332222.",
+  ".233333333333332",
+  ".23333333333333.",
+  "2333333333333332",
+  "2333333333333332",
+  ".23333333333332.",
+  "..233332233332..",
+  "...2222..2222...",
+  "................",
+  "........222.....",
+  "......2333322...",
+  ".......2222.....",
+  "................",
+};
+
+// bolt: 16 x 16, a sprite
+static const char* const SPR_BOLT[16] = {
+  "...........33...",
+  "..........332...",
+  ".........332....",
+  "........3322....",
+  ".......3322.....",
+  "......33333333..",
+  "..........332...",
+  ".........332....",
+  "........332.....",
+  ".......332......",
+  "......33333333..",
+  "..........332...",
+  ".........332....",
+  "........332.....",
+  ".......32.......",
+  "......3.........",
+};
+
+// bubble: 8 x 8, a sprite
+static const char* const SPR_BUBBLE[8] = {
+  "..3333..",
+  ".3....3.",
+  "3..3...3",
+  "3.3....3",
+  "3......3",
+  "3......3",
+  ".3....3.",
+  "..3333..",
 };
 
 } // namespace cellphone::art
