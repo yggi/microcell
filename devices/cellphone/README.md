@@ -21,17 +21,20 @@ The first start (and the first after the rename) asks for the touch calibration 
 
 ## Using it
 
-- **The start screen**: *CELL-PHONE*, *PUSH SCREEN TO CONTINUE*. The phone is silent until it is pushed; then every app opens and plays.
+- **The start screen**: *CELL-PHONE*, *PUSH SCREEN TO CONTINUE*. The phone is silent from the first frame until it is pushed; then every app opens and plays.
+- **The button bar**: three big buttons along the bottom of every screen: *BACK* on the left, *HOME* in the middle (*FIX SCREEN* while the glass is broken), and the screen's action on the right (*SLEEP* on home, *CALL* in the phone, *SAVE* in Options). A place with nothing to do stays black.
+- **SLEEP** (home, right): the tune plays out to the next bar line, then a bar on the seventh chord of the fifth degree and a last tonic chord struck once, and every app falls asleep (*Z Z Z*) as it rings out. Touching an app during the cadence calls it off; touching one afterwards wakes it.
 - **Home is the mixer**: a 3 × 3 grid, one card an app (six apps and Options; two places for apps to come). Each app is a track of the groove; its card flashes on its notes. **Tap** opens it, a **vertical drag** sets its level (the meter). The block on top shows the SIM, the chord loop and the bar playing.
 - **Apps close when left alone**: an app nobody touched for a minute (its card or its screen) fades out over eight seconds and closes (its card goes grey, *Z Z Z*, and its chip stops), so a phone nobody touches turns quiet. Touching it opens it again.
 - **Every touch sounds**: a bell in the key on the finger going down (higher up the screen is higher in the scale), another on lifting it.
 - **Breaking the screen**: **hold** anywhere still for 0.6 s and the glass cracks, with a flash and a crunch. The crack is an effect on the whole mix for as long as it stays; dragging the finger around it is its XY pad, and liquid crystal oozes out along the way. The first crack **stutters** (X the slice, a quarter to two sixteenths; Y how much replaces the groove), the second **crushes** (X the bits, Y the samples held), the third is a resonant **low-pass** (X the cutoff, Y the resonance); a fourth breaks the oldest anew. **FIX SCREEN** (in the middle of the soft keys while the glass is broken) mends it all.
-- **An app**, until its own screen exists (steps 3 to 6 of the plan), is its track's editor: the 16 steps on lanes (drums: kick, snare, hat, zap; bass: scale degrees over the bar's chord; melody: the chord's tones; chords: hit or hold; arps; noise), its three sounds (chip presets), the level, mute, *Demo* and *Clear*.
+- **Phone** (the bass): an LCD and a 12-key DTMF keypad. Each key sounds its step as it goes down. Digits 1 to 9 are scale degrees over the bar's chord (8 the octave, 9 the ninth), *0* is a rest, *\** accents the step before it and *#* slides into it. **CALL** loops the number dialed as the 16-step pattern (repeated to fill; at most 16 digits); *REDIAL* plays it again after leaving it. *WHEELS >* on the LCD flips to four wheels, dragged up or down: cutoff, resonance, filter envelope and decay, each around the chosen sound's preset (50), and the three sounds.
+- **The other apps**, until their own screens exist (steps 3 to 6 of the plan), are their track's editor: the 16 steps on lanes (drums: kick, snare, hat, zap; bass: scale degrees over the bar's chord; melody: the chord's tones; chords: hit or hold; arps; noise), its three sounds (chip presets), the level, mute, *Demo* and *Clear*.
 - **Options** holds what every app shares: tempo, swing, key, scale, the chord loop, the volume (1/16 to start), how often a call rings (step 7), the SIM slot, and *About + Test*. Tap a row to pick it; then its left half lowers the value and its right half raises it (hold to repeat). *SAVE* keeps the groove in the SIM slot shown; choosing a slot loads it, and an empty slot keeps the groove playing for *SAVE* to put there.
 - **About** shows the version, the panel, the audio task's budget and the voices sounding, and the button into the hardware test.
-- **BOOT** and the house at the bottom are home; *BACK* at the bottom left goes back.
+- **BOOT** and *HOME* are home; *BACK* goes back.
 - Every press answers at once on screen too: a ring at the finger, the block it hit sunk into its shadow.
-- The groove as it is (every track, the settings, the slot) is kept three seconds after the last change and comes back at the next start. Four SIM slots live in NVS.
+- The groove as it is (every track, the settings, the slot) is kept three seconds after the last change and comes back at the next start. Four SIM slots live in NVS; the SIM format is version 2 (the phone's wheels added), and a version 1 save is not read, so the first start after this update begins with a fresh groove.
 
 ### Sound and budget
 

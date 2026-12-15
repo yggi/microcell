@@ -20,9 +20,9 @@ struct Sim {
 };
 
 static constexpr uint32_t SIM_MAGIC = 0x314D4953;  // "SIM1"
-static constexpr uint8_t SIM_VERSION = 1;
-// magic 4, version 1, settings 16, tracks 8 x 19, crc 2
-static constexpr size_t SIM_BYTES = 4 + 1 + 16 + SIM_TRACKS * 19 + 2;
+static constexpr uint8_t SIM_VERSION = 2;  // 2: each track's knobs
+// magic 4, version 1, settings 16, tracks 8 x 23, crc 2
+static constexpr size_t SIM_BYTES = 4 + 1 + 16 + SIM_TRACKS * 23 + 2;
 
 inline uint16_t crc16(const uint8_t* p, size_t n) {
   uint16_t c = 0xFFFF;
@@ -44,6 +44,7 @@ inline void pack(const Sim& sim, uint8_t out[SIM_BYTES]) {
   for (const Track& t : sim.tracks) {
     out[i++] = t.level, out[i++] = t.mute, out[i++] = t.sound;
     for (uint8_t v : t.pattern) out[i++] = v;
+    for (uint8_t v : t.knob) out[i++] = v;
   }
   const uint16_t c = crc16(out, i);
   out[i++] = uint8_t(c), out[i++] = uint8_t(c >> 8);
@@ -65,6 +66,7 @@ inline bool unpack(const uint8_t in[SIM_BYTES], Sim& sim) {
   for (Track& t : r.tracks) {
     t.level = in[i++], t.mute = in[i++], t.sound = in[i++];
     for (uint8_t& v : t.pattern) v = in[i++];
+    for (uint8_t& v : t.knob) v = in[i++];
   }
   s.clamp();
   sim = r;

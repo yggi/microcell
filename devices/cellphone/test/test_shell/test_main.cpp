@@ -1,7 +1,7 @@
 // The shell driven by a finger and the band it plays, on the computer: what is pushed always
 // equals a full render, the start screen gives way to a push, a tap opens an app through its wipe,
 // the mixer sets levels, a hold breaks the screen into an effect and FIX SCREEN mends it, untouched
-// apps close, Options changes the shared groove and keeps SIMs through the host.
+// apps close, the phone dials a bassline, SLEEP plays a cadence out, Options changes the shared groove and keeps SIMs through the host.
 #include <unity.h>
 
 #include <cstring>
@@ -100,7 +100,7 @@ void test_start_screen_is_silent_until_pushed() {
   shell = new Shell(ppu, chr, band, *host);
   band.begin();
   shell->begin(0);
-  frames(400);  // the fade: 8 s at most
+  frame();  // silent at once, no fade
   for (int t = 0; t < cellphone::Band::TRACKS; ++t) TEST_ASSERT_TRUE(band.closed(t));
   tap(120, 200);
   frames(10);
@@ -206,6 +206,53 @@ void test_options_change_the_groove_and_keep_sims() {
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
+int keyPx(int k) { return (2 + (k % 3) * 9 + 4) * 8; }
+int keyPy(int k) { return (11 + (k / 3) * 6 + 3) * 8; }
+constexpr int BAR_Y = 38 * 8 + 4, BAR_RIGHT = 210;
+
+void test_phone_dials_a_bassline() {
+  start();
+  tap(cardX(0), cardY(0));
+  frames(10);
+  TEST_ASSERT_EQUAL(groove::BASS, shell->screen());
+  tap(keyPx(0), keyPy(0));   // 1
+  tap(keyPx(9), keyPy(9));   // * accent
+  tap(keyPx(4), keyPy(4));   // 5
+  tap(keyPx(11), keyPy(11)); // # slide
+  tap(keyPx(10), keyPy(10)); // 0 rest
+  tap(BAR_RIGHT, BAR_Y);     // CALL
+  const uint8_t* pat = band.sim.tracks[groove::BASS].pattern;
+  TEST_ASSERT_EQUAL(0x81, pat[0]);
+  TEST_ASSERT_EQUAL(0x45, pat[1]);
+  TEST_ASSERT_EQUAL(0, pat[2]);
+  TEST_ASSERT_EQUAL(0x81, pat[3]);  // looped to fill
+  TEST_ASSERT_EQUAL(0, pat[14]);
+  TEST_ASSERT_EQUAL(0x81, pat[15]);
+  // the wheels: dragged up raises the cutoff
+  tap(220, 3 * 8 + 4);  // WHEELS >
+  const uint8_t before = band.sim.tracks[groove::BASS].knob[0];
+  for (int i = 0; i < 10; ++i) shell->touch(true, 3 * 8, 20 * 8 - 4 * i, now), frame();
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(band.sim.tracks[groove::BASS].knob[0] > before);
+  TEST_ASSERT_EQUAL(0, shell->cracks());
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
+void test_sleep_plays_a_cadence_and_closes_all() {
+  start();
+  tap(BAR_RIGHT, BAR_Y);  // SLEEP
+  frames(2);
+  TEST_ASSERT_TRUE(band.sleeping());
+  for (int t = 0; t < cellphone::Band::TRACKS; ++t) TEST_ASSERT_FALSE(band.closed(t));  // still playing out
+  frames(30 * 12);  // at most three bars at 120, then the tail
+  TEST_ASSERT_FALSE(band.sleeping());
+  for (int t = 0; t < cellphone::Band::TRACKS; ++t) TEST_ASSERT_TRUE(band.closed(t));
+  tap(cardX(0), cardY(0));  // a touch wakes the phone again
+  frames(10);
+  TEST_ASSERT_FALSE(band.closed(groove::BASS));
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
 void test_band_plays_in_time() {
   band.sim = groove::freshSim();
   band.sim.settings.bpm = 120;
@@ -259,6 +306,8 @@ int main() {
   RUN_TEST(test_mixer_sets_levels);
   RUN_TEST(test_app_screen_edits_its_track);
   RUN_TEST(test_options_change_the_groove_and_keep_sims);
+  RUN_TEST(test_phone_dials_a_bassline);
+  RUN_TEST(test_sleep_plays_a_cadence_and_closes_all);
   RUN_TEST(test_band_plays_in_time);
   RUN_TEST(test_glitch_effects);
   return UNITY_END();

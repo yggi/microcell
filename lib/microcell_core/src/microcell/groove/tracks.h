@@ -17,15 +17,20 @@ static constexpr uint8_t ROLE_VOICES[ROLE_COUNT] = {1, 3, 3, 2, 2, 2};
 static constexpr uint8_t KICK = 1, SNARE = 2, HAT = 4, ZAP = 8;
 static constexpr uint8_t DRUM_NOTES[4] = {36, 38, 42, 60};
 
+static constexpr int KNOBS = 4;
 struct Track {
   uint8_t level = 48;  // 0..64
   uint8_t mute = 0;
   uint8_t sound = 0;   // the role's sound (a chip preset, see soundPreset)
   uint8_t pattern[16] = {};
+  // the app's own macros, 128 the sound as its preset has it (the phone: cutoff, resonance,
+  // filter envelope, decay)
+  uint8_t knob[KNOBS] = {128, 128, 128, 128};
 };
 
 // What a step holds, by role:
-//   BASS    0 rest, 1..14 the chord's root + (v - 1) scale degrees; +0x80 accent
+//   BASS    0 rest (the note stops), 1..14 the chord's root + (v - 1) scale degrees; +0x80 an
+//           accent, +0x40 a slide (the note before is held under it: legato, gliding)
 //   CHORDS  0 nothing, 1 strike the bar's chord, 2 let it ring on
 //   DRUMS   KICK | SNARE | HAT | ZAP
 //   MELODY  0 rest, 1..4 the chord's tone v - 1, an octave up
@@ -67,9 +72,12 @@ inline void play(Role r, const Track& t, const Settings& s, uint32_t step, Out& 
   const int n = chordNotes(s, chord, 4, ns);
   switch (r) {
     case BASS:
-      if (!v) return;
-      out.allNotesOff();
-      out.noteOn(uint8_t(note(s, chord.degree + ((v & 0x7F) - 1), 2)), (v & 0x80) ? 127 : 96);
+      if (!(v & 0x3F)) {
+        out.allNotesOff();
+        return;
+      }
+      if (!(v & 0x40)) out.allNotesOff();
+      out.noteOn(uint8_t(note(s, chord.degree + ((v & 0x3F) - 1), 2)), (v & 0x80) ? 127 : 96);
       return;
     case CHORDS:
       if (v == 1 || (step % 16 == 0 && v)) {

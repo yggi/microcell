@@ -60,7 +60,7 @@ public:
     p_.setSpritePalette(6, 0, m(0, VIOLET), m(2, CYAN), m(2, MAGENTA));  // liquid crystal (cycled)
     p_.setSpritePalette(7, 0, BLACK, m(1, GREY), WHITE);                 // the cracks
     inkTitle();
-    for (int t = 0; t < Band::TRACKS; ++t) band_.setOpen(t, false);  // silent until pushed
+    band_.silence();  // silent until pushed
     screen_ = START;
     palettesFor(screen_);
     backdrop(p_, 0);
@@ -90,8 +90,10 @@ public:
       cracking_ = -1;
       ringAge_ = 0, ringX_ = x, ringY_ = y;
       pressed_ = wipe_ ? NONE_HIT : hit(x, y);
-      band_.touchSound(Band::DOWN, uint8_t(y * 255 / SCREEN_H));
       wake(trackOf(pressed_), ms);
+      if (kindOf(pressed_) == K_KEY) keyDown(indexOf(pressed_), ms);  // the key's note is its sound
+      else band_.touchSound(Band::DOWN, uint8_t(y * 255 / SCREEN_H));
+      if (kindOf(pressed_) == K_WHEEL) startKnob_ = band_.sim.tracks[groove::BASS].knob[indexOf(pressed_)];
       const int t = trackOf(pressed_);
       startLevel_ = t >= 0 && t < Band::TRACKS ? band_.sim.tracks[t].level : 0;
       if (kindOf(pressed_) == K_LEVEL) setLevelAt(x, ms);
@@ -110,6 +112,11 @@ public:
         }
       } else if (kindOf(pressed_) == K_LEVEL) {
         setLevelAt(x, ms);
+      } else if (kindOf(pressed_) == K_WHEEL) {
+        int v = startKnob_ + (startY_ - y) * 2;
+        band_.sim.tracks[groove::BASS].knob[indexOf(pressed_)] = uint8_t(v < 0 ? 0 : (v > 255 ? 255 : v));
+        dragged_ = true;
+        edited(ms);
       }
     } else if (down_) {
       down_ = false;
@@ -131,7 +138,7 @@ public:
     now_ = ms;
     const bool still = (tx_ - startX_) * (tx_ - startX_) + (ty_ - startY_) * (ty_ - startY_) <= STILL_PX * STILL_PX;
     if (down_ && cracking_ < 0 && !longDone_ && !dragged_ && still && screen_ != START && !wipe_ && !repeats(pressed_) &&
-        kindOf(pressed_) != K_LEVEL && ms - downMs_ >= CRACK_MS)
+        kindOf(pressed_) != K_LEVEL && kindOf(pressed_) != K_WHEEL && ms - downMs_ >= CRACK_MS)
       breakScreen(tx_, ty_);
     if (down_ && repeats(pressed_) && ms - downMs_ >= LONG_MS && ms - lastRepeat_ >= REPEAT_MS) {
       lastRepeat_ = ms;
@@ -151,7 +158,7 @@ public:
 
 private:
   // --- hit targets: a kind and an index ---
-  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST };
+  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE };
   static constexpr int NONE_HIT = 0;
   static constexpr int id(Kind k, int i) { return (int(k) << 8) | (i & 0xFF); }
   static Kind kindOf(int h) { return Kind(h >> 8); }
@@ -178,7 +185,7 @@ private:
 
   int hit(int x, int y) const {
     const int cx = x / TILE, cy = y / TILE;
-    if (cy >= 38) return id(K_SOFT, cx < 10 ? 0 : (cx < 20 ? 1 : 2));
+    if (cy >= BAR_ROW) return id(K_SOFT, barButton(x));
     switch (screen_) {
       case START:
         return NONE_HIT;
@@ -195,6 +202,8 @@ private:
       case ABOUT:
         if (cy >= 31 && cy < 35 && cx >= 7 && cx < 23) return id(K_TEST, 0);
         return NONE_HIT;
+      case groove::BASS:
+        return phoneHit(cx, cy);
       default: {
         const int lanes = laneCount(groove::Role(screen_));
         if (cy >= 7 && cy < laneY(lanes) && cx >= stepX(0) - 1) {
@@ -220,6 +229,11 @@ private:
         else if (i == 1 && screen_ != HOME) go(HOME);
         else if (i == 0 && screen_ != HOME) go(screen_ == ABOUT ? OPTIONS : HOME);
         else if (i == 2 && screen_ == OPTIONS) loaded_ = 0, saved_ = host_.saveSim(slot_, sim) ? 45 : -45;
+        else if (i == 2 && screen_ == HOME) goToSleep();
+        else if (i == 2 && screen_ == groove::BASS) call(ms);
+        return;
+      case K_PAGE:
+        phonePage_ ^= 1;
         return;
       case K_CARD:
         wake(i, ms);
@@ -260,6 +274,8 @@ private:
         return;
       case K_TEST:
         host_.runTest();
+        return;
+      case K_KEY:  // acted on as it went down
         return;
       default:
         return;
@@ -315,6 +331,7 @@ private:
 
   // --- screens ---
   void palettesFor(int screen) {
+    if (screen != START) memphis(p_, BAR_PAL, APPS[OPTIONS_APP].face, APPS[OPTIONS_APP].accent);  // the bar
     if (screen == START) {
       p_.setBgPalette(6, BLACK, m(1, GREY), m(2, ORANGE), WHITE);  // the phone
       p_.setBgPalette(7, BLACK, m(0, VIOLET), BLACK, WHITE);       // PUSH SCREEN, blinking
@@ -327,6 +344,13 @@ private:
       p_.setBgPalette(4, BLACK, m(0, LIME), m(1, LIME), m(2, LIME));  // the volume
       memphis(p_, 5, m(2, AMBER), m(2, MAGENTA));                     // the title block
       memphis(p_, 6, m(2, LIME), m(2, MAGENTA));                      // the test button
+    } else if (screen == groove::BASS) {
+      memphis(p_, 1, m(1, TEAL), m(2, AMBER));
+      memphis(p_, 2, m(1, MAGENTA), m(2, CYAN));
+      memphis(p_, 3, m(1, ORANGE), m(2, VIOLET));
+      memphis(p_, 4, m(0, VIOLET), m(2, MAGENTA));                   // * 0 #, the sounds
+      p_.setBgPalette(5, m(2, LCD), m(1, LCD), m(3, LCD), m(0, LCD));  // the LCD
+      memphis(p_, 6, m(2, MAGENTA), m(2, AMBER));                    // a key down, the sound chosen
     } else {
       const App& a = APPS[screen];
       memphis(p_, 1, a.face, a.accent);
@@ -344,6 +368,7 @@ private:
     switch (screen) {
       case START: drawStart(ox); break;
       case HOME: drawHome(ox); break;
+      case groove::BASS: drawPhone(ox); break;
       case OPTIONS: drawOptions(ox); break;
       case ABOUT: drawAbout(ox); break;
       default: drawApp(screen, ox); break;
@@ -400,8 +425,7 @@ private:
       else if (muted) textCentered(p_, F, cx, 9, cy + 8, "MUTE", pal, true);
       else if (track) meter(p_, F, cx + 1, cy + 8, 7, band_.sim.tracks[i].level * 56 / 64, T::METER, pal);
     }
-    p_.fill(F, ox, 37, COLS, 1, 0);
-    keys(ox, "", "");
+    keys(ox, "", band_.sleeping() ? "Z Z Z" : "SLEEP");
   }
 
   static const char* laneName(groove::Role r, int lane) {
@@ -465,7 +489,7 @@ private:
       const uint8_t pal = sel ? 3 : 4;
       block(p_, F, x, 25, 9, 4, pal, isPressed(id(K_SOUND, k)));
       char b[8];
-      snprintf(b, sizeof b, "%.7s", soundName(r, uint8_t(k)));
+      snprintf(b, sizeof b, "%.6s", soundName(r, uint8_t(k)));
       p_.fill(F, x + 1, 26, 7, 2, cell(' ', pal));
       textCentered(p_, F, x + 1, 7, 26, b, pal, true);
       snprintf(b, sizeof b, "%d", k + 1);
@@ -483,8 +507,7 @@ private:
     textCentered(p_, F, ox + 1, 12, 35, "DEMO", 4, true);
     block(p_, F, ox + 15, 34, 14, 3, 4, isPressed(id(K_CLEAR, 0)));
     textCentered(p_, F, ox + 15, 13, 35, "CLEAR", 4, true);
-    p_.fill(F, ox, 37, COLS, 1, 0);
-    keys(ox, "BACK", groove::ROLE_NAMES[r]);
+    keys(ox, "BACK", "");
   }
 
   static const char* soundName(groove::Role r, uint8_t sound) {
@@ -571,7 +594,174 @@ private:
     keys(ox, "BACK", "");
   }
 
-  void keys(int ox, const char* left, const char* right) { softKeys(p_, ox, left, right, cracks() > 0); }
+
+  // --- sleep ---
+  void goToSleep() {
+    for (int t = 0; t < Band::TRACKS; ++t) touched_[t] = false, band_.setOpen(t, false);
+    band_.sleep();
+  }
+
+  // --- the phone: a bassline dialed ---
+  // Digits are steps (1-9 scale degrees over the bar's chord, 0 a rest), * accents the step before,
+  // # slides into it; CALL loops the number as the 16-step pattern (repeated to fill). The wheels
+  // page sets the bass's cutoff, resonance, envelope and decay (the track's knobs).
+  static constexpr const char* KEYS = "123456789*0#";
+  static constexpr int DIAL_MAX = 48;
+
+  static int keyX(int k) { return 2 + (k % 3) * 9; }
+  static int keyY(int k) { return 11 + (k / 3) * 6; }
+  static int wheelX(int w) { return 1 + w * 7; }
+
+  int phoneHit(int cx, int cy) const {
+    if (cy >= 2 && cy <= 10) return cx >= 20 ? id(K_PAGE, 0) : NONE_HIT;
+    if (phonePage_ == 0) {
+      for (int k = 0; k < 12; ++k)
+        if (cx >= keyX(k) && cx < keyX(k) + 8 && cy >= keyY(k) && cy < keyY(k) + 6) return id(K_KEY, k);
+      return NONE_HIT;
+    }
+    if (cy >= 12 && cy < 28 && cx >= 1 && cx < 29) return id(K_WHEEL, (cx - 1) / 7);
+    if (cy >= 29 && cy < 33) return id(K_SOUND, cx / 10);
+    return NONE_HIT;
+  }
+
+  // A step's value from a group of the number: a digit, then any * and #.
+  static uint8_t stepValue(char digit, bool accent, bool slide) {
+    const uint8_t d = uint8_t(digit - '0');
+    if (!d) return 0;
+    return uint8_t(d | (accent ? 0x80 : 0) | (slide ? 0x40 : 0));
+  }
+
+  void dialFromPattern() {
+    int n = 0;
+    for (uint8_t v : band_.sim.tracks[groove::BASS].pattern) {
+      const int d = v & 0x3F;
+      dial_[n++] = char('0' + (d > 9 ? 9 : d));
+      if (v & 0x80) dial_[n++] = '*';
+      if ((v & 0x40) && d) dial_[n++] = '#';
+    }
+    dial_[n] = 0;
+    dialing_ = false;
+  }
+
+  int dialSteps() const {
+    int n = 0;
+    for (const char* c = dial_; *c; ++c) n += *c >= '0' && *c <= '9';
+    return n;
+  }
+
+  void keyDown(int k, uint32_t ms) {
+    const char key = KEYS[k];
+    if (!dialing_) dial_[0] = 0, dialing_ = true;  // a new number
+    int n = int(strlen(dial_));
+    const bool digit = key >= '0' && key <= '9';
+    if (digit && dialSteps() >= 16) return;
+    if (!digit && (n == 0 || n >= DIAL_MAX)) return;  // a modifier needs a step before it
+    if (n >= DIAL_MAX) return;
+    dial_[n++] = key, dial_[n] = 0;
+    // the step as it now stands, heard at once
+    int start = n - 1;
+    while (start > 0 && !(dial_[start] >= '0' && dial_[start] <= '9')) --start;
+    bool accent = false, slide = false;
+    for (int i = start + 1; i < n; ++i) accent |= dial_[i] == '*', slide |= dial_[i] == '#';
+    band_.preview(groove::BASS, stepValue(dial_[start], accent, slide));
+    (void)ms;
+  }
+
+  // CALL: the number dialed becomes the pattern, looped to fill 16 steps.
+  void call(uint32_t ms) {
+    uint8_t steps[16];
+    int n = 0;
+    for (int i = 0; dial_[i] && n < 16; ++i) {
+      if (dial_[i] < '0' || dial_[i] > '9') continue;
+      bool accent = false, slide = false;
+      for (int j = i + 1; dial_[j] && !(dial_[j] >= '0' && dial_[j] <= '9'); ++j) accent |= dial_[j] == '*', slide |= dial_[j] == '#';
+      steps[n++] = stepValue(dial_[i], accent, slide);
+    }
+    if (!n) return;
+    uint8_t* pat = band_.sim.tracks[groove::BASS].pattern;
+    for (int i = 0; i < 16; ++i) pat[i] = steps[i % n];
+    dialing_ = false;
+    callFlash_ = 20;
+    edited(ms);
+  }
+
+  void drawPhone(int ox) {
+    const groove::Track& tr = band_.sim.tracks[groove::BASS];
+    if (!dialInit_) dialFromPattern(), dialInit_ = true;
+    // the LCD
+    mc::ppu::frame(p_, F, ox + 1, 2, 28, 9, T::INSET, 5);
+    p_.fill(F, ox + 2, 3, 26, 7, cell(' ', 5));
+    char b[32];
+    snprintf(b, sizeof b, "%.12s", soundName(groove::BASS, tr.sound));
+    text(p_, F, ox + 2, 3, phonePage_ ? "WHEELS" : (dialing_ ? "DIALING" : (callFlash_ ? "CALLING" : "LOOPING")), 5);
+    textRight(p_, F, ox + 27, 3, phonePage_ ? "< DIAL" : "WHEELS >", 5);
+    if (callFlash_) --callFlash_;
+    if (phonePage_ == 0) {
+      const int n = int(strlen(dial_)), from = n > 12 ? n - 12 : 0;
+      for (int i = from; i < n; ++i) look::big(p_, F, ox + 2 + (i - from) * 2, 4, dial_[i], 5);
+    } else {
+      text(p_, F, ox + 2, 5, b, 5);
+    }
+    const int now = int(band_.step() % 16);
+    for (int i = 0; i < 16; ++i) {
+      const uint8_t v = tr.pattern[i];
+      const uint16_t t = (v & 0x3F) ? ((v & 0x80) ? T::STEP_ACCENT : T::STEP_ON) : T::STEP_OFF;
+      p_.put(F, ox + 2 + i + i / 4, 7, cell(i == now ? T::STEP_NOW : t, 5));
+    }
+    snprintf(b, sizeof b, "%s %s", groove::KEY_NAMES[band_.sim.settings.key], phonePage_ ? "" : "");
+    char chord[8];
+    groove::chordName(band_.sim.settings, band_.sim.settings.loop.bar[(band_.step() / 16) % groove::LOOP_BARS], chord);
+    textRight(p_, F, ox + 27, 7, chord, 5);
+    text(p_, F, ox + 2, 9, phonePage_ ? "DRAG A WHEEL UP OR DOWN" : (dialing_ ? "CALL LOOPS THE NUMBER" : "DIGITS ARE NOTES, 0 A REST"), 5);
+    p_.fill(F, ox, 11, COLS, 26, 0);
+    if (phonePage_ == 0) {
+      static const char* const letters[12] = {"ROOT", "2ND", "3RD", "4TH", "5TH", "6TH", "7TH", "OCT", "9TH", "ACCENT", "REST", "SLIDE"};
+      for (int k = 0; k < 12; ++k) {
+        const int x = ox + keyX(k), y = keyY(k);
+        const bool down = down_ && pressed_ == id(K_KEY, k) && cracking_ < 0;
+        const uint8_t pal = down ? 6 : (k >= 9 ? 4 : uint8_t(1 + k % 3));
+        block(p_, F, x, y, 8, 6, pal, down);
+        p_.fill(F, x + 1, y + 1, 6, 4, cell(' ', pal));
+        look::big(p_, F, x + 3, y + 1, KEYS[k], pal);
+        textCentered(p_, F, x + 1, 6, y + 4, letters[k], pal);
+      }
+    } else {
+      static const char* const names[groove::KNOBS] = {"CUT", "RESO", "ENV", "DECAY"};
+      for (int w = 0; w < groove::KNOBS; ++w) {
+        const int x = ox + wheelX(w);
+        const uint8_t pal = uint8_t(1 + w % 4);
+        const bool held = down_ && pressed_ == id(K_WHEEL, w);
+        block(p_, F, x, 12, 7, 16, pal, held);
+        p_.fill(F, x + 1, 13, 5, 13, cell(' ', pal));
+        textCentered(p_, F, x + 1, 5, 14, names[w], pal, true);
+        const int v = (tr.knob[w] * 100) >> 8;  // 0..99, the preset at 50
+        look::big(p_, F, x + 1, 17, char('0' + v / 10), pal);
+        look::big(p_, F, x + 3, 17, char('0' + v % 10), pal);
+        meter(p_, F, x + 1, 21, 5, tr.knob[w] * 40 / 255, T::METER, pal);
+        p_.put(F, x + 3, 23, cell(T::ARROW_R, pal, 0));
+      }
+      for (int k = 0; k < 3; ++k) {
+        const int x = ox + 1 + k * 10;
+        const bool sel = tr.sound % 3 == k;
+        const uint8_t pal = sel ? 6 : 4;
+        block(p_, F, x, 29, 9, 4, pal, isPressed(id(K_SOUND, k)));
+        p_.fill(F, x + 1, 30, 7, 2, cell(' ', pal));
+        snprintf(b, sizeof b, "%.6s", soundName(groove::BASS, uint8_t(k)));
+        textCentered(p_, F, x + 1, 7, 30, b, pal, true);
+        snprintf(b, sizeof b, "%d", k + 1);
+        textCentered(p_, F, x + 1, 7, 31, b, pal, true);
+      }
+    }
+    keys(ox, "BACK", phonePage_ == 0 ? (dialing_ ? "CALL" : "REDIAL") : "");
+  }
+
+  // The button bar: left and right as given, the middle HOME (none on home), or FIX SCREEN while
+  // the glass is broken.
+  void keys(int ox, const char* left, const char* right) {
+    const char* middle = cracks() ? "FIX SCREEN" : (screen_ == HOME && !wipe_ ? "" : "HOME");
+    const int pressed = down_ && kindOf(pressed_) == K_SOFT && cracking_ < 0 ? indexOf(pressed_) : -1;
+    buttonBar(p_, ox, left, middle, right, pressed);
+  }
 
   // --- the start screen ---
   static constexpr const char* TITLE_TEXT = "CELL-PHONE";
@@ -703,7 +893,8 @@ private:
     // out: the bare backdrop with the bars as they are
     backdrop(p_, 32);
     p_.fill(F, 32, 2, COLS, 36, 0);
-    for (int x = 0; x < COLS; ++x) p_.put(F, 32 + x, 38, p_.at(F, x, 38)), p_.put(F, 32 + x, 39, p_.at(F, x, 39));
+    for (int y = BAR_ROW; y < ROWS; ++y)
+      for (int x = 0; x < COLS; ++x) p_.put(F, 32 + x, y, p_.at(F, x, y));
   }
 
   void stepWipe() {
@@ -741,6 +932,10 @@ private:
   int startX_ = 0, cracking_ = -1;
   Crack crack_[CRACKS];
   uint8_t oldest_ = 0, whiteout_ = 0;
+  // the phone
+  char dial_[DIAL_MAX + 1] = {};
+  bool dialing_ = false, dialInit_ = false;
+  int phonePage_ = 0, startKnob_ = 0, callFlash_ = 0;
   // the apps' minute
   uint32_t now_ = 0, touchedAt_[Band::TRACKS] = {};
   bool touched_[Band::TRACKS] = {};
