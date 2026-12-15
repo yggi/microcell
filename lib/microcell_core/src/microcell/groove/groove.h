@@ -46,7 +46,7 @@ static constexpr uint8_t LOOP_COUNT = sizeof(LOOPS) / sizeof(LOOPS[0]);
 // --- what the apps share --------------------------------------------------------------------------
 
 struct Settings {
-  uint8_t bpm = 120;   // 60..200
+  uint8_t bpm = 100;   // 60..200
   uint8_t swing = 50;  // percent of a pair of sixteenths the first takes: 50 straight .. 75 hard
   uint8_t key = 0;     // 0 C .. 11 B
   uint8_t scale = MINOR;

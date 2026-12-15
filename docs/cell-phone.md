@@ -48,7 +48,8 @@ Each app is one track of the groove: a chip instance, its own pattern and sound.
 | Dance | the melody | four falling lanes on the current chord's tones and a passing note; caught notes are kept in the loop | 2 |
 | Jets | arps and effects | vertical shooter; the joystick steers the arpeggiators: the plane's column picks the chord degree, fire runs the arp, power-ups change its shape, explosions are effects; leaving keeps the last two bars as a ghost | 2 |
 | Modem | noise and ambience | opening a data session: terminal, front-panel LEDs, sliders; modes Dial, Handshake, Carrier, Fax, BBS | 2 |
-| Settings | (nothing) | the global parameters above | 0 |
+| Office | the main percussion | a beige office: four machines (trash can = kick, stapler, stamp, shredder), a tray of 8 slots each, each tray's pace switched slower or faster (1 to 8 sixteenths a step, so trays drift); knobs PAPER and INK, ROOM (office, open plan, cellar); its own foley synth | 0 chip voices |
+| Settings (Options) | (nothing) | the global parameters above, opened from the status bar (tap or pull down), not a home card | 0 |
 
 That is 13 voices: 4 chip instances' worth, about 45% of a core at 32 kHz by the bench's numbers.
 Whether an instance with fewer voices sounding costs proportionally less is measured in step 2; if not, apps share instances (4 voices each), and 22 kHz is the fallback.
@@ -96,8 +97,10 @@ Everything a call does is pattern-level (sequencer events replayed, levels, one 
 3b. **Empty start** (Sebastian after 3): the phone starts with a new SIM every time, every voice empty; a groove is kept by saving it to a SIM slot and comes back by loading that slot.
 4. **Arcade** (`src/shell/arcade.h`), a dig instead of the button grid (Sebastian's suggestion: four directions and an action on the spot, the environment to play with). The ground is the chord map: 14 columns of 16 px, two per degree of the network, and four layers down, one per chord kind (triad, seventh, sus4, sus2); every spot is a chord. FLAG writes the spot's chord into the bar playing now (`Settings::loop`, shared with every app); gems dug up write the CHORDS track's pattern and sound (stab, pad, off-beats); bugs (pumped four times) and falling rocks are the game around it. It draws on bank-0 tiles and sprites only, so it shares no CHR-RAM with the lab or the phone's panels.
 4b. **Touch and mix** (Sebastian after 4): the touch sounds a short click and tick only; an open app plays solo and home is the mixer (`Band::solo`); icons on the bar's buttons; the phone's CLEAR; the lab's Tesla coils as two sliders for the kit's pitch and decay (`Track::slide`, SIM version 4, version 3 still read); every level starts at half.
-5. **Dance, then Jets**.
-6. **Modem**.
+4c. **Remaining apps, shared parts and Office** (Sebastian's brief after 4b): apps doze one at a time (12 s apart at least) on an eased fade; tempo 100; five SIM slots preloaded with grooves (NIGHT DRIVE, ARCADE, BOSS FIGHT, SUNDAY, DIAL-UP) until saved over; Options leaves the home grid and opens from the status bar (tap or pull down); real DTMF tone pairs on the keypad; MATE on speed dial 4; the Office app (`src/shell/office.h`, `src/foley.h`) as the main percussion engine: 4 machines × 8 slots, a pace per tray, PAPER, INK, ROOM.
+5. **Modem** (next): a data session; BAUD and ENCODING knobs; AT commands as effects (dial, answer, hang up, escape, reset); dial-up noise modulated like a real handshake, DTMF dialing.
+5b. **Dance**: a DDR-style challenge on four lanes from the melody; skill (combo) makes the melody lusher; the other apps are its backing; knobs.
+5c. **Jets**: three airplanes, each with its own THROTTLE and FLAPS macros; the stick drives the arps. Knobs for Arcade.
 7. **Incoming call**: the ring, the call screen and its four variations.
 8. **Release**: a version line, flasher text, a short how-to-play in the README.
 

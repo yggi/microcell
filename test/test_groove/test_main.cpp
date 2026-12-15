@@ -196,6 +196,41 @@ void test_sim_reads_version_3() {
   TEST_ASSERT_FALSE(unpack(v3, sizeof v3 - 1, b));
 }
 
+// The five slots a new phone has: each a groove of its own, its drums its wheels' pattern, every
+// office pace valid, and as they are after a save and a load.
+void test_sim_presets() {
+  for (int i = 0; i < SIM_SLOTS; ++i) {
+    const Sim a = presetSim(i);
+    uint8_t want[16];
+    wheelsPattern(a.tracks[DRUMS].knob, want);
+    TEST_ASSERT_EQUAL_MEMORY(want, a.tracks[DRUMS].pattern, 16);
+    for (int m = 0; m < OFFICE_MACHINES; ++m) TEST_ASSERT_TRUE(a.tracks[OFFICE].pattern[8 + m] < OFFICE_PACE_COUNT);
+    int notes = 0;
+    for (uint8_t v : a.tracks[BASS].pattern) notes += v != 0;
+    TEST_ASSERT_TRUE(notes > 0);
+    uint8_t bytes[SIM_BYTES];
+    pack(a, bytes);
+    Sim b;
+    TEST_ASSERT_TRUE(unpack(bytes, b));
+    TEST_ASSERT_EQUAL(a.settings.bpm, b.settings.bpm);
+    TEST_ASSERT_EQUAL_MEMORY(a.tracks[OFFICE].pattern, b.tracks[OFFICE].pattern, 16);
+  }
+  TEST_ASSERT_TRUE(presetSim(0).settings.bpm != presetSim(2).settings.bpm);
+  TEST_ASSERT_EQUAL(100, freshSim().settings.bpm);  // a slower tempo to start
+}
+
+// The office: each machine on its own pace, eight steps round.
+void test_office_paces() {
+  uint8_t p[16] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3};  // the bin on its first step; paces x2, x1, 2:3, 1:2
+  TEST_ASSERT_EQUAL(0, officeStep(p, 0, 0));
+  TEST_ASSERT_EQUAL(1, officeStep(p, 0, 1));
+  TEST_ASSERT_EQUAL(0, officeStep(p, 0, 8));   // eight sixteenths: round again
+  TEST_ASSERT_EQUAL(-1, officeStep(p, 1, 3));  // between its eighths
+  TEST_ASSERT_EQUAL(2, officeStep(p, 2, 6));   // dotted eighths
+  TEST_ASSERT_EQUAL(0, officeStep(p, 2, 24));  // 8 x 3 sixteenths: round after a bar and a half
+  TEST_ASSERT_EQUAL(4, officeStep(p, 3, 16));
+}
+
 void test_sim_rejects_damage() {
   Sim a = freshSim();
   uint8_t bytes[SIM_BYTES];
@@ -253,6 +288,8 @@ int main() {
   RUN_TEST(test_lab_wheels);
   RUN_TEST(test_sim_round_trip);
   RUN_TEST(test_sim_reads_version_3);
+  RUN_TEST(test_sim_presets);
+  RUN_TEST(test_office_paces);
   RUN_TEST(test_sim_rejects_damage);
   RUN_TEST(test_mix_knee);
   RUN_TEST(test_mix_sum);
