@@ -16,32 +16,15 @@
 #include <string>
 #include <vector>
 
-#include "face/tiles.h"
 #include "scene.h"
+#include "shell/look.h"
 
 using namespace mc::ppu;
-namespace T = cellphone::tiles;
+using namespace cellphone::look;
+namespace look = cellphone::look;
 namespace S = cellphone::scene;
 
 static T::Chr chr;
-static constexpr Ppu::Layer B = Ppu::BACK, F = Ppu::FORE;
-
-static inline uint8_t m(int row, int col) { return uint8_t((row << 4) | col); }
-enum Hue { GREY = 0, BLUE, INDIGO, VIOLET, MAGENTA, ROSE, RED, ORANGE, AMBER, LIME, GREEN, TEAL, CYAN, WOOD, NONE, LCD };
-
-// ---------------------------------------------------------------------------------------------
-// The shell's parts: the backdrop, the bars, blocks and text.
-
-static void basePalettes(Ppu& p) {
-  p.setBgPalette(0, BLACK, m(0, VIOLET), m(2, MAGENTA), WHITE);  // text, bars, backdrop confetti
-  p.setSpritePalette(0, 0, m(1, VIOLET), m(2, CYAN), WHITE);     // touch rings, sparks
-  p.setSpritePalette(1, 0, BLACK, m(1, MAGENTA), m(2, AMBER));   // notes
-  p.setSpritePalette(2, 0, BLACK, m(2, WOOD), WHITE);            // the pointer, the scientist
-  p.setSpritePalette(3, 0, BLACK, m(1, CYAN), m(2, AMBER));      // the hero
-  p.setSpritePalette(4, 0, BLACK, m(1, GREY), m(2, GREY));       // the piston
-  p.setSpritePalette(5, 0, m(1, GREY), m(2, GREY), WHITE);       // steam
-  p.setSpritePalette(6, 0, WHITE, WHITE, WHITE);                 // bubbles
-}
 
 static void begin(Ppu& p) {
   p.reset();
@@ -49,85 +32,12 @@ static void begin(Ppu& p) {
   basePalettes(p);
 }
 
-static uint32_t hash(int x, int y) { return ((uint32_t(x) * 73856093u) ^ (uint32_t(y) * 19349663u)) * 2654435761u; }
-
-// Memphis confetti on black: one cell in five carries a squiggle, a triangle, a dot grid...
-static void backdrop(Ppu& p, int ox) {
-  for (int y = 0; y < ROWS; ++y)
-    for (int x = 0; x < COLS; ++x) {
-      const uint32_t h = hash(x, y);
-      uint16_t t = 0;
-      if ((h >> 8) % 5 == 0) {
-        static const uint16_t pick[6] = {0, 1, 2, 3, 6, 7};
-        t = uint16_t(T::CONFETTI + pick[(h >> 16) % 6]);
-      }
-      p.put(B, ox + x, y, cell(t, 0, (h & 0x100000) ? HFLIP : 0));
-    }
-}
-
-static int text(Ppu& p, Ppu::Layer l, int x, int y, const char* s, uint8_t pal, bool dark = false) {
-  return mc::ppu::text(p, l, x, y, s, pal, dark ? T::DARK_FONT : T::FONT);
-}
-static void textCentered(Ppu& p, Ppu::Layer l, int x, int w, int y, const char* s, uint8_t pal, bool dark = false) {
-  text(p, l, x + (w - int(strlen(s))) / 2, y, s, pal, dark);
-}
-
 static void statusBar(Ppu& p, int ox, const char* key, int bpm, int bar, int beat, int level, int load) {
-  p.fill(F, ox, 0, COLS, 1, cell(' ', 0));
-  p.put(F, ox, 0, cell(uint16_t(T::SIGNAL + level), 0));
-  text(p, F, ox + 2, 0, key, 0);
-  char s[16];
-  snprintf(s, sizeof s, "%d", bpm);
-  p.put(F, ox + 10, 0, cell(T::NOTE, 0));
-  text(p, F, ox + 11, 0, s, 0);
-  snprintf(s, sizeof s, "%d.%d", bar, beat);
-  text(p, F, ox + 17, 0, s, 0);
-  T::inkBattery(chr, load);
-  p.touchTile(T::BATTERY), p.touchTile(T::BATTERY + 1);
-  p.put(F, ox + 27, 0, cell(T::BATTERY, 0));
-  p.put(F, ox + 28, 0, cell(T::BATTERY + 1, 0));
-  p.fill(F, ox, 1, COLS, 1, cell(T::ZIGZAG, 0));
-}
-
-static void softKeys(Ppu& p, int ox, const char* left, const char* right) {
-  p.fill(F, ox, 38, COLS, 1, cell(T::ZIGZAG, 0, VFLIP));
-  p.fill(F, ox, 39, COLS, 1, cell(' ', 0));
-  text(p, F, ox + 1, 39, left, 0);
-  p.put(F, ox + 14, 39, cell(T::HOME, 0));
-  text(p, F, ox + 29 - int(strlen(right)), 39, right, 0);
-}
-
-static void block(Ppu& p, Ppu::Layer l, int x, int y, int w, int h, uint8_t pal, bool pressed = false) {
-  frame(p, l, x, y, w, h, pressed ? T::PRESSED : T::RAISED, pal);
-}
-static void zigzag(Ppu& p, Ppu::Layer l, int x, int y, int w, uint8_t pal) { p.fill(l, x, y, w, 1, cell(T::ZIGZAG, pal)); }
-
-// A Memphis palette: a neon face, black, an accent that clashes on purpose, white.
-static void memphis(Ppu& p, uint8_t pal, uint8_t face, uint8_t accent) { p.setBgPalette(pal, face, BLACK, accent, WHITE); }
-
-static void touchRing(Ppu& p, uint8_t slot, int cx, int cy, int age) {
-  Sprite& s = p.sprite(slot);
-  s.x = int16_t(cx - 8), s.y = int16_t(cy - 8);
-  s.pal = 0;
-  if (age < 3) s.tile = T::SPR_RING, s.flags = S_BIG;
-  else if (age < 6) s.tile = T::SPR_RING2, s.flags = S_BIG;
-  else s.flags = S_HIDDEN;
-}
-
-static void big(Ppu& p, Ppu::Layer l, int x, int y, char ch, uint8_t pal) {
-  const int g = int(strchr("0123456789*#", ch) - "0123456789*#");
-  mc::ppu::block(p, l, x, y, 2, 2, T::big(g), pal);
+  look::statusBar(p, chr, ox, look::StatusLine{key, bpm, bar, beat, level, load});
 }
 
 // ---------------------------------------------------------------------------------------------
 // Home: the mixer, a 3 x 3 grid of apps.
-
-struct App { const char* name; uint8_t face, accent; };
-static const App APPS[9] = {
-    {"PHONE", m(2, ORANGE), m(2, CYAN)}, {"ARCADE", m(2, MAGENTA), m(2, AMBER)}, {"LAB", m(2, LIME), m(1, VIOLET)},
-    {"DANCE", m(2, CYAN), m(2, MAGENTA)}, {"JETS", m(2, AMBER), m(1, BLUE)},      {"MODEM", m(1, GREY), m(0, GREY)},
-    {"OPTIONS", m(2, VIOLET), m(2, AMBER)}, {"", 0, 0}, {"", 0, 0},
-};
 
 static void homePalettes(Ppu& p) {
   for (int i = 0; i < 7; ++i) memphis(p, uint8_t(1 + i), APPS[i].face, APPS[i].accent);

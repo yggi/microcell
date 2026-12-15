@@ -1,28 +1,58 @@
-# pocketcell
+# cell-phone
 
-The groove phone on a classic **Cheap Yellow Display** (ESP32-2432S028R): a retrofuturistic 8-bit pseudo-smartphone whose apps are sound toys on the chip synth, each playing on in the background so switching between them builds a groove. The plan: [docs/cell-phone.md](../../docs/cell-phone.md), tracked in [#42](https://github.com/yggi/microcell/issues/42). `pocketcell` is a working name.
+The groove phone on a classic **Cheap Yellow Display** (ESP32-2432S028R): a retrofuturistic 8-bit pseudo-smartphone whose apps are sound toys on the chip synth, each playing on in the background so switching between them builds a groove. The plan: [docs/cell-phone.md](../../docs/cell-phone.md), tracked in [#42](https://github.com/yggi/microcell/issues/42). In code the device is `cellphone` (its working name was `pocketcell`).
 
-**Today pocketcell is its hardware and capabilities test**: one firmware that checks every part of the board the phone would use, on its own screen, one by one, and measures what the concept depends on. It stays as the phone's test mode once the apps exist. It has run on a USB-C CYD (panel `ILI9342 inv`); the results are in the plan.
+Its look: an NES as the operating system of a 90s feature phone, dressed by the Memphis group. The whole screen is drawn by the **picture chip** (`lib/microcell_core/src/microcell/ppu/`), an NES-like engine: 8 × 8 tiles of 2 bits, a 64-colour master palette, eight background and eight sprite palettes of four colours, two background layers and 64 sprites, rendered line by line into only the cells that changed, so there is no frame buffer and the panel gets little to redraw. Changes of screen are tile wipes; flashes are palette effects.
 
-The board: an ESP32 (4 MB flash, no PSRAM), a 2.8" 320 × 240 SPI panel, an XPT2046 resistive touch panel, a CH340 USB serial bridge (so no USB MIDI, ever), a speaker plug behind an SC8002B amplifier on the DAC's GPIO26, a microSD slot, an RGB LED, a light sensor. Pins in `src/board_cyd.h`, from cheapyellowdisplay.co.uk and espboards.dev, not yet confirmed on a unit.
+The board: an ESP32 (4 MB flash, no PSRAM), a 2.8" 320 × 240 SPI panel held upright, an XPT2046 resistive touch panel, a CH340 USB serial bridge (so no USB MIDI, ever), a speaker plug behind an SC8002B amplifier on the DAC's GPIO26, a microSD slot, an RGB LED, a light sensor. Pins in `src/board_cyd.h`.
 
 ## Build and flash
 
 ```bash
 nix-shell ../../shell.nix
 pio run -e cyd -t upload
-pio device monitor              # the report, at 115200
+pio device monitor              # at 115200
+pio test -e native              # the shell and the band on the computer
 ```
 
-Or from a browser: the flasher (microcell's Pages, `/flasher/`) lists pocketcell once a build is published.
+Or from a browser: the flasher (microcell's Pages, `/flasher/`) lists cell-phone once a build is published.
 
-The first start asks for the touch calibration: tap the centre of four crosses (a stylus or a fingernail is best). It is kept; to redo it, press **BOOT** within two seconds of it starting, while the screen asks (not held through reset: that is the ROM's download mode), type **`calibrate`** on the serial port, or tap *Calibrate* in the Touch check.
+The first start (and the first after the rename) asks for the touch calibration upright: tap the centre of four crosses (a stylus or a fingernail is best). It is kept; to redo it, press **BOOT** within two seconds of starting, while the screen asks (not held through reset: that is the ROM's download mode), or type **`calibrate`** on the serial port. The panel type and SPI clock chosen under the working name are taken over.
+
+## Using it
+
+- **Home is the mixer**: a 3 × 3 grid, one card an app (six apps and Options; two places for apps to come). Each app is a track of the groove and plays all the time; its card flashes on its notes. **Tap** opens it, a **long press** mutes it (the card greys), a **vertical drag** sets its level (the meter). The block on top shows the SIM, the chord loop and the bar playing.
+- **An app**, until its own screen exists (steps 3 to 6 of the plan), is its track's editor: the 16 steps on lanes (drums: kick, snare, hat, zap; bass: scale degrees over the bar's chord; melody: the chord's tones; chords: hit or hold; arps; noise), its three sounds (chip presets), the level, mute, *Demo* and *Clear*.
+- **Options** holds what every app shares: tempo, swing, key, scale, the chord loop, the volume (1/16 to start), how often a call rings (step 7), the SIM slot, and *About + Test*. Tap a row to pick it; then its left half lowers the value and its right half raises it (hold to repeat). *SAVE* keeps the groove in the SIM slot shown; choosing a slot loads it, and an empty slot keeps the groove playing for *SAVE* to put there.
+- **About** shows the version, the panel, the audio task's budget and the voices sounding, and the button into the hardware test.
+- **BOOT** and the house at the bottom are home; *BACK* at the bottom left goes back.
+- Every press answers at once: a ring at the finger, the block it hit sunk into its shadow.
+- The groove as it is (every track, the settings, the slot) is kept three seconds after the last change and comes back at the next start. Four SIM slots live in NVS.
+
+### Sound and budget
+
+Six chips (one a track, 13 voices as planned: phone 1, arcade 3, lab 3, dance 2, jets 2, modem 2) render on core 0 at 32 kHz in blocks of 64 samples, stepped by the groove's clock exactly where each sixteenth begins, summed with a soft knee and played through the DAC at the master volume. After 0.2 s of silence the DAC turns off (it hisses when idle) while the clock runs on. The budget is printed every ten seconds and on **`budget`**:
+
+```
+cellphone budget: render <avg> us (at most <max>) of 2000 us = <n>% of a core; voices <v> at most
+```
+
+### Serial commands (115200, then Enter)
+
+| Command | What it does |
+| --- | --- |
+| `panel N` | the panel type (below), kept, with a restart |
+| `spi N` | the panel's SPI clock in MHz (10..80), kept, with a restart |
+| `turn` | the picture upside down (and a new calibration) |
+| `calibrate` | the touch calibration again |
+| `test` | the hardware test, once |
+| `budget` | the audio task's budget now |
 
 ### The panel type
 
 Revisions carry different panel controllers, and the wrong one shows a scrambled, mirrored or inverted picture rather than failing. The type is kept in prefs; change it without touch in either of two ways:
 
-- **BOOT** on the calibration screen tries the next type and restarts (it stays on the calibration screen until one shows the crosses where they belong);
+- **BOOT** on the test mode's calibration screen tries the next type and restarts;
 - **`panel N`** typed on the serial port (115200, then Enter), from any screen.
 
 | N | Panel | Seen on |
@@ -34,13 +64,13 @@ Revisions carry different panel controllers, and the wrong one shows a scrambled
 | 4 | ILI9342 (320 × 240 natively) | the USB-C revision (openHASP issue 544, ESPHome users); as ILI9341 it shows a mirrored portrait picture with noise along the bottom |
 | 5 | ILI9342, colours inverted | |
 
-Once the picture is right, the Display check's *Panel* button cycles the same list.
+The test's Display check has a *Panel* button that cycles the same list.
 
-The panel's SPI write clock is 40 MHz; **`spi 55`** or **`spi 80`** on the serial port tries faster (kept, with a restart; `spi 40` goes back). The CYD has no tearing-effect line from the panel, so a full-frame redraw tears whatever the clock; the phone will redraw only what moves.
+The panel's SPI write clock is 80 MHz (Sebastian's unit ran it in the hardware test); **`spi 40`** on the serial port goes back to the safe clock (kept, with a restart). The CYD has no tearing-effect line from the panel, so the shell redraws only the cells that change.
 
-## The test
+## Test mode: the hardware test
 
-The list of checks fills the screen in two columns; tap one to open it. **< label** at the top left goes back to the list, **Report** at the top right shows the whole report (and prints it). Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply (no card, no jumper).
+*Options > About + Test > Hardware test* (or **`test`** on the serial port) restarts into the hardware and capabilities test, landscape, with its own touch calibration; the next restart is the phone again. The list of checks fills the screen in two columns; tap one to open it. **< label** at the top left goes back to the list, **Report** at the top right shows the whole report (and prints it). Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply (no card, no jumper).
 
 | Check | What it proves | How it decides |
 | --- | --- | --- |
@@ -66,20 +96,22 @@ The test itself is `mc::hwtest` (`lib/microcell_core/src/microcell/hwtest/`), th
 Every result is also a line on the USB serial port; *Report* prints them all:
 
 ```
-pocketcell hardware test 0.0.1-test, board CYD (panel ILI9341)
-pocketcell check chip pass: ESP32 rev 3.1, 2 cores 240 MHz, flash 4 MB, PSRAM 0 KB, ...
-pocketcell check budget pass: a chip takes 9.5% of a core; voices in 60%: 24 at 32k, ...
+cellphone hardware test 0.0.2-shell, board CYD (panel ILI9341)
+cellphone check chip pass: ESP32 rev 3.1, 2 cores 240 MHz, flash 4 MB, PSRAM 0 KB, ...
+cellphone check budget pass: a chip takes 9.5% of a core; voices in 60%: 24 at 32k, ...
 ...
-pocketcell summary 12 pass, 0 FAIL, 2 skipped, 0 open
+cellphone summary 12 pass, 0 FAIL, 2 skipped, 0 open
 ```
 
-Paste the report into the project thread: the groove phone's sample rate, voice count and frame budget are planned from it.
+It ran on a USB-C CYD (panel `ILI9342 inv`) on 2026-12-15; the results are in the plan.
 
-## Concept art
+## On the computer
 
-The phone's screens are drawn by the picture chip (`lib/microcell_core/src/microcell/ppu/`: 8 × 8 tiles in four banks, a 64-colour master palette, 8 + 8 four-colour palettes, a scrolling map split into bands, a window and 64 sprites, pushed to the panel a dirty cell row at a time). `tools/render_screens.cpp` draws the concept screens with it on the desktop, through the same `flush()` the panel will get, and checks every frame against a full render:
+`tools/shell_walk.cpp` runs the handset's own shell and band with a scripted finger at 30 frames a second: every frame pushed through the same `flush()` the panel gets, checked against a full render, written as a picture, and the groove written as a WAV. `tools/render_screens.cpp` draws the concept art (the apps' screens to come) the same way:
 
 ```bash
+g++ -std=c++17 -O2 -I ../../lib/microcell_core/src -I src tools/shell_walk.cpp -o /tmp/shell_walk
+mkdir -p /tmp/shell && /tmp/shell_walk /tmp/shell                 # frame-NNNN.ppm, groove.wav
 g++ -std=c++17 -O2 -I ../../lib/microcell_core/src -I src tools/render_screens.cpp -o /tmp/render_screens
 mkdir -p /tmp/cellphone && /tmp/render_screens /tmp/cellphone   # PPM stills, a walk-through, the CHR sheet
 ```
