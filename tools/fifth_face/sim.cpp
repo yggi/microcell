@@ -1,0 +1,23 @@
+// fifth's face drawn on the computer (tools/fifth_face/run.sh): face_view.h as the device runs it,
+// its drawing calls printed, a made-up state (playing, track 1, a few steps, track 3 muted).
+#include <fstream>
+#include <sstream>
+#include "face_view.h"
+#include "controls.h"
+int main(int argc, char** argv) {
+  std::ifstream in(argv[1]); std::stringstream ss; ss << in.rdbuf();
+  mc::ui::Face f; std::string err;
+  if (!mc::ui::readFace(ss.str(), f, err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
+  static mc::ControlTable table(fifth::FIFTH);
+  fifth::FaceView v(table, f);
+  v.setBounds(mc::ui::Rect{0, 64, 1280, 656});
+  if (argc > 2) v.choose(argv[2]);
+  fifth::FaceState s;
+  for (uint16_t i = 0; i < table.size(); ++i) s.values[i] = table.at(i).def;
+  s.values[table.indexOfNrpn(1)] = 1; s.playing = true; s.curStep = 5; s.steps = 0x9191; s.track = 0;
+  s.values[table.indexOfNrpn(0x100 + 0x20 * 2 + 13)] = 1;
+  const char* labels[8] = {"SAM 1","SAM 2","SAM 3","DRUMS","EXT 1","EXT 2","EXT 3","EXT 4"};
+  for (int t = 0; t < 8; ++t) snprintf(s.trackLabels[t], 8, "%s", labels[t]);
+  snprintf(s.screen, sizeof(s.screen), "120 bpm  playing  T1 SAM 1");
+  v.draw(s);
+}
