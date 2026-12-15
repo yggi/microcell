@@ -71,34 +71,28 @@ struct Touch {
 // Cells: a home card's centre, an app screen's step, a soft key.
 constexpr int cardCx(int i) { return (1 + (i % 3) * 10) * 8 + 36; }
 constexpr int cardCy(int i) { return (7 + (i / 3) * 10) * 8 + 40; }
-// The lab's verbs and parts.
-constexpr int verbX(int i) { return (2 + (i % 3) * 5) * 8 + 8; }
-constexpr int verbY(int i) { return (31 + (i / 3) * 3) * 8 + 4; }
-enum { LOOK, PUSH, PULL, TURN, USE, KICK };
+// The arcade's pad: up, right, down, left; the action button.
+constexpr int UPX = 68, UPY = 236, RX = 92, RY = 256, DX = 68, DY = 276, LX = 44, LY = 256, AX = 200, AY = 244;
 const Touch SCRIPT[] = {
     {40, 43, 120, 200, 120, 200, "push the start screen"},
-    {75, 78, cardCx(2), cardCy(2), cardCx(2), cardCy(2), "tap LAB"},
-    {130, 133, 100, 46, 0, 0, "LOOK at the hammer"},
-    {190, 193, verbX(PUSH), verbY(PUSH), 0, 0, "PUSH"},
-    {205, 208, 100, 46, 0, 0, "the hammer: a peg more"},
-    {250, 253, 148, 40, 0, 0, "the vent: a peg more"},
-    {300, 303, verbX(TURN), verbY(TURN), 0, 0, "TURN"},
-    {315, 318, 96, 144, 0, 0, "the hat's wheel a notch"},
-    {345, 348, 96, 144, 0, 0, "and another"},
-    {380, 383, verbX(USE), verbY(USE), 0, 0, "USE"},
-    {395, 398, 220, 100, 0, 0, "the coils: BZZZT"},
-    {440, 443, 22 * 8, 31 * 8, 0, 0, "the C64 cartridge"},
-    {500, 503, verbX(KICK), verbY(KICK), 0, 0, "KICK"},
-    {515, 518, 52, 150, 0, 0, "the tanks: percussive maintenance"},
-    {580, 583, verbX(USE), verbY(USE), 0, 0, "USE"},
-    {595, 598, 196, 156, 0, 0, "the flywheel: the machine stops"},
-    {650, 653, 196, 156, 0, 0, "and starts again"},
-    {700, 703, 40, 200, 0, 0, "walk over there"},
-    {740, 790, 80, 28, 110, 22, "hold the shelf: a crack", 25},
-    {830, 833, 120, 38 * 8 + 4, 0, 0, "FIX SCREEN"},
-    {860, 863, 36, 38 * 8 + 4, 0, 0, "BACK"},
+    {75, 78, cardCx(1), cardCy(1), cardCx(1), cardCy(1), "tap ARCADE"},
+    {120, 168, DX, DY, 0, 0, "dig down into the topsoil"},
+    {175, 178, AX, AY, 0, 0, "FLAG: this bar is the spot's triad"},
+    {200, 248, LX, LY, 0, 0, "dig left"},
+    {255, 330, DX, DY, 0, 0, "down into the clay"},
+    {340, 343, AX, AY, 0, 0, "FLAG: a seventh"},
+    {360, 430, RX, RY, 0, 0, "dig right under the rock"},
+    {440, 520, DX, DY, 0, 0, "down into the rock layer"},
+    {525, 528, AX, AY, 0, 0, "FLAG: a sus4"},
+    {545, 620, RX, RY, 0, 0, "dig right"},
+    {625, 700, DX, DY, 0, 0, "down to the magma"},
+    {705, 708, AX, AY, 0, 0, "FLAG: a sus2"},
+    {720, 820, LX, LY, 0, 0, "run left along the bottom"},
+    {830, 880, 150, 60, 180, 50, "hold the dig: a crack", 25},
+    {930, 933, 120, 38 * 8 + 4, 0, 0, "FIX SCREEN"},
+    {960, 963, 36, 38 * 8 + 4, 0, 0, "BACK"},
 };
-constexpr int SCRIPT_END = 900;
+constexpr int SCRIPT_END = 1000;
 constexpr int FRAMES = SCRIPT_END + 30 * 3;
 
 }  // namespace
@@ -110,6 +104,9 @@ int main(int argc, char** argv) {
   static Ppu ppu;
   static cellphone::Band band;
   FakeHost host;
+  // a new SIM is silent: the bass and the drums start from their demos here, to hear the chords among them
+  groove::demoPattern(groove::BASS, band.sim.tracks[groove::BASS].pattern);
+  groove::demoPattern(groove::DRUMS, band.sim.tracks[groove::DRUMS].pattern);
   band.begin();
   static Shell shell(ppu, chr, band, host);
   shell.begin(0);
@@ -160,14 +157,14 @@ int main(int argc, char** argv) {
   writeWav(out + "/groove.wav", audio, cellphone::Band::RATE);
   printf("%d frames: %ld cells pushed on average (%ld%%), %d at most after the first; %d frames wrong; groove kept %d times\n", FRAMES,
          cellsTotal / FRAMES, cellsTotal * 100 / FRAMES / (COLS * ROWS), cellsMax, bad, host.keeps);
-  printf("lab wheels %02x %02x %02x %02x, kit %d, machine %s\n", band.sim.tracks[2].knob[0], band.sim.tracks[2].knob[1], band.sim.tracks[2].knob[2],
-         band.sim.tracks[2].knob[3], band.sim.tracks[2].sound, band.sim.tracks[2].mute ? "off" : "on");
-  printf("bass pattern %02x %02x %02x %02x, cutoff %d, decay %d\n", band.sim.tracks[0].pattern[0], band.sim.tracks[0].pattern[1],
-         band.sim.tracks[0].pattern[2], band.sim.tracks[0].pattern[3], band.sim.tracks[0].knob[0], band.sim.tracks[0].knob[3]);
-  printf("contacts used %d%d%d%d%d%d%d%d%d\n", band.sim.book[0].used, band.sim.book[1].used, band.sim.book[2].used, band.sim.book[3].used,
-         band.sim.book[4].used, band.sim.book[5].used, band.sim.book[6].used, band.sim.book[7].used, band.sim.book[8].used);
-  printf("tempo now %d, DANCE level %d, LAB step 3 %d, cracks %d, apps closed at the end %d %d %d %d %d %d\n", band.sim.settings.bpm,
-         band.sim.tracks[3].level, band.sim.tracks[2].pattern[2], shell.cracks(), band.closed(0), band.closed(1), band.closed(2),
-         band.closed(3), band.closed(4), band.closed(5));
+  const groove::Settings& st = band.sim.settings;
+  for (int b = 0; b < groove::LOOP_BARS; ++b) {
+    char name[8];
+    groove::chordName(st, st.loop.bar[b], name);
+    printf("bar %d: %s\n", b + 1, name);
+  }
+  printf("chords pattern %02x %02x %02x %02x, sound %d; digger at %d,%d, bugs popped %d, gems %d, cracks %d\n", band.sim.tracks[1].pattern[0],
+         band.sim.tracks[1].pattern[1], band.sim.tracks[1].pattern[2], band.sim.tracks[1].pattern[3], band.sim.tracks[1].sound,
+         shell.arcade().diggerX(), shell.arcade().diggerY(), shell.arcade().pops(), shell.arcade().found(), shell.cracks());
   return bad ? 1 : 0;
 }

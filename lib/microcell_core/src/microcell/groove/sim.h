@@ -90,13 +90,12 @@ inline bool unpack(const uint8_t in[SIM_BYTES], Sim& sim) {
   return true;
 }
 
-// The groove a new phone starts with: the defaults, every role's demo pattern, three contacts.
+// A new SIM: every voice empty (no steps, the lab's wheels without pegs), the shared defaults,
+// and three contacts a new phone knows. The handset starts with one at every power-on.
 inline Sim freshSim() {
   Sim sim;
-  for (int r = 0; r < ROLE_COUNT; ++r) demoPattern(Role(r), sim.tracks[r].pattern);
   sim.tracks[NOISE].mute = 1;  // the modem waits to be let in
-  memcpy(sim.tracks[DRUMS].knob, DRUM_WHEELS, KNOBS);  // the lab's machine as it was left
-  wheelsPattern(sim.tracks[DRUMS].knob, sim.tracks[DRUMS].pattern);
+  for (int v = 0; v < KNOBS; ++v) sim.tracks[DRUMS].knob[v] = wheel(0, wheelTurn(DRUM_WHEELS[v]));
   static const uint8_t BOOK[3][16] = {
       {1, 0, 1, 0x88, 0, 1, 0x45, 0, 1, 0, 1, 0x88, 0, 3, 0x44, 0},           // octave jumps
       {0x81, 0x41, 3, 0, 5, 0x44, 0x83, 0, 1, 0x41, 7, 0, 0x85, 0x44, 3, 0},  // acid, slides

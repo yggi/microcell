@@ -33,6 +33,7 @@ static constexpr uint16_t SIGNAL = 0xA0;      // five: 0..4 bars
 static constexpr uint16_t BATTERY = 0xA5;     // two, redrawn with the load (CHR-RAM)
 static constexpr uint16_t NOTE = 0xA8, ARROW_L = 0xA9, ARROW_R = 0xAA, HOME = 0xAB, SPEAKER = 0xAC, DOT = 0xAD;
 static constexpr uint16_t SLIDER = 0xB0;      // track, knob, track lit
+static constexpr uint16_t DIRT = 0xD0, DIRT2 = 0xD1, GRASS = 0xD2;  // the arcade's ground: earth (two), the grass edge
 // bank 1: icon i at its 3 x 3 block; a dark font (ink 1, shadow 2) for text on neon faces
 static constexpr uint16_t ICONS = 0x100;
 static constexpr uint16_t DARK_FONT = 0x1A0;  // its first glyph (a space)
@@ -44,6 +45,7 @@ static constexpr uint16_t SPR = 0x200;
 static constexpr uint16_t SPR_RING = SPR + 0, SPR_RING2 = SPR + 2, SPR_HAND = SPR + 4, SPR_HERO = SPR + 6, SPR_SCI = SPR + 8;  // sci: +32 its legs
 static constexpr uint16_t SPR_NOTE = SPR + 10, SPR_PISTON = SPR + 12, SPR_STEAM = SPR + 14, SPR_BOLT = SPR + 32, SPR_BUBBLE = SPR + 34;
 static constexpr uint16_t SPR_BLOB = SPR + 36, SPR_DROP = SPR + 38, SPR_CRACK = SPR + 42, SPR_CRACK_ARM = SPR + 44;  // the broken screen
+static constexpr uint16_t SPR_BUG = SPR + 64, SPR_BUG2 = SPR + 66, SPR_PUFF = SPR + 68, SPR_ROCK = SPR + 70, SPR_GEM = SPR + 72, SPR_FLAG = SPR + 74;  // the arcade
 static constexpr uint16_t TITLE = POOL2;  // the start screen's big letters, inked when it shows
 // bank 3
 static constexpr uint16_t BIG = 0x300;  // big glyphs "0123456789*#" 2 x 2 tiles, 8 to a sheet row
@@ -229,6 +231,16 @@ inline void ink(Chr& c) {
   sprite(SPR_BLOB, art::SPR_BLOB, 2);
   sprite(SPR_CRACK, art::SPR_CRACK, 2);
   sprite(SPR_CRACK_ARM, art::SPR_CRACK_ARM, 2);
+  sprite(SPR_BUG, art::SPR_BUG, 2);
+  sprite(SPR_BUG2, art::SPR_BUG2, 2);
+  sprite(SPR_PUFF, art::SPR_PUFF, 2);
+  sprite(SPR_ROCK, art::SPR_ROCK, 2);
+  sprite(SPR_GEM, art::SPR_GEM, 2);
+  sprite(SPR_FLAG, art::SPR_FLAG, 2);
+  // earth: a dark face with pebbles (2) and their shadows (1); grass over the top row
+  fillTile(c.tile(DIRT), [](int x, int y) -> uint8_t { return ((x == 1 && y == 1) || (x == 5 && y == 4) || (x == 2 && y == 6)) ? 2 : (((x == 1 && y == 2) || (x == 5 && y == 5) || (x == 2 && y == 7)) ? 1 : 0); });
+  fillTile(c.tile(DIRT2), [](int x, int y) -> uint8_t { return ((x == 6 && y == 1) || (x == 3 && y == 3) || (x == 0 && y == 5)) ? 2 : (((x == 6 && y == 2) || (x == 3 && y == 4)) ? 1 : (x == 7 && y == 7 ? 3 : 0)); });
+  fillTile(c.tile(GRASS), [](int x, int y) -> uint8_t { return y < 2 ? 3 : (y == 2 ? ((x & 1) ? 3 : 2) : (y == 3 ? 2 : 0)); });
   {
     const char* const* rows = art::SPR_DROP;
     inkTiles(c.tile(SPR_DROP), rows, 1, 1);

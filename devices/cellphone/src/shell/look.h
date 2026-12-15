@@ -39,15 +39,20 @@ static const App APPS[APP_COUNT] = {
 // A Memphis palette.
 inline void memphis(Ppu& p, uint8_t pal, uint8_t face, uint8_t accent) { p.setBgPalette(pal, face, BLACK, accent, WHITE); }
 
-// The palettes every screen keeps: background 0 for text, bars and the backdrop; the sprites'.
-inline void basePalettes(Ppu& p) {
-  p.setBgPalette(0, BLACK, m(0, VIOLET), m(2, MAGENTA), WHITE);
-  p.setSpritePalette(0, 0, m(1, VIOLET), m(2, CYAN), WHITE);     // touch rings, sparks
+// The sprites' palettes 1-5 (an app may repaint them; a screen change puts them back).
+inline void spritePalettes(Ppu& p) {
   p.setSpritePalette(1, 0, BLACK, m(1, MAGENTA), m(2, AMBER));   // notes
   p.setSpritePalette(2, 0, BLACK, m(2, WOOD), WHITE);            // the pointer, the scientist
   p.setSpritePalette(3, 0, BLACK, m(1, CYAN), m(2, AMBER));      // the hero
   p.setSpritePalette(4, 0, BLACK, m(1, GREY), m(2, GREY));       // the piston
   p.setSpritePalette(5, 0, m(1, GREY), m(2, GREY), WHITE);       // steam
+}
+
+// The palettes every screen keeps: background 0 for text, bars and the backdrop; the sprites'.
+inline void basePalettes(Ppu& p) {
+  p.setBgPalette(0, BLACK, m(0, VIOLET), m(2, MAGENTA), WHITE);
+  p.setSpritePalette(0, 0, m(1, VIOLET), m(2, CYAN), WHITE);     // touch rings, sparks
+  spritePalettes(p);
   p.setSpritePalette(6, 0, WHITE, WHITE, WHITE);                 // bubbles
 }
 
