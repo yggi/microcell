@@ -15,7 +15,7 @@ enum Role : uint8_t { BASS = 0, CHORDS, DRUMS, MELODY, ARPS, NOISE, OFFICE, ROLE
 static const char* const ROLE_NAMES[ROLE_COUNT] = {"BASS", "CHORDS", "DRUMS", "MELODY", "ARPS", "NOISE", "OFFICE"};
 // Voices a role's chip uses (docs/cell-phone.md); NOISE and OFFICE play on synths of their own
 // (the device's line and office sounds), not on a chip.
-static constexpr uint8_t ROLE_VOICES[ROLE_COUNT] = {1, 3, 3, 2, 2, 2, 0};
+static constexpr uint8_t ROLE_VOICES[ROLE_COUNT] = {1, 3, 3, 2, 2, 0, 0};
 
 // The office: four machines, each with eight steps of its own and its own pace (sixteenths a
 // step), so they phase against each other and the bar. In an OFFICE track, pattern[0..7] are the

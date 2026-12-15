@@ -440,6 +440,46 @@ void test_office_processes_paper() {
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
+// The modem: ATDT dials (DTMF, the handshake) and connects; bits are the packets; ATH hangs up.
+void test_modem_dials_the_bbs() {
+  start();
+  tap(cardX(5), cardY(5));
+  frames(10);
+  TEST_ASSERT_EQUAL(groove::NOISE, shell->screen());
+  groove::Track& tr = band.sim.tracks[groove::NOISE];
+  TEST_ASSERT_EQUAL(1, tr.mute);  // a new SIM: the modem waits
+  tap(3 * 8, 33 * 8 + 4);         // ATDT
+  frames(3);
+  TEST_ASSERT_EQUAL(0, tr.mute);
+  TEST_ASSERT_EQUAL(Dialup::DIALING, band.line().state());
+  bool connected = false;
+  for (int i = 0; i < 400 && !connected; ++i) frame(), connected = band.line().state() == Dialup::ONLINE;
+  TEST_ASSERT_TRUE(connected);
+  frames(2);
+  bool said = false;
+  for (int l = 0; l < Modem::LINES; ++l) said |= strncmp(shell->modem().lineAt(l), "CONNECT", 7) == 0;
+  TEST_ASSERT_TRUE(said);
+  tap(7 * 8 + 4, 27 * 8 + 4);  // the first byte's second bit: a burst, then held
+  TEST_ASSERT_EQUAL(1, tr.pattern[1]);
+  tap(7 * 8 + 4, 27 * 8 + 4);
+  TEST_ASSERT_EQUAL(2, tr.pattern[1]);
+  for (int i = 0; i < 8; ++i) shell->touch(true, 150 - i * 12, 22 * 8 + 4, now), frame();  // BAUD down
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(tr.knob[0] < 128);
+  frames(30);
+  TEST_ASSERT_TRUE(band.peak(groove::NOISE) > 0);
+  tap(15 * 8, 33 * 8 + 4);  // +++
+  frames(2);
+  TEST_ASSERT_EQUAL(Dialup::ESCAPED, band.line().state());
+  tap(21 * 8, 33 * 8 + 4);  // ATH
+  frames(6);
+  TEST_ASSERT_EQUAL(Dialup::HUNG_UP, band.line().state());
+  TEST_ASSERT_EQUAL_STRING("NO CARRIER", shell->modem().lineAt(Modem::LINES - 1));
+  hold(120, 60, 25);  // the terminal is glass
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
 // Options from the status bar: tapped, or pulled down; BACK returns to the app.
 void test_options_from_the_status_bar() {
   start();
@@ -461,12 +501,13 @@ void test_band_plays_in_time() {
   for (int t = 0; t < groove::ROLE_COUNT; ++t) groove::demoPattern(groove::Role(t), band.sim.tracks[t].pattern);
   band.sim.settings.bpm = 120;
   band.begin();
+  const uint8_t modemHits = band.hits(groove::NOISE);
   int16_t buf[cellphone::Band::BLOCK];
   for (int i = 0; i < 500; ++i) band.render(buf, cellphone::Band::BLOCK);  // 1 s: 8 sixteenths at 120
   TEST_ASSERT_EQUAL(8, band.step());
   TEST_ASSERT_TRUE(band.hits(groove::DRUMS) > 0);
   TEST_ASSERT_TRUE(band.mixPeak() > 0 || band.peak(groove::BASS) > 0);
-  TEST_ASSERT_EQUAL(0, band.hits(groove::NOISE));  // the modem starts muted
+  TEST_ASSERT_EQUAL(modemHits, band.hits(groove::NOISE));  // the modem starts muted
 }
 
 void test_glitch_effects() {
@@ -515,6 +556,7 @@ int main() {
   RUN_TEST(test_sleep_plays_a_cadence_and_closes_all);
   RUN_TEST(test_arcade_digs_for_chords);
   RUN_TEST(test_office_processes_paper);
+  RUN_TEST(test_modem_dials_the_bbs);
   RUN_TEST(test_options_from_the_status_bar);
   RUN_TEST(test_band_plays_in_time);
   RUN_TEST(test_glitch_effects);

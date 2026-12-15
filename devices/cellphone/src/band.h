@@ -20,6 +20,7 @@
 #include <microcell/groove/tracks.h>
 #include <microcell/mix/sum.h>
 
+#include "dialup.h"
 #include "foley.h"
 #include "glitch.h"
 #include "line.h"
@@ -50,10 +51,14 @@ public:
   // The touch sounds, minimal: a click for a finger down, a softer tick when lifted, a short
   // crunch for a crack, a click for the screen fixed. `y` the height on the screen (0 top .. 255
   // bottom): a little brighter higher up.
-  enum Touch : uint8_t { DOWN = 0, UP, CRACK, FIX, NOTE, DTMF };
+  enum Touch : uint8_t { DOWN = 0, UP, CRACK, FIX, NOTE, DTMF, AT };
   void touchSound(Touch kind, uint8_t y) { queue(uint16_t(kind << 12 | y)); }
   // A keypad key's DTMF tone ('0'..'9', '*', '#'), on the line, heard over everything.
   void dtmf(char key) { queue(uint16_t(DTMF << 12 | uint8_t(key))); }
+  // An AT command typed on the modem (Dialup::Command).
+  void modem(uint8_t command) { queue(uint16_t(AT << 12 | command)); }
+  // The modem's line as the screen reads it: its state, where its script is, the data going by.
+  const Dialup& line() const { return dialup_; }
   // A step value played now on track `t`'s chip, as its pattern would (an app's key pressed).
   void preview(int t, uint8_t value) { queue(uint16_t(NOTE << 12 | (t & 7) << 8 | value)); }
 
@@ -112,6 +117,7 @@ public:
       sim = pending_;
       hasPending_.store(false, std::memory_order_relaxed);
       for (auto& c : chip_) c.allNotesOff();
+      dialup_.restart();
       clock_.restart();
       applySounds();
       clock_.set(sim.settings);
@@ -119,6 +125,7 @@ public:
     }
     applySounds();
     clock_.set(sim.settings);
+    dialup_.setStepLength((clock_.length(0) + clock_.length(1)) / 2);
     touchSounds();
     bool anyOpen = false;
     for (int t = 0; t < TRACKS; ++t) anyOpen |= open_[t];
@@ -146,6 +153,7 @@ public:
         if (closed(t)) continue;  // a closed app costs nothing
         int16_t* tmp = scratch_;
         if (t == groove::OFFICE) foley_.render(tmp, k);
+        else if (t == groove::NOISE) dialup_.render(tmp, k);
         else chip_[t].render(tmp, k);
         const groove::Track& tr = sim.tracks[t];
         const uint16_t pk = mc::mix::peak(tmp, k);
@@ -247,11 +255,16 @@ private:
     }
   }
 
-  // A step of track `t` on its instrument (a chip, or the office's machines); true if it played.
+  // A step of track `t` on its instrument (a chip, the office's machines, or the modem's line); true if it played.
   bool playOn(int t, const groove::Track& tr, const groove::Settings& s, uint32_t step) {
     if (t == groove::OFFICE) {
       Played<Foley> out{foley_};
       groove::play(groove::OFFICE, tr, s, step, out);
+      return out.any;
+    }
+    if (t == groove::NOISE) {
+      Played<Dialup> out{dialup_};
+      groove::play(groove::NOISE, tr, s, step, out);
       return out.any;
     }
     Counted out{chip_[t]};
@@ -276,6 +289,11 @@ private:
       if (t == groove::OFFICE) {  // the machines: PAPER, INK, the room
         if (s != applied_[t] || appliedKnob_[t][0] != tr.knob[0] || appliedKnob_[t][1] != tr.knob[1])
           applied_[t] = s, appliedKnob_[t][0] = tr.knob[0], appliedKnob_[t][1] = tr.knob[1], foley_.setMacros(tr.knob[0], tr.knob[1], s);
+        continue;
+      }
+      if (t == groove::NOISE) {  // the modem: BAUD, ENCODING, the line
+        if (s != applied_[t] || appliedKnob_[t][0] != tr.knob[0] || appliedKnob_[t][1] != tr.knob[1])
+          applied_[t] = s, appliedKnob_[t][0] = tr.knob[0], appliedKnob_[t][1] = tr.knob[1], dialup_.setMacros(tr.knob[0], tr.knob[1], s);
         continue;
       }
       const uint8_t preset = groove::soundPreset(groove::Role(t), s);
@@ -323,8 +341,17 @@ private:
         groove::Track one = sim.tracks[tr];
         memset(one.pattern, 0, sizeof one.pattern);
         one.pattern[step_ % 16] = uint8_t(e & 0xFF);
+        if (tr == groove::NOISE) {
+          Played<Dialup> out{dialup_};
+          groove::play(groove::NOISE, one, sim.settings, step_, out);
+          continue;
+        }
         Counted out{chip_[tr]};
         groove::play(groove::Role(tr), one, sim.settings, step_, out);
+        continue;
+      }
+      if ((e >> 12) == AT) {
+        dialup_.command(uint8_t(e & 0xFF));
         continue;
       }
       if ((e >> 12) == DTMF) {
@@ -370,6 +397,7 @@ private:
   int32_t soloGain_[TRACKS];
   volatile int8_t solo_ = -1;
   Foley foley_{float(RATE)};
+  Dialup dialup_{float(RATE)};
   Dtmf dtmf_{float(RATE)};
   std::atomic<uint8_t> uiHead_{0}, uiTail_{0};
   volatile bool open_[TRACKS];

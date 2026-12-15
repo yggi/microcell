@@ -34,6 +34,7 @@
 #include "dots.h"
 #include "lab.h"
 #include "look.h"
+#include "modem.h"
 #include "office.h"
 
 namespace cellphone {
@@ -100,6 +101,7 @@ public:
     return n;
   }
   Arcade& arcade() { return arcade_; }  // for the tests and the walk
+  Modem& modem() { return modem_; }
   bool open(int t) const { return t >= 0 && t < Band::TRACKS && openUntil(t); }
 
   // The finger: down (with where) or up. Call on every read.
@@ -120,6 +122,7 @@ public:
       if (kindOf(pressed_) == K_LAB && lab_.slide(indexOf(pressed_), y, ms)) edited(ms);
       if (kindOf(pressed_) == K_DPAD) dpad(indexOf(pressed_), ms);
       if (kindOf(pressed_) == K_OFFICE && office_.touch(indexOf(pressed_), x, true)) edited(ms);
+      if (kindOf(pressed_) == K_MODEM && modem_.touch(indexOf(pressed_), x, true)) edited(ms);
       const int t = trackOf(pressed_);
       startLevel_ = t >= 0 && t < Band::TRACKS ? band_.sim.tracks[t].level : 0;
       if (kindOf(pressed_) == K_LEVEL) setLevelAt(x, ms);
@@ -139,6 +142,9 @@ public:
       } else if (kindOf(pressed_) == K_OFFICE) {  // the knobs follow the finger
         if (office_.touch(indexOf(pressed_), x, false)) edited(ms);
         if (indexOf(pressed_) == Office::PAPER_ID || indexOf(pressed_) == Office::INK_ID) dragged_ = true;
+      } else if (kindOf(pressed_) == K_MODEM && modem_.isKnob(indexOf(pressed_))) {
+        if (modem_.touch(indexOf(pressed_), x, false)) edited(ms);
+        dragged_ = true;
       } else if (kindOf(pressed_) == K_TOP) {  // pulled down from the status bar: Options
         if (!dragged_ && y - startY_ > 24) dragged_ = true, openOptions();
       } else if (kindOf(pressed_) == K_LEVEL) {
@@ -214,7 +220,7 @@ public:
 
 private:
   // --- hit targets: a kind and an index ---
-  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE, K_PAD, K_SCREEN, K_LAB, K_DPAD, K_TOP, K_OFFICE };
+  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE, K_PAD, K_SCREEN, K_LAB, K_DPAD, K_TOP, K_OFFICE, K_MODEM };
   static constexpr int NONE_HIT = 0;
   static constexpr int id(Kind k, int i) { return (int(k) << 8) | (i & 0xFF); }
   static Kind kindOf(int h) { return Kind(h >> 8); }
@@ -274,6 +280,10 @@ private:
         const int o = office_.hit(x, y);
         return o < 0 ? NONE_HIT : id(K_OFFICE, o);
       }
+      case groove::NOISE: {
+        const int o = modem_.hit(x, y);
+        return o < 0 ? NONE_HIT : id(K_MODEM, o);
+      }
       default: {
         const int lanes = laneCount(groove::Role(screen_));
         if (cy >= 7 && cy < laneY(lanes) && cx >= stepX(0) - 1) {
@@ -316,6 +326,7 @@ private:
         return;
       case K_DPAD:  // handled on the touch itself
       case K_OFFICE:
+      case K_MODEM:
         return;
       case K_TOP:  // the status bar tapped: Options, or back from it
         openOptions();
@@ -451,6 +462,8 @@ private:
       arcade_.palettes();
     } else if (screen == groove::OFFICE) {
       office_.palettes();
+    } else if (screen == groove::NOISE) {
+      modem_.palettes();
     } else {
       const App& a = APPS[screen];
       memphis(p_, 1, a.face, a.accent);
@@ -495,6 +508,10 @@ private:
         break;
       case groove::OFFICE:
         office_.draw(ox, frames_);
+        keys(ox, "BACK", "");
+        break;
+      case groove::NOISE:
+        modem_.draw(ox, frames_);
         keys(ox, "BACK", "");
         break;
       case OPTIONS: drawOptions(ox); break;
@@ -1183,6 +1200,7 @@ private:
       case groove::DRUMS: x = 64, y = 20, w = 72, h = 16; return true;           // the shelf of flasks
       case groove::CHORDS: x = Arcade::FX, y = Arcade::FY, w = 224, h = 192; return true;  // the dig
       case groove::OFFICE: x = 8, y = 24, w = 224, h = 48; return true;                    // the wall over the desk
+      case groove::NOISE: x = 16, y = (Modem::TERM_ROW + 1) * TILE, w = 208, h = Modem::LINES * TILE; return true;  // the terminal
       case ABOUT: x = 16, y = 64, w = 208, h = 176; return true;                  // the lines
       default: x = 40, y = 24, w = 184, h = 24; return true;                      // the app's header
     }
@@ -1317,6 +1335,9 @@ private:
       case groove::OFFICE:
         return pick({"TAP A SLOT: A SHEET IN OR OUT", "- AND +: A MACHINE'S PACE", "PAPER AND INK: THE SOUND", "ROOM: WHERE THE DESK IS",
                      "HOLD THE WALL TO CRACK IT"});
+      case groove::NOISE:
+        return pick({"ATDT DIALS THE BBS, ATA ANSWERS", "TAP A BIT: 0, 1, HELD", "+++ ESCAPES; AGAIN: ONLINE", "BAUD AND ENCODING: THE NOISE",
+                     "ATH HANGS UP, ATZ RETRAINS", "HOLD THE TERMINAL TO CRACK IT"});
       case HOME: return pick({"TAP AN APP TO OPEN IT", "DRAG AN APP UP: LOUDER", "HOLD THE TOP TO CRACK IT"});
       case OPTIONS: return pick({"TAP A ROW, THEN - OR +", "SAVE KEEPS IT ON THE SIM"});
       case ABOUT: return "HOLD THE TEXT TO CRACK IT";
@@ -1361,6 +1382,7 @@ private:
         if (screen_ == groove::DRUMS) lab_.enter();
         if (screen_ == groove::CHORDS) arcade_.enter();
         if (screen_ == groove::OFFICE) office_.enter();
+        if (screen_ == groove::NOISE) modem_.enter();
         palettesFor(screen_);
         drawScreen(screen_, 32);
       }
@@ -1402,6 +1424,7 @@ private:
   Lab lab_{p_, chr_, band_};
   Arcade arcade_{p_, band_};
   Office office_{p_, chr_, band_};
+  Modem modem_{p_, band_};
   bool shaken_ = false;
   // the apps' minute
   uint32_t now_ = 0, touchedAt_[Band::TRACKS] = {};
