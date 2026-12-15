@@ -2,7 +2,7 @@
 
 The groove phone on a classic **Cheap Yellow Display** (ESP32-2432S028R): a retrofuturistic 8-bit pseudo-smartphone whose apps are sound toys on the chip synth, each playing on in the background so switching between them builds a groove. The plan: [docs/cell-phone.md](../../docs/cell-phone.md), tracked in [#42](https://github.com/yggi/microcell/issues/42). In code the device is `cellphone` (its working name was `pocketcell`).
 
-Its look: an NES as the operating system of a 90s feature phone, dressed by the Memphis group. The whole screen is drawn by the **picture chip** (`lib/microcell_core/src/microcell/ppu/`), an NES-like engine: 8 × 8 tiles of 2 bits, a 64-colour master palette, eight background and eight sprite palettes of four colours, two background layers and 64 sprites, rendered line by line into only the cells that changed, so there is no frame buffer and the panel gets little to redraw. Changes of screen are tile wipes; flashes are palette effects.
+Its look: an NES as the operating system of a 90s feature phone, in neon blocks on black. The whole screen is drawn by the **picture chip** (`lib/microcell_core/src/microcell/ppu/`), an NES-like engine: 8 × 8 tiles of 2 bits, a 64-colour master palette, eight background and eight sprite palettes of four colours, two background layers and 64 sprites, rendered line by line into only the cells that changed, so there is no frame buffer and the panel gets little to redraw. Changes of screen are tile wipes; flashes are palette effects.
 
 The board: an ESP32 (4 MB flash, no PSRAM), a 2.8" 320 × 240 SPI panel held upright, an XPT2046 resistive touch panel, a CH340 USB serial bridge (so no USB MIDI, ever), a speaker plug behind an SC8002B amplifier on the DAC's GPIO26, a microSD slot, an RGB LED, a light sensor. Pins in `src/board_cyd.h`.
 
@@ -21,17 +21,21 @@ The first start (and the first after the rename) asks for the touch calibration 
 
 ## Using it
 
-- **Home is the mixer**: a 3 × 3 grid, one card an app (six apps and Options; two places for apps to come). Each app is a track of the groove and plays all the time; its card flashes on its notes. **Tap** opens it, a **long press** mutes it (the card greys), a **vertical drag** sets its level (the meter). The block on top shows the SIM, the chord loop and the bar playing.
+- **The start screen**: *CELL-PHONE*, *PUSH SCREEN TO CONTINUE*. The phone is silent until it is pushed; then every app opens and plays.
+- **Home is the mixer**: a 3 × 3 grid, one card an app (six apps and Options; two places for apps to come). Each app is a track of the groove; its card flashes on its notes. **Tap** opens it, a **vertical drag** sets its level (the meter). The block on top shows the SIM, the chord loop and the bar playing.
+- **Apps close when left alone**: an app nobody touched for a minute (its card or its screen) fades out over eight seconds and closes (its card goes grey, *Z Z Z*, and its chip stops), so a phone nobody touches turns quiet. Touching it opens it again.
+- **Every touch sounds**: a bell in the key on the finger going down (higher up the screen is higher in the scale), another on lifting it.
+- **Breaking the screen**: **hold** anywhere still for 0.6 s and the glass cracks, with a flash and a crunch. The crack is an effect on the whole mix for as long as it stays; dragging the finger around it is its XY pad, and liquid crystal oozes out along the way. The first crack **stutters** (X the slice, a quarter to two sixteenths; Y how much replaces the groove), the second **crushes** (X the bits, Y the samples held), the third is a resonant **low-pass** (X the cutoff, Y the resonance); a fourth breaks the oldest anew. **FIX SCREEN** (in the middle of the soft keys while the glass is broken) mends it all.
 - **An app**, until its own screen exists (steps 3 to 6 of the plan), is its track's editor: the 16 steps on lanes (drums: kick, snare, hat, zap; bass: scale degrees over the bar's chord; melody: the chord's tones; chords: hit or hold; arps; noise), its three sounds (chip presets), the level, mute, *Demo* and *Clear*.
 - **Options** holds what every app shares: tempo, swing, key, scale, the chord loop, the volume (1/16 to start), how often a call rings (step 7), the SIM slot, and *About + Test*. Tap a row to pick it; then its left half lowers the value and its right half raises it (hold to repeat). *SAVE* keeps the groove in the SIM slot shown; choosing a slot loads it, and an empty slot keeps the groove playing for *SAVE* to put there.
 - **About** shows the version, the panel, the audio task's budget and the voices sounding, and the button into the hardware test.
 - **BOOT** and the house at the bottom are home; *BACK* at the bottom left goes back.
-- Every press answers at once: a ring at the finger, the block it hit sunk into its shadow.
+- Every press answers at once on screen too: a ring at the finger, the block it hit sunk into its shadow.
 - The groove as it is (every track, the settings, the slot) is kept three seconds after the last change and comes back at the next start. Four SIM slots live in NVS.
 
 ### Sound and budget
 
-Six chips (one a track, 13 voices as planned: phone 1, arcade 3, lab 3, dance 2, jets 2, modem 2) render on core 0 at 32 kHz in blocks of 64 samples, stepped by the groove's clock exactly where each sixteenth begins, summed with a soft knee and played through the DAC at the master volume. After 0.2 s of silence the DAC turns off (it hisses when idle) while the clock runs on. The budget is printed every ten seconds and on **`budget`**:
+Six chips (one a track, 13 voices as planned: phone 1, arcade 3, lab 3, dance 2, jets 2, modem 2) and a seventh for the touch sounds render on core 0 at 32 kHz in blocks of 64 samples, stepped by the groove's clock exactly where each sixteenth begins, summed with a soft knee, through the cracks' effects (`src/glitch.h`), and played through the DAC at the master volume. A closed app's chip is not rendered. After 0.2 s of silence the DAC turns off (it hisses when idle) while the clock runs on. The budget is printed every ten seconds and on **`budget`**:
 
 ```
 cellphone budget: render <avg> us (at most <max>) of 2000 us = <n>% of a core; voices <v> at most

@@ -1,6 +1,7 @@
 // The shell driven by a finger and the band it plays, on the computer: what is pushed always
-// equals a full render, a tap opens an app through its wipe, the mixer mutes and sets levels,
-// Options changes the shared groove and keeps SIMs through the host.
+// equals a full render, the start screen gives way to a push, a tap opens an app through its wipe,
+// the mixer sets levels, a hold breaks the screen into an effect and FIX SCREEN mends it, untouched
+// apps close, Options changes the shared groove and keeps SIMs through the host.
 #include <unity.h>
 
 #include <cstring>
@@ -77,6 +78,10 @@ void start() {
   ppu.markAll();
   now = 0, wrongFrames = 0;
   frame();
+  TEST_ASSERT_EQUAL(Shell::START, shell->screen());
+  tap(120, 200);  // PUSH SCREEN TO CONTINUE
+  frames(10);
+  TEST_ASSERT_EQUAL(Shell::HOME, shell->screen());
 }
 
 void test_opens_an_app_and_comes_back() {
@@ -90,11 +95,55 @@ void test_opens_an_app_and_comes_back() {
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
-void test_mixer_mutes_and_sets_levels() {
+void test_start_screen_is_silent_until_pushed() {
+  delete shell;
+  shell = new Shell(ppu, chr, band, *host);
+  band.begin();
+  shell->begin(0);
+  frames(400);  // the fade: 8 s at most
+  for (int t = 0; t < cellphone::Band::TRACKS; ++t) TEST_ASSERT_TRUE(band.closed(t));
+  tap(120, 200);
+  frames(10);
+  for (int t = 0; t < cellphone::Band::TRACKS; ++t) TEST_ASSERT_FALSE(band.closed(t));
+}
+
+void test_hold_breaks_the_screen_and_fix_mends_it() {
   start();
-  hold(cardX(0), cardY(0), 20);  // long press
-  TEST_ASSERT_EQUAL(1, band.sim.tracks[0].mute);
-  TEST_ASSERT_EQUAL(Shell::HOME, shell->screen());  // no tap after a long press
+  hold(cardX(0), cardY(0), 25);  // held still: a crack, no tap
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  TEST_ASSERT_EQUAL(Shell::HOME, shell->screen());
+  TEST_ASSERT_EQUAL(1, band.glitch.slot[0].on);
+  // a second, dragged up and right: its XY pad
+  for (int i = 0; i < 25; ++i) shell->touch(true, 60, 250, now), frame();
+  for (int i = 0; i < 10; ++i) shell->touch(true, 60 + 4 * i, 250 - 4 * i, now), frame();
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_EQUAL(2, shell->cracks());
+  TEST_ASSERT_TRUE(band.glitch.slot[1].x > 128);
+  TEST_ASSERT_TRUE(band.glitch.slot[1].y > 128);
+  tap(120, 39 * 8 + 4);  // FIX SCREEN
+  TEST_ASSERT_EQUAL(0, shell->cracks());
+  TEST_ASSERT_FALSE(band.glitch.any());
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
+void test_untouched_apps_fade_and_close() {
+  start();
+  frames(30 * 50);
+  tap(cardX(2), cardY(2));  // LAB, touched at 50 s
+  frames(10);
+  tap(16, 39 * 8 + 4);      // BACK
+  frames(30 * 25);          // 75 s: the rest closed, LAB still open
+  TEST_ASSERT_TRUE(band.closed(groove::BASS));
+  TEST_ASSERT_FALSE(band.closed(groove::DRUMS));
+  frames(30 * 45);          // LAB's minute is over too
+  TEST_ASSERT_TRUE(band.closed(groove::DRUMS));
+  tap(cardX(0), cardY(0));  // touching PHONE opens it again
+  frames(10);
+  TEST_ASSERT_FALSE(band.closed(groove::BASS));
+}
+
+void test_mixer_sets_levels() {
+  start();
   const uint8_t before = band.sim.tracks[3].level;
   hold(cardX(3), cardY(3), 10, -30);  // dragged up
   TEST_ASSERT_TRUE(band.sim.tracks[3].level > before);
@@ -169,6 +218,33 @@ void test_band_plays_in_time() {
   TEST_ASSERT_EQUAL(0, band.hits(groove::NOISE));  // the modem starts muted
 }
 
+void test_glitch_effects() {
+  static Glitch g;
+  int16_t buf[4000];
+  // stutter: the first slice caught, then repeated
+  g.clear();
+  g.slot[0].on = 1, g.slot[0].x = 128, g.slot[0].y = 255;  // one sixteenth of 1000 samples, all wet
+  for (int i = 0; i < 4000; ++i) buf[i] = int16_t(i);
+  g.process(buf, 4000, 1000, 32000);
+  TEST_ASSERT_EQUAL(999, buf[999]);   // the slice caught as it plays (x 128: a whole sixteenth)
+  TEST_ASSERT_EQUAL(500, buf[1500]);  // then repeated
+  TEST_ASSERT_EQUAL(buf[2000 + 7], buf[3000 + 7]);
+  // crush: fewer bits
+  g.clear();
+  g.slot[1].on = 1, g.slot[1].x = 255, g.slot[1].y = 0;  // 4 bits, nothing held
+  for (int i = 0; i < 100; ++i) buf[i] = int16_t(i * 300 - 15000);
+  g.process(buf, 100, 1000, 32000);
+  for (int i = 0; i < 100; ++i) TEST_ASSERT_EQUAL(0, buf[i] & 0x0FFF);
+  // filter: a low cutoff takes the top off a fast square
+  g.clear();
+  g.slot[2].on = 1, g.slot[2].x = 0, g.slot[2].y = 0;
+  for (int i = 0; i < 4000; ++i) buf[i] = int16_t((i / 4) % 2 ? 10000 : -10000);  // 4 kHz
+  g.process(buf, 4000, 1000, 32000);
+  int peak = 0;
+  for (int i = 2000; i < 4000; ++i) peak = buf[i] > peak ? buf[i] : peak;
+  TEST_ASSERT_TRUE(peak < 1000);
+}
+
 }  // namespace
 
 void setUp() {}
@@ -177,9 +253,13 @@ void tearDown() {}
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_opens_an_app_and_comes_back);
-  RUN_TEST(test_mixer_mutes_and_sets_levels);
+  RUN_TEST(test_start_screen_is_silent_until_pushed);
+  RUN_TEST(test_hold_breaks_the_screen_and_fix_mends_it);
+  RUN_TEST(test_untouched_apps_fade_and_close);
+  RUN_TEST(test_mixer_sets_levels);
   RUN_TEST(test_app_screen_edits_its_track);
   RUN_TEST(test_options_change_the_groove_and_keep_sims);
   RUN_TEST(test_band_plays_in_time);
+  RUN_TEST(test_glitch_effects);
   return UNITY_END();
 }

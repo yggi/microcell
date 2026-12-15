@@ -34,9 +34,10 @@ bool testMode = false;
 cyd::Display* display = nullptr;
 mc::in::Xpt2046 touch;
 mc::in::TouchCalibration calibration;  // upright (prefs "touchcalp"); the test keeps its own
-tiles::Chr chr;
-Ppu ppu;
-cellphone::Band band;
+// on the heap: together (about 100 KB) they do not fit the classic ESP32's static DRAM
+tiles::Chr& chr = *new tiles::Chr;
+Ppu& ppu = *new Ppu;
+cellphone::Band& band = *new cellphone::Band;
 mc::out::AudioDac dac;
 Shell* shell = nullptr;
 
