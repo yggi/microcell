@@ -3,6 +3,9 @@
 // and what a step of it plays on its chip. Until an app's own screen exists, its track plays the
 // pattern below (a demo of its role), so the shell already composes a groove by mixing. Pure.
 #include <cstdint>
+#include <cstring>
+
+#include "../seq/euclid.h"
 
 #include "groove.h"
 
@@ -27,6 +30,23 @@ struct Track {
   // filter envelope, decay)
   uint8_t knob[KNOBS] = {128, 128, 128, 128};
 };
+
+// The lab's machine: the drum track's knobs are its four peg wheels, one a voice (KICK, SNARE,
+// HAT, ZAP in that order), each Euclidean: its pegs (0..15) in the high nibble, how far it is
+// turned (0..15 steps) in the low one. The pattern follows from them.
+static constexpr uint8_t WHEELS_UNSET = 128;  // knobs never set: the machine was never opened
+static constexpr uint8_t DRUM_WHEELS[KNOBS] = {0x40, 0x24, 0xB0, 0x1A};  // 4 kicks, 2 snares, 11 hats, 1 zap
+inline constexpr uint8_t wheel(int pegs, int turn) { return uint8_t((pegs & 15) << 4 | (turn & 15)); }
+inline constexpr int wheelPegs(uint8_t w) { return w >> 4; }
+inline constexpr int wheelTurn(uint8_t w) { return w & 15; }
+inline void wheelsPattern(const uint8_t knob[KNOBS], uint8_t pattern[16]) {
+  memset(pattern, 0, 16);
+  for (int v = 0; v < KNOBS; ++v) {
+    const uint32_t mask = mc::seq::euclidMask(16, uint8_t(wheelPegs(knob[v])), uint8_t(wheelTurn(knob[v])));
+    for (int i = 0; i < 16; ++i)
+      if (mask >> i & 1) pattern[i] = uint8_t(pattern[i] | (1 << v));
+  }
+}
 
 // What a step holds, by role:
 //   BASS    0 rest (the note stops), 1..14 the chord's root + (v - 1) scale degrees; +0x80 an

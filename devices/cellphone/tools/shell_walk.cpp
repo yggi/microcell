@@ -71,48 +71,34 @@ struct Touch {
 // Cells: a home card's centre, an app screen's step, a soft key.
 constexpr int cardCx(int i) { return (1 + (i % 3) * 10) * 8 + 36; }
 constexpr int cardCy(int i) { return (7 + (i / 3) * 10) * 8 + 40; }
-// The phone's keys, its soft keys under the LCD, and the bar's three buttons.
-constexpr int keyCx(int k) { return (2 + (k % 3) * 9 + 4) * 8; }
-constexpr int keyCy(int k) { return (15 + (k / 3) * 5 + 2) * 8; }
-constexpr int SOFT_Y = 13 * 8 + 4, SOFT_NUMBER = 40, SOFT_DIALTONE = 120, SOFT_STORE = 192;
-constexpr int BAR_Y = 38 * 8 + 4, BAR_LEFT = 36, BAR_MID = 120, BAR_RIGHT = 210;
+// The lab's verbs and parts.
+constexpr int verbX(int i) { return (2 + (i % 3) * 5) * 8 + 8; }
+constexpr int verbY(int i) { return (31 + (i / 3) * 3) * 8 + 4; }
+enum { LOOK, PUSH, PULL, TURN, USE, KICK };
 const Touch SCRIPT[] = {
     {40, 43, 120, 200, 120, 200, "push the start screen"},
-    {75, 78, cardCx(0), cardCy(0), cardCx(0), cardCy(0), "tap PHONE"},
-    {100, 103, keyCx(0), keyCy(0), 0, 0, "dial 1"},
-    {108, 111, keyCx(9), keyCy(9), 0, 0, "dial * (accent)"},
-    {116, 119, keyCx(4), keyCy(4), 0, 0, "dial 5"},
-    {124, 127, keyCx(11), keyCy(11), 0, 0, "dial # (slide)"},
-    {132, 135, keyCx(10), keyCy(10), 0, 0, "dial 0 (rest)"},
-    {140, 143, keyCx(2), keyCy(2), 0, 0, "dial 3"},
-    {148, 151, keyCx(7), keyCy(7), 0, 0, "dial 8"},
-    {156, 159, keyCx(9), keyCy(9), 0, 0, "dial * (accent)"},
-    {175, 178, BAR_RIGHT, BAR_Y, 0, 0, "CALL"},
-    {215, 218, SOFT_STORE, SOFT_Y, 0, 0, "STORE"},
-    {230, 233, keyCx(6), keyCy(6), 0, 0, "on 7: AUNT"},
-    {270, 300, keyCx(1), keyCy(1), 0, 0, "hold 2: speed dial PIZZA"},
-    {330, 360, 80, 50, 80, 50, "hold the LCD: a crack (stutter)"},
-    {380, 420, 180, 60, 150, 40, "hold the LCD right: a crack (low-pass), dragged", 20},
-    {440, 470, 172, 54, 160, 70, "hold it again: wider, shifted", 10},
-    {490, 520, 220, 90, 220, 40, "turn the contrast wheel up"},
-    {540, 543, SOFT_DIALTONE, SOFT_Y, 0, 0, "DIALTONE"},
-    {570, 620, 30, 180, 100, 140, "drag TONE: cutoff and resonance up"},
-    {640, 690, 200, 140, 150, 180, "drag RING: shorter, less envelope"},
-    {705, 708, 120, 240, 0, 0, "LINE 2"},
-    {740, 743, BAR_MID, BAR_Y, 0, 0, "FIX SCREEN"},
-    {760, 763, SOFT_NUMBER, SOFT_Y, 0, 0, "NUMBER"},
-    {790, 793, BAR_MID, BAR_Y, 0, 0, "HOME"},
-    {820, 823, cardCx(2), cardCy(2), cardCx(2), cardCy(2), "tap LAB"},
-    {850, 852, (7 + 6 + 1) * 8 + 4, 8 * 8 + 4, 0, 0, "a kick on step 7"},
-    {870, 872, BAR_LEFT, BAR_Y, 0, 0, "BACK"},
-    {900, 915, cardCx(3), cardCy(3), cardCx(3), cardCy(3) - 40, "drag DANCE up: louder"},
-    {935, 975, 60, 28, 90, 20, "hold the top block: a crack on home", 20},
-    {990, 993, cardCx(6), cardCy(6), cardCx(6), cardCy(6), "tap OPTIONS"},
-    {1020, 1023, BAR_MID, BAR_Y, 0, 0, "HOME"},
-    {1050, 1052, BAR_MID, BAR_Y, 0, 0, "FIX SCREEN"},
-    {1070, 1072, BAR_RIGHT, BAR_Y, 0, 0, "SLEEP: a cadence, then every app asleep"},
+    {75, 78, cardCx(2), cardCy(2), cardCx(2), cardCy(2), "tap LAB"},
+    {130, 133, 100, 46, 0, 0, "LOOK at the hammer"},
+    {190, 193, verbX(PUSH), verbY(PUSH), 0, 0, "PUSH"},
+    {205, 208, 100, 46, 0, 0, "the hammer: a peg more"},
+    {250, 253, 148, 40, 0, 0, "the vent: a peg more"},
+    {300, 303, verbX(TURN), verbY(TURN), 0, 0, "TURN"},
+    {315, 318, 96, 144, 0, 0, "the hat's wheel a notch"},
+    {345, 348, 96, 144, 0, 0, "and another"},
+    {380, 383, verbX(USE), verbY(USE), 0, 0, "USE"},
+    {395, 398, 220, 100, 0, 0, "the coils: BZZZT"},
+    {440, 443, 22 * 8, 31 * 8, 0, 0, "the C64 cartridge"},
+    {500, 503, verbX(KICK), verbY(KICK), 0, 0, "KICK"},
+    {515, 518, 52, 150, 0, 0, "the tanks: percussive maintenance"},
+    {580, 583, verbX(USE), verbY(USE), 0, 0, "USE"},
+    {595, 598, 196, 156, 0, 0, "the flywheel: the machine stops"},
+    {650, 653, 196, 156, 0, 0, "and starts again"},
+    {700, 703, 40, 200, 0, 0, "walk over there"},
+    {740, 790, 80, 28, 110, 22, "hold the shelf: a crack", 25},
+    {830, 833, 120, 38 * 8 + 4, 0, 0, "FIX SCREEN"},
+    {860, 863, 36, 38 * 8 + 4, 0, 0, "BACK"},
 };
-constexpr int SCRIPT_END = 1300;
+constexpr int SCRIPT_END = 900;
 constexpr int FRAMES = SCRIPT_END + 30 * 3;
 
 }  // namespace
@@ -174,6 +160,8 @@ int main(int argc, char** argv) {
   writeWav(out + "/groove.wav", audio, cellphone::Band::RATE);
   printf("%d frames: %ld cells pushed on average (%ld%%), %d at most after the first; %d frames wrong; groove kept %d times\n", FRAMES,
          cellsTotal / FRAMES, cellsTotal * 100 / FRAMES / (COLS * ROWS), cellsMax, bad, host.keeps);
+  printf("lab wheels %02x %02x %02x %02x, kit %d, machine %s\n", band.sim.tracks[2].knob[0], band.sim.tracks[2].knob[1], band.sim.tracks[2].knob[2],
+         band.sim.tracks[2].knob[3], band.sim.tracks[2].sound, band.sim.tracks[2].mute ? "off" : "on");
   printf("bass pattern %02x %02x %02x %02x, cutoff %d, decay %d\n", band.sim.tracks[0].pattern[0], band.sim.tracks[0].pattern[1],
          band.sim.tracks[0].pattern[2], band.sim.tracks[0].pattern[3], band.sim.tracks[0].knob[0], band.sim.tracks[0].knob[3]);
   printf("contacts used %d%d%d%d%d%d%d%d%d\n", band.sim.book[0].used, band.sim.book[1].used, band.sim.book[2].used, band.sim.book[3].used,

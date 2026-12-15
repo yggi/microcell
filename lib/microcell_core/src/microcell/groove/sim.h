@@ -95,6 +95,8 @@ inline Sim freshSim() {
   Sim sim;
   for (int r = 0; r < ROLE_COUNT; ++r) demoPattern(Role(r), sim.tracks[r].pattern);
   sim.tracks[NOISE].mute = 1;  // the modem waits to be let in
+  memcpy(sim.tracks[DRUMS].knob, DRUM_WHEELS, KNOBS);  // the lab's machine as it was left
+  wheelsPattern(sim.tracks[DRUMS].knob, sim.tracks[DRUMS].pattern);
   static const uint8_t BOOK[3][16] = {
       {1, 0, 1, 0x88, 0, 1, 0x45, 0, 1, 0, 1, 0x88, 0, 3, 0x44, 0},           // octave jumps
       {0x81, 0x41, 3, 0, 5, 0x44, 0x83, 0, 1, 0x41, 7, 0, 0x85, 0x44, 3, 0},  // acid, slides
