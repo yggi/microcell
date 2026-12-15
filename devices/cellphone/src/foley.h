@@ -84,7 +84,7 @@ private:
     ph -= std::floor(ph);
     return ph < 0.5f ? ph * 4 - 1 : 3 - ph * 4;
   }
-  float sq(float& ph, float hz) {
+  float square(float& ph, float hz) {
     ph += hz / rate_;
     ph -= std::floor(ph);
     return ph < 0.5f ? 1.0f : -1.0f;
@@ -107,7 +107,7 @@ private:
       case 0: {  // the bin: a thud falling from 140 to 48 Hz, and the tin rattling
         const float f = (48.0f + 92.0f * env(t, 0.03f)) * p;
         s = tri(v.ph1, f) * env(t, 0.16f * len) * 1.1f;
-        const float rattle = (sq(v.ph2, 417.0f * p) + sq(v.ph3, 593.0f * p)) * 0.5f;
+        const float rattle = (square(v.ph2, 417.0f * p) + square(v.ph3, 593.0f * p)) * 0.5f;
         s += band(v, rattle + noise() * 0.4f, 1900.0f * p, 3.0f) * env(t, 0.05f * len) * 0.35f;
         end = 0.6f * len;
         break;
@@ -115,7 +115,7 @@ private:
       case 1: {  // the stapler: a press, then 45 ms later the staple biting (bright, short)
         const float press = noise() * env(t, 0.006f) * 0.6f;
         const float t2 = t - 0.045f / (0.6f + 0.4f * len);
-        const float bite = t2 >= 0 ? (noise() * 0.5f + sq(v.ph1, 2600.0f * p) * 0.5f) * env(t2, 0.012f * len) : 0;
+        const float bite = t2 >= 0 ? (noise() * 0.5f + square(v.ph1, 2600.0f * p) * 0.5f) * env(t2, 0.012f * len) : 0;
         s = band(v, press + bite, 3100.0f * p, 2.0f) * 0.9f + bite * 0.25f;
         end = 0.25f * len;
         break;
@@ -127,10 +127,10 @@ private:
         break;
       }
       default: {  // the shredder: a motor's buzz and torn paper, its teeth at 34 Hz
-        const float teeth = 0.55f + 0.45f * (sq(v.ph2, 34.0f * p) > 0 ? 1.0f : 0.0f);
+        const float teeth = 0.55f + 0.45f * (square(v.ph2, 34.0f * p) > 0 ? 1.0f : 0.0f);
         v.lp += (noise() - v.lp) * 0.55f;
         const float torn = (noise() - v.lp) * teeth;  // the high part of the noise
-        const float motor = (sq(v.ph1, 96.0f * p) * 0.25f) * env(t, 0.2f * len);
+        const float motor = (square(v.ph1, 96.0f * p) * 0.25f) * env(t, 0.2f * len);
         const float a = t < 0.004f ? t / 0.004f : env(t - 0.004f, 0.07f * len);
         s = (torn * 0.7f + motor) * a;
         end = 0.45f * len;

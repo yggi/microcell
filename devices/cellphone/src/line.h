@@ -11,10 +11,10 @@ namespace cellphone {
 // The keypad's frequencies: rows 697 770 852 941 Hz, columns 1209 1336 1477 (1633: A-D) Hz.
 inline bool dtmfTones(char key, float& low, float& high) {
   static const char* const ROWS[4] = {"123A", "456B", "789C", "*0#D"};
-  static const float LOW[4] = {697, 770, 852, 941}, HIGH[4] = {1209, 1336, 1477, 1633};
+  static const float ROW_HZ[4] = {697, 770, 852, 941}, COL_HZ[4] = {1209, 1336, 1477, 1633};
   for (int r = 0; r < 4; ++r)
     for (int c = 0; c < 4; ++c)
-      if (ROWS[r][c] == key) return low = LOW[r], high = HIGH[c], true;
+      if (ROWS[r][c] == key) return low = ROW_HZ[r], high = COL_HZ[c], true;
   return false;
 }
 
