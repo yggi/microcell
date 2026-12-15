@@ -28,6 +28,8 @@
 #include <microcell/usb_device_midi.h>
 
 #include "../board_tab5.h"
+#include "../card.h"
+#include "../rtc_clock.h"
 #include "../common.h"
 #include "../usb_host_probe.h"
 
@@ -198,51 +200,15 @@ static void checkI2c() {
   }
 }
 
-// The card on the Tab5 sits on the P4's SDMMC slot 0 (IOMUX: CLK 43, CMD 44, D0-D3 39-42), whose pads
-// are powered by the P4's on-chip LDO channel 4: Espressif's m5stack_tab5 BSP mounts it 4-bit at
-// SDMMC_FREQ_HIGHSPEED with sd_pwr_ctrl_new_on_chip_ldo(.ldo_chan_id = 4) (esp-bsp
-// bsp/m5stack_tab5/src/bsp_storage.c @ master, 2026-12-14; read). Arduino's SD_MMC defaults the P4 to
-// SDR50 and, once a power channel is set, tries UHS-I's 1.8 V switch: a Tab5 run (2026-12-14) failed
-// there with "failed to set clk". So the frequency is given. Tried in order until one mounts:
-// 4-bit at 40 MHz, 4-bit at 20 MHz, 1-bit at 20 MHz (all with LDO 4), then SPI on the same pins as
-// M5's Tab5 example has them (CS 42, SCK 43, MOSI 44, MISO 39, 25 MHz; docs.m5stack.com).
-static SPIClass sdSpi(FSPI);
-static fs::FS* sdFs = nullptr;
-static const char* sdWay = "";
-
-static bool mountSdmmc(bool oneBit, int khz, const char* way) {
-  SD_MMC.end();
-  SD_MMC.setPowerChannel(4);
-  if (!SD_MMC.begin("/sdcard", oneBit, false, khz)) return false;
-  sdFs = &SD_MMC;
-  sdWay = way;
-  return true;
-}
-
-static bool mountSd() {
-  SD.end();
-  if (mountSdmmc(false, SDMMC_FREQ_HIGHSPEED, "SDMMC 4-bit 40 MHz")) return true;
-  if (mountSdmmc(false, SDMMC_FREQ_DEFAULT, "SDMMC 4-bit 20 MHz")) return true;
-  if (mountSdmmc(true, SDMMC_FREQ_DEFAULT, "SDMMC 1-bit 20 MHz")) return true;
-  SD_MMC.end();
-  sdSpi.begin(43, 39, 44, 42);
-  if (SD.begin(42, sdSpi, 25000000)) {
-    sdFs = &SD;
-    sdWay = "SPI 25 MHz";
-    return true;
-  }
-  sdSpi.end();
-  return false;
-}
-
+// The card: card.h (one way to mount it, shared with the brain's sets).
 static void checkSd() {
   sdDone = true;
-  if (!mountSd()) {
+  if (!card::mount()) {
     set(C_SD, Status::Fail, "no card answers: SDMMC 4-bit 40/20 MHz, 1-bit, SPI tried (LDO 4); see the log");
     return;
   }
-  fs::FS& fs = *sdFs;
-  const uint64_t mb = (sdFs == &SD ? SD.cardSize() : SD_MMC.cardSize()) / (1024 * 1024);
+  fs::FS& fs = *card::fs();
+  const uint64_t mb = card::sizeMb();
   static uint8_t block[4096];
   for (size_t i = 0; i < sizeof(block); ++i) block[i] = static_cast<uint8_t>(i * 31 + 7);
   const uint32_t t0 = micros();
@@ -259,7 +225,7 @@ static void checkSd() {
   const uint32_t tr = micros() - t1;
   fs.remove("/fifth-test.bin");
   char d[96];
-  std::snprintf(d, sizeof(d), "%s, %llu MB; 256 KB written %lu KB/s, read %lu KB/s%s", sdWay,
+  std::snprintf(d, sizeof(d), "%s, %llu MB; 256 KB written %lu KB/s, read %lu KB/s%s", card::way(),
                 (unsigned long long)mb, (unsigned long)(256000000ULL / (tw ? tw : 1)),
                 (unsigned long)(256000000ULL / (tr ? tr : 1)), ok ? "" : ", MISMATCH");
   set(C_SD, ok ? Status::Pass : Status::Fail, d);
@@ -408,37 +374,7 @@ static void pollTiming() {
   }
 }
 
-// __DATE__ ("Dec 14 2026") and __TIME__ ("15:04:05") as the RTC's date and time
-static m5::rtc_datetime_t buildTime() {
-  static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-  m5::rtc_datetime_t dt;
-  const char* date = __DATE__;
-  const char* time = __TIME__;
-  dt.date.month = static_cast<int8_t>((std::strstr(months, std::string(date, 3).c_str()) - months) / 3 + 1);
-  dt.date.date = static_cast<int8_t>(std::atoi(date + 4));
-  dt.date.year = static_cast<int16_t>(std::atoi(date + 7));
-  dt.time.hours = static_cast<int8_t>(std::atoi(time));
-  dt.time.minutes = static_cast<int8_t>(std::atoi(time + 3));
-  dt.time.seconds = static_cast<int8_t>(std::atoi(time + 6));
-  // Zeller's rule, Sunday = 0, as the RX8130's weekday bit wants it
-  int y = dt.date.year, m = dt.date.month;
-  if (m < 3) { m += 12; --y; }
-  const int h = (dt.date.date + 13 * (m + 1) / 5 + y + y / 4 - y / 100 + y / 400) % 7;
-  dt.date.weekDay = static_cast<int8_t>((h + 6) % 7);
-  return dt;
-}
-
-static uint8_t toBcd(int v) { return static_cast<uint8_t>(((v / 10) << 4) | (v % 10)); }
-
-// RX8130 0x10-0x16: seconds, minutes, hours, weekday (one bit), day, month, year (BCD)
-static bool writeRtcByRegister(const m5::rtc_datetime_t& dt) {
-  const uint8_t v[7] = {toBcd(dt.time.seconds), toBcd(dt.time.minutes),   toBcd(dt.time.hours),
-                        static_cast<uint8_t>(1u << (dt.date.weekDay & 7)), toBcd(dt.date.date),
-                        toBcd(dt.date.month),   toBcd(dt.date.year % 100)};
-  bool ok = true;
-  for (uint8_t i = 0; i < 7; ++i) ok &= M5.In_I2C.writeRegister8(board::ADDR_RX8130, 0x10 + i, v[i], 400000);
-  return ok;
-}
+// The clock's build time and its register-by-register writer: rtc_clock.h.
 
 static void pollSensors() {
   float ax = 0, ay = 0, az = 0;
@@ -456,20 +392,16 @@ static void pollSensors() {
     m5::rtc_datetime_t dt;
     static uint32_t rtcBadSinceMs = 0;
     static bool rtcWasSet = false;
-    if (!M5.Rtc.getDateTime(&dt)) {
+    if (!M5.Rtc.getDateTime(&dt) || !rtc::plausible(dt)) {
       // An RX8130 that lost its backup holds no valid date (the weekday register is 0), and M5Unified
-      // refuses to read it. Its own clock: set it to the build time once and see it run.
+      // refuses to read it; or a date that is valid BCD but no date (2080, the fourth run). Its own
+      // clock: set it to the build time once and see it run.
       static bool rtcSetOk = false;
       if (!rtcBadSinceMs) rtcBadSinceMs = millis();
       if (!rtcWasSet && millis() - rtcBadSinceMs > 1000) {
         rtcWasSet = true;
-        rtcSetOk = M5.Rtc.setDateTime(buildTime());
-        // The second run (2026-12-14) saw M5Unified's 7-byte write refused while single-register writes
-        // to the same chip work, and the day register holding 00: write the seven registers one by one.
-        if (!rtcSetOk) rtcSetOk = writeRtcByRegister(buildTime());
-        // the flag register (0x1D) is write-0-to-clear: 0xFD clears VLF (bit 1, "voltage was low,
-        // time lost") alone (Epson RX8130CE application manual; read, not run)
-        M5.In_I2C.writeRegister8(board::ADDR_RX8130, 0x1D, 0xFD, 400000);
+        // register by register: the second run saw M5Unified's 7-byte write refused (rtc_clock.h)
+        rtcSetOk = rtc::writeByRegister(rtc::buildTime());
         detail(C_RTC, "held no valid time; set to the build time");
       } else if (rtcWasSet && millis() - rtcBadSinceMs > 5000) {
         // what it holds, for the next step: time and date (0x10-0x16), flag, control 0 and 1

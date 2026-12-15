@@ -6,7 +6,7 @@
 namespace lgfx { struct swap565_t { uint16_t raw; }; inline uint16_t color565(uint8_t r, uint8_t g, uint8_t b) { return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)); } }
 struct Font { int px; };
 namespace fonts { inline const Font DejaVu12{12}, DejaVu18{18}, DejaVu24{24}, DejaVu40{40}, DejaVu72{72}; }
-enum Datum { top_left, middle_left, middle_center, middle_right, bottom_center };
+enum Datum { top_left, middle_left, middle_center, middle_right, bottom_center, bottom_right };
 struct Gfx {
   int font = 12; int datum = 0; uint16_t fg = 0, bg = 0;
   void startWrite() {} void endWrite() {}

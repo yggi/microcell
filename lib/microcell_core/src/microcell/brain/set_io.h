@@ -1,0 +1,115 @@
+#pragma once
+// A set (set.h) taken from the brain and given back to it. Run both in the brain's own task: taking
+// reads the sequencer under its lock, giving sends what every control's set sends (host.h), so the
+// gear hears the set as it would hear the same knobs turned. tools/brain_set proves a set given back
+// is the set taken.
+#include <microcell/brain/brain.h>
+#include "set.h"
+
+namespace mc {
+namespace brain {
+
+static_assert(Sequencer::NUM_TRACKS == SET_TRACKS && Sequencer::MAX_STEPS == SET_STEPS, "a set holds every track and step");
+static_assert(EuclidRig::LANES == SET_LANES, "a set holds every Euclid lane");
+static_assert(StepClipboard::MAX_NOTES == SET_STEP_NOTES, "a set's step holds what the clipboard does");
+
+// What the brain plays now, as a set named `name` (`saved` is when, ISO 8601, or empty).
+inline void takeSet(Brain& b, const char* device, const char* firmware, const std::string& name, const std::string& saved,
+                    Set& s) {
+  s = Set{};
+  s.device = device;
+  s.firmware = firmware;
+  s.name = name;
+  s.saved = saved;
+  for (uint16_t i = 0; i < b.controlTable.size(); ++i) {
+    const mc::Control& c = b.controlTable.at(i);
+    if (inSet(c)) s.controls.emplace_back(c.id, b.host.get(i));
+  }
+  auto& seq = b.sequencer;
+  for (uint8_t t = 0; t < SET_TRACKS; ++t) {
+    for (uint8_t i = 0; i < SET_STEPS; ++i) {
+      StepClipboard c;
+      seq.copyStep(t, i, c);
+      SetStep st;
+      st.index = i;
+      st.active = c.active;
+      st.pitchOff = c.pitchOff;
+      st.vel = c.vel;
+      st.gatePct = c.gatePct;
+      st.tieSteps = c.tieSteps;
+      st.prob = c.prob;
+      st.cutLock = c.cutLock;
+      st.resLock = c.resLock;
+      st.fxLock = c.fxLock;
+      st.ratchet = c.ratchet;
+      st.noteCount = c.noteCount;
+      // lowest note first: the sequencer keeps a step's notes newest first, a set in one order
+      for (uint8_t n = 0; n < c.noteCount; ++n) {
+        uint8_t k = n;
+        for (; k > 0 && st.notes[k - 1] > c.notes[n]; --k) {
+          st.notes[k] = st.notes[k - 1];
+          st.vels[k] = st.vels[k - 1];
+        }
+        st.notes[k] = c.notes[n];
+        st.vels[k] = c.vels[n];
+      }
+      if (st.worthKeeping()) s.tracks[t].steps.push_back(st);
+    }
+    seq.withLock([&] {
+      const auto& lanes = seq.track(t).euclid.lanes;
+      for (uint8_t l = 0; l < SET_LANES; ++l) {
+        if (!lanes[l].used) continue;
+        SetLane sl;
+        sl.index = l;
+        sl.lane = lanes[l];
+        sl.lane.restart();  // the runtime fields are the moment's
+        s.tracks[t].lanes.push_back(sl);
+      }
+    });
+  }
+}
+
+// The set, played from now on: every track's steps and lanes replaced, then every control the set
+// names set (length last, so the set's length stands). A control the set does not name keeps its value.
+inline void giveSet(Brain& b, const Set& s) {
+  auto& seq = b.sequencer;
+  for (uint8_t t = 0; t < SET_TRACKS; ++t) {
+    seq.clearTrackPattern(t);
+    for (const SetStep& st : s.tracks[t].steps) {
+      StepClipboard c;
+      c.valid = true;
+      c.active = st.active;
+      c.pitchOff = st.pitchOff;
+      c.vel = st.vel;
+      c.gatePct = st.gatePct;
+      c.tieSteps = st.tieSteps;
+      c.prob = st.prob;
+      c.cutLock = st.cutLock;
+      c.resLock = st.resLock;
+      c.fxLock = st.fxLock;
+      c.ratchet = st.ratchet;
+      c.noteCount = st.noteCount;
+      for (uint8_t n = 0; n < st.noteCount; ++n) {
+        c.notes[n] = st.notes[n];
+        c.vels[n] = st.vels[n];
+      }
+      seq.pasteStep(t, st.index, c);
+    }
+    seq.withLock([&] {
+      auto& lanes = seq.track(t).euclid.lanes;
+      for (auto& l : lanes) l.reset();
+      for (const SetLane& sl : s.tracks[t].lanes) {
+        lanes[sl.index] = sl.lane;
+        lanes[sl.index].restart();
+      }
+    });
+  }
+  for (const auto& c : s.controls) {
+    const int i = b.controlTable.indexOf(c.first.c_str());
+    if (i >= 0 && inSet(b.controlTable.at(static_cast<uint16_t>(i)))) b.host.set(static_cast<uint16_t>(i), c.second);
+  }
+  b.surface.notifyExternalConfigChanged();
+}
+
+}  // namespace brain
+}  // namespace mc
