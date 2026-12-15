@@ -50,8 +50,11 @@ static void nextPanel() {
 static bool waitTap(mc::in::RawTouch& out) {
   while (touch.read().z) delay(10);  // a finger still down from before
   int32_t sx = 0, sy = 0, n = 0;
+  bool bootWasHigh = false;
   for (;;) {
-    if (digitalRead(cyd::BOOT_BUTTON) == LOW) nextPanel();
+    const bool bootLow = digitalRead(cyd::BOOT_BUTTON) == LOW;
+    if (!bootLow) bootWasHigh = true;
+    else if (bootWasHigh) nextPanel();  // a press, not a line held low all along
     pollPanelCommand();
     const mc::in::RawTouch t = touch.read();
     if (t.z) {
@@ -142,11 +145,19 @@ void setup() {
   display->setTextColor(pal::MUTED, pal::BG);
   display->setTextDatum(middle_center);
   display->drawString("press BOOT now to calibrate the touch again", cyd::W / 2, cyd::H / 2);
-  bool bootHeld = false;
-  for (int i = 0; i < 200 && !bootHeld; ++i, delay(10)) bootHeld = digitalRead(cyd::BOOT_BUTTON) == LOW;
+  // a press is BOOT going low after it was seen high: a line held low from the start (the USB serial
+  // bridge's auto-reset wiring can hold GPIO0 while a terminal is open) is no press
+  bool bootHeld = false, seenHigh = false;
+  for (int i = 0; i < 200 && !bootHeld; ++i) {
+    const bool low = digitalRead(cyd::BOOT_BUTTON) == LOW;
+    if (!low) seenHigh = true;
+    else if (seenHigh) bootHeld = true;
+    delay(10);
+  }
+  if (!seenHigh) Serial.println("pocketcell: BOOT (GPIO0) reads low throughout; ignored");
   if (bootHeld) {
     Serial.println("pocketcell touch: BOOT at start, calibrating again");
-    while (digitalRead(cyd::BOOT_BUTTON) == LOW) delay(10);  // let go first, or BOOT would switch the panel
+    for (int i = 0; i < 300 && digitalRead(cyd::BOOT_BUTTON) == LOW; ++i) delay(10);  // let go, at most 3 s
   }
   if (bootHeld || prefs.getBytes("touchcal", &calibration, sizeof(calibration)) != sizeof(calibration) ||
       !calibration.valid)
