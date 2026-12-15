@@ -48,7 +48,8 @@ struct Audio {
   mc::chip::Chip chip;
   mc::out::AudioDac out;
   volatile bool started = false, paused = false, playing = false;
-  // eighths: x1/2 to start (x2 was far too loud on the CYD's amplifier, Sebastian's first run)
+  // 64ths: 1/16 to start (x2 was far too loud on the CYD's amplifier, Sebastian's first run, and
+  // 1/8 still loud on his second)
   volatile uint8_t gain = 4;
   volatile bool idle = false;  // the DAC off: nothing played for a while (an idle DAC hisses through the amp)
   static constexpr uint32_t IDLE_AFTER = mc::chip::SAMPLE_RATE / 2;  // samples of silence
@@ -254,12 +255,13 @@ struct SpeakerCheck : Check<Gfx> {
   }
   void play(Suite& s) {
     audio.playPhrase();
-    s.detail(*this, "two bars at 32 kHz, volume %u/8", audio.gain);
+    if (audio.gain >= 64) s.detail(*this, "two bars at 32 kHz, volume x%u", audio.gain / 64);
+    else s.detail(*this, "two bars at 32 kHz, volume 1/%u", 64 / audio.gain);
   }
   uint8_t actions() const override { return 2; }
   const char* actionLabel(uint8_t i) const override { return i ? "Volume" : "Play"; }
   void action(Suite& s, uint8_t i) override {
-    if (i == 1) audio.gain = audio.gain >= 16 ? 1 : audio.gain * 2;  // 1/8, 1/4, 1/2, 1, 2
+    if (i == 1) audio.gain = audio.gain >= 128 ? 1 : audio.gain * 2;  // 1/64 up to x2 in doublings
     play(s);
   }
   void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {
@@ -360,8 +362,13 @@ struct FrameCheck : Check<Gfx> {
   uint16_t frameMs() const override { return 0; }
   void draw(Suite& s, Gfx& g, const Rect& v, uint32_t now) override {
     if (!sprite) return;
-    for (int i = 0; i < 16; ++i)
-      sprite->fillRect(((i * 20 + now / 8) % cyd::W), 0, 20, cyd::H, depth == 4 ? i : lgfx::color332(i * 16, 255 - i * 12, (i * 53) & 255));
+    // A palette index at 4 bits; at 8 an RGB888 value the sprite turns into its RGB332 (an int would
+    // be taken as RGB565: shades of blue, Sebastian's second run)
+    for (int i = 0; i < 16; ++i) {
+      const int x = (i * 20 + now / 8) % cyd::W;
+      if (depth == 4) sprite->fillRect(x, 0, 20, cyd::H, static_cast<uint8_t>(i));
+      else sprite->fillRect(x, 0, 20, cyd::H, static_cast<uint32_t>(lgfx::color888(i * 16, 255 - i * 12, (i * 53) & 255)));
+    }
     hw.display->setClipRect(v.x, v.y, v.w, v.h);
     const int64_t t0 = esp_timer_get_time();
     sprite->pushSprite(0, 0);

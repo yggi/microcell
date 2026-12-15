@@ -35,16 +35,16 @@ public:
     return true;
   }
 
-  // Signed 16-bit samples as the DAC's unsigned 8 bits (0x80 the middle), `gain` in eighths first
-  // (8 = as they are). Blocks until DMA has room: this is what paces the audio task.
-  void write(const int16_t* samples, size_t n, uint8_t gain = 8) {
+  // Signed 16-bit samples as the DAC's unsigned 8 bits (0x80 the middle), `gain` in 64ths first
+  // (64 = as they are; the CYD's amplifier is loud enough to want 1/64). Blocks until DMA has room: this is what paces the audio task.
+  void write(const int16_t* samples, size_t n, uint8_t gain = 64) {
     if (!ok) { vTaskDelay(1); return; }
     uint8_t buf[BLOCK];
     size_t done = 0;
     while (done < n) {
       const size_t k = n - done < BLOCK ? n - done : BLOCK;
       for (size_t i = 0; i < k; ++i) {
-        int32_t v = static_cast<int32_t>(samples[done + i]) * gain / 8;
+        int32_t v = static_cast<int32_t>(samples[done + i]) * gain / 64;
         v = v > 32767 ? 32767 : (v < -32768 ? -32768 : v);
         buf[i] = static_cast<uint8_t>((v >> 8) + 128);
       }
