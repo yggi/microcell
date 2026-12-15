@@ -1,8 +1,8 @@
 # pocketcell
 
-The groove phone on a classic **Cheap Yellow Display** (ESP32-2432S028R): a retrofuturistic 8-bit pseudo-smartphone whose apps are sound toys on the chip synth, each playing on in the background so switching between them builds a groove. The concept: [Pocket groove phone](https://claude.ai/artifact/CM22ZC3bVvPcP7RTTSmkzB). `pocketcell` is a working name.
+The groove phone on a classic **Cheap Yellow Display** (ESP32-2432S028R): a retrofuturistic 8-bit pseudo-smartphone whose apps are sound toys on the chip synth, each playing on in the background so switching between them builds a groove. The plan: [docs/pocketcell.md](../../docs/pocketcell.md), tracked in [#42](https://github.com/yggi/microcell/issues/42). `pocketcell` is a working name.
 
-**Today pocketcell is its hardware and capabilities test**: one firmware that checks every part of the board the phone would use, on its own screen, one by one, and measures what the concept depends on. It stays as the phone's test mode once the apps exist. Nothing here has run on a CYD yet; running it is how we find out.
+**Today pocketcell is its hardware and capabilities test**: one firmware that checks every part of the board the phone would use, on its own screen, one by one, and measures what the concept depends on. It stays as the phone's test mode once the apps exist. It has run on a USB-C CYD (panel `ILI9342 inv`); the results are in the plan.
 
 The board: an ESP32 (4 MB flash, no PSRAM), a 2.8" 320 × 240 SPI panel, an XPT2046 resistive touch panel, a CH340 USB serial bridge (so no USB MIDI, ever), a speaker plug behind an SC8002B amplifier on the DAC's GPIO26, a microSD slot, an RGB LED, a light sensor. Pins in `src/board_cyd.h`, from cheapyellowdisplay.co.uk and espboards.dev, not yet confirmed on a unit.
 

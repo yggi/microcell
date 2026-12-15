@@ -1,0 +1,85 @@
+# pocketcell: the plan
+
+pocketcell is a retrofuturistic 8-bit pseudo-smartphone on the classic Cheap Yellow Display (ESP32-2432S028R).
+Its apps are sound toys on the chip synth, and each one keeps playing in the background, so switching between them composes a groove.
+The goal is a catchy 8-bit groove from someone with no musical background; the apps only need to be barely playable, and sound comes first.
+
+This page is the plan after the hardware test, and what the test changed in the concept (Sebastian's concept doc of 2026-12-14).
+Progress is tracked in [issue #42](https://github.com/yggi/microcell/issues/42).
+
+## What the hardware test showed
+
+Run on Sebastian's unit (USB-C revision, panel `ILI9342 inv`) on 2026-12-15 with `devices/pocketcell` (PRs #33, #35, #37, #38, #40, #41):
+
+| Area | Result | What it means for the plan |
+| --- | --- | --- |
+| Synth budget | one chip (4 voices sounding) takes 10.9 to 11.6% of a core at 32 kHz: 20 voices fit in 60% of a core, 28 at 22 kHz | the concept's 10 voices fit at 32 kHz with room for a sixth app; stay at 32 kHz |
+| Frames | full-screen sprite at SPI 80 MHz: 4-bit 36.4 ms (27 fps, 155 KB heap left), 8-bit 31.6 ms (32 fps, 110 KB left); 40 MHz gave 17 fps | 80 MHz becomes the default (`spi 40` stays as the way back); 4-bit paletted sprite, and only changed rectangles are pushed outside the games |
+| Tearing | the panel has no TE line wired | no sync is possible: small dirty rectangles keep it invisible, full-screen pushes only in the games |
+| Display | panel variants and touch calibration in NVS work; the panel is 320×240 native | the shell reads the same `panel`, `spi` and `touchcal` prefs; portrait (240×320) by rotation as planned |
+| Touch | calibrated, 2 px off; no visual answer to a touch yet | every touch gets a visible answer (below) |
+| Speaker | full scale is far too loud through the SC8002B; 1/16 is comfortable; the DAC hisses when idle and is quiet when turned off | master volume in 64ths with 1/16 as default; mix with headroom; the DAC turns off after 0.2 s of silence |
+| Timing | a 1 ms tick's worst lateness 9 µs while the screen redraws | sequencers run in the audio task on core 1, as planned |
+| Wi-Fi | works, but its bursts are noise on the speaker | the radio stays off; updates come from the web flasher over the CH340 |
+| SD | no card on the bench | grooves ("SIM cards") live in NVS; SD stays optional |
+| LED, light sensor, BOOT | all work | beat LED, night mode, BOOT as a hardware "home" button |
+
+## What changed in the concept
+
+- **Settings is a global app.** It holds what every app shares: tempo (tap and wheel), swing, key, scale, master volume, the SIM slots, and the handset's own settings (panel, SPI clock, touch calibration, night mode, and the hardware test under *About*). The phone's bass macros (cutoff, resonance, env, decay) move into the phone app as its own "volume wheels" screen.
+- **A sixth app for chords and pads.** It plays the chords and owns the shared chord loop (below), so the harmony is something you play, not only a preset.
+- **Touch answers every press.** A pressed widget inverts or sinks at once; anywhere else a small ring marks the touch point and fades within 200 ms; a long press fills a ring around the finger before it fires; a drag shows its value next to the finger. The shell does this, so every app gets it.
+- **The DAC turns off sooner**, after 0.2 s of silence instead of 0.5 s, and only when every app is silent or muted.
+
+## The apps
+
+Each app is one track of the groove: a chip instance, its own pattern and sound. One clock, one key and one chord loop are shared, so nothing can be out of time or out of key.
+
+| App | Plays | Screen and play | Voices |
+| --- | --- | --- | --- |
+| Phone | the bassline (303-like) | DTMF keypad; digits are scale degrees, `*` accent, `#` slide; redial loops the dialed number as a 16-step pattern; contacts are saved patterns; volume wheels for cutoff, resonance, env, decay | 1 |
+| Arcade | chords and pads | a small pixel-game screen on top whose character reacts to the chords, a 4×4 grid of chunky buttons under it. The top row picks a bar of the 4-bar loop, the 12 below pick its chord (the scale's degrees as triads, a 7th, a sus). A tap sets that bar's chord and plays it; holding plays it as a pad. A style switch picks stab, pad (slow attack, long release) or strum. Inspired by the button-grid pocket synths, with its own look | 3 |
+| Adventure | drums | the mad scientist's lab, point and click with LOOK / PUSH / PULL / USE; the Euclidean machine's four rings (kick, snare, hat, zap) | 3 |
+| Dance | the melody | four falling lanes on the current chord's tones and a passing note; caught notes are kept in the loop | 2 |
+| Jets | arps and effects | vertical shooter; the plane's column picks the chord degree, fire runs the arp, power-ups change its shape, explosions are effects; leaving keeps the last two bars as a ghost | 2 |
+| Modem | noise and ambience | terminal, front-panel LEDs, sliders; modes Dial, Handshake, Carrier, Fax, BBS | 2 |
+| Settings | (nothing) | the global parameters above | 0 |
+
+That is 13 voices: 4 chip instances' worth, about 45% of a core at 32 kHz by the bench's numbers.
+Whether an instance with fewer voices sounding costs proportionally less is measured in step 2; if not, apps share instances (4 voices each), and 22 kHz is the fallback.
+
+The chord loop has two sources: a named preset chosen in Settings ("Arcade", "Night drive", "Boss fight", "Sunday"), and Arcade, which edits it bar by bar. Editing in Arcade copies the preset into the SIM.
+
+## The handset
+
+- Held upright (240×320) with a status bar (master level as signal bars, CPU load as the battery, bar:beat, key and tempo) and a drawn home/back bar; BOOT is home too.
+- The home screen is the mixer: icons pulse with their app's notes; tap opens, long press mutes, vertical drag sets the level.
+- A SIM card is a saved groove (tempo, swing, key, scale, chord loop, every app's pattern, levels and sound): a few slots in NVS, a dice button for a random start.
+- The RGB LED blinks on the beat in the colour of the app that played last; the light sensor turns on night mode.
+- The hardware test stays in the firmware as a test mode: from Settings > About, or with BOOT held through the start screen, as fifth does.
+
+## How it fits microcell
+
+- **Library, pure and tested natively**: the shared groove (clock with swing, key and scale from `scales.h`, chord loop), the apps' music logic (dial sequencer, chord grid, Euclidean machine on `seq/euclid.h`, melody catcher, arp ghost, modem modes), the mix of several chips with headroom, and the SIM format.
+- **Library, drawn**: the touch-feedback layer and the retro widgets (keypad, wheel, slider, LED row, terminal, button grid, lanes) on `mc::ui`, drawn into a LovyanGFX sprite; the hardware test's `in/resistive_touch.h` and `out/audio_dac.h` as they are.
+- **Device** (`devices/pocketcell/`): the shell, the apps' graphics, the CYD's panel and pins.
+- **Releases**: the `pocketcell/cyd` target already exists (model 0, full flash only over the CH340). It gets a real version line once the shell runs.
+- **cell-universe**: nothing until there is a transport (MIDI over Web Serial, BLE MIDI or a TRS jack on CN1's GPIO22/27). The device declares a control table anyway.
+
+## Order of work
+
+1. ~~Hardware and capabilities test~~ (done 2026-12-15).
+2. **Shell**: home screen as mixer, app switching with a push transition, touch feedback, the Settings app, the shared groove, the audio task mixing several chips with the idle-off DAC, SIM slots in NVS, the hardware test as a test mode, and a measured budget with every app's voices sounding.
+3. **Phone and Adventure**: bass and drums, a groove on their own.
+4. **Arcade**: chords and pads, and the chord loop played by hand.
+5. **Dance, then Jets**.
+6. **Modem**.
+7. **Release**: a version line, flasher text, a short how-to-play in the README.
+
+Each step is one pull request, run on Sebastian's CYD before the next one starts.
+
+## Still open
+
+- The name: `pocketcell`, or something else.
+- An "incoming call" that rings now and then as a fill or a break the groove takes.
+- A headphone out (a few parts on the speaker plug), or the speaker alone.
