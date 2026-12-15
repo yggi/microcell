@@ -57,11 +57,13 @@ public:
   void setBpm(uint16_t newBpm) {
     if (newBpm < 40) newBpm = 40;
     if (newBpm > 240) newBpm = 240;
+    if (newBpm == curBpm) return;
     curBpm = newBpm;
 #ifdef ARDUINO
-    if (playing && clockTimer) {
-      esp_timer_restart(clockTimer, usPerTick());
-    }
+    // The new period starts at the next tick, not now: restarting the timer here would push that tick
+    // a whole period away, and a tempo swept by hand (a knob, one change every few ms) would stall
+    // the clock (fifth, 2026-12-15).
+    if (playing && clockTimer) periodChanged = true;
 #endif
   }
 
@@ -82,6 +84,7 @@ public:
     }
 #ifdef ARDUINO
     if (clockTimer) {
+      periodChanged = false;
       esp_timer_start_periodic(clockTimer, usPerTick());
     }
     logPrintf("Clock START (%u BPM)", curBpm);
@@ -124,6 +127,7 @@ private:
 
   SemaphoreHandle_t clockMutex = nullptr;
   esp_timer_handle_t clockTimer = nullptr;
+  volatile bool periodChanged = false;
 #endif
   ClockListener* listeners[MAX_LISTENERS] = {};
   size_t listenerCount = 0;
@@ -134,7 +138,13 @@ private:
 
 #ifdef ARDUINO
   static void onTimerStatic(void* arg) {
-    static_cast<MasterClock*>(arg)->handleTick();
+    auto* c = static_cast<MasterClock*>(arg);
+    if (c->periodChanged) {
+      // from this tick on, the new tempo's period
+      c->periodChanged = false;
+      esp_timer_restart(c->clockTimer, c->usPerTick());
+    }
+    c->handleTick();
   }
 #endif
 

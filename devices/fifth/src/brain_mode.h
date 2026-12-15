@@ -131,8 +131,13 @@ inline void brainTask(void*) {
       }
     }
     while (st->aTail.load() != st->aHead.load()) {
-      apply(st->actions[st->aTail.load()]);
-      st->aTail.store(static_cast<uint8_t>((st->aTail.load() + 1) % State::ACTIONS));
+      const uint8_t t = st->aTail.load(), next = static_cast<uint8_t>((t + 1) % State::ACTIONS);
+      const FaceAction& a = st->actions[t];
+      // a set followed by another of the same control: only the later one is sent
+      const bool overtaken = a.kind == FaceAction::Kind::Set && next != st->aHead.load() &&
+                             st->actions[next].kind == FaceAction::Kind::Set && st->actions[next].index == a.index;
+      if (!overtaken) apply(a);
+      st->aTail.store(next);
     }
     if (now - lastPublish >= 20) {
       lastPublish = now;
