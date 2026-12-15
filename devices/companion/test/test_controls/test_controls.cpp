@@ -22,7 +22,7 @@ void test_table_is_sound() {
 
 // cell-universe vendors the manifest and pins its hash: a change here is a change there.
 void test_manifest_hash_is_pinned() {
-  TEST_ASSERT_EQUAL_HEX32(0x17adef76, table.manifestHash());
+  TEST_ASSERT_EQUAL_HEX32(0xc37cdc86, table.manifestHash());  // 3.2.0: the tracks' tone controls (fifth)
 }
 
 // Eight tracks of TP_COUNT controls and eight strips of SP_COUNT, each at its block's NRPN.

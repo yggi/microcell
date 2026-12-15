@@ -8,12 +8,24 @@ inline constexpr const char FACE_JSON[] = R"face({
    "label": "Play"
   },
   {
+   "id": "sound",
+   "label": "Sound"
+  },
+  {
+   "id": "tone",
+   "label": "Tone"
+  },
+  {
    "id": "steps",
    "label": "Steps"
   },
   {
    "id": "mixer",
    "label": "Mixer"
+  },
+  {
+   "id": "l6",
+   "label": "L6max"
   },
   {
    "id": "fx",
@@ -30,16 +42,26 @@ inline constexpr const char FACE_JSON[] = R"face({
  ],
  "chosen": "play",
  "columns": [
-  "auto",
-  1
+  3,
+  2
  ],
  "areas": [
-  "pages screen",
-  "pages transport",
-  "pages main",
-  "pages main"
+  "screen transport",
+  "pages pages",
+  "main main",
+  "main main",
+  "main main",
+  "main main",
+  "main main"
  ],
  "cells": {
+  "screen": {
+   "kind": "screen"
+  },
+  "transport": {
+   "kind": "part",
+   "part": "transport"
+  },
   "pages": {
    "kind": "keys",
    "keys": [
@@ -47,10 +69,19 @@ inline constexpr const char FACE_JSON[] = R"face({
      "choice": "play"
     },
     {
+     "choice": "sound"
+    },
+    {
+     "choice": "tone"
+    },
+    {
      "choice": "steps"
     },
     {
      "choice": "mixer"
+    },
+    {
+     "choice": "l6"
     },
     {
      "choice": "fx"
@@ -62,15 +93,7 @@ inline constexpr const char FACE_JSON[] = R"face({
      "choice": "routes"
     }
    ],
-   "columns": 1,
-   "tall": true
-  },
-  "screen": {
-   "kind": "screen"
-  },
-  "transport": {
-   "kind": "part",
-   "part": "transport"
+   "columns": 9
   },
   "main": {
    "kind": "part",
@@ -84,50 +107,91 @@ inline constexpr const char FACE_JSON[] = R"face({
    "channel": 1,
    "children": [
     {
-     "type": "switch",
-     "id": "play",
-     "label": "Play",
-     "bind": [
+     "group": "transport",
+     "label": "Transport",
+     "columns": 7,
+     "children": [
       {
-       "kind": "nrpn",
-       "number": 1,
-       "range": [
-        0,
-        16383
-       ],
-       "channel": 1
-      }
-     ]
-    },
-    {
-     "type": "knob",
-     "id": "bpm",
-     "label": "Tempo",
-     "bind": [
+       "type": "switch",
+       "id": "play",
+       "label": "Play",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 1,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
       {
-       "kind": "nrpn",
-       "number": 0,
-       "range": [
-        0,
-        16383
-       ],
-       "channel": 1
-      }
-     ]
-    },
-    {
-     "type": "knob",
-     "id": "swing",
-     "label": "Swing",
-     "bind": [
+       "type": "switch",
+       "id": "record",
+       "label": "Record",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 3,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
       {
-       "kind": "nrpn",
-       "number": 2,
-       "range": [
-        0,
-        16383
+       "type": "knob",
+       "id": "bpm",
+       "label": "Tempo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 0,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
        ],
-       "channel": 1
+       "size": 2
+      },
+      {
+       "type": "knob",
+       "id": "swing",
+       "label": "Swing",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 2,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "size": 2
+      },
+      {
+       "type": "button",
+       "id": "panic",
+       "label": "Panic",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 4,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
       }
      ]
     }
@@ -135,16 +199,767 @@ inline constexpr const char FACE_JSON[] = R"face({
   },
   "play-main": {
    "id": "fifth-play",
+   "name": "Play",
+   "channel": 1,
+   "children": [
+    {
+     "group": "play",
+     "label": "Play",
+     "columns": 8,
+     "children": [
+      {
+       "type": "tracks",
+       "id": "tracks",
+       "label": "Tracks",
+       "size": 8
+      },
+      {
+       "type": "steps",
+       "id": "steps",
+       "label": "Steps",
+       "size": 8,
+       "rows": 2
+      },
+      {
+       "type": "keyboard",
+       "id": "keys",
+       "label": "Keys",
+       "size": 8,
+       "rows": 2,
+       "low": 48,
+       "high": 72
+      }
+     ]
+    }
+   ]
+  },
+  "sound-main": {
+   "id": "fifth-sound",
+   "name": "Sound",
+   "channel": 1,
+   "children": [
+    {
+     "group": "sound",
+     "label": "Sound",
+     "columns": 8,
+     "children": [
+      {
+       "type": "tracks",
+       "id": "tracks",
+       "label": "Tracks",
+       "size": 8
+      },
+      {
+       "type": "program",
+       "id": "program",
+       "label": "Program",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 258,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "size": 5,
+       "rows": 4
+      },
+      {
+       "type": "knob",
+       "id": "volume",
+       "label": "Volume",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 260,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "pan",
+       "label": "Pan",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 261,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "reverb",
+       "label": "Reverb",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 262,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "chorus",
+       "label": "Chorus",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 263,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "cutoff",
+       "label": "Cutoff",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 264,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "resonance",
+       "label": "Resonance",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 265,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "macro1",
+       "label": "Macro 1",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 281,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "macro2",
+       "label": "Macro 2",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 282,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "transpose_follow",
+       "label": "Transposes",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 271,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "scale_lock",
+       "label": "Scale lock",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 272,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "mute",
+       "label": "Mute",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 269,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 270,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "tone-main": {
+   "id": "fifth-tone",
+   "name": "Tone",
+   "channel": 1,
+   "children": [
+    {
+     "group": "tone",
+     "label": "Tone",
+     "columns": 8,
+     "children": [
+      {
+       "type": "tracks",
+       "id": "tracks",
+       "label": "Tracks",
+       "size": 8
+      },
+      {
+       "type": "knob",
+       "id": "attack",
+       "label": "Attack",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 266,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "rows": 2
+      },
+      {
+       "type": "knob",
+       "id": "decay",
+       "label": "Decay",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 267,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "rows": 2
+      },
+      {
+       "type": "knob",
+       "id": "release",
+       "label": "Release",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 268,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "rows": 2
+      },
+      {
+       "type": "knob",
+       "id": "glide",
+       "label": "Glide",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 276,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "rows": 2
+      },
+      {
+       "type": "knob",
+       "id": "vib_rate",
+       "label": "Vib rate",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 277,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "rows": 2
+      },
+      {
+       "type": "knob",
+       "id": "vib_depth",
+       "label": "Vib depth",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 278,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "rows": 2
+      },
+      {
+       "type": "knob",
+       "id": "vib_delay",
+       "label": "Vib delay",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 279,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "rows": 2
+      },
+      {
+       "type": "knob",
+       "id": "expression",
+       "label": "Expression",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 280,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "rows": 2
+      },
+      {
+       "type": "keyboard",
+       "id": "keys",
+       "label": "Keys",
+       "size": 8,
+       "rows": 2,
+       "low": 48,
+       "high": 72
+      }
+     ]
+    }
+   ]
+  },
+  "steps-main": {
+   "id": "fifth-steps",
+   "name": "Steps",
+   "channel": 1,
+   "children": [
+    {
+     "group": "steps",
+     "label": "Steps",
+     "columns": 8,
+     "children": [
+      {
+       "type": "tracks",
+       "id": "tracks",
+       "label": "Tracks",
+       "size": 8
+      },
+      {
+       "type": "steps",
+       "id": "steps",
+       "label": "Steps",
+       "size": 8,
+       "rows": 2
+      },
+      {
+       "type": "knob",
+       "id": "length",
+       "label": "Length",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 273,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "rate",
+       "label": "Rate",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 274,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "swing",
+       "label": "Swing",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 275,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "gate",
+       "label": "Gate",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 283,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "prob_bias",
+       "label": "Prob bias",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 284,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "mute",
+       "label": "Mute",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 269,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 270,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "record",
+       "label": "Record",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 3,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "keyboard",
+       "id": "keys",
+       "label": "Keys",
+       "size": 8,
+       "rows": 1,
+       "low": 48,
+       "high": 72
+      }
+     ]
+    }
+   ]
+  },
+  "mixer-main": {
+   "id": "fifth-mixer",
    "name": "Mixer",
    "channel": 1,
    "children": [
     {
-     "group": "tracks",
-     "label": "Tracks",
+     "group": "mixer",
+     "label": "Mixer",
      "columns": 8,
      "children": [
       {
        "type": "knob",
+       "id": "t1_pan",
+       "label": "Pan",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 261,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t2_pan",
+       "label": "Pan",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 293,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t3_pan",
+       "label": "Pan",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 325,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t4_pan",
+       "label": "Pan",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 357,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t5_pan",
+       "label": "Pan",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 389,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t6_pan",
+       "label": "Pan",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 421,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t7_pan",
+       "label": "Pan",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 453,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t8_pan",
+       "label": "Pan",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 485,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "fader",
        "id": "t1_volume",
        "label": "T1",
        "bind": [
@@ -157,10 +972,11 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 3
       },
       {
-       "type": "knob",
+       "type": "fader",
        "id": "t2_volume",
        "label": "T2",
        "bind": [
@@ -173,10 +989,11 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 3
       },
       {
-       "type": "knob",
+       "type": "fader",
        "id": "t3_volume",
        "label": "T3",
        "bind": [
@@ -189,10 +1006,11 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 3
       },
       {
-       "type": "knob",
+       "type": "fader",
        "id": "t4_volume",
        "label": "T4",
        "bind": [
@@ -205,10 +1023,11 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 3
       },
       {
-       "type": "knob",
+       "type": "fader",
        "id": "t5_volume",
        "label": "T5",
        "bind": [
@@ -221,10 +1040,11 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 3
       },
       {
-       "type": "knob",
+       "type": "fader",
        "id": "t6_volume",
        "label": "T6",
        "bind": [
@@ -237,10 +1057,11 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 3
       },
       {
-       "type": "knob",
+       "type": "fader",
        "id": "t7_volume",
        "label": "T7",
        "bind": [
@@ -253,10 +1074,11 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 3
       },
       {
-       "type": "knob",
+       "type": "fader",
        "id": "t8_volume",
        "label": "T8",
        "bind": [
@@ -269,7 +1091,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 3
       },
       {
        "type": "switch",
@@ -398,176 +1221,149 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ]
-      }
-     ]
-    }
-   ]
-  },
-  "steps-main": {
-   "id": "fifth-steps",
-   "name": "Steps",
-   "channel": 1,
-   "children": [
-    {
-     "group": "steps",
-     "label": "Steps",
-     "columns": 8,
-     "children": [
-      {
-       "type": "tracks",
-       "id": "tracks",
-       "label": "Tracks",
-       "size": 8
       },
       {
-       "type": "steps",
-       "id": "steps",
-       "label": "Steps",
-       "size": 8,
-       "rows": 2
+       "type": "switch",
+       "id": "t1_solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 270,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t2_solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 302,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t3_solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 334,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t4_solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 366,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t5_solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 398,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t6_solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 430,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t7_solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 462,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t8_solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 494,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
       }
      ]
     }
    ]
   },
-  "mixer-main": {
-   "id": "fifth-mixer",
+  "l6-main": {
+   "id": "fifth-l6",
    "name": "L6max",
    "channel": 1,
    "children": [
     {
-     "group": "strips",
-     "label": "Strips",
+     "group": "l6",
+     "label": "L6max",
      "columns": 8,
      "children": [
-      {
-       "type": "knob",
-       "id": "l6_1_level",
-       "label": "Ch 1",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 768,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "knob",
-       "id": "l6_2_level",
-       "label": "Ch 2",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 776,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "knob",
-       "id": "l6_3_level",
-       "label": "Ch 3",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 784,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "knob",
-       "id": "l6_4_level",
-       "label": "Ch 4",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 792,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "knob",
-       "id": "l6_5_level",
-       "label": "Ch 5",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 800,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "knob",
-       "id": "l6_6_level",
-       "label": "Ch 6",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 808,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "knob",
-       "id": "l6_7_level",
-       "label": "Ch 7",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 816,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "knob",
-       "id": "l6_8_level",
-       "label": "Ch 8",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 824,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
       {
        "type": "knob",
        "id": "l6_1_pan",
@@ -695,6 +1491,142 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ]
+      },
+      {
+       "type": "fader",
+       "id": "l6_1_level",
+       "label": "Ch 1",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 768,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "rows": 3
+      },
+      {
+       "type": "fader",
+       "id": "l6_2_level",
+       "label": "Ch 2",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 776,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "rows": 3
+      },
+      {
+       "type": "fader",
+       "id": "l6_3_level",
+       "label": "Ch 3",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 784,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "rows": 3
+      },
+      {
+       "type": "fader",
+       "id": "l6_4_level",
+       "label": "Ch 4",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 792,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "rows": 3
+      },
+      {
+       "type": "fader",
+       "id": "l6_5_level",
+       "label": "Ch 5",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 800,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "rows": 3
+      },
+      {
+       "type": "fader",
+       "id": "l6_6_level",
+       "label": "Ch 6",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 808,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "rows": 3
+      },
+      {
+       "type": "fader",
+       "id": "l6_7_level",
+       "label": "Ch 7",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 816,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "rows": 3
+      },
+      {
+       "type": "fader",
+       "id": "l6_8_level",
+       "label": "Ch 8",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 824,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "rows": 3
       },
       {
        "type": "switch",
@@ -964,7 +1896,7 @@ inline constexpr const char FACE_JSON[] = R"face({
     {
      "group": "fx",
      "label": "Effects",
-     "columns": 4,
+     "columns": 8,
      "children": [
       {
        "type": "knob",
@@ -980,7 +1912,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 2
       },
       {
        "type": "knob",
@@ -996,7 +1929,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 2
       },
       {
        "type": "knob",
@@ -1012,7 +1946,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 2
       },
       {
        "type": "knob",
@@ -1028,7 +1963,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 2
       },
       {
        "type": "knob",
@@ -1044,7 +1980,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 2
       },
       {
        "type": "knob",
@@ -1060,7 +1997,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 2
       },
       {
        "type": "knob",
@@ -1076,7 +2014,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 2
       },
       {
        "type": "knob",
@@ -1092,7 +2031,15 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 2
+      },
+      {
+       "type": "perform",
+       "id": "perform",
+       "label": "Perform",
+       "size": 8,
+       "rows": 3
       }
      ]
     }
@@ -1105,7 +2052,7 @@ inline constexpr const char FACE_JSON[] = R"face({
    "children": [
     {
      "group": "keys",
-     "label": "Keys",
+     "label": "Keys and Cells",
      "columns": 4,
      "children": [
       {
@@ -1122,7 +2069,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "rows": 2
       },
       {
        "type": "knob",
@@ -1138,23 +2086,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
-      },
-      {
-       "type": "switch",
-       "id": "keys_scale_lock",
-       "label": "Scale lock",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 18,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
+       ],
+       "rows": 2
       },
       {
        "type": "knob",
@@ -1164,6 +2097,23 @@ inline constexpr const char FACE_JSON[] = R"face({
         {
          "kind": "nrpn",
          "number": 19,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "rows": 2
+      },
+      {
+       "type": "switch",
+       "id": "keys_scale_lock",
+       "label": "Scale lock",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 18,
          "range": [
           0,
           16383
@@ -1221,20 +2171,21 @@ inline constexpr const char FACE_JSON[] = R"face({
        ]
       },
       {
-       "type": "switch",
-       "id": "seq_record",
-       "label": "Record",
+       "type": "knob",
+       "id": "l6_channel",
+       "label": "L6max channel",
        "bind": [
         {
          "kind": "nrpn",
-         "number": 3,
+         "number": 1008,
          "range": [
           0,
           16383
          ],
          "channel": 1
         }
-       ]
+       ],
+       "size": 2
       }
      ]
     }
@@ -1247,7 +2198,7 @@ inline constexpr const char FACE_JSON[] = R"face({
    "children": [
     {
      "group": "routes",
-     "label": "Routes",
+     "label": "Tracks: route, channel, program",
      "columns": 8,
      "children": [
       {
@@ -1626,6 +2577,390 @@ inline constexpr const char FACE_JSON[] = R"face({
         {
          "kind": "nrpn",
          "number": 482,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t1_bank",
+       "label": "Bank",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 259,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t2_bank",
+       "label": "Bank",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 291,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t3_bank",
+       "label": "Bank",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 323,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t4_bank",
+       "label": "Bank",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 355,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t5_bank",
+       "label": "Bank",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 387,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t6_bank",
+       "label": "Bank",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 419,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t7_bank",
+       "label": "Bank",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 451,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t8_bank",
+       "label": "Bank",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 483,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t1_transpose_follow",
+       "label": "Transposes",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 271,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t2_transpose_follow",
+       "label": "Transposes",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 303,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t3_transpose_follow",
+       "label": "Transposes",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 335,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t4_transpose_follow",
+       "label": "Transposes",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 367,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t5_transpose_follow",
+       "label": "Transposes",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 399,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t6_transpose_follow",
+       "label": "Transposes",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 431,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t7_transpose_follow",
+       "label": "Transposes",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 463,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t8_transpose_follow",
+       "label": "Transposes",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 495,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t1_scale_lock",
+       "label": "Scale lock",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 272,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t2_scale_lock",
+       "label": "Scale lock",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 304,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t3_scale_lock",
+       "label": "Scale lock",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 336,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t4_scale_lock",
+       "label": "Scale lock",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 368,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t5_scale_lock",
+       "label": "Scale lock",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 400,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t6_scale_lock",
+       "label": "Scale lock",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 432,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t7_scale_lock",
+       "label": "Scale lock",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 464,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "t8_scale_lock",
+       "label": "Scale lock",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 496,
          "range": [
           0,
           16383

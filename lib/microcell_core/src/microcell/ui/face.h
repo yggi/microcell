@@ -22,15 +22,18 @@ struct Rect {
   bool contains(int px, int py) const { return px >= x && py >= y && px < x + w && py < y + h; }
 };
 
-// What a panel's control is. Knob, Switch, Xy, Pads and Keyboard are webmidi's; Steps (the active
-// track's steps) and Tracks (a key per track, choosing the active one) are a brain's, and a face that
-// cell-universe draws shows them as it shows any type it doesn't know.
-enum class NodeType : uint8_t { Knob, Switch, Xy, Pads, Keyboard, Steps, Tracks, Label, Unknown };
+// What a panel's control is. Knob, Fader, Button, Switch, Xy, Pads, Keyboard and Label are webmidi's;
+// Steps (the active track's steps), Tracks (a key per track, choosing the active one), Program (the
+// active track's sound, picked from its gear's list) and Perform (the performance effects, held or
+// latched) are a brain's, and a face that cell-universe draws shows them as it shows any type it
+// doesn't know.
+enum class NodeType : uint8_t { Knob, Fader, Button, Switch, Xy, Pads, Keyboard, Steps, Tracks, Program, Perform, Label, Unknown };
 
 struct Binding {
   uint16_t nrpn = 0;
   uint8_t channel = 1;
-  char axis = 0;  // 'x' or 'y' on an Xy, else 0
+  char axis = 0;        // 'x' or 'y' on an Xy, else 0
+  bool follow = false;  // `"follow": "track"`, a brain's own: the active track's control, `number` being track 1's
 };
 
 struct Node {
@@ -39,6 +42,7 @@ struct Node {
   std::vector<Binding> bind;
   uint8_t size = 1;  // columns it spans
   uint8_t rows = 1;  // rows it spans (a brain's own; webmidi's Xy says size alone)
+  uint8_t low = 48, high = 72;  // a keyboard's lowest and highest note (webmidi's defaults)
 };
 
 struct Panel {
@@ -113,6 +117,10 @@ inline uint32_t colour(const json::Value& v, uint32_t fallback) {
 }
 inline NodeType typeOf(const std::string& t) {
   if (t == "knob") return NodeType::Knob;
+  if (t == "fader") return NodeType::Fader;
+  if (t == "button") return NodeType::Button;
+  if (t == "program") return NodeType::Program;
+  if (t == "perform") return NodeType::Perform;
   if (t == "switch") return NodeType::Switch;
   if (t == "xy") return NodeType::Xy;
   if (t == "pads") return NodeType::Pads;
@@ -142,6 +150,9 @@ inline void readChildren(const json::Value& kids, Panel& out) {
     n.rows = small(k["rows"], 1);
     if (n.size == 0) n.size = 1;
     if (n.rows == 0) n.rows = 1;
+    n.low = small(k["low"], 48);
+    n.high = small(k["high"], 72);
+    if (n.high < n.low) n.high = n.low;
     for (const auto& b : k["bind"].items) {
       if (b["kind"].str() != "nrpn") continue;
       Binding bd;
@@ -149,6 +160,7 @@ inline void readChildren(const json::Value& kids, Panel& out) {
       bd.channel = small(b["channel"], out.channel);
       const std::string& axis = b["axis"].str();
       bd.axis = axis.empty() ? 0 : axis[0];
+      bd.follow = b["follow"].str() == "track";
       n.bind.push_back(bd);
     }
     out.nodes.push_back(std::move(n));

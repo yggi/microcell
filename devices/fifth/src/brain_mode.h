@@ -7,7 +7,8 @@
 // The brain runs in its own task on core 0, every millisecond; the screen runs in loop() on core 1
 // and reads a snapshot the brain task writes, so drawing never holds up MIDI. The screen is the face
 // in layouts/face.json (face_view.h); a touch becomes an action the brain task applies: a control set
-// (the same path a set from the configuration port takes), a step toggled, a track chosen.
+// (the same path a set from the configuration port takes), a step toggled, a track chosen, a pad of a
+// bank's page pressed or let go and a key of the keybed played, as the Launchkey's.
 // Sets (sets.h): the header's Sets opens the Sets screen; saving takes the set in the brain's task and
 // writes it to the card from loop(), loading reads it in loop() and gives it in the brain's task. The
 // last set saved or loaded is loaded again at boot (prefs "set").
@@ -99,19 +100,41 @@ inline void apply(const FaceAction& a) {
       b.surface.notifyExternalConfigChanged();
       break;
     case FaceAction::Kind::SelectTrack: b.surface.selectTrack(static_cast<uint8_t>(a.index)); break;
+    case FaceAction::Kind::Pad:
+      b.surface.touchPad(static_cast<mc::brain::ux::Bank>(a.index >> 8), static_cast<uint8_t>(a.index & 0xFF), a.value > 0);
+      break;
+    case FaceAction::Kind::Key: {
+      // as the Launchkey's keys: channel 1, the keybed's
+      const uint8_t note = static_cast<uint8_t>(a.index & 0x7F), vel = static_cast<uint8_t>(a.value);
+      b.surface.onLk4KeybedMsg(vel ? mc::MidiMsg::noteOn(1, note, vel) : mc::MidiMsg::noteOff(1, note));
+      break;
+    }
     default: break;
   }
 }
 
 inline void publish() {
   auto& b = st->brain;
+  const uint32_t now = millis();
   const uint8_t back = static_cast<uint8_t>(1 - st->front.load());
   Snapshot& s = st->snaps[back];
   FaceState& f = s.face;
   const uint16_t n = std::min<uint16_t>(b.controlTable.size(), FaceState::MAX_CONTROLS);
   for (uint16_t i = 0; i < n; ++i) f.values[i] = b.host.get(i);
   f.track = b.surface.activeTrackIdx();
-  for (uint8_t t = 0; t < 8; ++t) std::snprintf(f.trackLabels[t], sizeof(f.trackLabels[t]), "%s", b.sequencer.track(t).label);
+  for (uint8_t t = 0; t < 8; ++t) {
+    const auto& tr = b.sequencer.track(t);
+    auto& v = f.tracks[t];
+    std::snprintf(v.label, sizeof(v.label), "%s", tr.label);
+    std::snprintf(v.patch, sizeof(v.patch), "%s", b.surface.trackPatchName(t));
+    v.route = tr.bus;
+    v.channel = tr.midiCh;
+    v.program = tr.program;
+    v.bank = tr.bank;
+    v.muted = b.sequencer.isTrackEffectivelyMuted(t);
+    v.solo = tr.solo;
+    v.activity = b.surface.trackActivity(t, now);
+  }
   const auto& tr = b.sequencer.track(f.track);
   f.length = tr.length;
   f.curStep = tr.curStep;
@@ -119,9 +142,22 @@ inline void publish() {
   for (uint8_t i = 0; i < tr.length && i < 32; ++i)
     if (tr.steps[i].active) f.steps |= 1u << i;
   f.playing = b.sequencer.isPlaying();
-  std::snprintf(f.screen, sizeof(f.screen), "%u bpm  %s  T%u %s", b.sequencer.bpm(), f.playing ? "playing" : "stopped",
-                f.track + 1, f.trackLabels[f.track]);
-  s.controller = st->link.isConnected();
+  f.recording = b.sequencer.isRecording();
+  f.bpm = b.sequencer.bpm();
+  f.beat = f.playing && (b.sequencer.tickCount() % 24u) < 6u;
+  f.ports = (b.surface.surfaceActive(now) ? 1u : 0u) | (b.voices.portActive(mc::brain::ports::A, now) ? 2u : 0u) |
+            (b.voices.portActive(mc::brain::ports::B, now) ? 4u : 0u) | (b.voices.portActive(mc::brain::ports::C, now) ? 8u : 0u);
+  f.fxOn = b.surface.fxOnMask();
+  f.fxTargets = b.surface.fxTargetMask();
+  f.cellsLoaded = b.surface.cellsLoaded();
+  f.cellsMuted = b.surface.cellsMuted();
+  std::snprintf(f.cellsName, sizeof(f.cellsName), "%s", b.surface.cellsPieceName());
+  b.sequencer.transposer().formatShort(f.transpose, sizeof(f.transpose));
+  f.transposeArmed = b.sequencer.transposer().armed;
+  std::snprintf(f.lastLabel, sizeof(f.lastLabel), "%s", b.surface.lastParamLabel());
+  std::snprintf(f.lastValue, sizeof(f.lastValue), "%s", b.surface.lastParamValue());
+  f.controller = st->link.isConnected();
+  s.controller = f.controller;
   st->link.name(s.controllerName, sizeof(s.controllerName));
   std::snprintf(s.bank, sizeof(s.bank), "%s", b.surface.bankTitle());
   s.usbMounted = tud_mounted();

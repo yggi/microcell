@@ -57,6 +57,10 @@ public:
     ctx.padsDirty = true;
   }
 
+  // What a screen shows of it (fifth): the performance FX on, and the tracks they reach, a bit each.
+  uint8_t onMask() const { return fxOn; }
+  uint8_t targetMask() const { return fxTargets; }
+
   bool isRollFx(uint8_t fx) const { return fx >= ux::pad::FX_ROLL4 && fx <= ux::pad::FX_ROLL1; }
 
   void setFx(uint8_t fx, bool on) {

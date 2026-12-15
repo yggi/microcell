@@ -13,7 +13,7 @@ static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS};
 static constexpr uint16_t CONTROL_COUNT = sizeof(CONTROLS) / sizeof(CONTROLS[0]);
 
 #ifndef COMPANION_VERSION
-#define COMPANION_VERSION "3.1.0"
+#define COMPANION_VERSION "3.2.0"
 #endif
 
 // Identity model 5 in the microcell family (ChromaField 1, ChipCell 2, SoundPal Color 3; 4 is held by

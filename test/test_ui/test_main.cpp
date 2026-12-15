@@ -133,6 +133,30 @@ void test_a_panel_places_each_control_where_it_fits() {
   TEST_ASSERT_TRUE(one[1].r.contains(150, 50));
 }
 
+// The brain's own types and keys: a binding that follows the active track, a keyboard's range.
+void test_a_brains_own_types_and_keys() {
+  Face f;
+  std::string err;
+  const char* text = R"({"choices": [{"id": "a"}], "chosen": "a", "columns": [1], "areas": ["m"],
+    "cells": {"m": {"kind": "part", "part": "p"}},
+    "parts": {"p": {"id": "p", "name": "P", "children": [
+      {"type": "program", "id": "program", "bind": [{"kind": "nrpn", "number": 258, "follow": "track"}]},
+      {"type": "fader", "id": "v", "bind": [{"kind": "nrpn", "number": 260}]},
+      {"type": "keyboard", "id": "k", "low": 36, "high": 60},
+      {"type": "perform", "id": "fx"}, {"type": "button", "id": "b"}]}}})";
+  TEST_ASSERT_TRUE_MESSAGE(readFace(std::string(text), f, err), err.c_str());
+  const auto& n = f.part("p")->nodes;
+  TEST_ASSERT_TRUE(n[0].type == NodeType::Program);
+  TEST_ASSERT_TRUE(n[0].bind[0].follow);
+  TEST_ASSERT_TRUE(n[1].type == NodeType::Fader);
+  TEST_ASSERT_FALSE(n[1].bind[0].follow);
+  TEST_ASSERT_TRUE(n[2].type == NodeType::Keyboard);
+  TEST_ASSERT_EQUAL_UINT8(36, n[2].low);
+  TEST_ASSERT_EQUAL_UINT8(60, n[2].high);
+  TEST_ASSERT_TRUE(n[3].type == NodeType::Perform);
+  TEST_ASSERT_TRUE(n[4].type == NodeType::Button);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_json_reads_what_a_face_holds);
@@ -141,5 +165,6 @@ int main() {
   RUN_TEST(test_problems_as_cell_universe_says_them);
   RUN_TEST(test_areas_fill_the_bounds_auto_first);
   RUN_TEST(test_a_panel_places_each_control_where_it_fits);
+  RUN_TEST(test_a_brains_own_types_and_keys);
   return UNITY_END();
 }

@@ -39,6 +39,9 @@ int main() {
   a.set("t5.route", 2);
   a.set("sam.reverb_type", 6);
   a.set("l6.ch4.level", 33);
+  a.set("t1.glide", 30);
+  a.set("t2.prob_bias", -20);
+  a.set("t4.vib_depth", 90);
   auto& seq = a.brain.sequencer;
   for (uint8_t s : {0, 3, 6, 9}) seq.toggleStep(1, s);
   seq.addStepNote(1, 3, 67, 88);
@@ -69,6 +72,9 @@ int main() {
     return fail("the set given back differs");
   }
   if (b.brain.sequencer.track(1).length != 12) return fail("length");
+  if (b.brain.sequencer.track(1).probBias != -20) return fail("probability bias (signed)");
+  if (!b.brain.sequencer.track(0).glideOn || b.brain.sequencer.track(0).glideTime != 30) return fail("glide");
+  if (b.brain.sequencer.track(3).vibDepth != 90) return fail("vibrato depth");
   if (b.brain.sequencer.track(0).length != 16 && b.brain.sequencer.track(0).length != 32) return fail("track 1 length");
   size_t steps = 0;
   for (const auto& t : again.tracks) steps += t.steps.size();

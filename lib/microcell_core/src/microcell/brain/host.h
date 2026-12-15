@@ -76,6 +76,15 @@ public:
         case TP_LENGTH: return t.length;
         case TP_RATE: return t.clockDivIdx;
         case TP_SWING: return t.swing;
+        case TP_GLIDE: return t.glideOn ? t.glideTime : 0;
+        case TP_VIB_RATE: return t.vibRate;
+        case TP_VIB_DEPTH: return t.vibDepth;
+        case TP_VIB_DELAY: return t.vibDelay;
+        case TP_EXPRESSION: return t.expr;
+        case TP_MACRO1: return t.macro1;
+        case TP_MACRO2: return t.macro2;
+        case TP_GATE: return t.defaultGate;
+        case TP_PROB_BIAS: return t.probBias;
       }
       return 0;
     }
@@ -111,9 +120,15 @@ public:
     const mc::Control& c = table.at(index);
     if (value < c.lo) value = c.lo;
     if (value > c.hi) value = c.hi;
+    const uint16_t n = c.nrpn;
+    // the one signed control: a track's probability bias, -50..+50
+    if (n >= TRACK_NRPN_BASE && n < TRACK_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_NRPN_STRIDE && (n - TRACK_NRPN_BASE) % TRACK_NRPN_STRIDE == TP_PROB_BIAS) {
+      seq.track(static_cast<uint8_t>((n - TRACK_NRPN_BASE) / TRACK_NRPN_STRIDE)).probBias = static_cast<int8_t>(value < 0 ? value - 0.5f : value + 0.5f);
+      if (changedFn) changedFn(changedCtx);
+      return;
+    }
     const uint8_t v = static_cast<uint8_t>(value + 0.5f);
     const bool on = v != 0;
-    const uint16_t n = c.nrpn;
     if (n >= STRIP_NRPN_BASE && n < STRIP_NRPN_BASE + 8 * STRIP_NRPN_STRIDE) setStrip(static_cast<uint8_t>((n - STRIP_NRPN_BASE) / STRIP_NRPN_STRIDE), (n - STRIP_NRPN_BASE) % STRIP_NRPN_STRIDE, v);
     else if (n >= TRACK_NRPN_BASE && n < TRACK_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_NRPN_STRIDE) setTrack(static_cast<uint8_t>((n - TRACK_NRPN_BASE) / TRACK_NRPN_STRIDE), (n - TRACK_NRPN_BASE) % TRACK_NRPN_STRIDE, v);
     else {
@@ -188,6 +203,16 @@ private:
       case TP_LENGTH: t.length = v; break;
       case TP_RATE: t.clockDivIdx = v; break;
       case TP_SWING: t.swing = v; break;
+      // as the Tone bank's encoders: glide 0 is portamento off
+      case TP_GLIDE: t.glideTime = v; t.glideOn = v > 0; voices.glide(t.bus, t.midiCh, t.glideOn, t.glideTime); break;
+      case TP_VIB_RATE: t.vibRate = v; voices.tone(t.bus, t.midiCh, mc::voice::Tone::VibRate, v); break;
+      case TP_VIB_DEPTH: t.vibDepth = v; voices.tone(t.bus, t.midiCh, mc::voice::Tone::VibDepth, v); break;
+      case TP_VIB_DELAY: t.vibDelay = v; voices.tone(t.bus, t.midiCh, mc::voice::Tone::VibDelay, v); break;
+      case TP_EXPRESSION: t.expr = v; voices.cc(t.bus, t.midiCh, 11, v); break;
+      // an external track's macros, CC 80 and 81 (the Sound bank's encoders 5 and 6 on Ext)
+      case TP_MACRO1: t.macro1 = v; voices.cc(t.bus, t.midiCh, 80, v); break;
+      case TP_MACRO2: t.macro2 = v; voices.cc(t.bus, t.midiCh, 81, v); break;
+      case TP_GATE: t.defaultGate = v; break;
     }
   }
 

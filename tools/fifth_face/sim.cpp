@@ -26,7 +26,20 @@ int main(int argc, char** argv) {
   s.values[table.indexOfNrpn(1)] = 1; s.playing = true; s.curStep = 5; s.steps = 0x9191; s.track = 0;
   s.values[table.indexOfNrpn(0x100 + 0x20 * 2 + 13)] = 1;
   const char* labels[8] = {"SAM 1","SAM 2","SAM 3","DRUMS","EXT 1","EXT 2","EXT 3","EXT 4"};
-  for (int t = 0; t < 8; ++t) snprintf(s.trackLabels[t], 8, "%s", labels[t]);
-  snprintf(s.screen, sizeof(s.screen), "120 bpm  playing  T1 SAM 1");
+  const char* patches[8] = {"E.Piano 1","Fingered Bs","Warm Pad","Standard Kit","EXT 1","EXT 2","EXT 3","EXT 4"};
+  const uint8_t programs[8] = {4, 33, 89, 0, 0, 0, 0, 0};
+  for (int t = 0; t < 8; ++t) {
+    auto& v = s.tracks[t];
+    snprintf(v.label, sizeof(v.label), "%s", labels[t]);
+    snprintf(v.patch, sizeof(v.patch), "%s", patches[t]);
+    v.route = t < 4 ? 0 : 2; v.channel = t == 3 ? 10 : t + 1; v.program = programs[t];
+    s.values[table.indexOfNrpn(0x100 + 0x20 * t + 2)] = programs[t];
+  }
+  s.tracks[2].muted = true; s.tracks[1].activity = 110; s.tracks[3].activity = 70;
+  s.bpm = 120; s.beat = true; s.ports = 0b0011; s.fxOn = 0b00000101; s.fxTargets = 0b00001111;
+  s.cellsLoaded = true; snprintf(s.cellsName, sizeof(s.cellsName), "night drive");
+  snprintf(s.transpose, sizeof(s.transpose), "+3"); snprintf(s.lastLabel, sizeof(s.lastLabel), "Cutoff");
+  snprintf(s.lastValue, sizeof(s.lastValue), "72"); s.controller = true;
+  if (argc > 3) s.track = atoi(argv[3]);
   v.draw(s);
 }

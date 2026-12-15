@@ -26,7 +26,10 @@ inline constexpr const char* CHORUS_TYPES[] = {"Chorus 1", "Chorus 2", "Chorus 3
 enum TrackParam : uint8_t {
   TP_ROUTE, TP_CHANNEL, TP_PROGRAM, TP_BANK, TP_VOLUME, TP_PAN, TP_REVERB, TP_CHORUS,
   TP_CUTOFF, TP_RESONANCE, TP_ATTACK, TP_DECAY, TP_RELEASE, TP_MUTE, TP_SOLO,
-  TP_TRANSPOSE_FOLLOW, TP_SCALE_LOCK, TP_LENGTH, TP_RATE, TP_SWING, TP_COUNT
+  TP_TRANSPOSE_FOLLOW, TP_SCALE_LOCK, TP_LENGTH, TP_RATE, TP_SWING,
+  // the Tone bank's and the rest of a track's sound and pattern (added for fifth's instrument editor)
+  TP_GLIDE, TP_VIB_RATE, TP_VIB_DEPTH, TP_VIB_DELAY, TP_EXPRESSION, TP_MACRO1, TP_MACRO2, TP_GATE, TP_PROB_BIAS,
+  TP_COUNT
 };
 static constexpr uint16_t TRACK_NRPN_BASE = 0x100;
 static constexpr uint16_t TRACK_NRPN_STRIDE = 0x20;
@@ -56,7 +59,16 @@ static constexpr uint16_t STRIP_NRPN_STRIDE = 0x08;
   {"t" #N ".scale_lock", "Scale lock", GROUP, 0, CtlType::Bool, 0, 1, 1, 0x100 + 0x20 * (N - 1) + TP_SCALE_LOCK, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""}, \
   {"t" #N ".length", "Length", GROUP, 0, CtlType::Int, 1, 32, 16, 0x100 + 0x20 * (N - 1) + TP_LENGTH, CTL_NO_CC, 0, nullptr, 0, "steps"}, \
   {"t" #N ".rate", "Rate", GROUP, 0, CtlType::Enum, 0, 5, 2, 0x100 + 0x20 * (N - 1) + TP_RATE, CTL_NO_CC, 0, RATES, 6, ""}, \
-  {"t" #N ".swing", "Swing", GROUP, 0, CtlType::Int, 50, 75, 50, 0x100 + 0x20 * (N - 1) + TP_SWING, CTL_NO_CC, 0, nullptr, 0, "%"}
+  {"t" #N ".swing", "Swing", GROUP, 0, CtlType::Int, 50, 75, 50, 0x100 + 0x20 * (N - 1) + TP_SWING, CTL_NO_CC, 0, nullptr, 0, "%"}, \
+  {"t" #N ".glide", "Glide", GROUP, 0, CtlType::Int, 0, 127, 0, 0x100 + 0x20 * (N - 1) + TP_GLIDE, CTL_NO_CC, 0, nullptr, 0, ""}, \
+  {"t" #N ".vib_rate", "Vibrato rate", GROUP, 0, CtlType::Int, 0, 127, 64, 0x100 + 0x20 * (N - 1) + TP_VIB_RATE, CTL_NO_CC, 0, nullptr, 0, ""}, \
+  {"t" #N ".vib_depth", "Vibrato depth", GROUP, 0, CtlType::Int, 0, 127, 64, 0x100 + 0x20 * (N - 1) + TP_VIB_DEPTH, CTL_NO_CC, 0, nullptr, 0, ""}, \
+  {"t" #N ".vib_delay", "Vibrato delay", GROUP, 0, CtlType::Int, 0, 127, 64, 0x100 + 0x20 * (N - 1) + TP_VIB_DELAY, CTL_NO_CC, 0, nullptr, 0, ""}, \
+  {"t" #N ".expression", "Expression", GROUP, 0, CtlType::Int, 0, 127, 127, 0x100 + 0x20 * (N - 1) + TP_EXPRESSION, CTL_NO_CC, 0, nullptr, 0, ""}, \
+  {"t" #N ".macro1", "Macro 1", GROUP, 0, CtlType::Int, 0, 127, 64, 0x100 + 0x20 * (N - 1) + TP_MACRO1, CTL_NO_CC, 0, nullptr, 0, ""}, \
+  {"t" #N ".macro2", "Macro 2", GROUP, 0, CtlType::Int, 0, 127, 64, 0x100 + 0x20 * (N - 1) + TP_MACRO2, CTL_NO_CC, 0, nullptr, 0, ""}, \
+  {"t" #N ".gate", "Gate", GROUP, 0, CtlType::Int, 5, 100, 75, 0x100 + 0x20 * (N - 1) + TP_GATE, CTL_NO_CC, 0, nullptr, 0, "%"}, \
+  {"t" #N ".prob_bias", "Probability bias", GROUP, 0, CtlType::Int, -50, 50, 0, 0x100 + 0x20 * (N - 1) + TP_PROB_BIAS, CTL_NO_CC, 0, nullptr, 0, "%"}
 
 #define MC_BRAIN_STRIP(N)                                                                                              \
   {"l6.ch" #N ".level", "Ch " #N " level", "L6max", 0, CtlType::Int, 0, 127, 100, 0x300 + 0x08 * (N - 1) + SP_LEVEL, CTL_NO_CC, 0, nullptr, 0, ""}, \
