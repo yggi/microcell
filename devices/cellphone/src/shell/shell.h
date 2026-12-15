@@ -27,6 +27,8 @@
 
 #include <cmath>
 
+#include <microcell/ui/curves.h>
+
 #include "../band.h"
 #include "dots.h"
 #include "lab.h"
@@ -932,9 +934,7 @@ private:
       if (i == 0) {
         const float xc = knob[0] * (W - 1) / 255.0f, q = 0.7f + knob[1] * 7.0f / 255.0f;
         for (int x = 0; x < W; ++x) {
-          const float r = std::pow(2.0f, (x - xc) / 8.0f);
-          const float mag = 1.0f / std::sqrt((1 - r * r) * (1 - r * r) + (r / q) * (r / q));
-          const float db = 20.0f * std::log10(mag);
+          const float db = mc::ui::curve::lowpassDb((x - xc) / 8.0f, q);
           int y = int(12 - db * 0.7f);
           y = y < 0 ? 0 : (y > H - 1 ? H - 1 : y);
           d.fill(x, y + 1, 1, H - 1 - y, 2);
@@ -944,8 +944,10 @@ private:
         hx = knob[0] * (W - 1) / 255, hy = H - 1 - knob[1] * (H - 1) / 255;
       } else {
         const float tau = 2.0f + knob[3] * 30.0f / 255.0f, peak = 3.0f + knob[2] * (H - 4) / 255.0f;
+        mc::ui::curve::Envelope env;  // a pluck: up in two dots, down with the decay knob, no sustain
+        env.attack = 2, env.decay = 4 * tau, env.sustain = 0;
         for (int x = 0; x < W; ++x) {
-          const float v = x < 2 ? peak * (x + 1) / 3.0f : peak * std::exp(-(x - 2) / tau);
+          const float v = peak * env.at(float(x + 1));
           int y = H - 1 - int(v);
           y = y < 0 ? 0 : y;
           d.fill(x, y + 1, 1, H - 1 - y, 2);

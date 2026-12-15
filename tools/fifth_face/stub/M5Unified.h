@@ -19,9 +19,16 @@ struct Gfx {
   void drawRect(int x, int y, int w, int h, uint16_t c) { printf("orect %d %d %d %d %u\n", x, y, w, h, c); }
   void fillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) { printf("tri %d %d %d %d %d %d %u\n", x0, y0, x1, y1, x2, y2, c); }
   void fillCircle(int x, int y, int r, uint16_t c) { printf("circle %d %d %d %u\n", x, y, r, c); }
+  void drawWideLine(int x0, int y0, int x1, int y1, float r, uint16_t c) { printf("wline %d %d %d %d %f %u\n", x0, y0, x1, y1, r, c); }
   void fillArc(int x, int y, int r0, int r1, float a0, float a1, uint16_t c) { printf("arc %d %d %d %d %f %f %u\n", x, y, r0, r1, a0, a1, c); }
   void drawString(const char* s, int x, int y) { printf("text %d %d %d %d %u\t%s\n", x, y, font, datum, fg, s); }
-  int textWidth(const char* s) const { return (int)(std::string(s).size() * font * 0.6); }
+  // DejaVu Sans's advances (per 1000 px of size, ' ' to '~'), as render.py draws it
+  int textWidth(const char* s) const {
+    static const short W[95] = {317,400,459,837,636,950,779,274,390,390,500,837,317,360,317,336,636,636,636,636,636,636,636,636,636,636,336,336,837,837,837,530,1000,684,686,698,770,631,575,774,751,294,294,655,557,862,748,787,603,787,694,634,610,731,684,988,685,610,685,390,336,390,837,500,500,612,634,549,634,615,352,634,633,277,277,579,277,974,633,611,634,634,411,521,392,633,591,817,591,591,524,636,336,636,837};
+    long sum = 0;
+    for (; *s; ++s) sum += (*s >= 32 && *s < 127) ? W[*s - 32] : 600;
+    return (int)(sum * font / 1000);
+  }
   void setClipRect(int, int, int, int) {} void clearClipRect() {}
   struct PanelCfg { int offset_rotation = 0, panel_width = 720, panel_height = 1280; };
   struct Panel { PanelCfg c; const PanelCfg& config() const { return c; } };
@@ -29,7 +36,8 @@ struct Gfx {
   void pushImage(int, int, int, int, const lgfx::swap565_t*) {}
 };
 namespace lgfx { using LovyanGFX = Gfx; }
-inline uint32_t millis() { return 0; }
+inline uint32_t stubMillis = 0;  // the time a desktop tool says it is
+inline uint32_t millis() { return stubMillis; }
 // The back buffer: no buffer here, so the view draws straight into the printed calls.
 struct M5Canvas : Gfx {
   explicit M5Canvas(Gfx*) {}

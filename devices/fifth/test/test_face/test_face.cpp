@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 #include <string>
 
@@ -75,6 +76,49 @@ void test_every_encoder_and_action_is_known() {
   TEST_ASSERT_EQUAL_INT(TOOL_COUNT + 2, actions);  // each tool once, and the step's two
 }
 
+// Every view, hold, format and curve role is one the screen draws: one it doesn't is a control drawn
+// plainly, a curve without its handle.
+void test_every_view_hold_and_role_is_known() {
+  mc::ui::Face f;
+  std::string err;
+  mc::ui::readFace(faceText(), f, err);
+  const mc::ControlTable table(FIFTH);
+  auto in = [](const std::string& v, std::initializer_list<const char*> ok) {
+    for (const char* o : ok)
+      if (v == o) return true;
+    return false;
+  };
+  int curves = 0, spinners = 0, segmented = 0;
+  for (const auto& p : f.parts)
+    for (const auto& n : p.second.nodes) {
+      TEST_ASSERT_TRUE_MESSAGE(in(n.hold, {"", "reset", "none", "confirm", "mute", "solo"}), n.id.c_str());
+      TEST_ASSERT_TRUE_MESSAGE(in(n.format, {"", "note"}), n.id.c_str());
+      if (n.type == mc::ui::NodeType::Curve) {
+        ++curves;
+        TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"lowpass", "envelope", "vibrato"}), n.id.c_str());
+        for (const auto& b : n.bind) {
+          if (n.view == "lowpass") TEST_ASSERT_TRUE_MESSAGE(in(b.role, {"cutoff", "resonance"}), n.id.c_str());
+          if (n.view == "envelope") TEST_ASSERT_TRUE_MESSAGE(in(b.role, {"attack", "decay", "sustain", "release"}), n.id.c_str());
+          if (n.view == "vibrato") TEST_ASSERT_TRUE_MESSAGE(in(b.role, {"rate", "depth", "delay"}), n.id.c_str());
+        }
+        continue;
+      }
+      TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"", "spinner", "segments", "bipolar"}), n.id.c_str());
+      if (n.view.empty()) continue;
+      TEST_ASSERT_TRUE_MESSAGE(n.type == mc::ui::NodeType::Knob, n.id.c_str());
+      if (n.view == "spinner") ++spinners;
+      if (n.view == "segments") {
+        // a few options, each wide enough to touch
+        ++segmented;
+        const auto& c = table.at(static_cast<uint16_t>(table.indexOfNrpn(n.bind[0].nrpn)));
+        TEST_ASSERT_TRUE_MESSAGE(c.hi - c.lo + 1 <= 4, n.id.c_str());
+      }
+    }
+  TEST_ASSERT_EQUAL_INT(3, curves);       // the filter, the envelope, the vibrato
+  TEST_ASSERT_TRUE(spinners >= 27);       // tempo, length, the routes' 24, the keys' 3
+  TEST_ASSERT_EQUAL_INT(9, segmented);    // the routes' 8, when the keys take effect
+}
+
 // face_json.h is layouts/face.json as tools/fifth_face/embed.py wrote it: one forgotten run is a stale face.
 void test_the_embedded_face_is_the_file() { TEST_ASSERT_TRUE_MESSAGE(faceText() == FACE_JSON, "run tools/fifth_face/embed.py"); }
 
@@ -113,6 +157,7 @@ int main() {
   RUN_TEST(test_every_binding_is_a_control);
   RUN_TEST(test_it_fills_the_screen);
   RUN_TEST(test_every_encoder_and_action_is_known);
+  RUN_TEST(test_every_view_hold_and_role_is_known);
   RUN_TEST(test_the_embedded_face_is_the_file);
   RUN_TEST(test_the_manifest_carries_the_face);
   return UNITY_END();

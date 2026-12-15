@@ -5,47 +5,58 @@ inline constexpr const char FACE_JSON[] = R"face({
  "choices": [
   {
    "id": "play",
-   "label": "Play"
+   "label": "Play",
+   "tint": "#48DCFF"
   },
   {
    "id": "sound",
-   "label": "Sound"
+   "label": "Sound",
+   "tint": "#C47CFF"
   },
   {
    "id": "tone",
-   "label": "Tone"
+   "label": "Tone",
+   "tint": "#FF8A64"
   },
   {
    "id": "steps",
-   "label": "Steps"
+   "label": "Steps",
+   "tint": "#A8EC38"
   },
   {
    "id": "euclid",
-   "label": "Euclid"
+   "label": "Euclid",
+   "tint": "#9A88FF"
   },
   {
    "id": "cells",
-   "label": "Cells"
+   "label": "Cells",
+   "tint": "#F474F0"
   },
   {
    "id": "mixer",
-   "label": "Mixer"
+   "label": "Mixer",
+   "tint": "#3CF0C8"
   },
   {
    "id": "l6",
-   "label": "L6max"
+   "label": "L6max",
+   "tint": "#FF78A8"
   },
   {
    "id": "fx",
-   "label": "FX"
+   "label": "FX",
+   "tint": "#FFB040"
   },
   {
    "id": "keys",
-   "label": "Keys"
+   "label": "Keys",
+   "tint": "#60F070"
   },
   {
    "id": "routes",
-   "label": "Routes"
+   "label": "Routes",
+   "tint": "#6EA2FF"
   }
  ],
  "chosen": "play",
@@ -139,7 +150,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "tint": "green"
       },
       {
        "type": "switch",
@@ -155,7 +167,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "tint": "red"
       },
       {
        "type": "knob",
@@ -172,7 +185,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "size": 2
+       "size": 2,
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -225,7 +239,8 @@ inline constexpr const char FACE_JSON[] = R"face({
        "type": "tracks",
        "id": "tracks",
        "label": "Tracks",
-       "size": 8
+       "size": 8,
+       "hold": "mute"
       },
       {
        "type": "steps",
@@ -261,7 +276,8 @@ inline constexpr const char FACE_JSON[] = R"face({
        "type": "tracks",
        "id": "tracks",
        "label": "Tracks",
-       "size": 8
+       "size": 8,
+       "hold": "mute"
       },
       {
        "type": "program",
@@ -351,9 +367,12 @@ inline constexpr const char FACE_JSON[] = R"face({
        ]
       },
       {
-       "type": "knob",
-       "id": "cutoff",
-       "label": "Cutoff",
+       "type": "curve",
+       "id": "filter",
+       "label": "Filter",
+       "view": "lowpass",
+       "size": 2,
+       "tint": "cyan",
        "bind": [
         {
          "kind": "nrpn",
@@ -363,15 +382,9 @@ inline constexpr const char FACE_JSON[] = R"face({
           16383
          ],
          "channel": 1,
-         "follow": "track"
-        }
-       ]
-      },
-      {
-       "type": "knob",
-       "id": "resonance",
-       "label": "Resonance",
-       "bind": [
+         "follow": "track",
+         "role": "cutoff"
+        },
         {
          "kind": "nrpn",
          "number": 265,
@@ -380,7 +393,8 @@ inline constexpr const char FACE_JSON[] = R"face({
           16383
          ],
          "channel": 1,
-         "follow": "track"
+         "follow": "track",
+         "role": "resonance"
         }
        ]
       },
@@ -504,12 +518,17 @@ inline constexpr const char FACE_JSON[] = R"face({
        "type": "tracks",
        "id": "tracks",
        "label": "Tracks",
-       "size": 8
+       "size": 8,
+       "hold": "mute"
       },
       {
-       "type": "knob",
-       "id": "attack",
-       "label": "Attack",
+       "type": "curve",
+       "id": "envelope",
+       "label": "Envelope",
+       "view": "envelope",
+       "size": 3,
+       "rows": 2,
+       "tint": "orange",
        "bind": [
         {
          "kind": "nrpn",
@@ -519,16 +538,9 @@ inline constexpr const char FACE_JSON[] = R"face({
           16383
          ],
          "channel": 1,
-         "follow": "track"
-        }
-       ],
-       "rows": 2
-      },
-      {
-       "type": "knob",
-       "id": "decay",
-       "label": "Decay",
-       "bind": [
+         "follow": "track",
+         "role": "attack"
+        },
         {
          "kind": "nrpn",
          "number": 267,
@@ -537,16 +549,9 @@ inline constexpr const char FACE_JSON[] = R"face({
           16383
          ],
          "channel": 1,
-         "follow": "track"
-        }
-       ],
-       "rows": 2
-      },
-      {
-       "type": "knob",
-       "id": "release",
-       "label": "Release",
-       "bind": [
+         "follow": "track",
+         "role": "decay"
+        },
         {
          "kind": "nrpn",
          "number": 268,
@@ -555,33 +560,19 @@ inline constexpr const char FACE_JSON[] = R"face({
           16383
          ],
          "channel": 1,
-         "follow": "track"
+         "follow": "track",
+         "role": "release"
         }
-       ],
-       "rows": 2
+       ]
       },
       {
-       "type": "knob",
-       "id": "glide",
-       "label": "Glide",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 276,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1,
-         "follow": "track"
-        }
-       ],
-       "rows": 2
-      },
-      {
-       "type": "knob",
-       "id": "vib_rate",
-       "label": "Vib rate",
+       "type": "curve",
+       "id": "vibrato",
+       "label": "Vibrato",
+       "view": "vibrato",
+       "size": 3,
+       "rows": 2,
+       "tint": "violet",
        "bind": [
         {
          "kind": "nrpn",
@@ -591,16 +582,9 @@ inline constexpr const char FACE_JSON[] = R"face({
           16383
          ],
          "channel": 1,
-         "follow": "track"
-        }
-       ],
-       "rows": 2
-      },
-      {
-       "type": "knob",
-       "id": "vib_depth",
-       "label": "Vib depth",
-       "bind": [
+         "follow": "track",
+         "role": "rate"
+        },
         {
          "kind": "nrpn",
          "number": 278,
@@ -609,19 +593,30 @@ inline constexpr const char FACE_JSON[] = R"face({
           16383
          ],
          "channel": 1,
-         "follow": "track"
-        }
-       ],
-       "rows": 2
-      },
-      {
-       "type": "knob",
-       "id": "vib_delay",
-       "label": "Vib delay",
-       "bind": [
+         "follow": "track",
+         "role": "depth"
+        },
         {
          "kind": "nrpn",
          "number": 279,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track",
+         "role": "delay"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "glide",
+       "label": "Glide",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 276,
          "range": [
           0,
           16383
@@ -677,7 +672,8 @@ inline constexpr const char FACE_JSON[] = R"face({
        "type": "tracks",
        "id": "tracks",
        "label": "Tracks",
-       "size": 8
+       "size": 8,
+       "hold": "mute"
       },
       {
        "type": "steps",
@@ -763,7 +759,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1,
          "follow": "track"
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -877,13 +874,15 @@ inline constexpr const char FACE_JSON[] = R"face({
       {
        "type": "action",
        "id": "clear_lane",
-       "label": "Clear lane"
+       "label": "Clear lane",
+       "hold": "confirm"
       },
       {
        "type": "action",
        "id": "clear_pattern",
        "label": "Clear all",
-       "size": 2
+       "size": 2,
+       "hold": "confirm"
       },
       {
        "type": "switch",
@@ -937,7 +936,8 @@ inline constexpr const char FACE_JSON[] = R"face({
        "type": "tracks",
        "id": "tracks",
        "label": "Tracks",
-       "size": 8
+       "size": 8,
+       "hold": "mute"
       },
       {
        "type": "euclid",
@@ -1054,7 +1054,8 @@ inline constexpr const char FACE_JSON[] = R"face({
       {
        "type": "action",
        "id": "euclid_clear_lane",
-       "label": "Clear lane"
+       "label": "Clear lane",
+       "hold": "confirm"
       }
      ]
     }
@@ -2347,7 +2348,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "rows": 2
+       "rows": 2,
+       "view": "bipolar"
       },
       {
        "type": "perform",
@@ -2385,7 +2387,9 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "rows": 2
+       "rows": 2,
+       "view": "spinner",
+       "format": "note"
       },
       {
        "type": "knob",
@@ -2402,7 +2406,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "rows": 2
+       "rows": 2,
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2419,7 +2424,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "rows": 2
+       "rows": 2,
+       "view": "segments"
       },
       {
        "type": "switch",
@@ -2500,7 +2506,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "size": 2
+       "size": 2,
+       "view": "spinner"
       }
      ]
     }
@@ -2530,7 +2537,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "segments"
       },
       {
        "type": "knob",
@@ -2546,7 +2554,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "segments"
       },
       {
        "type": "knob",
@@ -2562,7 +2571,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "segments"
       },
       {
        "type": "knob",
@@ -2578,7 +2588,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "segments"
       },
       {
        "type": "knob",
@@ -2594,7 +2605,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "segments"
       },
       {
        "type": "knob",
@@ -2610,7 +2622,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "segments"
       },
       {
        "type": "knob",
@@ -2626,7 +2639,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "segments"
       },
       {
        "type": "knob",
@@ -2642,7 +2656,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "segments"
       },
       {
        "type": "knob",
@@ -2658,7 +2673,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2674,7 +2690,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2690,7 +2707,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2706,7 +2724,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2722,7 +2741,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2738,7 +2758,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2754,7 +2775,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2770,7 +2792,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2786,7 +2809,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2802,7 +2826,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2818,7 +2843,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2834,7 +2860,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2850,7 +2877,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2866,7 +2894,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2882,7 +2911,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2898,7 +2928,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2914,7 +2945,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2930,7 +2962,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2946,7 +2979,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2962,7 +2996,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2978,7 +3013,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2994,7 +3030,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -3010,7 +3047,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -3026,7 +3064,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "spinner"
       },
       {
        "type": "switch",

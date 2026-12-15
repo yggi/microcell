@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "hues.h"
 #include "json.h"
 
 // A device's face as data, in cell-universe's DeviceFace shape (src/core/devices/device-face.ts @ 63579eb):
@@ -27,15 +28,17 @@ struct Rect {
 // active track's sound, picked from its gear's list), Perform (the performance effects, held or
 // latched), Encoder (an encoder of one of the controller's banks, `bank` and `enc`, turned as the
 // controller's), Drums (the drum lanes to choose from), Euclid (the Euclidean lanes and the chosen
-// one's steps), Cells (the Cells piece's bars) and Action (a tool, by its id) are a brain's, and a
-// face that cell-universe draws shows them as it shows any type it doesn't know.
-enum class NodeType : uint8_t { Knob, Fader, Button, Switch, Xy, Pads, Keyboard, Steps, Tracks, Program, Perform, Encoder, Drums, Euclid, Cells, Action, Label, Unknown };
+// one's steps), Cells (the Cells piece's bars), Action (a tool, by its id) and Curve (a shape drawn
+// from several controls, each binding's `role` saying which, dragged by its handles) are a
+// brain's, and a face that cell-universe draws shows them as it shows any type it doesn't know.
+enum class NodeType : uint8_t { Knob, Fader, Button, Switch, Xy, Pads, Keyboard, Steps, Tracks, Program, Perform, Encoder, Drums, Euclid, Cells, Action, Curve, Label, Unknown };
 
 struct Binding {
   uint16_t nrpn = 0;
   uint8_t channel = 1;
   char axis = 0;        // 'x' or 'y' on an Xy, else 0
   bool follow = false;  // `"follow": "track"`, a brain's own: the active track's control, `number` being track 1's
+  std::string role;     // what the control is to a curve ("cutoff", "attack", ...), a brain's own
 };
 
 struct Node {
@@ -47,6 +50,14 @@ struct Node {
   uint8_t low = 48, high = 72;  // a keyboard's lowest and highest note (webmidi's defaults)
   std::string bank;             // an encoder's bank, by the device's name for it
   uint8_t enc = 0;              // an encoder's number in its bank, from 0
+  // How a device draws and plays it, each a device's own, ignored where unknown (cell-universe
+  // draws the webmidi type): `view` a way to draw it ("spinner" or "segments" for a knob; the
+  // shape of a curve: "lowpass", "envelope", "vibrato"), `hold` what holding it does ("reset" its
+  // value, "none", "confirm": an action that fires only when held, "mute" a track), `tint` its
+  // colour (0xRRGGBB, 0 the page's: "#rrggbb" or a hue's name, hues.h), `format` how its value
+  // reads ("note": a MIDI note's name).
+  std::string view, hold, format;
+  uint32_t tint = 0;
 };
 
 struct Panel {
@@ -114,11 +125,7 @@ inline std::string partFor(const std::string& tmpl, const std::string& choice) {
 // Reading
 
 namespace detail {
-inline uint32_t colour(const json::Value& v, uint32_t fallback) {
-  const std::string& s = v.str();
-  if (s.size() != 7 || s[0] != '#') return fallback;
-  return static_cast<uint32_t>(std::strtoul(s.c_str() + 1, nullptr, 16));
-}
+inline uint32_t colour(const json::Value& v, uint32_t fallback) { return hue::parse(v.str().c_str(), fallback); }
 inline NodeType typeOf(const std::string& t) {
   if (t == "knob") return NodeType::Knob;
   if (t == "fader") return NodeType::Fader;
@@ -130,6 +137,7 @@ inline NodeType typeOf(const std::string& t) {
   if (t == "euclid") return NodeType::Euclid;
   if (t == "cells") return NodeType::Cells;
   if (t == "action") return NodeType::Action;
+  if (t == "curve") return NodeType::Curve;
   if (t == "switch") return NodeType::Switch;
   if (t == "xy") return NodeType::Xy;
   if (t == "pads") return NodeType::Pads;
@@ -164,6 +172,10 @@ inline void readChildren(const json::Value& kids, Panel& out) {
     if (n.high < n.low) n.high = n.low;
     n.bank = k["bank"].str();
     n.enc = small(k["enc"], 0);
+    n.view = k["view"].str();
+    n.hold = k["hold"].str();
+    n.format = k["format"].str();
+    n.tint = colour(k["tint"], 0);
     for (const auto& b : k["bind"].items) {
       if (b["kind"].str() != "nrpn") continue;
       Binding bd;
@@ -172,6 +184,7 @@ inline void readChildren(const json::Value& kids, Panel& out) {
       const std::string& axis = b["axis"].str();
       bd.axis = axis.empty() ? 0 : axis[0];
       bd.follow = b["follow"].str() == "track";
+      bd.role = b["role"].str();
       n.bind.push_back(bd);
     }
     out.nodes.push_back(std::move(n));

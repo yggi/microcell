@@ -1,6 +1,10 @@
 #include <unity.h>
 
+#include <microcell/ui/curves.h>
 #include <microcell/ui/face.h>
+#include <microcell/ui/gesture.h>
+#include <microcell/ui/hues.h>
+#include <microcell/ui/text.h>
 #include <microcell/ui/json.h>
 
 using namespace mc::ui;
@@ -166,6 +170,125 @@ void test_a_brains_own_types_and_keys() {
   TEST_ASSERT_TRUE(n[9].type == NodeType::Cells);
 }
 
+// How a device draws, plays and colours a control: its own keys, read where they are.
+void test_views_holds_tints_and_roles() {
+  Face f;
+  std::string err;
+  TEST_ASSERT_TRUE_MESSAGE(readFace(std::string(R"({"choices": [{"id": "a", "label": "A", "tint": "amber"}], "chosen": "a",
+    "columns": [1], "areas": ["m"], "cells": {"m": {"kind": "part", "part": "p"}},
+    "parts": {"p": {"children": [
+      {"type": "knob", "id": "ch", "view": "spinner", "hold": "none", "tint": "#102030", "format": "note"},
+      {"type": "curve", "id": "f", "view": "lowpass", "tint": "violet.deep",
+       "bind": [{"kind": "nrpn", "number": 8, "role": "cutoff"}, {"kind": "nrpn", "number": 9, "role": "resonance"}]},
+      {"type": "tracks", "id": "t", "hold": "mute", "tint": "nonsense"}]}}})"), f, err), err.c_str());
+  TEST_ASSERT_EQUAL_HEX32(hue::rgb(8), f.choices[0].tint);
+  const auto& n = f.part("p")->nodes;
+  TEST_ASSERT_EQUAL_STRING("spinner", n[0].view.c_str());
+  TEST_ASSERT_EQUAL_STRING("none", n[0].hold.c_str());
+  TEST_ASSERT_EQUAL_STRING("note", n[0].format.c_str());
+  TEST_ASSERT_EQUAL_HEX32(0x102030, n[0].tint);
+  TEST_ASSERT_TRUE(n[1].type == NodeType::Curve);
+  TEST_ASSERT_EQUAL_STRING("lowpass", n[1].view.c_str());
+  TEST_ASSERT_EQUAL_HEX32(hue::rgb(3, hue::DEEP), n[1].tint);
+  TEST_ASSERT_EQUAL_STRING("cutoff", n[1].bind[0].role.c_str());
+  TEST_ASSERT_EQUAL_STRING("resonance", n[1].bind[1].role.c_str());
+  TEST_ASSERT_EQUAL_STRING("mute", n[2].hold.c_str());
+  TEST_ASSERT_EQUAL_HEX32(0, n[2].tint);  // a name that is no hue: none
+}
+
+void test_hues_by_name() {
+  TEST_ASSERT_EQUAL_HEX32(0xF0D828, hue::parse("amber", 0));
+  TEST_ASSERT_EQUAL_HEX32(0xFFB040, hue::parse("orange", 0));
+  TEST_ASSERT_EQUAL_HEX32(0x0A4258, hue::parse("cyan.deep", 0));
+  TEST_ASSERT_EQUAL_HEX32(0xFCFCFC, hue::parse("grey.pale", 0));
+  TEST_ASSERT_EQUAL_HEX32(0xABCDEF, hue::parse("#abcdef", 0));
+  TEST_ASSERT_EQUAL_HEX32(7, hue::parse("cyan.loud", 7));
+  TEST_ASSERT_EQUAL_HEX32(7, hue::parse("#abc", 7));
+  TEST_ASSERT_EQUAL_HEX32(7, hue::parse("", 7));
+  TEST_ASSERT_EQUAL_HEX32(0x808080, hue::mix(0x000000, 0xFFFFFF, 128) & 0xFEFEFE);
+}
+
+// A tap, a hold, repeats that come faster, a drag: told apart by time and distance alone.
+void test_a_press_is_a_tap_a_hold_or_a_drag() {
+  Press p(Press::Timing{400, 200, 50, 10});
+  p.down(100, 100, 0);
+  TEST_ASSERT_TRUE(p.at(103, 104, 100) == Press::Event::None);  // a wobble is still
+  TEST_ASSERT_TRUE(p.up() == Press::Event::Tap);
+
+  p.down(100, 100, 1000);
+  TEST_ASSERT_TRUE(p.at(100, 100, 1399) == Press::Event::None);
+  TEST_ASSERT_TRUE(p.holdProgress(1200) > 0.49f && p.holdProgress(1200) < 0.51f);
+  TEST_ASSERT_TRUE(p.at(100, 100, 1400) == Press::Event::Hold);
+  TEST_ASSERT_TRUE(p.at(100, 100, 1500) == Press::Event::None);  // said once
+  TEST_ASSERT_TRUE(p.up() == Press::Event::None);                // a hold is no tap
+
+  p.down(100, 100, 2000);
+  TEST_ASSERT_TRUE(p.at(100, 130, 2100) == Press::Event::Drag);
+  TEST_ASSERT_TRUE(p.at(100, 100, 2600) == Press::Event::None);  // back where it started: still a drag, no hold
+  TEST_ASSERT_TRUE(p.dragged());
+  TEST_ASSERT_TRUE(p.up() == Press::Event::None);
+
+  // repeating: the first at the hold, then 200 ms, then shorter each time, never under 50
+  p.down(0, 0, 0);
+  TEST_ASSERT_TRUE(p.at(0, 0, 400, true) == Press::Event::Repeat);
+  TEST_ASSERT_TRUE(p.at(0, 0, 599, true) == Press::Event::None);
+  TEST_ASSERT_TRUE(p.at(0, 0, 600, true) == Press::Event::Repeat);
+  uint32_t t = 600, last = 600, gap = 1000;
+  int repeats = 0;
+  while (t < 5000) {
+    if (p.at(0, 0, ++t, true) == Press::Event::Repeat) {
+      TEST_ASSERT_TRUE(t - last <= gap);
+      TEST_ASSERT_TRUE(t - last >= 50);
+      gap = t - last, last = t, ++repeats;
+    }
+  }
+  TEST_ASSERT_EQUAL_UINT32(50, gap);
+  TEST_ASSERT_TRUE(repeats > 50);
+}
+
+void test_curves_have_their_shapes() {
+  // the low-pass: flat far below, -3 dB at a flat Q's cutoff, a peak at a high one, falling 12 dB an octave
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 0.0f, curve::lowpassDb(-6, 0.7071f));
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, -3.0f, curve::lowpassDb(0, 0.7071f));
+  TEST_ASSERT_TRUE(curve::lowpassDb(0, 4) > 11);
+  TEST_ASSERT_FLOAT_WITHIN(0.3f, 12.0f, curve::lowpassDb(3, 0.7071f) - curve::lowpassDb(4, 0.7071f));
+  // the envelope: up, down to sustain, held, released to nothing, each stage ending where it says
+  curve::Envelope e;
+  e.attack = 10, e.decay = 20, e.sustain = 0.5f, e.gate = 50, e.release = 30;
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.5f, e.at(5));
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 1.0f, e.at(10));
+  TEST_ASSERT_TRUE(e.at(20) < 1 && e.at(20) > 0.5f);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.5f, e.at(30));
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.5f, e.at(49));
+  TEST_ASSERT_TRUE(e.at(60) < 0.5f && e.at(60) > 0);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.0f, e.at(80));
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.0f, e.at(-1));
+  // the vibrato: nothing before its delay, a crest a quarter cycle after, faded in
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.0f, curve::vibrato(9, 10, 1));
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 1.0f, curve::vibrato(10.25f, 10, 1));
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 0.25f, curve::vibrato(10.25f, 10, 1, 1));
+}
+
+void test_text_is_cut_to_fit() {
+  auto letters = [](const char* s) { return static_cast<int>(std::strlen(s)) * 10; };  // ten pixels a letter
+  char out[16];
+  TEST_ASSERT_FALSE(fitText("Cutoff", 60, letters, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("Cutoff", out);
+  TEST_ASSERT_TRUE(fitText("Resonance", 60, letters, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("Reso..", out);
+  TEST_ASSERT_TRUE(fitText("Vib depth", 60, letters, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("Vib..", out);  // no space left before the dots
+  TEST_ASSERT_TRUE(fitText("Anything", 10, letters, out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("", out);
+  TEST_ASSERT_TRUE(fitText("A very long name indeed", 1000, letters, out, 8));
+  TEST_ASSERT_EQUAL_STRING("A ver..", out);  // cut by the room in `out` too
+  const int sizes[3] = {24, 18, 12};
+  auto sized = [](const char* s, int px) { return static_cast<int>(std::strlen(s)) * px / 2; };
+  TEST_ASSERT_EQUAL_INT(24, fitSize("Pan", 40, sizes, 3, sized));
+  TEST_ASSERT_EQUAL_INT(18, fitSize("Chorus", 60, sizes, 3, sized));
+  TEST_ASSERT_EQUAL_INT(12, fitSize("Expression", 10, sizes, 3, sized));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_json_reads_what_a_face_holds);
@@ -175,5 +298,10 @@ int main() {
   RUN_TEST(test_areas_fill_the_bounds_auto_first);
   RUN_TEST(test_a_panel_places_each_control_where_it_fits);
   RUN_TEST(test_a_brains_own_types_and_keys);
+  RUN_TEST(test_views_holds_tints_and_roles);
+  RUN_TEST(test_hues_by_name);
+  RUN_TEST(test_a_press_is_a_tap_a_hold_or_a_drag);
+  RUN_TEST(test_curves_have_their_shapes);
+  RUN_TEST(test_text_is_cut_to_fit);
   return UNITY_END();
 }
