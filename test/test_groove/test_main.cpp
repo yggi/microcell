@@ -131,6 +131,7 @@ void test_sim_round_trip() {
   Sim a = freshSim();
   a.settings.bpm = 133, a.settings.key = 7, a.settings.loop.bar[2] = {3, SUS2};
   a.tracks[2].level = 17, a.tracks[5].sound = 2, a.tracks[1].pattern[9] = 2, a.tracks[0].knob[3] = 200;
+  a.book[6].used = 1, a.book[6].pattern[4] = 0xC5;
   uint8_t bytes[SIM_BYTES];
   pack(a, bytes);
   Sim b;
@@ -146,6 +147,10 @@ void test_sim_round_trip() {
   TEST_ASSERT_EQUAL(2, b.tracks[1].pattern[9]);
   TEST_ASSERT_EQUAL(200, b.tracks[0].knob[3]);
   TEST_ASSERT_EQUAL(128, b.tracks[0].knob[0]);
+  TEST_ASSERT_EQUAL(1, b.book[0].used);  // a new phone's contacts
+  TEST_ASSERT_EQUAL(0, b.book[5].used);
+  TEST_ASSERT_EQUAL(1, b.book[6].used);
+  TEST_ASSERT_EQUAL(0xC5, b.book[6].pattern[4]);
 }
 
 void test_sim_rejects_damage() {

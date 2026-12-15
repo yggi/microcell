@@ -109,17 +109,30 @@ void test_start_screen_is_silent_until_pushed() {
 
 void test_hold_breaks_the_screen_and_fix_mends_it() {
   start();
-  hold(cardX(0), cardY(0), 25);  // held still: a crack, no tap
+  hold(cardX(7), cardY(7), 25);  // held below the block: no crack, only the block is glass to break
+  TEST_ASSERT_EQUAL(0, shell->cracks());
+  hold(40, 28, 25);  // the SIM's block, left: a crack (stutter), no tap
   TEST_ASSERT_EQUAL(1, shell->cracks());
   TEST_ASSERT_EQUAL(Shell::HOME, shell->screen());
-  TEST_ASSERT_EQUAL(1, band.glitch.slot[0].on);
-  // a second, dragged up and right: its XY pad
-  for (int i = 0; i < 25; ++i) shell->touch(true, 60, 250, now), frame();
-  for (int i = 0; i < 10; ++i) shell->touch(true, 60 + 4 * i, 250 - 4 * i, now), frame();
+  TEST_ASSERT_EQUAL(1, band.glitch.slot[Glitch::STUTTER].on);
+  frames(30);  // let go: it closes partly
+  const uint8_t closed = band.glitch.slot[Glitch::STUTTER].amount;
+  TEST_ASSERT_TRUE(closed > 0 && closed < 128);
+  hold(44, 30, 25);  // held again: open, and wider when let go
+  frames(30);
+  TEST_ASSERT_TRUE(band.glitch.slot[Glitch::STUTTER].amount > closed);
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  // a second, on the right, dragged up and right: the low-pass, shifted
+  for (int i = 0; i < 25; ++i) shell->touch(true, 200, 28, now), frame();
+  for (int i = 0; i < 10; ++i) shell->touch(true, 200 + 2 * i, 28 - 2 * i, now), frame();
   shell->touch(false, 0, 0, now), frame();
   TEST_ASSERT_EQUAL(2, shell->cracks());
-  TEST_ASSERT_TRUE(band.glitch.slot[1].x > 128);
-  TEST_ASSERT_TRUE(band.glitch.slot[1].y > 128);
+  TEST_ASSERT_EQUAL(1, band.glitch.slot[Glitch::FILTER].on);
+  TEST_ASSERT_TRUE(band.glitch.slot[Glitch::FILTER].x > 128);
+  TEST_ASSERT_TRUE(band.glitch.slot[Glitch::FILTER].y > 128);
+  hold(120, 28, 25);  // two at most: the middle reopens the nearest
+  TEST_ASSERT_EQUAL(2, shell->cracks());
+  TEST_ASSERT_EQUAL(0, band.glitch.slot[Glitch::CRUSH].on);
   tap(120, 39 * 8 + 4);  // FIX SCREEN
   TEST_ASSERT_EQUAL(0, shell->cracks());
   TEST_ASSERT_FALSE(band.glitch.any());
@@ -207,20 +220,20 @@ void test_options_change_the_groove_and_keep_sims() {
 }
 
 int keyPx(int k) { return (2 + (k % 3) * 9 + 4) * 8; }
-int keyPy(int k) { return (11 + (k / 3) * 6 + 3) * 8; }
-constexpr int BAR_Y = 38 * 8 + 4, BAR_RIGHT = 210;
+int keyPy(int k) { return (15 + (k / 3) * 5 + 2) * 8; }
+constexpr int BAR_Y = 38 * 8 + 4, BAR_RIGHT = 210, SOFT_Y = 13 * 8 + 4;
 
 void test_phone_dials_a_bassline() {
   start();
   tap(cardX(0), cardY(0));
   frames(10);
   TEST_ASSERT_EQUAL(groove::BASS, shell->screen());
-  tap(keyPx(0), keyPy(0));   // 1
-  tap(keyPx(9), keyPy(9));   // * accent
-  tap(keyPx(4), keyPy(4));   // 5
-  tap(keyPx(11), keyPy(11)); // # slide
-  tap(keyPx(10), keyPy(10)); // 0 rest
-  tap(BAR_RIGHT, BAR_Y);     // CALL
+  tap(keyPx(0), keyPy(0));    // 1
+  tap(keyPx(9), keyPy(9));    // * accent
+  tap(keyPx(4), keyPy(4));    // 5
+  tap(keyPx(11), keyPy(11));  // # slide
+  tap(keyPx(10), keyPy(10));  // 0 rest
+  tap(BAR_RIGHT, BAR_Y);      // CALL
   const uint8_t* pat = band.sim.tracks[groove::BASS].pattern;
   TEST_ASSERT_EQUAL(0x81, pat[0]);
   TEST_ASSERT_EQUAL(0x45, pat[1]);
@@ -228,13 +241,31 @@ void test_phone_dials_a_bassline() {
   TEST_ASSERT_EQUAL(0x81, pat[3]);  // looped to fill
   TEST_ASSERT_EQUAL(0, pat[14]);
   TEST_ASSERT_EQUAL(0x81, pat[15]);
-  // the wheels: dragged up raises the cutoff
-  tap(220, 3 * 8 + 4);  // WHEELS >
-  const uint8_t before = band.sim.tracks[groove::BASS].knob[0];
-  for (int i = 0; i < 10; ++i) shell->touch(true, 3 * 8, 20 * 8 - 4 * i, now), frame();
+  // STORE, then 5: the number is a contact on the SIM
+  TEST_ASSERT_EQUAL(0, band.sim.book[4].used);
+  tap(24 * 8, SOFT_Y);
+  tap(keyPx(4), keyPy(4));
+  TEST_ASSERT_EQUAL(1, band.sim.book[4].used);
+  TEST_ASSERT_EQUAL_MEMORY(pat, band.sim.book[4].pattern, 16);
+  TEST_ASSERT_EQUAL(0x81, pat[0]);  // storing dialed nothing
+  // holding 2 speed-dials PIZZA
+  hold(keyPx(1), keyPy(1), 20);
+  TEST_ASSERT_EQUAL_MEMORY(band.sim.book[1].pattern, pat, 16);
+  // the LCD does not take taps, it cracks
+  hold(100, 50, 25);
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  hold(keyPx(4), keyPy(4) + 8, 25);  // nor do the keys
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  // DIALTONE: the TONE pad up and right raises cutoff and resonance
+  tap(15 * 8, SOFT_Y);
+  const uint8_t* knob = band.sim.tracks[groove::BASS].knob;
+  for (int i = 0; i < 10; ++i) shell->touch(true, 60 + 4 * i, 180 - 4 * i, now), frame();
   shell->touch(false, 0, 0, now), frame();
-  TEST_ASSERT_TRUE(band.sim.tracks[groove::BASS].knob[0] > before);
-  TEST_ASSERT_EQUAL(0, shell->cracks());
+  TEST_ASSERT_TRUE(knob[0] > 128);
+  TEST_ASSERT_TRUE(knob[1] > 128);
+  TEST_ASSERT_EQUAL(128, knob[2]);
+  tap(15 * 8, 30 * 8);  // LINE 2
+  TEST_ASSERT_EQUAL(1, band.sim.tracks[groove::BASS].sound);
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
