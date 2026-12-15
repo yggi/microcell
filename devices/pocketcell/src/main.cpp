@@ -125,7 +125,8 @@ static void calibrate() {
 void setup() {
   Serial.begin(115200);
   prefs.begin("pocketcell");
-  display = new cyd::Display(prefs.getUChar("panel", 0));
+  hw.spiMHz = prefs.getUChar("spi", 40);
+  display = new cyd::Display(prefs.getUChar("panel", 0), hw.spiMHz);
   display->init();
   display->setRotation(1);
   display->setBrightness(255);
