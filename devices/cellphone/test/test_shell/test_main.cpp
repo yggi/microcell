@@ -185,22 +185,61 @@ void test_mixer_sets_levels() {
 
 void test_app_screen_edits_its_track() {
   start();
-  tap(cardX(3), cardY(3));  // DANCE, still its track's editor
+  tap(cardX(4), cardY(4));  // JETS, still its track's editor
   frames(10);
-  TEST_ASSERT_EQUAL(groove::MELODY, shell->screen());
-  const uint8_t step7 = band.sim.tracks[3].pattern[7];
-  tap((7 + 7 + 1) * 8 + 4, 8 * 8 + 4);  // the top lane, step 8 (index 7)
-  TEST_ASSERT_EQUAL((step7 & 0x7F) == 4 ? 0 : 4, band.sim.tracks[3].pattern[7]);
+  TEST_ASSERT_EQUAL(groove::ARPS, shell->screen());
+  const uint8_t step7 = band.sim.tracks[4].pattern[7];
+  tap((7 + 7 + 1) * 8 + 4, 8 * 8 + 4);  // the one lane, step 8 (index 7)
+  TEST_ASSERT_EQUAL((step7 & 0x7F) == 1 ? 0 : 1, band.sim.tracks[4].pattern[7]);
   tap(15 * 8, 26 * 8);  // the second sound
-  TEST_ASSERT_EQUAL(1, band.sim.tracks[3].sound);
+  TEST_ASSERT_EQUAL(1, band.sim.tracks[4].sound);
   tap(25 * 8, 31 * 8);  // MUTE
-  TEST_ASSERT_EQUAL(1, band.sim.tracks[3].mute);
+  TEST_ASSERT_EQUAL(1, band.sim.tracks[4].mute);
   tap(20 * 8, 35 * 8);  // CLEAR
-  for (uint8_t v : band.sim.tracks[3].pattern) TEST_ASSERT_EQUAL(0, v);
+  for (uint8_t v : band.sim.tracks[4].pattern) TEST_ASSERT_EQUAL(0, v);
   tap(5 * 8, 35 * 8);  // DEMO
   uint8_t demo[16];
-  groove::demoPattern(groove::MELODY, demo);
-  TEST_ASSERT_EQUAL_MEMORY(demo, band.sim.tracks[3].pattern, 16);
+  groove::demoPattern(groove::ARPS, demo);
+  TEST_ASSERT_EQUAL_MEMORY(demo, band.sim.tracks[4].pattern, 16);
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
+// The dance: arrows rise, a lane tapped as its arrow arrives catches it (a note in the melody's
+// loop), the combo grows the form; the band plays along (not alone); missing resets the form.
+void test_dance_rewards_skill() {
+  start();
+  tap(cardX(3), cardY(3));
+  frames(10);
+  TEST_ASSERT_EQUAL(groove::MELODY, shell->screen());
+  TEST_ASSERT_EQUAL(-1, band.soloed());  // the others are the backing
+  Dance& d = shell->dance();
+  // a perfect dancer: tap each lane when its next arrow's step begins
+  int caught = 0;
+  for (int f = 0; f < 600 && caught < 14; ++f) {
+    frame();
+    for (int l = 0; l < Dance::LANES; ++l) {
+      const int64_t n = d.nextIn(l);
+      if (n >= 0 && int64_t(band.step()) == n) {
+        tap(Dance::laneX(l), 150);
+        ++caught;
+        break;
+      }
+    }
+  }
+  TEST_ASSERT_TRUE(d.combo() >= 12);
+  TEST_ASSERT_EQUAL(2, band.lush());  // twelve in a row: doubled
+  int notes = 0;
+  for (uint8_t v : band.sim.tracks[groove::MELODY].pattern) notes += v != 0;
+  TEST_ASSERT_TRUE(notes >= 3);
+  TEST_ASSERT_TRUE(d.score() > 0);
+  frames(60);  // stop dancing: arrows go by
+  TEST_ASSERT_EQUAL(0, d.combo());
+  TEST_ASSERT_EQUAL(0, band.lush());
+  for (int i = 0; i < 8; ++i) shell->touch(true, 110 - i * 10, 33 * 8 + 4, now), frame();  // LIGHTS down
+  shell->touch(false, 0, 0, now), frame();
+  TEST_ASSERT_TRUE(band.sim.tracks[groove::MELODY].knob[0] < 128);
+  hold(120, 24, 25);  // the scoreboard is glass
+  TEST_ASSERT_EQUAL(1, shell->cracks());
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
@@ -556,6 +595,7 @@ int main() {
   RUN_TEST(test_sleep_plays_a_cadence_and_closes_all);
   RUN_TEST(test_arcade_digs_for_chords);
   RUN_TEST(test_office_processes_paper);
+  RUN_TEST(test_dance_rewards_skill);
   RUN_TEST(test_modem_dials_the_bbs);
   RUN_TEST(test_options_from_the_status_bar);
   RUN_TEST(test_band_plays_in_time);

@@ -62,6 +62,11 @@ public:
   // A step value played now on track `t`'s chip, as its pattern would (an app's key pressed).
   void preview(int t, uint8_t value) { queue(uint16_t(NOTE << 12 | (t & 7) << 8 | value)); }
 
+  // The dancer's form (0 plain .. 3 the lushest): the melody's chip grows vibrato, a longer
+  // release, unison, then echo and pulse-width motion. From the dance's combo.
+  static constexpr uint8_t LUSH_MAX = 3;
+  void setLush(uint8_t level) { lush_ = level > LUSH_MAX ? LUSH_MAX : level; }
+  uint8_t lush() const { return lush_; }
   // An app's screen open: it plays alone (the others go quiet, still stepping); -1: home and the
   // rest, the whole mix.
   void solo(int t) { solo_ = int8_t(t >= 0 && t < TRACKS ? t : -1); }
@@ -312,6 +317,7 @@ private:
         continue;
       }
       for (int k = 0; k < groove::KNOBS; ++k) knobs |= appliedKnob_[t][k] != tr.knob[k];
+      if (t == groove::MELODY) knobs |= appliedLush_ != lush_ || (lush_ >= LUSH_MAX && appliedBpm_ != sim.settings.bpm);
       if (!knobs) continue;
       for (int k = 0; k < groove::KNOBS; ++k) {
         appliedKnob_[t][k] = tr.knob[k];
@@ -320,8 +326,23 @@ private:
         float v = melodyPresetValue(preset, param) + (tr.knob[k] - 128) / 128.0f * (r.hi - r.lo) * 0.5f;
         chip_[t].setMelodyParam(param, v);
       }
+      if (t == groove::MELODY) lushOver(chip_[t], preset);
       if (t == groove::BASS && melodyPresetValue(preset, MP_FILTER) == FILTER_OFF) chip_[t].setMelodyParam(MP_FILTER, FILTER_LP);
     }
+  }
+
+  // The lush form over the melody's preset (see setLush).
+  void lushOver(mc::chip::Chip& c, uint8_t preset) {
+    using namespace mc::chip;
+    const uint8_t l = lush_;
+    appliedLush_ = l, appliedBpm_ = sim.settings.bpm;
+    c.setMelodyParam(MP_VIB_DEPTH, melodyPresetValue(preset, MP_VIB_DEPTH) + (l >= 1 ? 0.25f : 0.0f));
+    c.setMelodyParam(MP_RELEASE, melodyPresetValue(preset, MP_RELEASE) + l * 6.0f);
+    c.setMelodyParam(MP_PLAY_MODE, l >= 3 ? float(PLAY_ECHO) : (l >= 2 ? float(PLAY_UNISON) : melodyPresetValue(preset, MP_PLAY_MODE)));
+    c.setMelodyParam(MP_DETUNE, l >= 2 ? 16.0f : melodyPresetValue(preset, MP_DETUNE));
+    c.setMelodyParam(MP_PWM_DEPTH, l >= 3 ? 0.18f : melodyPresetValue(preset, MP_PWM_DEPTH));
+    const int echo = int(60.0f * 60.0f / float(sim.settings.bpm ? sim.settings.bpm : 100) * 0.75f);  // a dotted eighth, in 60 Hz frames
+    c.setMelodyParam(MP_ECHO_DELAY, float(echo < 1 ? 1 : (echo > 30 ? 30 : echo)));
   }
 
   void touchSounds() {
@@ -396,6 +417,9 @@ private:
   uint16_t appliedSlide_[groove::Track::SLIDES] = {0xFFFF, 0xFFFF};
   int32_t soloGain_[TRACKS];
   volatile int8_t solo_ = -1;
+  volatile uint8_t lush_ = 0;
+  uint8_t appliedLush_ = 0xFF;
+  uint16_t appliedBpm_ = 0;
   Foley foley_{float(RATE)};
   Dialup dialup_{float(RATE)};
   Dtmf dtmf_{float(RATE)};
