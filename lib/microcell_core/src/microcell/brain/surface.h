@@ -730,6 +730,17 @@ public:
     }
   }
 
+  // A touch screen's way to the pages (fifth): a pad of a bank's page pressed or released, as the
+  // Launchkey's pad would be while that bank is shown; the bank shown does not change.
+  void touchPad(ux::Bank b, uint8_t pad, bool down, uint8_t vel = 100) {
+    auto& p = *bankPages[static_cast<uint8_t>(b)];
+    if (down) p.press(pad, vel);
+    else p.release(pad);
+    padsDirty = statDirty = true;
+  }
+  uint8_t fxOnMask() const { return fx.onMask(); }
+  uint8_t fxTargetMask() const { return fx.targetMask(); }
+
   // The page each bank shows (ux::Bank order).
   mc::surface::Page& page() const { return *bankPages[static_cast<uint8_t>(currentBank())]; }
 

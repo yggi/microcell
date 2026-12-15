@@ -45,6 +45,9 @@ void test_every_binding_is_a_control() {
       for (const auto& b : n.bind) {
         ++bound;
         TEST_ASSERT_TRUE_MESSAGE(table.indexOfNrpn(b.nrpn) >= 0, n.id.c_str());
+        // one that follows the active track names track 1's control, and every track has it
+        if (b.follow)
+          for (uint16_t t = 1; t < 8; ++t) TEST_ASSERT_TRUE_MESSAGE(table.indexOfNrpn(static_cast<uint16_t>(b.nrpn + t * 0x20)) >= 0, n.id.c_str());
       }
   TEST_ASSERT_TRUE(bound >= 19);  // transport 3, mixer 16
 }
@@ -65,7 +68,7 @@ void test_the_manifest_carries_the_face() {
   mc::ui::Face f;
   std::string err;
   TEST_ASSERT_TRUE_MESSAGE(mc::ui::readFace(m.substr(start, m.size() - start - 2), f, err), err.c_str());
-  TEST_ASSERT_EQUAL_INT(6, static_cast<int>(f.choices.size()));
+  TEST_ASSERT_EQUAL_INT(9, static_cast<int>(f.choices.size()));
 }
 
 void test_it_fills_the_screen() {

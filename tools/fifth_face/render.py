@@ -19,12 +19,13 @@ for line in open(sys.argv[1]):
     elif k=='rrect': d.rounded_rectangle([a[0],a[1],a[0]+a[2]-1,a[1]+a[3]-1],radius=a[4],fill=rgb(a[5]))
     elif k=='orrect': d.rounded_rectangle([a[0],a[1],a[0]+a[2]-1,a[1]+a[3]-1],radius=a[4],outline=rgb(a[5]))
     elif k=='orect': d.rectangle([a[0],a[1],a[0]+a[2]-1,a[1]+a[3]-1],outline=rgb(a[4]))
+    elif k=='tri': d.polygon([(a[0],a[1]),(a[2],a[3]),(a[4],a[5])],fill=rgb(a[6]))
     elif k=='circle': d.ellipse([a[0]-a[2],a[1]-a[2],a[0]+a[2],a[1]+a[2]],fill=rgb(a[3]))
     elif k=='arc':
         x,y,r0,r1,a0,a1,c=a; d.arc([x-r0,y-r0,x+r0,y+r0],a0,a1,fill=rgb(c),width=int(r0-r1))
     elif k=='text':
         x,y,px,datum,c=a; f=font(int(px)); w=d.textlength(text,font=f)
-        anchor={0:'lt',1:'lm',2:'mm',3:'rm',4:'mb',5:'rb'}[int(datum)]
+        anchor={0:'lt',1:'lm',2:'mm',3:'rm',4:'mb',5:'rb',6:'mt',7:'rt',8:'lb'}[int(datum)]
         d.text((x,y),text,font=f,fill=rgb(c),anchor=anchor)
 d.text((24,28),"fifth",font=font(24),fill=(238,238,238),anchor='lm')
 img.save(sys.argv[2])
