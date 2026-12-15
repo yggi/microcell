@@ -47,7 +47,7 @@ The list of checks fills the screen in two columns; tap one to open it. **< labe
 | Chip | ESP32 revision, cores and clock, flash, PSRAM, free heap and its largest block, the app against its slot | auto, at start |
 | Display | colour bars, gradients per channel, a 10 px grid; what the controller answers to RDDID and ID4 | yours; *Next*; *Panel* tries the next panel type and restarts |
 | Touch | three taps in a row within 12 px of a target | auto; *Calibrate* |
-| Speaker | two bars of bass, kick and hat from the chip synth, 32 kHz, through the DAC and the amplifier; the DAC off after half a second of silence (an idle DAC hisses through the amplifier) | yours; *Play*; *Volume* (1/8 to ×2, ½ to start) |
+| Speaker | two bars of bass, kick and hat from the chip synth, 32 kHz, through the DAC and the amplifier; the DAC off after half a second of silence (an idle DAC hisses through the amplifier) | yours; *Play*; *Volume* (1/64 to ×2 in doublings, 1/16 to start) |
 | Synth budget | one chip (4 voices, all sounding) rendered for a second of audio: its share of a core, and how many voices fit in 60 % of one at 32, 22 and 16 kHz | auto: pass when 10 voices fit at 32 or 22 kHz (the concept's five apps) |
 | Frame rate | a 320 × 240 sprite pushed to the panel, 16 colours (38 KB) or 8 bits (77 KB); the time a full frame takes at the SPI clock set | auto: pass at 25 fps or more; *8 bit* / *4 bit* |
 | Timing | a 1 ms tick's worst and mean lateness while the screen redraws every loop (and the audio runs, once the Speaker check started it) | auto after 10 s: pass under 500 µs |
