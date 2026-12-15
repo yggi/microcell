@@ -72,6 +72,7 @@ jobs:
         with:
           fetch-depth: 0
       - run: tools/companion_golden/run.sh
+      - run: tools/brain_set/run.sh  # a set taken from the brain and given back is the same set
 
   companion:
     # Companion's own tests (its release build is in `build`, from targets.json).

@@ -8,12 +8,16 @@
 // and reads a snapshot the brain task writes, so drawing never holds up MIDI. The screen is the face
 // in layouts/face.json (face_view.h); a touch becomes an action the brain task applies: a control set
 // (the same path a set from the configuration port takes), a step toggled, a track chosen.
+// Sets (sets.h): the header's Sets opens the Sets screen; saving takes the set in the brain's task and
+// writes it to the card from loop(), loading reads it in loop() and gives it in the brain's task. The
+// last set saved or loaded is loaded again at boot (prefs "set").
 // Only main.cpp includes it.
 #include <Arduino.h>
 #include <M5Unified.h>
 #include <atomic>
 #include <cstdio>
 #include <microcell/brain/brain.h>
+#include <microcell/brain/set_io.h>
 #include <microcell/log.h>
 #include <microcell/storage.h>
 #include <microcell/uart_midi.h>
@@ -23,6 +27,9 @@
 #include "common.h"
 #include "controls.h"
 #include "face_view.h"
+#include "rtc_clock.h"
+#include "sets.h"
+#include "sets_view.h"
 #include "tiny_midi_link.h"
 
 namespace fifth {
@@ -63,6 +70,12 @@ struct State {
   static constexpr uint8_t ACTIONS = 32;
   FaceAction actions[ACTIONS];
   std::atomic<uint8_t> aHead{0}, aTail{0};
+
+  // a set taken from or given to the brain, in its task (SET_TAKE, SET_GIVE), one at a time
+  static constexpr uint8_t SET_TAKE = 1, SET_GIVE = 2;
+  std::atomic<uint8_t> setAsk{0};
+  std::atomic<bool> setDone{false};
+  mc::brain::Set set;
 };
 
 static State* st = nullptr;
@@ -130,6 +143,14 @@ inline void brainTask(void*) {
         b.config(m);
       }
     }
+    if (const uint8_t ask = st->setAsk.load()) {
+      if (ask == State::SET_TAKE)
+        mc::brain::takeSet(b, FIFTH.id, FIFTH_VERSION, st->set.name, st->set.saved, st->set);
+      else
+        mc::brain::giveSet(b, st->set);
+      st->setAsk.store(0);
+      st->setDone.store(true);
+    }
     while (st->aTail.load() != st->aHead.load()) {
       const uint8_t t = st->aTail.load(), next = static_cast<uint8_t>((t + 1) % State::ACTIONS);
       const FaceAction& a = st->actions[t];
@@ -150,13 +171,58 @@ inline void brainTask(void*) {
 // ---------------------------------------------------------------------------------------------------
 // The screen: a header (the ports, the way to the test) over the face (layouts/face.json).
 
-static constexpr int HEAD_H = 56, TEST_W = 180;
+static constexpr int HEAD_H = 56, TEST_W = 180, SETS_W = 120;
 static FaceView* view = nullptr;
+static SetsView* setsView = nullptr;
+static bool setsOpen = false;
+static std::string currentSet;  // the set playing, as the card names it; empty when unsaved
+static uint32_t headerGen = 0;  // bumped when the header's own text changes
+
+// From loop(): has the brain's task take or give st->set, and waits (a set is a few ms of work).
+inline bool onBrain(uint8_t ask) {
+  st->setDone.store(false);
+  st->setAsk.store(ask);
+  for (uint32_t t0 = millis(); millis() - t0 < 2000;) {
+    if (st->setDone.load()) return true;
+    delay(1);
+  }
+  return false;
+}
+
+inline void showSets(const std::string& note) {
+  setsView->show(sets::list(), currentSet, sets::ready(), sets::ready() ? note : card::notMountedWhy());
+}
+
+inline void saveSet(bool asNew) {
+  const std::string name = (asNew || currentSet.empty()) ? sets::newName() : currentSet;
+  st->set.name = name;
+  st->set.saved = rtc::iso();
+  if (!onBrain(State::SET_TAKE)) return setsView->say("The brain did not answer; nothing saved");
+  std::string err;
+  if (!sets::save(name, mc::brain::writeSet(st->set), err)) return setsView->say("Not saved: " + err);
+  currentSet = name;
+  prefs.putString("set", name.c_str());
+  ++headerGen;
+  mc::logPrintf("fifth sets: saved %s", name.c_str());
+  showSets("Saved " + name);
+}
+
+inline void loadSet(const std::string& name) {
+  std::string err;
+  if (!sets::load(name, st->set, err)) return setsView->say(name + " not loaded: " + err);
+  if (!onBrain(State::SET_GIVE)) return setsView->say("The brain did not answer; " + name + " not loaded");
+  currentSet = name;
+  prefs.putString("set", name.c_str());
+  ++headerGen;
+  mc::logPrintf("fifth sets: loaded %s", name.c_str());
+  setsOpen = false;
+  view->choose(view->page());  // the face again, all of it
+}
 
 inline void drawHeader(const Snapshot& s) {
   static uint32_t last = ~0u;
   const uint32_t key = (s.controller ? 1u : 0u) | (s.usbMounted ? 2u : 0u) | (static_cast<uint32_t>(s.controllerName[3]) << 8) |
-                       (s.configMessages ? 4u : 0u);
+                       (s.configMessages ? 4u : 0u) | (setsOpen ? 8u : 0u) | (headerGen << 16);
   if (key == last) return;
   last = key;
   auto& d = M5.Display;
@@ -175,6 +241,13 @@ inline void drawHeader(const Snapshot& s) {
   d.drawString(line, 420, HEAD_H / 2);
   d.setTextColor(pal::MUTED, pal::SURFACE);
   d.drawString(FIFTH_VERSION, 640, HEAD_H / 2);
+  d.setTextColor(pal::TEXT, pal::SURFACE);
+  d.drawString(currentSet.empty() ? "unsaved set" : currentSet.c_str(), 800, HEAD_H / 2);
+  const int setsX = W - TEST_W - 8 - SETS_W - 12;
+  d.fillRoundRect(setsX, 8, SETS_W, HEAD_H - 16, 8, setsOpen ? pal::CYAN : pal::DIM);
+  d.setTextDatum(middle_center);
+  d.setTextColor(setsOpen ? pal::BG : pal::TEXT, setsOpen ? pal::CYAN : pal::DIM);
+  d.drawString("Sets", setsX + SETS_W / 2, HEAD_H / 2);
   d.fillRoundRect(W - TEST_W - 8, 8, TEST_W, HEAD_H - 16, 8, pal::DIM);
   d.setTextDatum(middle_center);
   d.setTextColor(pal::TEXT, pal::DIM);
@@ -190,11 +263,52 @@ inline void handleTouch(const Snapshot& s) {
     delay(100);
     ESP.restart();
   }
+  const int setsX = W - TEST_W - 8 - SETS_W - 12;
+  if (t.wasPressed() && t.y < HEAD_H && t.x >= setsX && t.x < setsX + SETS_W) {
+    setsOpen = !setsOpen;
+    if (setsOpen) showSets("");
+    else view->choose(view->page());
+    return;
+  }
+  if (setsOpen) {
+    if (!t.wasPressed()) return;
+    std::string name;
+    switch (setsView->tap(t.x, t.y, name)) {
+      case SetsView::Ask::Save: saveSet(false); break;
+      case SetsView::Ask::SaveNew: saveSet(true); break;
+      case SetsView::Ask::Load: loadSet(name); break;
+      case SetsView::Ask::Back:
+        setsOpen = false;
+        view->choose(view->page());
+        break;
+      default: break;
+    }
+    return;
+  }
   FaceAction a;
   if (view->touch(t.x, t.y, t.wasPressed(), t.wasReleased(), s.face, a)) ask(a);
 }
 
 // ---------------------------------------------------------------------------------------------------
+
+// The face: layouts/face.json on the card if it reads and stands, else the built-in one. The manifest
+// keeps the built-in one (it is fixed at build).
+inline mc::ui::Face loadFace() {
+  mc::ui::Face face;
+  std::string text, err;
+  if (sets::readFile(sets::LAYOUT, text)) {
+    if (mc::ui::readFace(text, face, err) && mc::ui::faceProblems(face).empty()) {
+      mc::logPrintf("fifth face: %s from the card", sets::LAYOUT);
+      return face;
+    }
+    mc::logPrintf("fifth face: %s on the card not used: %s", sets::LAYOUT,
+                  err.empty() ? mc::ui::faceProblems(face)[0].c_str() : err.c_str());
+    face = mc::ui::Face{};
+    err.clear();
+  }
+  if (!mc::ui::readFace(std::string(FACE_JSON), face, err)) mc::logPrintf("fifth face: %s", err.c_str());
+  return face;
+}
 
 // After main.cpp's common start (the screen, prefs, the USB-C device).
 inline void setup() {
@@ -217,16 +331,32 @@ inline void setup() {
   b.start();
   b.midiClockOut.addOutput(st->usbMusic);
   st->link.begin();
+
+  // the clock (a believable date for sets), the card, and the last set, before the brain's task runs
+  rtc::ensure();
+  std::string note;
+  if (sets::begin()) {
+    const String last = prefs.getString("set", "");
+    if (last.length()) {
+      std::string err;
+      if (sets::load(last.c_str(), st->set, err)) {
+        mc::brain::giveSet(b, st->set);
+        currentSet = last.c_str();
+        mc::logPrintf("fifth sets: %s loaded at boot", currentSet.c_str());
+      } else {
+        mc::logPrintf("fifth sets: %s not loaded at boot: %s", last.c_str(), err.c_str());
+      }
+    }
+  }
   publish();
 
   // core 0, above loop() and Wi-Fi's tasks; the clock ticks in esp_timer's task
   xTaskCreatePinnedToCore(brainTask, "brain", 8192, nullptr, 10, nullptr, 0);
 
-  mc::ui::Face face;
-  std::string err;
-  if (!mc::ui::readFace(std::string(FACE_JSON), face, err)) mc::logPrintf("fifth face: %s", err.c_str());
-  view = new FaceView(b.controlTable, std::move(face));
+  view = new FaceView(b.controlTable, loadFace());
   view->setBounds(mc::ui::Rect{0, HEAD_H + 8, W, H - HEAD_H - 8});
+  setsView = new SetsView();
+  setsView->setBounds(mc::ui::Rect{0, HEAD_H + 8, W, H - HEAD_H - 8});
 
   M5.Display.fillScreen(pal::BG);
   mc::logPrintf("fifth %s: brain up", FIFTH_VERSION);
@@ -242,7 +372,10 @@ inline void loop() {
   if (now - frameMs >= 16) {
     frameMs = now;
     drawHeader(s);
-    view->draw(s.face);
+    if (setsOpen) {
+      if (setsView->draw(view->surface())) view->show(setsView->area());
+    }
+    else view->draw(s.face);
   }
   delay(2);
 }

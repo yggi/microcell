@@ -3,11 +3,20 @@
 #include <fstream>
 #include <sstream>
 #include "face_view.h"
+#include "sets_view.h"
 #include "controls.h"
 int main(int argc, char** argv) {
   std::ifstream in(argv[1]); std::stringstream ss; ss << in.rdbuf();
   mc::ui::Face f; std::string err;
   if (!mc::ui::readFace(ss.str(), f, err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
+  if (argc > 2 && std::string(argv[2]) == "@sets") {  // the Sets screen, with a few made-up sets
+    fifth::SetsView sv;
+    sv.setBounds(mc::ui::Rect{0, 64, 1280, 656});
+    sv.show({"2026-12-15 0612", "2026-12-14 2310", "2026-12-14 1955 2", "2026-12-14 1955", "Night drive", "Jam with Ola"},
+            "2026-12-15 0612", true, "Saved 2026-12-15 0612");
+    sv.draw(M5.Display);
+    return 0;
+  }
   static mc::ControlTable table(fifth::FIFTH);
   fifth::FaceView v(table, f);
   v.setBounds(mc::ui::Rect{0, 64, 1280, 656});

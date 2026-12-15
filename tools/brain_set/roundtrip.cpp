@@ -1,0 +1,77 @@
+// A set taken from one brain, written, read and given to a fresh brain, then taken again: the same set,
+// byte for byte (microcell/brain/set_io.h). The brain runs natively on companion_golden's stubs.
+#include <cstdio>
+#include <microcell/log.h>
+#include <microcell/storage.h>
+#include <microcell/usb_midi_host.h>
+#include <microcell/brain/set_io.h>
+#include "controls.h"
+#include "tape.h"
+
+namespace {
+
+struct Rig {
+  mc::Storage storage{"fifth.brain"};
+  mc::UsbMidiHost usbMidi;
+  golden::TapePort busA{"A"}, busB{"B"}, busC{"C"};
+  mc::brain::Brain brain{storage, busA, busB, busC, usbMidi, fifth::FIFTH};
+  Rig() {
+    brain.wire();
+    brain.start();
+  }
+  void set(const char* id, float v) { brain.host.set(static_cast<uint16_t>(brain.controlTable.indexOf(id)), v); }
+};
+
+int fail(const char* why) {
+  std::printf("FAIL: %s\n", why);
+  return 1;
+}
+
+}  // namespace
+
+int main() {
+  using namespace mc::brain;
+  static Rig a;
+  a.set("clock.bpm", 97);
+  a.set("clock.swing", 61);
+  a.set("t2.length", 12);
+  a.set("t3.volume", 80);
+  a.set("t5.route", 2);
+  a.set("sam.reverb_type", 6);
+  a.set("l6.ch4.level", 33);
+  auto& seq = a.brain.sequencer;
+  for (uint8_t s : {0, 3, 6, 9}) seq.toggleStep(1, s);
+  seq.addStepNote(1, 3, 67, 88);
+  seq.setStepTie(1, 6, 8);
+  seq.toggleStep(0, 20);  // past the length: the track grows to 32
+  seq.withLock([&] {
+    auto& l = seq.track(3).euclid.lanes[5];
+    l.used = true;
+    l.steps = 7;
+    l.pulses = 3;
+    l.flips = 0x11;
+  });
+
+  Set taken;
+  takeSet(a.brain, "fifth", "test", "round trip", "2026-12-15T06:00:00", taken);
+  const std::string first = writeSet(taken);
+
+  Set read;
+  std::string err;
+  if (!readSet(first, read, err)) return fail(err.c_str());
+  static Rig b;
+  giveSet(b.brain, read);
+  Set again;
+  takeSet(b.brain, "fifth", "test", "round trip", "2026-12-15T06:00:00", again);
+  const std::string second = writeSet(again);
+  if (first != second) {
+    std::printf("--- taken\n%s--- given back\n%s", first.c_str(), second.c_str());
+    return fail("the set given back differs");
+  }
+  if (b.brain.sequencer.track(1).length != 12) return fail("length");
+  if (b.brain.sequencer.track(0).length != 16 && b.brain.sequencer.track(0).length != 32) return fail("track 1 length");
+  size_t steps = 0;
+  for (const auto& t : again.tracks) steps += t.steps.size();
+  std::printf("identical: %zu controls, %zu steps, %zu bytes\n", again.controls.size(), steps, second.size());
+  return 0;
+}

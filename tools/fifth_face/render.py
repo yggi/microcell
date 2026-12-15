@@ -24,7 +24,7 @@ for line in open(sys.argv[1]):
         x,y,r0,r1,a0,a1,c=a; d.arc([x-r0,y-r0,x+r0,y+r0],a0,a1,fill=rgb(c),width=int(r0-r1))
     elif k=='text':
         x,y,px,datum,c=a; f=font(int(px)); w=d.textlength(text,font=f)
-        anchor={0:'lt',1:'lm',2:'mm',3:'rm',4:'mb'}[int(datum)]
+        anchor={0:'lt',1:'lm',2:'mm',3:'rm',4:'mb',5:'rb'}[int(datum)]
         d.text((x,y),text,font=f,fill=rgb(c),anchor=anchor)
 d.text((24,28),"fifth",font=font(24),fill=(238,238,238),anchor='lm')
 img.save(sys.argv[2])

@@ -1,0 +1,126 @@
+#include <unity.h>
+
+#include <string>
+
+#include <microcell/brain/set.h>
+
+using namespace mc::brain;
+
+void setUp() {}
+void tearDown() {}
+
+static Set sample() {
+  Set s;
+  s.device = "fifth";
+  s.firmware = "0.0.0-next.2";
+  s.name = "Night \"drive\"";
+  s.saved = "2026-12-15T06:12:00";
+  s.controls = {{"clock.bpm", 124}, {"clock.swing", 58}, {"t1.length", 32}, {"sam.reverb_type", 4}, {"odd", 0.25f}};
+  SetStep a;
+  a.index = 0;
+  a.active = true;
+  a.noteCount = 2;
+  a.notes[0] = 36;
+  a.vels[0] = 110;
+  a.notes[1] = 43;
+  a.vels[1] = 90;
+  SetStep b;
+  b.index = 31;
+  b.active = true;
+  b.noteCount = 1;
+  b.notes[0] = 60;
+  b.vels[0] = 100;
+  b.pitchOff = -12;
+  b.tieSteps = 3;
+  b.prob = 50;
+  b.cutLock = 20;
+  b.ratchet = 4;
+  SetStep locked;  // off, but holding a lock: kept
+  locked.index = 7;
+  locked.fxLock = 99;
+  s.tracks[0].steps = {a, locked, b};
+  SetLane l;
+  l.index = 3;
+  l.lane.used = true;
+  l.lane.steps = 12;
+  l.lane.pulses = 5;
+  l.lane.rotation = 2;
+  l.lane.gate = 300;
+  l.lane.arp = mc::seq::Arp::UpDown;
+  l.lane.noteCount = 3;
+  l.lane.notes[0] = 48;
+  l.lane.notes[1] = 51;
+  l.lane.notes[2] = 55;
+  l.lane.flips = 0x80000001u;
+  s.tracks[7].lanes = {l};
+  return s;
+}
+
+// Written and read back, a set is the same set, and writing that again gives the same bytes.
+void test_round_trip() {
+  const Set s = sample();
+  const std::string text = writeSet(s);
+  Set r;
+  std::string err;
+  TEST_ASSERT_TRUE_MESSAGE(readSet(text, r, err), err.c_str());
+  TEST_ASSERT_EQUAL_STRING(text.c_str(), writeSet(r).c_str());
+  TEST_ASSERT_EQUAL_STRING("Night \"drive\"", r.name.c_str());
+  TEST_ASSERT_EQUAL_FLOAT(124, *r.control("clock.bpm"));
+  TEST_ASSERT_EQUAL_FLOAT(0.25f, *r.control("odd"));
+  TEST_ASSERT_EQUAL_INT(3, static_cast<int>(r.tracks[0].steps.size()));
+  const SetStep& b = r.tracks[0].steps[2];
+  TEST_ASSERT_EQUAL_INT(31, b.index);
+  TEST_ASSERT_EQUAL_INT(-12, b.pitchOff);
+  TEST_ASSERT_EQUAL_INT(4, b.ratchet);
+  TEST_ASSERT_EQUAL_INT(99, r.tracks[0].steps[1].fxLock);
+  const auto& l = r.tracks[7].lanes[0];
+  TEST_ASSERT_EQUAL_INT(3, l.index);
+  TEST_ASSERT_EQUAL_INT(300, l.lane.gate);
+  TEST_ASSERT_EQUAL_UINT32(0x80000001u, l.lane.flips);
+  TEST_ASSERT_TRUE(l.lane.arp == mc::seq::Arp::UpDown);
+}
+
+// A step lists only what differs from a new one.
+void test_steps_are_short() {
+  const std::string text = writeSet(sample());
+  TEST_ASSERT_TRUE(text.find("{\"i\":0,\"on\":true,\"notes\":[[36,110],[43,90]]}") != std::string::npos);
+  TEST_ASSERT_TRUE(text.find("{\"i\":7,\"fx\":99}") != std::string::npos);
+}
+
+// What is no set, or a set from a newer firmware, is refused; an older or sparser one loads.
+void test_refuses_and_forgives() {
+  Set r;
+  std::string err;
+  TEST_ASSERT_FALSE(readSet("{\"format\":\"something\"}", r, err));
+  TEST_ASSERT_FALSE(readSet("{\"format\":\"microcell-set\",\"version\":2}", r, err));
+  TEST_ASSERT_TRUE(err.find("newer") != std::string::npos);
+  TEST_ASSERT_FALSE(readSet("{", r, err));
+  TEST_ASSERT_TRUE(readSet("{\"format\":\"microcell-set\",\"version\":1,\"tracks\":[{\"steps\":[{\"i\":99},{\"i\":2,\"vel\":900}]}]}", r, err));
+  TEST_ASSERT_EQUAL_INT(1, static_cast<int>(r.tracks[0].steps.size()));
+  TEST_ASSERT_EQUAL_INT(127, r.tracks[0].steps[0].vel);  // clamped
+}
+
+void test_what_a_set_holds() {
+  const mc::Control play{"clock.play", "Play", "Clock", 0, mc::CtlType::Bool, 0, 1, 0, 1, mc::CTL_NO_CC, 0, nullptr, 0, ""};
+  const mc::Control panic{"play.panic", "Panic", "Clock", 0, mc::CtlType::Trigger, 0, 1, 0, 4, mc::CTL_NO_CC, 0, nullptr, 0, ""};
+  const mc::Control bpm{"clock.bpm", "Tempo", "Clock", 0, mc::CtlType::Int, 40, 240, 120, 0, mc::CTL_NO_CC, 0, nullptr, 0, ""};
+  TEST_ASSERT_FALSE(inSet(play));
+  TEST_ASSERT_FALSE(inSet(panic));
+  TEST_ASSERT_TRUE(inSet(bpm));
+}
+
+void test_file_names() {
+  TEST_ASSERT_EQUAL_STRING("Night _drive_", setFileName("Night \"drive\"").c_str());
+  TEST_ASSERT_EQUAL_STRING("a_b", setFileName("a/b. ").c_str());
+  TEST_ASSERT_EQUAL_INT(40, static_cast<int>(setFileName(std::string(60, 'x')).size()));
+}
+
+int main(int, char**) {
+  UNITY_BEGIN();
+  RUN_TEST(test_round_trip);
+  RUN_TEST(test_steps_are_short);
+  RUN_TEST(test_refuses_and_forgives);
+  RUN_TEST(test_what_a_set_holds);
+  RUN_TEST(test_file_names);
+  return UNITY_END();
+}

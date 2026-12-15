@@ -128,6 +128,15 @@ public:
 
   const std::string& page() const { return chosen; }
 
+  // The back buffer for another screen drawn in the face's place (the Sets screen), and the way to
+  // show a rectangle of it.
+  lgfx::LovyanGFX& surface() { return gfx(); }
+  void show(mc::ui::Rect r) {
+    dirty.clear();
+    dirty.push_back(r);
+    present();
+  }
+
 private:
   static constexpr int GAP = 8, PAD = 10, TITLE_H = 34, KEY_W = 150;
 
