@@ -128,6 +128,7 @@ public:
         const uint16_t pk = mc::mix::peak(tmp, k);
         if (pk > peaks[t]) peaks[t] = pk;
         if (!tr.mute) mc::mix::add(bus + done, tmp, k, (tr.level * life_[t]) >> 12);
+        if (t == groove::BASS) capture(tmp, k);
       }
       ui_.render(scratch_, k);
       mc::mix::add(bus + done, scratch_, k, 40);
@@ -153,6 +154,13 @@ public:
   uint16_t mixPeak() const { return mixPeak_; }
   // Voices sounding at the end of the last block, over every chip.
   uint8_t voices() const { return voices_; }
+  // The phone's line as a scope sees it: the bass chip's last SCOPE samples, one in SCOPE_EVERY,
+  // -128..127, oldest first (a closed phone reads flat), for the dial tone's waveform.
+  static constexpr int SCOPE = 256, SCOPE_EVERY = 8;
+  void scope(int8_t out[SCOPE]) const {
+    const uint32_t w = scopeAt_;
+    for (int i = 0; i < SCOPE; ++i) out[i] = scope_[(w + uint32_t(i)) % SCOPE];
+  }
 
 private:
   // A chip that counts what it was asked to play.
@@ -271,6 +279,17 @@ private:
     }
   }
 
+  void capture(const int16_t* s, size_t n) {
+    uint32_t w = scopeAt_;
+    for (size_t i = 0; i < n; ++i) {
+      if (++scopeSkip_ < SCOPE_EVERY) continue;
+      scopeSkip_ = 0;
+      scope_[w] = int8_t(s[i] >> 8);
+      w = (w + 1) % SCOPE;
+    }
+    scopeAt_ = w;
+  }
+
   void queue(uint16_t e) {
     const uint8_t h = uiHead_.load(std::memory_order_relaxed);
     const uint8_t next = uint8_t((h + 1) % UI_QUEUE);
@@ -301,6 +320,9 @@ private:
   volatile uint16_t peak_[TRACKS] = {};
   volatile uint16_t mixPeak_ = 0;
   volatile uint8_t voices_ = 0;
+  int8_t scope_[SCOPE] = {};
+  volatile uint32_t scopeAt_ = 0;
+  uint8_t scopeSkip_ = 0;
 };
 
 }  // namespace cellphone

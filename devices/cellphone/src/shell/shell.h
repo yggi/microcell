@@ -9,17 +9,26 @@
 //
 // It opens on a start screen (push it to continue). Every touch, hold and release makes a sound in
 // the key. An app left alone for a minute fades out and closes, so a phone nobody touches goes
-// quiet; touching it (its card or its screen) opens it again. Holding anywhere still breaks the
-// screen: a crack, which is an effect on the mix (glitch.h) for as long as it stays, with the
-// finger dragged around it as its XY pad while liquid crystal oozes out; FIX SCREEN mends it.
+// quiet; touching it (its card or its screen) opens it again. Holding a screen's view-only part
+// (its crackable area: the phone's LCD, home's top block) breaks the glass there: a crack, which
+// is an effect on the mix (glitch.h) for as long as it stays, with the finger dragged around it
+// shifting the effect while liquid crystal oozes out. Two cracks at most; lifting the finger
+// closes a crack partly, holding it again opens it wider; FIX SCREEN mends them. One line of tips
+// above the button bar says what a screen does.
 //
-// Until the apps' own screens exist (steps 3 to 6 of docs/cell-phone.md), each app's screen is
-// its track's editor: the 16 steps on lanes, the three sounds, the level, mute, demo and clear.
+// Each app is a game or a gadget first, its music what it leaves behind (the phone dials numbers;
+// its bassline is the numbers). Until the other apps' own screens exist (steps 3 to 6 of
+// docs/cell-phone.md), each one's screen is its track's editor: the 16 steps on lanes, the three
+// sounds, the level, mute, demo and clear.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
+
+#include <cmath>
 
 #include "../band.h"
+#include "dots.h"
 #include "look.h"
 
 namespace cellphone {
@@ -46,9 +55,12 @@ public:
   static constexpr uint32_t CRACK_MS = 600;   // a hold this long, the finger still, breaks the screen
   static constexpr int STILL_PX = 8;
   static constexpr uint32_t OPEN_MS = 60000;  // an app untouched this long fades out and closes
-  static constexpr int CRACKS = Glitch::SLOTS, DROPS = 11;
+  static constexpr uint32_t REOPEN_MS = 250;  // a hold this long on a crack opens it again
+  static constexpr int REACH_PX = 40;         // a hold this near a crack is on it
+  static constexpr int CRACKS = 2, DROPS = 11;
   static constexpr uint8_t CRACK_SPRITE = 8;  // each crack: 16 sprites from here (impact, arms, drops)
   static constexpr int WIPE_FRAMES = 4;
+  static constexpr int TIP_ROW = BAR_ROW - 1;
 
   Shell(Ppu& p, tiles::Chr& chr, Band& band, Host& host) : p_(p), chr_(chr), band_(band), host_(host) {}
 
@@ -60,6 +72,8 @@ public:
     p_.setSpritePalette(6, 0, m(0, VIOLET), m(2, CYAN), m(2, MAGENTA));  // liquid crystal (cycled)
     p_.setSpritePalette(7, 0, BLACK, m(1, GREY), WHITE);                 // the cracks
     inkTitle();
+    bindPanels();
+    band_.glitch.clear();
     band_.silence();  // silent until pushed
     screen_ = START;
     palettesFor(screen_);
@@ -93,7 +107,8 @@ public:
       wake(trackOf(pressed_), ms);
       if (kindOf(pressed_) == K_KEY) keyDown(indexOf(pressed_), ms);  // the key's note is its sound
       else band_.touchSound(Band::DOWN, uint8_t(y * 255 / SCREEN_H));
-      if (kindOf(pressed_) == K_WHEEL) startKnob_ = band_.sim.tracks[groove::BASS].knob[indexOf(pressed_)];
+      if (kindOf(pressed_) == K_WHEEL) startContrast_ = contrast_;
+      if (kindOf(pressed_) == K_PAD) padAt(indexOf(pressed_), x, y, ms);
       const int t = trackOf(pressed_);
       startLevel_ = t >= 0 && t < Band::TRACKS ? band_.sim.tracks[t].level : 0;
       if (kindOf(pressed_) == K_LEVEL) setLevelAt(x, ms);
@@ -112,11 +127,14 @@ public:
         }
       } else if (kindOf(pressed_) == K_LEVEL) {
         setLevelAt(x, ms);
-      } else if (kindOf(pressed_) == K_WHEEL) {
-        int v = startKnob_ + (startY_ - y) * 2;
-        band_.sim.tracks[groove::BASS].knob[indexOf(pressed_)] = uint8_t(v < 0 ? 0 : (v > 255 ? 255 : v));
+      } else if (kindOf(pressed_) == K_PAD) {
+        padAt(indexOf(pressed_), x, y, ms);
         dragged_ = true;
-        edited(ms);
+      } else if (kindOf(pressed_) == K_WHEEL) {  // the contrast wheel, turned
+        int v = startContrast_ + (startY_ - y) / 12;
+        contrast_ = v < 0 ? 0 : (v > 4 ? 4 : v);
+        dragged_ = true;
+        lcdContrast();
       }
     } else if (down_) {
       down_ = false;
@@ -127,7 +145,7 @@ public:
       } else if (!dragged_ && !longDone_ && cracking_ < 0 && pressed_ != NONE_HIT && hit(tx_, ty_) == pressed_) {
         tap(pressed_, ms);
       }
-      cracking_ = -1;
+      cracking_ = -1;  // the crack closes partly (drawCracks)
       pressed_ = NONE_HIT;
     }
   }
@@ -137,9 +155,15 @@ public:
     ++frames_;
     now_ = ms;
     const bool still = (tx_ - startX_) * (tx_ - startX_) + (ty_ - startY_) * (ty_ - startY_) <= STILL_PX * STILL_PX;
-    if (down_ && cracking_ < 0 && !longDone_ && !dragged_ && still && screen_ != START && !wipe_ && !repeats(pressed_) &&
-        kindOf(pressed_) != K_LEVEL && kindOf(pressed_) != K_WHEEL && ms - downMs_ >= CRACK_MS)
-      breakScreen(tx_, ty_);
+    if (down_ && cracking_ < 0 && !longDone_ && still && !wipe_ && kindOf(pressed_) == K_SCREEN) {
+      const int near = nearestCrack(startX_, startY_);
+      if (near >= 0 && ms - downMs_ >= REOPEN_MS) reopen(near);
+      else if (near < 0 && ms - downMs_ >= CRACK_MS) breakScreen(startX_, startY_);
+    }
+    if (down_ && kindOf(pressed_) == K_KEY && !longDone_ && still && ms - downMs_ >= LONG_MS) {
+      longDone_ = true;
+      speedDial(indexOf(pressed_), ms);
+    }
     if (down_ && repeats(pressed_) && ms - downMs_ >= LONG_MS && ms - lastRepeat_ >= REPEAT_MS) {
       lastRepeat_ = ms;
       tap(pressed_, ms);
@@ -158,7 +182,7 @@ public:
 
 private:
   // --- hit targets: a kind and an index ---
-  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE };
+  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE, K_PAD, K_SCREEN };
   static constexpr int NONE_HIT = 0;
   static constexpr int id(Kind k, int i) { return (int(k) << 8) | (i & 0xFF); }
   static Kind kindOf(int h) { return Kind(h >> 8); }
@@ -178,7 +202,7 @@ private:
 
   // The home grid's card i: its top left cell.
   static int cardX(int i) { return 1 + (i % 3) * 10; }
-  static int cardY(int i) { return 7 + (i / 3) * 10; }
+  static int cardY(int i) { return 6 + (i / 3) * 10; }
   // An app screen's step i: its column. Lane l: its row.
   static int stepX(int i) { return 7 + i + i / 4; }
   static int laneY(int l) { return 8 + l * 2; }
@@ -186,6 +210,7 @@ private:
   int hit(int x, int y) const {
     const int cx = x / TILE, cy = y / TILE;
     if (cy >= BAR_ROW) return id(K_SOFT, barButton(x));
+    if (inCrackArea(x, y)) return id(K_SCREEN, 0);
     switch (screen_) {
       case START:
         return NONE_HIT;
@@ -214,7 +239,7 @@ private:
         }
         if (cy >= 25 && cy < 29) return id(K_SOUND, cx / 10);
         if (cy >= 30 && cy < 33) return cx >= 22 ? id(K_MUTE, 0) : (cx >= 1 ? id(K_LEVEL, 0) : NONE_HIT);
-        if (cy >= 34 && cy < 37) return id(cx < 15 ? K_DEMO : K_CLEAR, 0);
+        if (cy >= 33 && cy < 36) return id(cx < 15 ? K_DEMO : K_CLEAR, 0);
         return NONE_HIT;
       }
     }
@@ -233,7 +258,8 @@ private:
         else if (i == 2 && screen_ == groove::BASS) call(ms);
         return;
       case K_PAGE:
-        phonePage_ ^= 1;
+        if (i < 2) phonePage_ = i, storing_ = false, phonePalettes();
+        else if (phonePage_ == 0) storing_ = !storing_;
         return;
       case K_CARD:
         wake(i, ms);
@@ -345,12 +371,7 @@ private:
       memphis(p_, 5, m(2, AMBER), m(2, MAGENTA));                     // the title block
       memphis(p_, 6, m(2, LIME), m(2, MAGENTA));                      // the test button
     } else if (screen == groove::BASS) {
-      memphis(p_, 1, m(1, TEAL), m(2, AMBER));
-      memphis(p_, 2, m(1, MAGENTA), m(2, CYAN));
-      memphis(p_, 3, m(1, ORANGE), m(2, VIOLET));
-      memphis(p_, 4, m(0, VIOLET), m(2, MAGENTA));                   // * 0 #, the sounds
-      p_.setBgPalette(5, m(2, LCD), m(1, LCD), m(3, LCD), m(0, LCD));  // the LCD
-      memphis(p_, 6, m(2, MAGENTA), m(2, AMBER));                    // a key down, the sound chosen
+      phonePalettes();
     } else {
       const App& a = APPS[screen];
       memphis(p_, 1, a.face, a.accent);
@@ -360,6 +381,22 @@ private:
       p_.setBgPalette(5, BLACK, m(0, LIME), m(1, LIME), m(2, LIME));  // the level
       memphis(p_, 6, m(2, RED), m(2, AMBER));                         // muted
     }
+  }
+
+  // The phone's palettes: the keys' (NUMBER) or the pads' (DIALTONE) in 1-3, the LCD's in 5.
+  void phonePalettes() {
+    if (phonePage_ == 0) {
+      memphis(p_, 1, m(1, TEAL), m(2, AMBER));
+      memphis(p_, 2, m(1, MAGENTA), m(2, CYAN));
+      memphis(p_, 3, m(1, ORANGE), m(2, VIOLET));
+    } else {
+      p_.setBgPalette(1, BLACK, m(0, CYAN), m(0, TEAL), m(2, CYAN));        // TONE: back, grid, under, curve
+      p_.setBgPalette(2, BLACK, m(0, MAGENTA), m(0, ROSE), m(2, MAGENTA));  // RING
+      memphis(p_, 3, m(1, ORANGE), m(2, VIOLET));
+    }
+    memphis(p_, 4, m(0, VIOLET), m(2, MAGENTA));  // * 0 #, the soft keys, the lines, the bezel
+    lcdContrast();
+    memphis(p_, 6, m(2, MAGENTA), m(2, AMBER));   // a key down, the page shown, the line chosen
   }
 
   void draw(int ox) { drawScreen(screen_, ox); }
@@ -379,7 +416,7 @@ private:
 
   void drawHome(int ox) {
     const groove::Settings& s = band_.sim.settings;
-    block(p_, F, ox + 1, 2, 28, 5, 0);
+    block(p_, F, ox + 1, 2, 28, 4, 0);
     char b[24];
     snprintf(b, sizeof b, "SIM %d", slot_ + 1);
     text(p_, F, ox + 2, 3, b, 0);
@@ -502,11 +539,10 @@ private:
     meter(p_, F, ox + 2, 31, 19, tr.level * 152 / 64, T::METER, 5);
     block(p_, F, ox + 22, 30, 7, 3, tr.mute ? 6 : 4, isPressed(id(K_MUTE, 0)));
     textCentered(p_, F, ox + 22, 6, 31, "MUTE", tr.mute ? 6 : 4, true);
-    p_.fill(F, ox, 33, COLS, 1, 0);
-    block(p_, F, ox + 1, 34, 13, 3, 4, isPressed(id(K_DEMO, 0)));
-    textCentered(p_, F, ox + 1, 12, 35, "DEMO", 4, true);
-    block(p_, F, ox + 15, 34, 14, 3, 4, isPressed(id(K_CLEAR, 0)));
-    textCentered(p_, F, ox + 15, 13, 35, "CLEAR", 4, true);
+    block(p_, F, ox + 1, 33, 13, 3, 4, isPressed(id(K_DEMO, 0)));
+    textCentered(p_, F, ox + 1, 12, 34, "DEMO", 4, true);
+    block(p_, F, ox + 15, 33, 14, 3, 4, isPressed(id(K_CLEAR, 0)));
+    textCentered(p_, F, ox + 15, 13, 34, "CLEAR", 4, true);
     keys(ox, "BACK", "");
   }
 
@@ -517,7 +553,7 @@ private:
 
   void drawOptions(int ox) {
     const groove::Settings& s = band_.sim.settings;
-    block(p_, F, ox + 1, 2, 28, 35, 0);
+    block(p_, F, ox + 1, 2, 28, 34, 0);
     block(p_, F, ox + 2, 3, 14, 3, 5);
     text(p_, F, ox + 4, 4, "OPTIONS", 5, true);
     char b[24];
@@ -542,7 +578,7 @@ private:
         case ROW_SIM: snprintf(b, sizeof b, "%d", slot_ + 1); break;
         default: snprintf(b, sizeof b, ">"); break;
       }
-      static const char* const LABELS[ROW_COUNT] = {"TEMPO", "SWING", "KEY", "SCALE", "CHORDS", "VOLUME", "CALLS", "SIM", "ABOUT + TEST"};
+      static const char* const LABELS[ROW_COUNT] = {"TEMPO", "SWING", "ROOT", "NETWORK", "CHORDS", "VOLUME", "CALLS", "SIM", "ABOUT + TEST"};
       if (sel) {
         p_.put(F, ox + 3, y, cell(T::ARROW_L, pal));
         p_.put(F, ox + 26, y, cell(T::ARROW_R, pal));
@@ -574,7 +610,7 @@ private:
   }
 
   void drawAbout(int ox) {
-    block(p_, F, ox + 1, 2, 28, 35, 0);
+    block(p_, F, ox + 1, 2, 28, 34, 0);
     block(p_, F, ox + 2, 3, 14, 3, 5);
     text(p_, F, ox + 4, 4, "ABOUT", 5, true);
     for (int i = 0; i < 20; ++i) {
@@ -601,27 +637,72 @@ private:
     band_.sleep();
   }
 
-  // --- the phone: a bassline dialed ---
-  // Digits are steps (1-9 scale degrees over the bar's chord, 0 a rest), * accents the step before,
-  // # slides into it; CALL loops the number as the 16-step pattern (repeated to fill). The wheels
-  // page sets the bass's cutoff, resonance, envelope and decay (the track's knobs).
+  // --- the phone: a real phone first; its bassline is what dialing leaves behind ---
+  // NUMBER: a 12-key keypad. Each key sounds its step as it goes down: digits are scale degrees
+  // over the bar's chord (0 a rest), * accents the step before, # slides into it; CALL loops the
+  // number as the 16-step pattern (repeated to fill). Contacts live on the SIM: STORE, then a key,
+  // keeps the number there; holding a key speed-dials it. DIALTONE: the line's tone and ring as two
+  // XY pads with their curves (cutoff and resonance; decay and envelope: the track's knobs), the
+  // three lines (sounds), and the waveform on the LCD. The LCD is a dot matrix (dots.h) with a
+  // contrast wheel beside it; it is the only part of the phone that cracks.
   static constexpr const char* KEYS = "123456789*0#";
   static constexpr int DIAL_MAX = 48;
-
+  static constexpr int LCD_X = 2, LCD_Y = 3;           // the LCD's cells: 24 x 8 at (2, 3)
+  static constexpr int PAD_Y = 17;                     // the pads' cells: 12 x 7 each
+  static int padX(int i) { return 2 + i * 14; }
   static int keyX(int k) { return 2 + (k % 3) * 9; }
-  static int keyY(int k) { return 11 + (k / 3) * 6; }
-  static int wheelX(int w) { return 1 + w * 7; }
+  static int keyY(int k) { return 15 + (k / 3) * 5; }
+  static constexpr int SOFT_X[3] = {1, 10, 20}, SOFT_W[3] = {9, 10, 9};
+  static constexpr const char* CONTACT_NAMES[groove::SIM_CONTACTS] = {"MOM", "PIZZA", "TAXI", "DR ACID", "BANK",
+                                                                      "RADIO", "HOTLINE", "AUNT", "ALIENS"};
+  static constexpr uint32_t SHOW_MS = 1500;  // a message on the LCD
+
+  using Lcd = dots::Panel<24, 8>;
+  using Pad = dots::Panel<12, 7>;
+
+  // The CHR-RAM tiles the LCD and the pads draw into: the start screen's pool past its title
+  // letters, the drawing surface, the first pool, the free end of bank 3.
+  void bindPanels() {
+    uint16_t free[Lcd::TW * Lcd::TH + 2 * Pad::TW * Pad::TH];
+    int n = 0;
+    auto take = [&](uint16_t from, int count) {
+      for (int i = 0; i < count && n < int(sizeof free / sizeof free[0]); ++i) free[n++] = uint16_t(from + i);
+    };
+    take(uint16_t(T::TITLE + 32), T::POOL2_N - 32);
+    take(T::SURFACE, 144);
+    take(T::POOL1, T::POOL1_N);
+    take(0x349, 0x370 - 0x349);
+    lcd_.bind(free);
+    pad_[0].bind(free + Lcd::TW * Lcd::TH);
+    pad_[1].bind(free + Lcd::TW * Lcd::TH + Pad::TW * Pad::TH);
+  }
 
   int phoneHit(int cx, int cy) const {
-    if (cy >= 2 && cy <= 10) return cx >= 20 ? id(K_PAGE, 0) : NONE_HIT;
+    if (cx >= 27 && cy >= 2 && cy <= 11) return id(K_WHEEL, 0);  // the contrast wheel
+    if (cy >= 12 && cy <= 14)
+      for (int i = 0; i < 3; ++i)
+        if (cx >= SOFT_X[i] && cx < SOFT_X[i] + SOFT_W[i]) return id(K_PAGE, i);
     if (phonePage_ == 0) {
       for (int k = 0; k < 12; ++k)
-        if (cx >= keyX(k) && cx < keyX(k) + 8 && cy >= keyY(k) && cy < keyY(k) + 6) return id(K_KEY, k);
+        if (cx >= keyX(k) && cx < keyX(k) + 8 && cy >= keyY(k) && cy < keyY(k) + 5) return id(K_KEY, k);
       return NONE_HIT;
     }
-    if (cy >= 12 && cy < 28 && cx >= 1 && cx < 29) return id(K_WHEEL, (cx - 1) / 7);
-    if (cy >= 29 && cy < 33) return id(K_SOUND, cx / 10);
+    if (cy >= PAD_Y - 1 && cy <= PAD_Y + 7)
+      for (int i = 0; i < 2; ++i)
+        if (cx >= padX(i) - 1 && cx <= padX(i) + 12) return id(K_PAD, i);
+    if (cy >= 28 && cy < 33) return id(K_SOUND, cx / 10);
     return NONE_HIT;
+  }
+
+  // A pad touched at (x, y): its two knobs, where the finger is.
+  void padAt(int i, int x, int y, uint32_t ms) {
+    auto clamp = [](int v) { return uint8_t(v < 0 ? 0 : (v > 255 ? 255 : v)); };
+    const int x0 = padX(i) * TILE, y1 = (PAD_Y + 7) * TILE - 1;
+    const uint8_t kx = clamp((x - x0) * 255 / (12 * TILE - 1)), ky = clamp((y1 - y) * 255 / (7 * TILE - 1));
+    uint8_t* knob = band_.sim.tracks[groove::BASS].knob;
+    if (i == 0) knob[0] = kx, knob[1] = ky;  // TONE: cutoff, resonance
+    else knob[3] = kx, knob[2] = ky;         // RING: decay, envelope
+    edited(ms);
   }
 
   // A step's value from a group of the number: a digit, then any * and #.
@@ -631,9 +712,10 @@ private:
     return uint8_t(d | (accent ? 0x80 : 0) | (slide ? 0x40 : 0));
   }
 
-  void dialFromPattern() {
+  void dialFrom(const uint8_t* pattern) {
     int n = 0;
-    for (uint8_t v : band_.sim.tracks[groove::BASS].pattern) {
+    for (int i = 0; i < 16; ++i) {
+      const uint8_t v = pattern[i];
       const int d = v & 0x3F;
       dial_[n++] = char('0' + (d > 9 ? 9 : d));
       if (v & 0x80) dial_[n++] = '*';
@@ -649,26 +731,8 @@ private:
     return n;
   }
 
-  void keyDown(int k, uint32_t ms) {
-    const char key = KEYS[k];
-    if (!dialing_) dial_[0] = 0, dialing_ = true;  // a new number
-    int n = int(strlen(dial_));
-    const bool digit = key >= '0' && key <= '9';
-    if (digit && dialSteps() >= 16) return;
-    if (!digit && (n == 0 || n >= DIAL_MAX)) return;  // a modifier needs a step before it
-    if (n >= DIAL_MAX) return;
-    dial_[n++] = key, dial_[n] = 0;
-    // the step as it now stands, heard at once
-    int start = n - 1;
-    while (start > 0 && !(dial_[start] >= '0' && dial_[start] <= '9')) --start;
-    bool accent = false, slide = false;
-    for (int i = start + 1; i < n; ++i) accent |= dial_[i] == '*', slide |= dial_[i] == '#';
-    band_.preview(groove::BASS, stepValue(dial_[start], accent, slide));
-    (void)ms;
-  }
-
-  // CALL: the number dialed becomes the pattern, looped to fill 16 steps.
-  void call(uint32_t ms) {
+  // The number as 16 steps (repeated to fill); false if it has no digit.
+  bool dialPattern(uint8_t pat[16]) const {
     uint8_t steps[16];
     int n = 0;
     for (int i = 0; dial_[i] && n < 16; ++i) {
@@ -677,78 +741,268 @@ private:
       for (int j = i + 1; dial_[j] && !(dial_[j] >= '0' && dial_[j] <= '9'); ++j) accent |= dial_[j] == '*', slide |= dial_[j] == '#';
       steps[n++] = stepValue(dial_[i], accent, slide);
     }
-    if (!n) return;
-    uint8_t* pat = band_.sim.tracks[groove::BASS].pattern;
+    if (!n) return false;
     for (int i = 0; i < 16; ++i) pat[i] = steps[i % n];
-    dialing_ = false;
-    callFlash_ = 20;
+    return true;
+  }
+
+  void show(const char* msg, uint32_t ms) {
+    snprintf(lcdMsg_, sizeof lcdMsg_, "%s", msg);
+    lcdMsgAt_ = ms;
+  }
+
+  void keyDown(int k, uint32_t ms) {
+    const char key = KEYS[k];
+    keyAppended_ = false;
+    if (storing_) {  // STORE, then the key to keep the number on
+      storing_ = false;
+      char b[32];
+      uint8_t pat[16];
+      const int d = key - '1';
+      if (d < 0 || d >= groove::SIM_CONTACTS) return show("NOT STORED", ms);
+      if (!dialPattern(pat)) memcpy(pat, band_.sim.tracks[groove::BASS].pattern, 16);
+      groove::Contact& c = band_.sim.book[d];
+      c.used = 1;
+      memcpy(c.pattern, pat, 16);
+      snprintf(b, sizeof b, "STORED: %s", CONTACT_NAMES[d]);
+      show(b, ms);
+      edited(ms);
+      return;
+    }
+    if (!dialing_) dial_[0] = 0, dialing_ = true;  // a new number
+    int n = int(strlen(dial_));
+    const bool digit = key >= '0' && key <= '9';
+    if (digit && dialSteps() >= 16) return;
+    if (!digit && (n == 0 || n >= DIAL_MAX)) return;  // a modifier needs a step before it
+    if (n >= DIAL_MAX) return;
+    dial_[n++] = key, dial_[n] = 0;
+    keyAppended_ = true;
+    // the step as it now stands, heard at once, and named underneath
+    int start = n - 1;
+    while (start > 0 && !(dial_[start] >= '0' && dial_[start] <= '9')) --start;
+    bool accent = false, slide = false;
+    for (int i = start + 1; i < n; ++i) accent |= dial_[i] == '*', slide |= dial_[i] == '#';
+    band_.preview(groove::BASS, stepValue(dial_[start], accent, slide));
+    static const char* const NAMES[10] = {"REST", "ROOT", "2ND", "3RD", "4TH", "5TH", "6TH", "7TH", "OCTAVE", "9TH"};
+    snprintf(subtitle_, sizeof subtitle_, "%s%s", key == '*' ? "ACCENT" : (key == '#' ? "SLIDE" : "NOTE "),
+             digit ? NAMES[key - '0'] : "");
+    subtitleAt_ = ms;
+  }
+
+  // A key held: speed dial, the contact on that key called.
+  void speedDial(int k, uint32_t ms) {
+    const int d = KEYS[k] - '1';
+    if (d < 0 || d >= groove::SIM_CONTACTS) return;
+    char b[32];
+    const groove::Contact& c = band_.sim.book[d];
+    if (!c.used) {
+      if (keyAppended_ && dial_[0]) dial_[strlen(dial_) - 1] = 0;  // the key's digit taken back
+      snprintf(b, sizeof b, "NO NUMBER ON %d", d + 1);
+      return show(b, ms);
+    }
+    memcpy(band_.sim.tracks[groove::BASS].pattern, c.pattern, 16);
+    dialFrom(c.pattern);
+    contact_ = d;
+    calledAt_ = ms;
+    snprintf(b, sizeof b, "CALLING %s", CONTACT_NAMES[d]);
+    show(b, ms);
+    band_.touchSound(Band::FIX, 40);
     edited(ms);
+  }
+
+  // CALL: the number dialed becomes the pattern, looped to fill 16 steps.
+  void call(uint32_t ms) {
+    uint8_t pat[16];
+    if (!dialPattern(pat)) return;
+    memcpy(band_.sim.tracks[groove::BASS].pattern, pat, 16);
+    dialing_ = false;
+    contact_ = -1;
+    for (int i = 0; i < groove::SIM_CONTACTS; ++i)
+      if (band_.sim.book[i].used && memcmp(band_.sim.book[i].pattern, pat, 16) == 0) contact_ = i;
+    calledAt_ = ms;
+    char b[32];
+    snprintf(b, sizeof b, "CALLING %s", contact_ >= 0 ? CONTACT_NAMES[contact_] : "...");
+    show(b, ms);
+    edited(ms);
+  }
+
+  // The LCD's palette at a contrast: gap, off, ghost, on.
+  void lcdContrast() {
+    static const uint8_t C[5][4] = {
+        {m(2, LCD), m(3, LCD), m(3, LCD), m(2, LCD)}, {m(2, LCD), m(3, LCD), m(2, LCD), m(1, LCD)},
+        {m(2, LCD), m(3, LCD), m(2, LCD), m(0, LCD)}, {m(1, LCD), m(2, LCD), m(1, LCD), m(0, LCD)},
+        {m(1, LCD), m(1, LCD), m(0, LCD), BLACK},
+    };
+    const uint8_t* c = C[contrast_ % 5];
+    p_.setBgPalette(5, c[0], c[1], c[2], c[3]);
+  }
+
+  void drawLcd(int ox) {
+    const groove::Track& tr = band_.sim.tracks[groove::BASS];
+    Lcd& l = lcd_;
+    l.clear();
+    char b[40];
+    const bool msg = lcdMsg_[0] && now_ - lcdMsgAt_ < SHOW_MS;
+    if (phonePage_ == 0) {
+      if (msg) snprintf(b, sizeof b, "%s", lcdMsg_);
+      else if (storing_) snprintf(b, sizeof b, "STORE TO KEY 1-9");
+      else if (dialing_) snprintf(b, sizeof b, "DIALING");
+      else {
+        const uint32_t s = (now_ - calledAt_) / 1000;
+        snprintf(b, sizeof b, "CONNECTED %02u:%02u", unsigned(s / 60 % 100), unsigned(s % 60));
+      }
+      l.text(0, 0, b);
+      const int n = int(strlen(dial_)), from = n > 12 ? n - 12 : 0;
+      l.big(0, 8, dial_ + from);
+      if (dialing_ && (frames_ / 8) % 2) l.fill((n - from) * 8, 15, 7, 1);  // the cursor
+      // the number as steps: a rest low, a note, an accent taller, a slide joined on
+      const int now = int(band_.step() % 16);
+      for (int i = 0; i < 16; ++i) {
+        const uint8_t v = tr.pattern[i];
+        const int x = i * 6 + 1;
+        if (!(v & 0x3F)) l.fill(x, 22, 4, 1);
+        else l.fill(x, (v & 0x80) ? 18 : 20, 4, (v & 0x80) ? 5 : 3);
+        if ((v & 0x40) && (v & 0x3F) && i > 0) l.fill(x - 2, 21, 2, 1);
+        if (i == now) l.fill(x, 24, 4, 1);
+      }
+      if (now_ - subtitleAt_ < SHOW_MS && subtitle_[0]) snprintf(b, sizeof b, "%s", subtitle_);
+      else if (contact_ >= 0 && !dialing_) snprintf(b, sizeof b, "%s", CONTACT_NAMES[contact_]);
+      else {
+        char chord[8];
+        groove::chordName(band_.sim.settings, band_.sim.settings.loop.bar[(band_.step() / 16) % groove::LOOP_BARS], chord);
+        snprintf(b, sizeof b, "CHORD %s", chord);
+      }
+      l.text(0, 27, b);
+    } else {
+      snprintf(b, sizeof b, "LINE %d %.17s", tr.sound % 3 + 1, soundName(groove::BASS, tr.sound));
+      l.text(0, 0, msg ? lcdMsg_ : b);
+      // the line's waveform, held still on its rising edge
+      int8_t s[Band::SCOPE];
+      band_.scope(s);
+      const bool flat = band_.closed(groove::BASS) || band_.sim.tracks[groove::BASS].mute;
+      int from = 0;
+      for (int i = 1; i < Band::SCOPE - Lcd::DW; ++i)
+        if (s[i - 1] < 0 && s[i] >= 0) {
+          from = i;
+          break;
+        }
+      int peak = 16;  // the scope's gain follows the line, a quiet one shown as a ripple
+      for (int x = 0; x < Lcd::DW; ++x) peak = s[from + x] > peak ? s[from + x] : (-s[from + x] > peak ? -s[from + x] : peak);
+      int py = 19;
+      for (int x = 0; x < Lcd::DW; ++x) {
+        const int y = flat ? 19 : 19 - s[from + x] * 11 / peak;
+        if (x) l.line(x - 1, py, x, y);
+        py = y;
+      }
+    }
+    l.place(p_, F, ox + LCD_X, LCD_Y, 5);
+    l.commit(p_, chr_, LCD_X * TILE, LCD_Y * TILE, true);
+  }
+
+  // The TONE pad: a low-pass's response over frequency (log), its cutoff and resonance the handle.
+  // The RING pad: the envelope's shape over time, its decay and amount the handle.
+  void drawPads(int ox) {
+    const uint8_t* knob = band_.sim.tracks[groove::BASS].knob;
+    for (int i = 0; i < 2; ++i) {
+      Pad& d = pad_[i];
+      d.clear();
+      const int W = Pad::DW, H = Pad::DH;
+      for (int x = 0; x < W; x += 2)
+        for (int g = 1; g < 4; ++g) d.dot(x, g * H / 4, 1);
+      for (int y = 0; y < H; y += 2)
+        for (int g = 1; g < 4; ++g) d.dot(g * W / 4, y, 1);
+      int hx, hy, prev = -1;
+      if (i == 0) {
+        const float xc = knob[0] * (W - 1) / 255.0f, q = 0.7f + knob[1] * 7.0f / 255.0f;
+        for (int x = 0; x < W; ++x) {
+          const float r = std::pow(2.0f, (x - xc) / 8.0f);
+          const float mag = 1.0f / std::sqrt((1 - r * r) * (1 - r * r) + (r / q) * (r / q));
+          const float db = 20.0f * std::log10(mag);
+          int y = int(12 - db * 0.7f);
+          y = y < 0 ? 0 : (y > H - 1 ? H - 1 : y);
+          d.fill(x, y + 1, 1, H - 1 - y, 2);
+          d.line(x ? x - 1 : x, prev < 0 ? y : prev, x, y, 3);
+          prev = y;
+        }
+        hx = knob[0] * (W - 1) / 255, hy = H - 1 - knob[1] * (H - 1) / 255;
+      } else {
+        const float tau = 2.0f + knob[3] * 30.0f / 255.0f, peak = 3.0f + knob[2] * (H - 4) / 255.0f;
+        for (int x = 0; x < W; ++x) {
+          const float v = x < 2 ? peak * (x + 1) / 3.0f : peak * std::exp(-(x - 2) / tau);
+          int y = H - 1 - int(v);
+          y = y < 0 ? 0 : y;
+          d.fill(x, y + 1, 1, H - 1 - y, 2);
+          d.line(x ? x - 1 : x, prev < 0 ? y : prev, x, y, 3);
+          prev = y;
+        }
+        hx = knob[3] * (W - 1) / 255, hy = H - 1 - knob[2] * (H - 1) / 255;
+      }
+      const bool held = down_ && pressed_ == id(K_PAD, i) && (frames_ / 4) % 2;
+      for (int k = -2; k <= 2; ++k) d.dot(hx + k, hy - 2, held ? 0 : 3), d.dot(hx + k, hy + 2, held ? 0 : 3), d.dot(hx - 2, hy + k, held ? 0 : 3),
+          d.dot(hx + 2, hy + k, held ? 0 : 3);
+      d.place(p_, F, ox + padX(i), PAD_Y, uint8_t(1 + i));
+      d.commit(p_, chr_, padX(i) * TILE, PAD_Y * TILE, false);
+    }
   }
 
   void drawPhone(int ox) {
     const groove::Track& tr = band_.sim.tracks[groove::BASS];
-    if (!dialInit_) dialFromPattern(), dialInit_ = true;
-    // the LCD
-    mc::ppu::frame(p_, F, ox + 1, 2, 28, 9, T::INSET, 5);
-    p_.fill(F, ox + 2, 3, 26, 7, cell(' ', 5));
+    if (!dialInit_) dialFrom(tr.pattern), dialInit_ = true, calledAt_ = now_;
     char b[32];
-    snprintf(b, sizeof b, "%.12s", soundName(groove::BASS, tr.sound));
-    text(p_, F, ox + 2, 3, phonePage_ ? "WHEELS" : (dialing_ ? "DIALING" : (callFlash_ ? "CALLING" : "LOOPING")), 5);
-    textRight(p_, F, ox + 27, 3, phonePage_ ? "< DIAL" : "WHEELS >", 5);
-    if (callFlash_) --callFlash_;
-    if (phonePage_ == 0) {
-      const int n = int(strlen(dial_)), from = n > 12 ? n - 12 : 0;
-      for (int i = from; i < n; ++i) look::big(p_, F, ox + 2 + (i - from) * 2, 4, dial_[i], 5);
-    } else {
-      text(p_, F, ox + 2, 5, b, 5);
+    // the LCD in its bezel, the contrast wheel beside it
+    p_.fill(F, ox, 2, COLS, 35, 0);
+    mc::ppu::frame(p_, F, ox + 1, 2, 26, 10, T::INSET, 4);
+    drawLcd(ox);
+    const bool turning = down_ && pressed_ == id(K_WHEEL, 0);
+    for (int y = 2; y <= 11; ++y) {
+      const bool lit = y == 11 - contrast_ * 2;
+      const uint16_t t = ((y + contrast_) % 2) ? T::RULE : T::SOLID1;
+      p_.put(F, ox + 27, y, cell(lit ? T::SOLID3 : t, turning ? 6 : 4));
+      p_.put(F, ox + 28, y, cell(lit ? T::SOLID3 : t, turning ? 6 : 4));
     }
-    const int now = int(band_.step() % 16);
-    for (int i = 0; i < 16; ++i) {
-      const uint8_t v = tr.pattern[i];
-      const uint16_t t = (v & 0x3F) ? ((v & 0x80) ? T::STEP_ACCENT : T::STEP_ON) : T::STEP_OFF;
-      p_.put(F, ox + 2 + i + i / 4, 7, cell(i == now ? T::STEP_NOW : t, 5));
+    // the soft keys under the LCD: the pages, and STORE
+    static const char* const SOFT[2][3] = {{"NUMBER", "DIALTONE", "STORE"}, {"NUMBER", "DIALTONE", ""}};
+    for (int i = 0; i < 3; ++i) {
+      const char* label = SOFT[phonePage_][i];
+      if (!*label) continue;
+      const bool sel = i == phonePage_ || (i == 2 && storing_);
+      const uint8_t pal = sel ? 6 : 4;
+      block(p_, F, ox + SOFT_X[i], 12, SOFT_W[i], 3, pal, isPressed(id(K_PAGE, i)));
+      p_.fill(F, ox + SOFT_X[i] + 1, 13, SOFT_W[i] - 2, 1, cell(' ', pal));
+      textCentered(p_, F, ox + SOFT_X[i] + 1, SOFT_W[i] - 2, 13, label, pal, true);
     }
-    snprintf(b, sizeof b, "%s %s", groove::KEY_NAMES[band_.sim.settings.key], phonePage_ ? "" : "");
-    char chord[8];
-    groove::chordName(band_.sim.settings, band_.sim.settings.loop.bar[(band_.step() / 16) % groove::LOOP_BARS], chord);
-    textRight(p_, F, ox + 27, 7, chord, 5);
-    text(p_, F, ox + 2, 9, phonePage_ ? "DRAG A WHEEL UP OR DOWN" : (dialing_ ? "CALL LOOPS THE NUMBER" : "DIGITS ARE NOTES, 0 A REST"), 5);
-    p_.fill(F, ox, 11, COLS, 26, 0);
     if (phonePage_ == 0) {
-      static const char* const letters[12] = {"ROOT", "2ND", "3RD", "4TH", "5TH", "6TH", "7TH", "OCT", "9TH", "ACCENT", "REST", "SLIDE"};
+      static const char* const letters[12] = {"", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "", "+", ""};
       for (int k = 0; k < 12; ++k) {
         const int x = ox + keyX(k), y = keyY(k);
         const bool down = down_ && pressed_ == id(K_KEY, k) && cracking_ < 0;
         const uint8_t pal = down ? 6 : (k >= 9 ? 4 : uint8_t(1 + k % 3));
-        block(p_, F, x, y, 8, 6, pal, down);
-        p_.fill(F, x + 1, y + 1, 6, 4, cell(' ', pal));
+        block(p_, F, x, y, 8, 5, pal, down);
+        p_.fill(F, x + 1, y + 1, 6, 3, cell(' ', pal));
         look::big(p_, F, x + 3, y + 1, KEYS[k], pal);
-        textCentered(p_, F, x + 1, 6, y + 4, letters[k], pal);
+        textCentered(p_, F, x + 1, 6, y + 3, letters[k], pal, true);
       }
     } else {
-      static const char* const names[groove::KNOBS] = {"CUT", "RESO", "ENV", "DECAY"};
-      for (int w = 0; w < groove::KNOBS; ++w) {
-        const int x = ox + wheelX(w);
-        const uint8_t pal = uint8_t(1 + w % 4);
-        const bool held = down_ && pressed_ == id(K_WHEEL, w);
-        block(p_, F, x, 12, 7, 16, pal, held);
-        p_.fill(F, x + 1, 13, 5, 13, cell(' ', pal));
-        textCentered(p_, F, x + 1, 5, 14, names[w], pal, true);
-        const int v = (tr.knob[w] * 100) >> 8;  // 0..99, the preset at 50
-        look::big(p_, F, x + 1, 17, char('0' + v / 10), pal);
-        look::big(p_, F, x + 3, 17, char('0' + v % 10), pal);
-        meter(p_, F, x + 1, 21, 5, tr.knob[w] * 40 / 255, T::METER, pal);
-        p_.put(F, x + 3, 23, cell(T::ARROW_R, pal, 0));
+      static const char* const PADS[2] = {"TONE", "RING"};
+      for (int i = 0; i < 2; ++i) {
+        const int x = ox + padX(i);
+        text(p_, F, x, PAD_Y - 2, PADS[i], 0);
+        mc::ppu::frame(p_, F, x - 1, PAD_Y - 1, 14, 9, T::INSET, uint8_t(1 + i));
+        const uint8_t* k = tr.knob;
+        snprintf(b, sizeof b, i == 0 ? "CUT %2d RES %2d" : "DEC %2d ENV %2d", ((i == 0 ? k[0] : k[3]) * 100) >> 8,
+                 ((i == 0 ? k[1] : k[2]) * 100) >> 8);
+        text(p_, F, x - 1, PAD_Y + 8, b, 0);
       }
+      drawPads(ox);
       for (int k = 0; k < 3; ++k) {
         const int x = ox + 1 + k * 10;
         const bool sel = tr.sound % 3 == k;
         const uint8_t pal = sel ? 6 : 4;
-        block(p_, F, x, 29, 9, 4, pal, isPressed(id(K_SOUND, k)));
-        p_.fill(F, x + 1, 30, 7, 2, cell(' ', pal));
+        block(p_, F, x, 28, 9, 5, pal, isPressed(id(K_SOUND, k)));
+        p_.fill(F, x + 1, 29, 7, 3, cell(' ', pal));
+        snprintf(b, sizeof b, "LINE %d", k + 1);
+        textCentered(p_, F, x + 1, 7, 29, b, pal, true);
         snprintf(b, sizeof b, "%.6s", soundName(groove::BASS, uint8_t(k)));
-        textCentered(p_, F, x + 1, 7, 30, b, pal, true);
-        snprintf(b, sizeof b, "%d", k + 1);
         textCentered(p_, F, x + 1, 7, 31, b, pal, true);
       }
     }
@@ -758,6 +1012,8 @@ private:
   // The button bar: left and right as given, the middle HOME (none on home), or FIX SCREEN while
   // the glass is broken.
   void keys(int ox, const char* left, const char* right) {
+    p_.fill(F, ox, TIP_ROW, COLS, 1, cell(' ', 0));
+    textCentered(p_, F, ox, COLS, TIP_ROW, tip(), 0);
     const char* middle = cracks() ? "FIX SCREEN" : (screen_ == HOME && !wipe_ ? "" : "HOME");
     const int pressed = down_ && kindOf(pressed_) == K_SOFT && cracking_ < 0 ? indexOf(pressed_) : -1;
     buttonBar(p_, ox, left, middle, right, pressed);
@@ -797,37 +1053,88 @@ private:
   }
 
   // --- the broken screen ---
+  // A crack is open (level 255) while held, and closes partly when the finger lifts, to its
+  // floor, which every reopening raises; its level is how much of its effect the mix gets. Its
+  // kind (stutter, crush, low-pass) is where in the area it broke: left, middle or right third.
   struct Crack {
     bool on = false;
+    uint8_t kind = 0, level = 0, floor = 0;
     int16_t x = 0, y = 0;            // the impact
     int16_t dx[DROPS], dy[DROPS];  // liquid crystal squeezed out, in screen pixels
     uint8_t drops = 0, born = 0;
     int16_t lastX = 0, lastY = 0;
+    uint8_t baseX = 128, baseY = 128;  // the effect's XY when the finger went down on it
   };
+  static constexpr uint8_t FIRST_FLOOR = 72, FLOOR_STEP = 40, FLOOR_MAX = 200;
+
+  // The screen's view-only part, where the glass breaks (pixels); none on the start screen.
+  bool crackArea(int& x, int& y, int& w, int& h) const {
+    switch (screen_) {
+      case START: return false;
+      case HOME: x = 8, y = 16, w = 224, h = 24; return true;                      // the SIM's block
+      case groove::BASS: x = LCD_X * TILE, y = LCD_Y * TILE, w = 192, h = 64; return true;  // the LCD
+      case OPTIONS: x = 16, y = 24, w = 112, h = 24; return true;                 // the title block
+      case ABOUT: x = 16, y = 64, w = 208, h = 176; return true;                  // the lines
+      default: x = 40, y = 24, w = 184, h = 24; return true;                      // the app's header
+    }
+  }
+  bool inCrackArea(int px, int py) const {
+    int x, y, w, h;
+    return !wipe_ && crackArea(x, y, w, h) && px >= x && px < x + w && py >= y && py < y + h;
+  }
+  // The crack a hold at (x, y) is on: one within reach, or, with every crack used, the nearest.
+  int nearestCrack(int x, int y) const {
+    int best = -1, bestD = 0;
+    for (int c = 0; c < CRACKS; ++c) {
+      if (!crack_[c].on) continue;
+      const int d = (crack_[c].x - x) * (crack_[c].x - x) + (crack_[c].y - y) * (crack_[c].y - y);
+      if (best < 0 || d < bestD) best = c, bestD = d;
+    }
+    if (best >= 0 && bestD > REACH_PX * REACH_PX && cracks() < CRACKS) return -1;
+    return best;
+  }
 
   void breakScreen(int x, int y) {
-    int c = -1;
-    for (int i = 0; i < CRACKS && c < 0; ++i)
-      if (!crack_[i].on) c = i;
-    if (c < 0) c = int(oldest_), oldest_ = uint8_t((oldest_ + 1) % CRACKS);  // all broken: the oldest breaks anew
+    int c = 0;
+    while (c < CRACKS && crack_[c].on) ++c;
+    if (c == CRACKS) return;
+    int ax = 0, ay = 0, aw = SCREEN_W, ah = 0;
+    crackArea(ax, ay, aw, ah);
+    uint8_t kind = uint8_t((x - ax) * 3 / aw);
+    for (int k = 0; k < CRACKS; ++k)  // a kind already broken: the next one
+      if (k != c && crack_[k].on && crack_[k].kind == kind) kind = uint8_t((kind + 1) % Glitch::KINDS);
     Crack& k = crack_[c];
     k = Crack();
-    k.on = true, k.x = int16_t(x), k.y = int16_t(y), k.lastX = k.x, k.lastY = k.y, k.born = uint8_t(frames_);
-    k.dx[0] = k.x, k.dy[0] = k.y, k.drops = 1;
-    cracking_ = c;
-    longDone_ = true;
-    Glitch::Slot& g = band_.glitch.slot[c];
-    g.x = 128, g.y = 128, g.on = 1;
+    k.on = true, k.kind = kind, k.x = int16_t(x), k.y = int16_t(y), k.lastX = k.x, k.lastY = k.y, k.born = uint8_t(frames_);
+    k.dx[0] = k.x, k.dy[0] = k.y, k.drops = 1, k.level = 160, k.floor = FIRST_FLOOR;
+    Glitch::Slot& g = band_.glitch.slot[kind];
+    g.x = 128, g.y = 128, g.amount = k.level, g.on = 1;
+    hold(c);
     band_.touchSound(Band::CRACK, uint8_t(y * 255 / SCREEN_H));
     whiteout_ = 3;  // the glass flashes as it breaks
   }
 
-  // The finger dragged around a crack: its XY pad, and the crystal squeezed out along the way.
+  // A crack held again: it opens wider, and stays wider when let go.
+  void reopen(int c) {
+    Crack& k = crack_[c];
+    k.floor = uint8_t(k.floor + FLOOR_STEP > FLOOR_MAX ? FLOOR_MAX : k.floor + FLOOR_STEP);
+    hold(c);
+    band_.touchSound(Band::CRACK, uint8_t(k.y * 255 / SCREEN_H));
+  }
+  void hold(int c) {
+    Crack& k = crack_[c];
+    const Glitch::Slot& g = band_.glitch.slot[k.kind];
+    k.baseX = g.x, k.baseY = g.y;
+    cracking_ = c;
+    longDone_ = true;
+  }
+
+  // The finger dragged on a crack shifts its effect from where it was, and squeezes crystal out.
   void squeeze(int c, int x, int y) {
     Crack& k = crack_[c];
-    auto pad = [](int d) { d = 128 + d * 2; return uint8_t(d < 0 ? 0 : (d > 255 ? 255 : d)); };
-    band_.glitch.slot[c].x = pad(x - k.x);
-    band_.glitch.slot[c].y = pad(k.y - y);  // up is more
+    auto clamp = [](int v) { return uint8_t(v < 0 ? 0 : (v > 255 ? 255 : v)); };
+    band_.glitch.slot[k.kind].x = clamp(k.baseX + (x - startX_) * 2);
+    band_.glitch.slot[k.kind].y = clamp(k.baseY + (startY_ - y) * 2);  // up is more
     const int ddx = x - k.lastX, ddy = y - k.lastY;
     if (ddx * ddx + ddy * ddy >= 12 * 12 && k.drops < DROPS) {
       k.dx[k.drops] = int16_t(x), k.dy[k.drops] = int16_t(y), ++k.drops;
@@ -846,17 +1153,21 @@ private:
   void drawCracks() {
     if (cracks()) p_.cycle(6, true);  // the crystal shimmers
     for (int c = 0; c < CRACKS; ++c) {
-      const Crack& k = crack_[c];
+      Crack& k = crack_[c];
       const uint8_t base = uint8_t(CRACK_SPRITE + c * 16);
       if (!k.on) continue;
+      // open while held, closing to its floor when let go
+      if (cracking_ == c) k.level = uint8_t(k.level + 24 > 255 ? 255 : k.level + 24);
+      else if (k.level > k.floor) k.level = uint8_t(k.level - 8 < k.floor ? k.floor : k.level - 8);
+      band_.glitch.slot[k.kind].amount = k.level;
       auto put = [&](uint8_t i, int x, int y, uint16_t tile, uint8_t pal, uint8_t flags) {
         Sprite& s = p_.sprite(uint8_t(base + i));
         s.x = int16_t(x), s.y = int16_t(y), s.tile = tile, s.pal = pal, s.flags = flags;
       };
-      // the drops first, so the glass lies over them
-      const int age = uint8_t(frames_ - k.born);
+      // the drops first, so the glass lies over them; fewer show as it closes
+      const int age = uint8_t(frames_ - k.born), shown = 1 + (k.drops - 1) * k.level / 255;
       for (int d = 0; d < DROPS; ++d) {
-        if (d >= k.drops) {
+        if (d >= shown) {
           put(uint8_t(5 + d), 0, 0, 0, 6, S_HIDDEN);
           continue;
         }
@@ -864,11 +1175,34 @@ private:
         put(uint8_t(5 + d), k.dx[d] - (big ? 8 : 4), k.dy[d] - (big ? 8 : 4) + (d == 0 ? 0 : (age / 8) % 2), big ? T::SPR_BLOB : T::SPR_DROP,
             6, uint8_t(big ? S_BIG : 0));
       }
+      const uint8_t arms = k.level > 140 ? 0 : S_HIDDEN;  // a crack closed down to its impact
       put(0, k.x - 8, k.y - 8, T::SPR_CRACK, 7, S_BIG);
-      put(1, k.x + 4, k.y + 4, T::SPR_CRACK_ARM, 7, S_BIG);
-      put(2, k.x - 20, k.y + 4, T::SPR_CRACK_ARM, 7, S_BIG | S_HFLIP);
-      put(3, k.x + 4, k.y - 20, T::SPR_CRACK_ARM, 7, S_BIG | S_VFLIP);
-      put(4, k.x - 20, k.y - 20, T::SPR_CRACK_ARM, 7, S_BIG | S_HFLIP | S_VFLIP);
+      put(1, k.x + 4, k.y + 4, T::SPR_CRACK_ARM, 7, S_BIG | arms);
+      put(2, k.x - 20, k.y + 4, T::SPR_CRACK_ARM, 7, S_BIG | S_HFLIP | arms);
+      put(3, k.x + 4, k.y - 20, T::SPR_CRACK_ARM, 7, S_BIG | S_VFLIP | arms);
+      put(4, k.x - 20, k.y - 20, T::SPR_CRACK_ARM, 7, S_BIG | S_HFLIP | S_VFLIP | arms);
+    }
+  }
+
+  // The one line of tips over the button bar: what this screen does, a few in turn.
+  const char* tip() const {
+    const int turn = int(frames_ / 120);  // four seconds each
+    auto pick = [&](std::initializer_list<const char*> l) { return l.begin()[turn % int(l.size())]; };
+    if (cracking_ >= 0) return "DRAG TO SHIFT, LIFT TO CLOSE";
+    if (screen_ == groove::BASS) {
+      if (storing_) return "NOW THE KEY TO STORE IT ON";
+      if (phonePage_ == 0)
+        return dialing_ ? pick({"DIAL, THEN CALL", "* ACCENTS, # SLIDES, 0 RESTS"})
+                        : pick({"DIAL A NUMBER, THEN CALL", "HOLD A KEY: SPEED DIAL", "STORE, THEN A KEY: A CONTACT",
+                                "HOLD THE LCD TO CRACK IT", "THE WHEEL: LCD CONTRAST"});
+      return pick({"DRAG TONE AND RING", "LINE: ANOTHER DIAL TONE", "HOLD THE LCD TO CRACK IT"});
+    }
+    if (cracks()) return pick({"HOLD A CRACK TO OPEN IT", "FIX SCREEN MENDS THE GLASS"});
+    switch (screen_) {
+      case HOME: return pick({"TAP AN APP TO OPEN IT", "DRAG AN APP UP: LOUDER", "HOLD THE TOP TO CRACK IT"});
+      case OPTIONS: return pick({"TAP A ROW, THEN - OR +", "SAVE KEEPS IT ON THE SIM"});
+      case ABOUT: return "HOLD THE TEXT TO CRACK IT";
+      default: return pick({"TAP THE STEPS", "HOLD THE TOP TO CRACK IT"});
     }
   }
 
@@ -934,8 +1268,12 @@ private:
   uint8_t oldest_ = 0, whiteout_ = 0;
   // the phone
   char dial_[DIAL_MAX + 1] = {};
-  bool dialing_ = false, dialInit_ = false;
-  int phonePage_ = 0, startKnob_ = 0, callFlash_ = 0;
+  bool dialing_ = false, dialInit_ = false, storing_ = false, keyAppended_ = false;
+  int phonePage_ = 0, contrast_ = 2, startContrast_ = 2, contact_ = -1;
+  uint32_t calledAt_ = 0, lcdMsgAt_ = 0, subtitleAt_ = 0;
+  char lcdMsg_[32] = {}, subtitle_[24] = {};
+  Lcd lcd_;
+  Pad pad_[2];
   // the apps' minute
   uint32_t now_ = 0, touchedAt_[Band::TRACKS] = {};
   bool touched_[Band::TRACKS] = {};

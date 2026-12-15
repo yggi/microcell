@@ -13,16 +13,25 @@ namespace mc::groove {
 
 static constexpr int SIM_TRACKS = 8;  // six apps today, room for two more
 static constexpr int SIM_SLOTS = 4;
+static constexpr int SIM_CONTACTS = 9;  // the phone's speed-dial keys 1..9
+
+// A contact on the SIM, as a real phone keeps them there: a number, stored as the bassline it
+// dials (BASS steps, see tracks.h).
+struct Contact {
+  uint8_t used = 0;
+  uint8_t pattern[16] = {};
+};
 
 struct Sim {
   Settings settings;
   Track tracks[SIM_TRACKS];
+  Contact book[SIM_CONTACTS];
 };
 
 static constexpr uint32_t SIM_MAGIC = 0x314D4953;  // "SIM1"
-static constexpr uint8_t SIM_VERSION = 2;  // 2: each track's knobs
-// magic 4, version 1, settings 16, tracks 8 x 23, crc 2
-static constexpr size_t SIM_BYTES = 4 + 1 + 16 + SIM_TRACKS * 23 + 2;
+static constexpr uint8_t SIM_VERSION = 3;  // 2: each track's knobs; 3: the contacts
+// magic 4, version 1, settings 16, tracks 8 x 23, contacts 9 x 17, crc 2
+static constexpr size_t SIM_BYTES = 4 + 1 + 16 + SIM_TRACKS * 23 + SIM_CONTACTS * 17 + 2;
 
 inline uint16_t crc16(const uint8_t* p, size_t n) {
   uint16_t c = 0xFFFF;
@@ -46,6 +55,10 @@ inline void pack(const Sim& sim, uint8_t out[SIM_BYTES]) {
     for (uint8_t v : t.pattern) out[i++] = v;
     for (uint8_t v : t.knob) out[i++] = v;
   }
+  for (const Contact& c : sim.book) {
+    out[i++] = c.used;
+    for (uint8_t v : c.pattern) out[i++] = v;
+  }
   const uint16_t c = crc16(out, i);
   out[i++] = uint8_t(c), out[i++] = uint8_t(c >> 8);
 }
@@ -68,16 +81,26 @@ inline bool unpack(const uint8_t in[SIM_BYTES], Sim& sim) {
     for (uint8_t& v : t.pattern) v = in[i++];
     for (uint8_t& v : t.knob) v = in[i++];
   }
+  for (Contact& c : r.book) {
+    c.used = in[i++] ? 1 : 0;
+    for (uint8_t& v : c.pattern) v = in[i++];
+  }
   s.clamp();
   sim = r;
   return true;
 }
 
-// The groove a new phone starts with: the defaults, every role's demo pattern.
+// The groove a new phone starts with: the defaults, every role's demo pattern, three contacts.
 inline Sim freshSim() {
   Sim sim;
   for (int r = 0; r < ROLE_COUNT; ++r) demoPattern(Role(r), sim.tracks[r].pattern);
   sim.tracks[NOISE].mute = 1;  // the modem waits to be let in
+  static const uint8_t BOOK[3][16] = {
+      {1, 0, 1, 0x88, 0, 1, 0x45, 0, 1, 0, 1, 0x88, 0, 3, 0x44, 0},           // octave jumps
+      {0x81, 0x41, 3, 0, 5, 0x44, 0x83, 0, 1, 0x41, 7, 0, 0x85, 0x44, 3, 0},  // acid, slides
+      {1, 1, 0, 1, 0, 0x81, 0, 1, 5, 5, 0, 5, 0, 0x85, 0, 4},                 // pumping
+  };
+  for (int k = 0; k < 3; ++k) sim.book[k].used = 1, memcpy(sim.book[k].pattern, BOOK[k], 16);
   return sim;
 }
 

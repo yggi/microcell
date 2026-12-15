@@ -8,10 +8,13 @@
 //   CRUSH    fewer bits and samples held: X the bits (16 down to 4), Y the samples held (1 to 16)
 //   FILTER   a resonant low-pass: X the cutoff (200 Hz to 5 kHz), Y the resonance
 //
-// The shell writes single bytes (on, x, y) from its core; the audio task reads them each block.
+// Each slot also has an amount: how far its crack is open (255 wide open, the effect alone; less
+// mixes the groove back in). The shell writes single bytes (on, x, y, amount) from its core; the
+// audio task reads them each block.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace cellphone {
 
@@ -22,7 +25,7 @@ public:
   static constexpr size_t MAX_SLICE = 8192;  // samples: 256 ms at 32 kHz
 
   struct Slot {
-    volatile uint8_t on = 0, x = 128, y = 128;
+    volatile uint8_t on = 0, x = 128, y = 128, amount = 255;
   };
   Slot slot[SLOTS];
 
@@ -45,15 +48,26 @@ public:
         continue;
       }
       if (!st.active) st = State(), st.active = true;
-      switch (i) {
-        case STUTTER: stutter(st, s, buf, n, stepLen); break;
-        case CRUSH: crush(st, s, buf, n); break;
-        default: filter(st, s, buf, n, rate); break;
+      const int32_t a = s.amount;
+      for (size_t done = 0; done < n;) {  // in pieces, the dry kept to mix back by the amount
+        const size_t k = n - done < CHUNK ? n - done : CHUNK;
+        int16_t* b = buf + done;
+        int16_t dry[CHUNK];
+        if (a < 255) memcpy(dry, b, k * sizeof *b);
+        switch (i) {
+          case STUTTER: stutter(st, s, b, k, stepLen); break;
+          case CRUSH: crush(st, s, b, k); break;
+          default: filter(st, s, b, k, rate); break;
+        }
+        if (a < 255)
+          for (size_t j = 0; j < k; ++j) b[j] = int16_t((int32_t(b[j]) * a + int32_t(dry[j]) * (255 - a)) / 255);
+        done += k;
       }
     }
   }
 
 private:
+  static constexpr size_t CHUNK = 64;
   struct State {
     bool active = false;
     // stutter

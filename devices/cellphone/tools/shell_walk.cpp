@@ -71,9 +71,10 @@ struct Touch {
 // Cells: a home card's centre, an app screen's step, a soft key.
 constexpr int cardCx(int i) { return (1 + (i % 3) * 10) * 8 + 36; }
 constexpr int cardCy(int i) { return (7 + (i / 3) * 10) * 8 + 40; }
-// The phone's keys and the bar's three buttons.
+// The phone's keys, its soft keys under the LCD, and the bar's three buttons.
 constexpr int keyCx(int k) { return (2 + (k % 3) * 9 + 4) * 8; }
-constexpr int keyCy(int k) { return (11 + (k / 3) * 6 + 3) * 8; }
+constexpr int keyCy(int k) { return (15 + (k / 3) * 5 + 2) * 8; }
+constexpr int SOFT_Y = 13 * 8 + 4, SOFT_NUMBER = 40, SOFT_DIALTONE = 120, SOFT_STORE = 192;
 constexpr int BAR_Y = 38 * 8 + 4, BAR_LEFT = 36, BAR_MID = 120, BAR_RIGHT = 210;
 const Touch SCRIPT[] = {
     {40, 43, 120, 200, 120, 200, "push the start screen"},
@@ -87,26 +88,32 @@ const Touch SCRIPT[] = {
     {148, 151, keyCx(7), keyCy(7), 0, 0, "dial 8"},
     {156, 159, keyCx(9), keyCy(9), 0, 0, "dial * (accent)"},
     {175, 178, BAR_RIGHT, BAR_Y, 0, 0, "CALL"},
-    {230, 233, 220, 3 * 8 + 4, 0, 0, "WHEELS >"},
-    {255, 290, 36, 22 * 8, 36, 14 * 8, "drag CUTOFF up"},
-    {300, 330, 200, 16 * 8, 200, 24 * 8, "drag DECAY down"},
-    {345, 348, BAR_LEFT, BAR_Y, 0, 0, "BACK"},
-    {375, 378, cardCx(2), cardCy(2), cardCx(2), cardCy(2), "tap LAB"},
-    {405, 407, (7 + 2) * 8 + 4, 12 * 8 + 4, 0, 0, "a hat on step 3"},
-    {415, 417, (7 + 6 + 1) * 8 + 4, 8 * 8 + 4, 0, 0, "a kick on step 7"},
-    {430, 432, 15 * 8, 26 * 8 + 4, 0, 0, "sound 2"},
-    {455, 457, BAR_LEFT, BAR_Y, 0, 0, "BACK"},
-    {490, 505, cardCx(3), cardCy(3), cardCx(3), cardCy(3) - 40, "drag DANCE up: louder"},
-    {525, 590, cardCx(1), cardCy(1), cardCx(1) + 60, cardCy(1) - 50, "hold ARCADE: a crack (stutter), then dragged: its XY", 24},
-    {610, 670, 60, 270, 20, 250, "hold low left: a second crack (crush), dragged", 24},
-    {700, 702, BAR_MID, BAR_Y, 0, 0, "FIX SCREEN"},
-    {725, 727, cardCx(6), cardCy(6), cardCx(6), cardCy(6), "tap OPTIONS"},
-    {750, 772, 200, 7 * 8 + 4, 200, 7 * 8 + 4, "hold TEMPO +"},
-    {800, 802, BAR_MID, BAR_Y, 0, 0, "HOME"},
-    {840, 842, BAR_RIGHT, BAR_Y, 0, 0, "SLEEP: a cadence, then every app asleep"},
+    {215, 218, SOFT_STORE, SOFT_Y, 0, 0, "STORE"},
+    {230, 233, keyCx(6), keyCy(6), 0, 0, "on 7: AUNT"},
+    {270, 300, keyCx(1), keyCy(1), 0, 0, "hold 2: speed dial PIZZA"},
+    {330, 360, 80, 50, 80, 50, "hold the LCD: a crack (stutter)"},
+    {380, 420, 180, 60, 150, 40, "hold the LCD right: a crack (low-pass), dragged", 20},
+    {440, 470, 172, 54, 160, 70, "hold it again: wider, shifted", 10},
+    {490, 520, 220, 90, 220, 40, "turn the contrast wheel up"},
+    {540, 543, SOFT_DIALTONE, SOFT_Y, 0, 0, "DIALTONE"},
+    {570, 620, 30, 180, 100, 140, "drag TONE: cutoff and resonance up"},
+    {640, 690, 200, 140, 150, 180, "drag RING: shorter, less envelope"},
+    {705, 708, 120, 240, 0, 0, "LINE 2"},
+    {740, 743, BAR_MID, BAR_Y, 0, 0, "FIX SCREEN"},
+    {760, 763, SOFT_NUMBER, SOFT_Y, 0, 0, "NUMBER"},
+    {790, 793, BAR_MID, BAR_Y, 0, 0, "HOME"},
+    {820, 823, cardCx(2), cardCy(2), cardCx(2), cardCy(2), "tap LAB"},
+    {850, 852, (7 + 6 + 1) * 8 + 4, 8 * 8 + 4, 0, 0, "a kick on step 7"},
+    {870, 872, BAR_LEFT, BAR_Y, 0, 0, "BACK"},
+    {900, 915, cardCx(3), cardCy(3), cardCx(3), cardCy(3) - 40, "drag DANCE up: louder"},
+    {935, 975, 60, 28, 90, 20, "hold the top block: a crack on home", 20},
+    {990, 993, cardCx(6), cardCy(6), cardCx(6), cardCy(6), "tap OPTIONS"},
+    {1020, 1023, BAR_MID, BAR_Y, 0, 0, "HOME"},
+    {1050, 1052, BAR_MID, BAR_Y, 0, 0, "FIX SCREEN"},
+    {1070, 1072, BAR_RIGHT, BAR_Y, 0, 0, "SLEEP: a cadence, then every app asleep"},
 };
-constexpr int SCRIPT_END = 1100;
-constexpr int FRAMES = SCRIPT_END + 30 * 5;  // the script, then a few seconds of silence
+constexpr int SCRIPT_END = 1300;
+constexpr int FRAMES = SCRIPT_END + 30 * 3;
 
 }  // namespace
 
@@ -169,6 +176,8 @@ int main(int argc, char** argv) {
          cellsTotal / FRAMES, cellsTotal * 100 / FRAMES / (COLS * ROWS), cellsMax, bad, host.keeps);
   printf("bass pattern %02x %02x %02x %02x, cutoff %d, decay %d\n", band.sim.tracks[0].pattern[0], band.sim.tracks[0].pattern[1],
          band.sim.tracks[0].pattern[2], band.sim.tracks[0].pattern[3], band.sim.tracks[0].knob[0], band.sim.tracks[0].knob[3]);
+  printf("contacts used %d%d%d%d%d%d%d%d%d\n", band.sim.book[0].used, band.sim.book[1].used, band.sim.book[2].used, band.sim.book[3].used,
+         band.sim.book[4].used, band.sim.book[5].used, band.sim.book[6].used, band.sim.book[7].used, band.sim.book[8].used);
   printf("tempo now %d, DANCE level %d, LAB step 3 %d, cracks %d, apps closed at the end %d %d %d %d %d %d\n", band.sim.settings.bpm,
          band.sim.tracks[3].level, band.sim.tracks[2].pattern[2], shell.cracks(), band.closed(0), band.closed(1), band.closed(2),
          band.closed(3), band.closed(4), band.closed(5));
