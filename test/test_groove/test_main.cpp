@@ -116,12 +116,21 @@ void test_play_by_role() {
   t.pattern[1] = 0;
   play(MELODY, t, s, 1, r);  // a rest plays nothing
   TEST_ASSERT_EQUAL(0, r.ons + r.alls);
+  r = Recorder();
+  t.pattern[2] = 3 | 0x40 | 0x80;  // a slide with an accent: no release before it
+  play(BASS, t, s, 2, r);
+  TEST_ASSERT_EQUAL(0, r.alls);
+  TEST_ASSERT_EQUAL(127, r.lastVel);
+  TEST_ASSERT_EQUAL(note(s, 2, 2), r.lastNote);
+  r = Recorder();
+  play(BASS, t, s, 1, r);  // a bass rest stops the note
+  TEST_ASSERT_EQUAL(1, r.alls);
 }
 
 void test_sim_round_trip() {
   Sim a = freshSim();
   a.settings.bpm = 133, a.settings.key = 7, a.settings.loop.bar[2] = {3, SUS2};
-  a.tracks[2].level = 17, a.tracks[5].sound = 2, a.tracks[1].pattern[9] = 2;
+  a.tracks[2].level = 17, a.tracks[5].sound = 2, a.tracks[1].pattern[9] = 2, a.tracks[0].knob[3] = 200;
   uint8_t bytes[SIM_BYTES];
   pack(a, bytes);
   Sim b;
@@ -135,6 +144,8 @@ void test_sim_round_trip() {
   TEST_ASSERT_EQUAL(1, b.tracks[NOISE].mute);
   TEST_ASSERT_EQUAL_MEMORY(a.tracks[0].pattern, b.tracks[0].pattern, 16);
   TEST_ASSERT_EQUAL(2, b.tracks[1].pattern[9]);
+  TEST_ASSERT_EQUAL(200, b.tracks[0].knob[3]);
+  TEST_ASSERT_EQUAL(128, b.tracks[0].knob[0]);
 }
 
 void test_sim_rejects_damage() {

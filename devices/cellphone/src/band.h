@@ -46,14 +46,20 @@ public:
 
   // The touch sounds: a finger down, lifted, a crack, the screen fixed. `y` the height on the
   // screen (0 top .. 255 bottom): higher is higher in the scale.
-  enum Touch : uint8_t { DOWN = 0, UP, CRACK, FIX };
-  void touchSound(Touch kind, uint8_t y) {
-    const uint8_t h = uiHead_.load(std::memory_order_relaxed);
-    const uint8_t next = uint8_t((h + 1) % UI_QUEUE);
-    if (next == uiTail_.load(std::memory_order_acquire)) return;  // full: drop it
-    uiQueue_[h] = uint8_t(kind << 6 | (y >> 2));
-    uiHead_.store(next, std::memory_order_release);
+  enum Touch : uint8_t { DOWN = 0, UP, CRACK, FIX, NOTE };
+  void touchSound(Touch kind, uint8_t y) { queue(uint16_t(kind << 12 | y)); }
+  // A step value played now on track `t`'s chip, as its pattern would (an app's key pressed).
+  void preview(int t, uint8_t value) { queue(uint16_t(NOTE << 12 | (t & 7) << 8 | value)); }
+
+  // Every app closed, at once (the start screen).
+  void silence() {
+    for (int t = 0; t < TRACKS; ++t) open_[t] = false, life_[t] = 0;
   }
+  // The tune ended gracefully: from the next bar, a bar on the dominant (V7), then the tonic (I) on
+  // the one, struck once by bass, chords and drums; then every app fades out and closes. Opening
+  // any app on the way calls it off.
+  void sleep() { sleepAsked_ = true; }
+  bool sleeping() const { return sleepAsked_ || (sleepPhase_ != AWAKE && sleepPhase_ != ASLEEP); }
 
   void begin() {
     for (int t = 0; t < TRACKS; ++t) {
@@ -69,6 +75,8 @@ public:
     mc::chip::applyRhythmPreset(ui_, 3);   // Sci-Fi: the crack, the fix
     ui_.setVolume(0.5f);
     glitch.clear();
+    for (auto& k : appliedKnob_)
+      for (auto& v : k) v = 0xFFFF;
     applySounds();
     clock_.set(sim.settings);
     clock_.restart();
@@ -95,9 +103,15 @@ public:
     applySounds();
     clock_.set(sim.settings);
     touchSounds();
+    bool anyOpen = false;
+    for (int t = 0; t < TRACKS; ++t) anyOpen |= open_[t];
+    if (sleepAsked_) sleepPhase_ = ASKED, sleepAsked_ = false;
+    if (sleepPhase_ != AWAKE && anyOpen) sleepPhase_ = AWAKE;  // woken, or the cadence called off
+    const bool holding = sleepPhase_ == ASKED || sleepPhase_ == CADENCE || sleepPhase_ == FINAL;
     for (int t = 0; t < TRACKS; ++t) {
+      if (holding) continue;  // the cadence plays the apps out as they are
       if (open_[t]) life_[t] = life_[t] + FADE_IN > LIFE ? LIFE : life_[t] + FADE_IN;
-      else life_[t] = life_[t] > FADE_OUT ? life_[t] - FADE_OUT : 0;
+      else life_[t] = life_[t] > fadeOut() ? life_[t] - fadeOut() : 0;
     }
     int32_t bus[BLOCK];
     memset(bus, 0, sizeof bus);
@@ -151,8 +165,35 @@ private:
     void allNotesOff() { c.allNotesOff(); }
   };
 
+  enum SleepPhase : uint8_t { AWAKE = 0, ASKED, CADENCE, FINAL, ASLEEP };
+  int32_t fadeOut() const { return sleepPhase_ == ASLEEP ? FADE_OUT * 4 : FADE_OUT; }  // after the cadence: 2 s
+
   void playStep(uint32_t step) {
     step_ = step;
+    groove::Settings s = sim.settings;
+    const int bar = int((step / 16) % groove::LOOP_BARS);
+    if (step % 16 == 0) {  // the cadence moves on bar lines
+      if (sleepPhase_ == ASKED) sleepPhase_ = CADENCE;
+      else if (sleepPhase_ == CADENCE) sleepPhase_ = FINAL;
+      else if (sleepPhase_ == FINAL) sleepPhase_ = ASLEEP, silenceAll();
+    }
+    if (sleepPhase_ == ASLEEP) return;
+    if (sleepPhase_ == CADENCE) s.loop.bar[bar] = {4, groove::SEVENTH};
+    if (sleepPhase_ == FINAL) {
+      s.loop.bar[bar] = {0, groove::TRIAD};
+      if (step % 16 != 0) return;  // the last chord rings out
+      for (int t = 0; t < TRACKS; ++t) {
+        const groove::Track& tr = sim.tracks[t];
+        if (tr.mute || tr.level == 0 || closed(t)) continue;
+        groove::Track last = tr;
+        memset(last.pattern, 0, sizeof last.pattern);
+        last.pattern[0] = t == groove::DRUMS ? uint8_t(groove::KICK | groove::ZAP) : (t == groove::NOISE ? 0 : 1);
+        Counted out{chip_[t]};
+        groove::play(groove::Role(t), last, s, step, out);
+        if (out.any) ++hits_[t];
+      }
+      return;
+    }
     for (int t = 0; t < TRACKS; ++t) {
       const groove::Track& tr = sim.tracks[t];
       if (tr.mute || tr.level == 0 || closed(t)) {
@@ -161,20 +202,44 @@ private:
       }
       mutedSeen_[t] = false;
       Counted out{chip_[t]};
-      groove::play(groove::Role(t), tr, sim.settings, step, out);
+      groove::play(groove::Role(t), tr, s, step, out);
       if (out.any) ++hits_[t];
     }
   }
 
-  // A track's sound, when it changed: its chip preset.
+  // Asleep: every app told closed (the shell's own minute is cleared by the shell), fading out.
+  void silenceAll() {
+    for (int t = 0; t < TRACKS; ++t) open_[t] = false;
+  }
+
+  // A track's sound, when it changed: its chip preset; then its knobs over it (the pitched roles:
+  // cutoff, resonance, filter envelope, decay, each 128 as the preset has it, 0 and 255 half the
+  // parameter's range below and above).
   void applySounds() {
+    using namespace mc::chip;
+    static const uint8_t KNOB_PARAM[groove::KNOBS] = {MP_CUTOFF, MP_RESONANCE, MP_FILTER_ENV, MP_DECAY};
     for (int t = 0; t < TRACKS; ++t) {
-      const uint8_t s = sim.tracks[t].sound % 3;
-      if (s == applied_[t]) continue;
-      applied_[t] = s;
+      const groove::Track& tr = sim.tracks[t];
+      const uint8_t s = tr.sound % 3;
       const uint8_t preset = groove::soundPreset(groove::Role(t), s);
-      if (t == groove::DRUMS) mc::chip::applyRhythmPreset(chip_[t], preset);
-      else mc::chip::applyMelodyPreset(chip_[t], preset);
+      bool knobs = s != applied_[t];
+      if (s != applied_[t]) {
+        applied_[t] = s;
+        if (t == groove::DRUMS) applyRhythmPreset(chip_[t], preset);
+        else applyMelodyPreset(chip_[t], preset);
+        if (t == groove::BASS) chip_[t].setMelodyParam(MP_GLIDE, 0.05f);  // what a slide glides by
+      }
+      if (t == groove::DRUMS) continue;
+      for (int k = 0; k < groove::KNOBS; ++k) knobs |= appliedKnob_[t][k] != tr.knob[k];
+      if (!knobs) continue;
+      for (int k = 0; k < groove::KNOBS; ++k) {
+        appliedKnob_[t][k] = tr.knob[k];
+        const uint8_t param = KNOB_PARAM[k];
+        const ParamRange& r = MELODY_RANGES[param];
+        float v = melodyPresetValue(preset, param) + (tr.knob[k] - 128) / 128.0f * (r.hi - r.lo) * 0.5f;
+        chip_[t].setMelodyParam(param, v);
+      }
+      if (t == groove::BASS && melodyPresetValue(preset, MP_FILTER) == FILTER_OFF) chip_[t].setMelodyParam(MP_FILTER, FILTER_LP);
     }
   }
 
@@ -182,10 +247,21 @@ private:
     for (;;) {
       const uint8_t t = uiTail_.load(std::memory_order_relaxed);
       if (t == uiHead_.load(std::memory_order_acquire)) return;
-      const uint8_t e = uiQueue_[t];
+      const uint16_t e = uiQueue_[t];
       uiTail_.store(uint8_t((t + 1) % UI_QUEUE), std::memory_order_release);
-      const int degree = 13 - ((e & 63) * 14) / 64;  // the top of the screen two octaves up
-      switch (e >> 6) {
+      if ((e >> 12) == NOTE) {
+        const int tr = (e >> 8) & 7;
+        if (tr >= TRACKS) continue;
+        if (open_[tr]) life_[tr] = LIFE;  // heard at once
+        groove::Track one = sim.tracks[tr];
+        memset(one.pattern, 0, sizeof one.pattern);
+        one.pattern[step_ % 16] = uint8_t(e & 0xFF);
+        Counted out{chip_[tr]};
+        groove::play(groove::Role(tr), one, sim.settings, step_, out);
+        continue;
+      }
+      const int degree = 13 - ((e & 0xFF) * 14) / 256;  // the top of the screen two octaves up
+      switch (e >> 12) {
         case DOWN: ui_.noteOn(uint8_t(groove::note(sim.settings, degree, 5)), 90); break;
         case UP: ui_.noteOn(uint8_t(groove::note(sim.settings, degree - 2, 5)), 60); break;
         case CRACK: ui_.hit(38, 127), ui_.hit(60, 110); break;
@@ -195,9 +271,20 @@ private:
     }
   }
 
+  void queue(uint16_t e) {
+    const uint8_t h = uiHead_.load(std::memory_order_relaxed);
+    const uint8_t next = uint8_t((h + 1) % UI_QUEUE);
+    if (next == uiTail_.load(std::memory_order_acquire)) return;  // full: drop it
+    uiQueue_[h] = e;
+    uiHead_.store(next, std::memory_order_release);
+  }
+
   static constexpr uint8_t UI_QUEUE = 16;
   mc::chip::Chip ui_;
-  uint8_t uiQueue_[UI_QUEUE] = {};
+  uint16_t uiQueue_[UI_QUEUE] = {};
+  std::atomic<bool> sleepAsked_{false};
+  volatile uint8_t sleepPhase_ = AWAKE;
+  uint16_t appliedKnob_[TRACKS][groove::KNOBS];
   std::atomic<uint8_t> uiHead_{0}, uiTail_{0};
   volatile bool open_[TRACKS] = {true, true, true, true, true, true};
   volatile int32_t life_[TRACKS] = {LIFE, LIFE, LIFE, LIFE, LIFE, LIFE};

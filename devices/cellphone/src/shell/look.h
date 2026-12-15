@@ -120,6 +120,25 @@ inline void softKeys(Ppu& p, int ox, const char* left, const char* right, bool f
 inline void block(Ppu& p, Ppu::Layer l, int x, int y, int w, int h, uint8_t pal, bool pressed = false) {
   frame(p, l, x, y, w, h, pressed ? T::PRESSED : T::RAISED, pal);
 }
+
+// The button bar, rows 37-39: three big raised buttons (left, middle, right) in the bar's palette;
+// an empty label leaves its place black. `pressed`: 0..2, or -1.
+static constexpr uint8_t BAR_PAL = 7;
+static constexpr int BAR_ROW = 37, BAR_X[3] = {0, 9, 21}, BAR_W[3] = {9, 12, 9};
+inline int barButton(int x) { return x < BAR_X[1] * TILE ? 0 : (x < BAR_X[2] * TILE ? 1 : 2); }
+inline void buttonBar(Ppu& p, int ox, const char* left, const char* middle, const char* right, int pressed) {
+  const char* labels[3] = {left, middle, right};
+  for (int i = 0; i < 3; ++i) {
+    const int x = ox + BAR_X[i];
+    if (!labels[i] || !*labels[i]) {
+      p.fill(F, x, BAR_ROW, BAR_W[i], 3, 0);
+      continue;
+    }
+    block(p, F, x, BAR_ROW, BAR_W[i], 3, BAR_PAL, pressed == i);
+    p.fill(F, x + 1, BAR_ROW + 1, BAR_W[i] - 2, 1, cell(' ', BAR_PAL));
+    text(p, F, x + 1 + (BAR_W[i] - 2 - int(strlen(labels[i]))) / 2 + (pressed == i ? 0 : 0), BAR_ROW + 1, labels[i], BAR_PAL, true);
+  }
+}
 inline void zigzag(Ppu& p, Ppu::Layer l, int x, int y, int w, uint8_t pal) { p.fill(l, x, y, w, 1, cell(T::ZIGZAG, pal)); }
 
 // A touch ring in sprite `slot` around (cx, cy), `age` frames old: big, smaller, gone.

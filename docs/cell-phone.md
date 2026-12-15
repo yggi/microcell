@@ -90,7 +90,8 @@ Everything a call does is pattern-level (sequencer events replayed, levels, one 
 1. ~~Hardware and capabilities test~~ (done 2026-12-15).
 2. **Shell** (PR #44; run on Sebastian's CYD 2026-12-15: six chips take 43% of a core, 860 to 880 µs of a 2 ms block on average, 1.36 ms at most, 9 voices sounding at most): home screen as mixer, app switching with a push transition, touch feedback, the Settings app, the shared groove, the audio task mixing several chips with the idle-off DAC, SIM slots in NVS, the hardware test as a test mode, and a measured budget with every app's voices sounding.
 2b. **Interaction** (Sebastian after the first run): a game-style start screen; the calmer look (no Memphis confetti or zigzags); a sound on every touch, hold and release; apps untouched for a minute fade out and close, so the phone turns quiet; breaking the screen as a performance effect (a hold cracks the glass and glitches the mix, the drag around it is the crack's XY pad, liquid crystal oozes out, FIX SCREEN mends it).
-3. **Phone and Adventure**: bass and drums, a groove on their own.
+2c. **Phone, sleep and the button bar** (Sebastian after the second run): the start screen silent at once; three big buttons along the bottom of every screen (back, home or FIX SCREEN, the screen's action); SLEEP on home plays a cadence (the fifth degree's seventh chord, then the tonic) and sends every app to sleep; the phone app: a DTMF keypad dials the bassline (digits are scale degrees, `*` accent, `#` slide, `0` a rest), CALL loops it, a wheels page sets cutoff, resonance, envelope and decay around the sound's preset (kept in the SIM, format version 2). Contacts (saved numbers) are not built yet.
+3. **Adventure** (the phone came first, in 2c): drums, then bass and drums as a groove on their own.
 4. **Arcade**: chords and pads, and the chord loop played by hand.
 5. **Dance, then Jets**.
 6. **Modem**.
