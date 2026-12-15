@@ -1,12 +1,15 @@
 // cell-phone: the groove phone on a classic Cheap Yellow Display (ESP32-2432S028R). The shell
-// (shell/shell.h) on the picture chip (mc::ppu), held upright, and the band (band.h): six chips on
+// (shell/shell.h) on the picture chip (mc::ppu), held upright, and the band (band->h): six chips on
 // the shared groove's clock, mixed into the DAC by the audio task. The hardware test is its test
 // mode (test_mode.cpp), started from Options > About. Plan: docs/cell-phone.md.
 //
 // Serial (115200): "panel N", "spi N", "turn" (upside down), "calibrate", "test", "budget".
 #include <Arduino.h>
 #include <Preferences.h>
+#include <esp_heap_caps.h>
 #include <esp_timer.h>
+
+#include <new>
 
 #include <microcell/in/resistive_touch.h>
 #include <microcell/ota/tag.h>
@@ -34,10 +37,12 @@ bool testMode = false;
 cyd::Display* display = nullptr;
 mc::in::Xpt2046 touch;
 mc::in::TouchCalibration calibration;  // upright (prefs "touchcalp"); the test keeps its own
-// on the heap: together (about 100 KB) they do not fit the classic ESP32's static DRAM
-tiles::Chr& chr = *new tiles::Chr;
-Ppu& ppu = *new Ppu;
-cellphone::Band& band = *new cellphone::Band;
+// On the heap, from setup(): together (about 100 KB) they do not fit the classic ESP32's static
+// DRAM, and before setup (at static construction) the heap is not all there yet: a `new` of them
+// there aborted at boot (Sebastian's CYD, 2026-12-15).
+tiles::Chr* chr = nullptr;
+Ppu* ppu = nullptr;
+cellphone::Band* band = nullptr;
 mc::out::AudioDac dac;
 Shell* shell = nullptr;
 
@@ -55,13 +60,13 @@ void audioTask(void*) {
   uint8_t vmax = 0;
   for (;;) {
     const int64_t t0 = esp_timer_get_time();
-    band.render(buf, cellphone::Band::BLOCK);
+    band->render(buf, cellphone::Band::BLOCK);
     const uint32_t us = uint32_t(esp_timer_get_time() - t0);
     acc += us;
     if (us > peak) peak = us;
-    if (band.voices() > vmax) vmax = band.voices();
+    if (band->voices() > vmax) vmax = band->voices();
     if (++n == 500) renderUsAvg = acc / n, renderUsMax = peak, voicesMax = vmax, acc = n = peak = vmax = 0;
-    quiet = band.mixPeak() > 256 ? 0 : quiet + cellphone::Band::BLOCK;
+    quiet = band->mixPeak() > 256 ? 0 : quiet + cellphone::Band::BLOCK;
     if (quiet >= IDLE_AFTER) {
       // silent: the DAC off, the groove's clock kept running at about the DAC's pace
       dac.stop();
@@ -70,7 +75,7 @@ void audioTask(void*) {
       continue;
     }
     if (dac.isStopped()) dac.start(), dacIdle = false;
-    dac.write(buf, cellphone::Band::BLOCK, band.sim.settings.volume);
+    dac.write(buf, cellphone::Band::BLOCK, band->sim.settings.volume);
   }
 }
 
@@ -114,7 +119,7 @@ public:
       case 4: snprintf(b_, sizeof b_, "RENDER %u US OF %u", unsigned(renderUsAvg), unsigned(BLOCK_US)); break;
       case 5: snprintf(b_, sizeof b_, "  AT MOST %u US", unsigned(renderUsMax)); break;
       case 6: snprintf(b_, sizeof b_, "LOAD %d%% OF A CORE", loadPct()); break;
-      case 7: snprintf(b_, sizeof b_, "VOICES %u NOW, %u AT MOST", unsigned(band.voices()), unsigned(voicesMax)); break;
+      case 7: snprintf(b_, sizeof b_, "VOICES %u NOW, %u AT MOST", unsigned(band->voices()), unsigned(voicesMax)); break;
       case 8: snprintf(b_, sizeof b_, "DAC %s", dacIdle ? "OFF (SILENT)" : "ON"); break;
       case 9: snprintf(b_, sizeof b_, "HEAP %u KB FREE", unsigned(ESP.getFreeHeap() >> 10)); break;
       case 11: snprintf(b_, sizeof b_, "BOOT: HOME"); break;
@@ -197,7 +202,7 @@ void calibrate() {
 
 void flush() {
   display->startWrite();
-  ppu.flush([](int x, int y, int w, int h, const uint16_t* px) {
+  ppu->flush([](int x, int y, int w, int h, const uint16_t* px) {
     display->pushImage(x, y, w, h, reinterpret_cast<const lgfx::rgb565_t*>(px));
   });
   display->endWrite();
@@ -222,7 +227,7 @@ void serialCommands() {
     else if (!strcmp(line, "test")) handset.runTest();
     else if (!strcmp(line, "budget"))
       Serial.printf("cellphone budget: render %u us (at most %u) of %u us a block = %d%% of a core; voices %u now, %u at most\n",
-                    unsigned(renderUsAvg), unsigned(renderUsMax), unsigned(BLOCK_US), loadPct(), unsigned(band.voices()),
+                    unsigned(renderUsAvg), unsigned(renderUsMax), unsigned(BLOCK_US), loadPct(), unsigned(band->voices()),
                     unsigned(voicesMax));
   }
 }
@@ -268,19 +273,29 @@ void setup() {
   if (again || prefs.getBytes("touchcalp", &calibration, sizeof calibration) != sizeof calibration || !calibration.valid)
     calibrate();
 
+  chr = new (std::nothrow) tiles::Chr;
+  ppu = new (std::nothrow) Ppu;
+  band = new (std::nothrow) cellphone::Band;
+  if (!chr || !ppu || !band) {
+    Serial.printf("cellphone: no room for the shell (heap %u KB, largest block %u KB)\n", unsigned(ESP.getFreeHeap() >> 10),
+                  unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >> 10));
+    display->drawString("NO ROOM: SEE SERIAL", SCREEN_W / 2, SCREEN_H / 2 + 20);
+    for (;;) delay(1000);
+  }
+
   // the groove as it was left, or a fresh one
   uint8_t b[groove::SIM_BYTES];
   groove::Sim sim;
-  if (prefs.getBytes("now", b, sizeof b) == sizeof b && groove::unpack(b, sim)) band.sim = sim;
-  band.begin();
+  if (prefs.getBytes("now", b, sizeof b) == sizeof b && groove::unpack(b, sim)) band->sim = sim;
+  band->begin();
   if (!dac.begin(cellphone::Band::RATE, cyd::AUDIO_DAC_CHANNEL)) Serial.println("cellphone: the DAC did not start");
   // core 0: free with the radio off, so the shell has core 1 to itself
   xTaskCreatePinnedToCore(audioTask, "audio", 8192, nullptr, 5, nullptr, 0);
 
-  tiles::ink(chr);
-  shell = new Shell(ppu, chr, band, handset);
+  tiles::ink(*chr);
+  shell = new Shell(*ppu, *chr, *band, handset);
   shell->begin(prefs.getUChar("slot", 0) % groove::SIM_SLOTS);
-  ppu.markAll();
+  ppu->markAll();
   Serial.printf("cellphone: shell up, heap %u KB free\n", unsigned(ESP.getFreeHeap() >> 10));
 }
 
