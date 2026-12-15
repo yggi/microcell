@@ -131,6 +131,14 @@ inline void block(Ppu& p, Ppu::Layer l, int x, int y, int w, int h, uint8_t pal,
 static constexpr uint8_t BAR_PAL = 7;
 static constexpr int BAR_ROW = 37, BAR_X[3] = {0, 9, 21}, BAR_W[3] = {9, 12, 9};
 inline int barButton(int x) { return x < BAR_X[1] * TILE ? 0 : (x < BAR_X[2] * TILE ? 1 : 2); }
+// A bar label's icon (an index of T::BAR_ICON), or -1.
+inline int barIcon(const char* label) {
+  static const char* const LABELS[] = {"BACK", "HOME", "FIX", "SLEEP", "CALL", "REDIAL", "SAVE", "ZZZ"};
+  static const int ICONS[] = {0, 1, 2, 3, 4, 5, 6, 3};
+  for (int i = 0; i < 8; ++i)
+    if (strcmp(label, LABELS[i]) == 0) return ICONS[i];
+  return -1;
+}
 inline void buttonBar(Ppu& p, int ox, const char* left, const char* middle, const char* right, int pressed) {
   const char* labels[3] = {left, middle, right};
   for (int i = 0; i < 3; ++i) {
@@ -141,7 +149,12 @@ inline void buttonBar(Ppu& p, int ox, const char* left, const char* middle, cons
     }
     block(p, F, x, BAR_ROW, BAR_W[i], 3, BAR_PAL, pressed == i);
     p.fill(F, x + 1, BAR_ROW + 1, BAR_W[i] - 2, 1, cell(' ', BAR_PAL));
-    text(p, F, x + 1 + (BAR_W[i] - 2 - int(strlen(labels[i]))) / 2 + (pressed == i ? 0 : 0), BAR_ROW + 1, labels[i], BAR_PAL, true);
+    // the icon, a space when there is room, the label: centred together
+    const int icon = barIcon(labels[i]), len = int(strlen(labels[i])), room = BAR_W[i] - 2;
+    const int gap = icon >= 0 && len + 2 <= room ? 1 : 0, w = (icon >= 0 ? 1 + gap : 0) + len;
+    const int at = x + 1 + (room - w) / 2;
+    if (icon >= 0) p.put(F, at, BAR_ROW + 1, cell(uint16_t(T::BAR_ICON + icon), BAR_PAL));
+    text(p, F, at + (icon >= 0 ? 1 + gap : 0), BAR_ROW + 1, labels[i], BAR_PAL, true);
   }
 }
 inline void zigzag(Ppu& p, Ppu::Layer l, int x, int y, int w, uint8_t pal) { p.fill(l, x, y, w, 1, cell(T::ZIGZAG, pal)); }

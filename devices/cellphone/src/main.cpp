@@ -89,7 +89,8 @@ public:
     uint8_t b[groove::SIM_BYTES];
     char key[8];
     snprintf(key, sizeof key, "sim%d", slot);
-    return prefs.getBytes(key, b, sizeof b) == sizeof b && groove::unpack(b, out);
+    const size_t n = prefs.getBytesLength(key);  // a version 3 SIM is shorter
+    return n && n <= sizeof b && prefs.getBytes(key, b, n) == n && groove::unpack(b, n, out);
   }
   bool saveSim(int slot, const groove::Sim& s) override {
     uint8_t b[groove::SIM_BYTES];

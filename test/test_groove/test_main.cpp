@@ -147,6 +147,7 @@ void test_sim_round_trip() {
   a.settings.bpm = 133, a.settings.key = 7, a.settings.loop.bar[2] = {3, SUS2};
   a.tracks[2].level = 17, a.tracks[5].sound = 2, a.tracks[1].pattern[9] = 2, a.tracks[0].knob[3] = 200;
   a.book[6].used = 1, a.book[6].pattern[4] = 0xC5;
+  a.tracks[DRUMS].slide[1] = 40;
   uint8_t bytes[SIM_BYTES];
   pack(a, bytes);
   Sim b;
@@ -166,6 +167,33 @@ void test_sim_round_trip() {
   TEST_ASSERT_EQUAL(0, b.book[5].used);
   TEST_ASSERT_EQUAL(1, b.book[6].used);
   TEST_ASSERT_EQUAL(0xC5, b.book[6].pattern[4]);
+  TEST_ASSERT_EQUAL(40, b.tracks[DRUMS].slide[1]);
+  TEST_ASSERT_EQUAL(128, b.tracks[DRUMS].slide[0]);
+  TEST_ASSERT_EQUAL(32, freshSim().tracks[BASS].level);  // the mix starts at half
+}
+
+// A version 3 SIM (no sliders) is still read, its sliders as the presets have them.
+void test_sim_reads_version_3() {
+  Sim a = freshSim();
+  a.settings.bpm = 99, a.tracks[3].knob[1] = 7, a.book[8].used = 1;
+  uint8_t v4[SIM_BYTES], v3[SIM_BYTES_V3];
+  pack(a, v4);
+  size_t i = 0, j = 0;
+  for (; j < 21; ++j) v3[i++] = v4[j];
+  v3[4] = 3;
+  for (int t = 0; t < SIM_TRACKS; ++t, j += SIM_TRACK_BYTES)
+    for (int k = 0; k < 23; ++k) v3[i++] = v4[j + k];
+  for (; j < SIM_BYTES - 2; ++j) v3[i++] = v4[j];
+  const uint16_t c = crc16(v3, i);
+  v3[i++] = uint8_t(c), v3[i++] = uint8_t(c >> 8);
+  TEST_ASSERT_EQUAL(SIM_BYTES_V3, i);
+  Sim b;
+  TEST_ASSERT_TRUE(unpack(v3, sizeof v3, b));
+  TEST_ASSERT_EQUAL(99, b.settings.bpm);
+  TEST_ASSERT_EQUAL(7, b.tracks[3].knob[1]);
+  TEST_ASSERT_EQUAL(1, b.book[8].used);
+  TEST_ASSERT_EQUAL(128, b.tracks[DRUMS].slide[0]);
+  TEST_ASSERT_FALSE(unpack(v3, sizeof v3 - 1, b));
 }
 
 void test_sim_rejects_damage() {
@@ -224,6 +252,7 @@ int main() {
   RUN_TEST(test_play_by_role);
   RUN_TEST(test_lab_wheels);
   RUN_TEST(test_sim_round_trip);
+  RUN_TEST(test_sim_reads_version_3);
   RUN_TEST(test_sim_rejects_damage);
   RUN_TEST(test_mix_knee);
   RUN_TEST(test_mix_sum);

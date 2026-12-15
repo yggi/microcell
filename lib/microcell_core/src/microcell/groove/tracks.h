@@ -22,13 +22,16 @@ static constexpr uint8_t DRUM_NOTES[4] = {36, 38, 42, 60};
 
 static constexpr int KNOBS = 4;
 struct Track {
-  uint8_t level = 48;  // 0..64
+  uint8_t level = 32;  // 0..64 (half to start)
   uint8_t mute = 0;
   uint8_t sound = 0;   // the role's sound (a chip preset, see soundPreset)
   uint8_t pattern[16] = {};
   // the app's own macros, 128 the sound as its preset has it (the phone: cutoff, resonance,
   // filter envelope, decay)
   uint8_t knob[KNOBS] = {128, 128, 128, 128};
+  // two sliders, 128 the preset's value (the lab: the Tesla coils, the kit's pitch and decay)
+  static constexpr int SLIDES = 2;
+  uint8_t slide[SLIDES] = {128, 128};
 };
 
 // The lab's machine: the drum track's knobs are its four peg wheels, one a voice (KICK, SNARE,

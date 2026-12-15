@@ -10,7 +10,9 @@
 // what it is (and its wheel: pegs and turn, the music only as a value), PUSH adds a peg, PULL
 // takes one, TURN turns the wheel a notch, USE fires the part once (the flywheel starts and
 // stops the machine: the track's mute), KICK anything is percussive maintenance (every wheel
-// knocked round at random, the room shakes). The pockets hold three cartridges, the drum kits:
+// knocked round at random, the room shakes). The two Tesla coils are sliders: dragged up or down,
+// the left one's charge is the kit's pitch, the right one's its decay. The pockets hold three
+// cartridges, the drum kits:
 // tapping one loads it. The wheels are the drum track's knobs (groove::wheel), so the machine
 // is saved on the SIM with the groove.
 //
@@ -35,7 +37,8 @@ public:
   // Hit ids (0..31): the parts, then the verbs, then the pockets.
   enum Spot : uint8_t { HAMMER = 0, VENT, COILS, TANKS, WHEEL0, WHEEL1, WHEEL2, WHEEL3, FLYWHEEL, FLOOR, SPOTS };
   enum Verb : uint8_t { LOOK = 0, PUSH, PULL, TURN, USE, KICK, VERBS };
-  static constexpr int VERB_ID = 16, ITEM_ID = 24;
+  static constexpr int COIL_ID = 10, VERB_ID = 16, ITEM_ID = 24;  // COIL_ID + 0 left, + 1 right
+  static constexpr int COIL_TOP = 56, COIL_SPAN = 120;              // a coil's slider, screen y
   static constexpr int MSG_ROW = 28, PANEL_ROW = 29;
   static constexpr uint8_t SPRITE = 40;  // 40..63: the scientist, the pointer, the machine
   static constexpr uint32_t SAY_MS = 1800;
@@ -91,7 +94,7 @@ public:
     if (sx >= 180 && sx < 214 && sy >= 108 && sy < 168) return FLYWHEEL;
     if (sx >= 84 && sx < 118 && sy >= 20 && sy < 48) return HAMMER;
     if (sx >= 136 && sx < 160 && sy >= 0 && sy < 44) return VENT;
-    if ((sx < 38 || sx >= 202) && sy < 168) return COILS;
+    if ((sx < 38 || sx >= 202) && sy < 168) return COIL_ID + (sx >= 202);
     if (sx >= 38 && sx < 68 && sy >= 100 && sy < 168) return TANKS;
     if (sy >= 168) return FLOOR;
     return -1;
@@ -232,6 +235,25 @@ public:
     }
   }
 
+  // A coil dragged to height y (screen): its charge, the kit's pitch or decay. True if it changed.
+  bool slide(int id, int y, uint32_t ms) {
+    now_ = ms;
+    const int c = id - COIL_ID;
+    if (c < 0 || c > 1) return false;
+    int v = (COIL_TOP + COIL_SPAN - y) * 255 / COIL_SPAN;
+    v = v < 0 ? 0 : (v > 255 ? 255 : v);
+    uint8_t& s = band_.sim.tracks[groove::DRUMS].slide[c];
+    char b[32], val[32];
+    snprintf(b, sizeof b, "%s COIL: %d KV", c ? "RIGHT" : "LEFT", 10 + v * 90 / 255);
+    if (c == 0) snprintf(val, sizeof val, "THE KIT'S PITCH %+d", (v - 128) * 12 / 128);
+    else snprintf(val, sizeof val, "THE KIT'S DECAY %+d%%", (v - 128) * 100 / 128);
+    say(b, val);
+    if (s == v) return false;
+    s = uint8_t(v);
+    zapped_ = 4;
+    return true;
+  }
+
   // The screen's shake after a kick: the back layer's scroll, while it lasts (then 0).
   int shake() {
     if (!shake_) return 0;
@@ -349,13 +371,21 @@ private:
     // the hat: sparks across the coils, this step only
     for (int i = 0; i < 9; ++i) {
       Sprite& s = spr(5 + i);
-      if (fired_[2] == 0) {
+      if (fired_[2] == 0 || zapped_) {
         s.x = int16_t(28 + i * 21), s.y = int16_t(18 + int((i + f) % 3) * 3), s.tile = tiles::SPR_BOLT, s.pal = 0;
         s.flags = uint8_t(S_BIG | ((i + f) % 2 ? S_HFLIP : 0));
       } else {
         s.flags = S_HIDDEN;
       }
     }
+    // the coils' charges: a crackling orb on each, where its slider is
+    const groove::Track& dr = band_.sim.tracks[groove::DRUMS];
+    for (int c = 0; c < 2; ++c) {
+      Sprite& s = spr(17 + c);
+      s.x = int16_t(c ? 212 : 12), s.y = int16_t(COIL_TOP + COIL_SPAN - dr.slide[c] * COIL_SPAN / 255 - 8);
+      s.tile = tiles::SPR_ORB, s.pal = 0, s.flags = uint8_t(S_BIG | ((f / 3 + uint32_t(c)) % 2 ? S_HFLIP : 0));  // it crackles
+    }
+    if (zapped_) --zapped_;
     // the zap: the tanks flare
     using namespace look;
     p_.setColour(4, 0, fired_[3] == 0 ? m(3, CYAN) : (fired_[3] == 1 ? m(1, BLUE) : m(0, BLUE)));
@@ -375,7 +405,7 @@ private:
   uint32_t saidAt_ = 0, now_ = 0, seed_ = 0x5EED;
   int sciX_ = 200, sciTo_ = 200, tapX_ = 100, hop_ = 0;
   bool left_ = true;
-  int lastStep_ = -1, stillStep_ = 0, drawnStep_ = -1, shake_ = 0;
+  int lastStep_ = -1, stillStep_ = 0, drawnStep_ = -1, shake_ = 0, zapped_ = 0;
   uint8_t fired_[4] = {99, 99, 99, 99};
 };
 
