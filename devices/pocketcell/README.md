@@ -18,6 +18,24 @@ Or from a browser: the flasher (microcell's Pages, `/flasher/`) lists pocketcell
 
 The first start asks for the touch calibration: tap the centre of four crosses (a stylus or a fingernail is best). It is kept, and the Touch check can redo it.
 
+### The panel type
+
+Revisions carry different panel controllers, and the wrong one shows a scrambled, mirrored or inverted picture rather than failing. The type is kept in prefs; change it without touch in either of two ways:
+
+- **BOOT** on the calibration screen tries the next type and restarts (it stays on the calibration screen until one shows the crosses where they belong);
+- **`panel N`** typed on the serial port (115200, then Enter), from any screen.
+
+| N | Panel | Seen on |
+| --- | --- | --- |
+| 0 | ILI9341 | the original micro-USB board |
+| 1 | ILI9341, colours inverted | |
+| 2 | ST7789, colours inverted | some later batches |
+| 3 | ST7789 | |
+| 4 | ILI9342 (320 × 240 natively) | the USB-C revision (openHASP issue 544, ESPHome users); as ILI9341 it shows a mirrored portrait picture with noise along the bottom |
+| 5 | ILI9342, colours inverted | |
+
+Once the picture is right, the Display check's *Panel* button cycles the same list.
+
 ## The test
 
 The list of checks fills the screen in two columns; tap one to open it. **< label** at the top left goes back to the list, **Report** at the top right shows the whole report (and prints it). Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply (no card, no jumper).
@@ -25,7 +43,7 @@ The list of checks fills the screen in two columns; tap one to open it. **< labe
 | Check | What it proves | How it decides |
 | --- | --- | --- |
 | Chip | ESP32 revision, cores and clock, flash, PSRAM, free heap and its largest block, the app against its slot | auto, at start |
-| Display | colour bars, gradients per channel, a 10 px grid; what the controller answers to RDDID and ID4 | yours; *Next*; *Panel* switches ILI9341 / inverted / ST7789 and restarts |
+| Display | colour bars, gradients per channel, a 10 px grid; what the controller answers to RDDID and ID4 | yours; *Next*; *Panel* tries the next panel type and restarts |
 | Touch | three taps in a row within 12 px of a target | auto; *Calibrate* |
 | Speaker | two bars of bass, kick and hat from the chip synth, 32 kHz, through the DAC and the amplifier | yours; *Play*; *Gain* (×1 to ×8) |
 | Synth budget | one chip (4 voices, all sounding) rendered for a second of audio: its share of a core, and how many voices fit in 60 % of one at 32, 22 and 16 kHz | auto: pass when 10 voices fit at 32 or 22 kHz (the concept's five apps) |

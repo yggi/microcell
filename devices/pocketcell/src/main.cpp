@@ -34,11 +34,25 @@ static void font(Gfx& g, mc::hwtest::Role r) {
 
 static void pushPanel(const Rect& at) { panel->pushSprite(at.x, at.y); }
 
-// A touch held long enough to read: the raw point averaged over its first reads, once lifted.
+static void pollPanelCommand();
+
+// The next panel type, kept, and a restart into it: the way out of a scrambled screen without touch.
+static void nextPanel() {
+  const uint8_t next = (display->variant() + 1) % cyd::PANEL_VARIANTS;
+  prefs.putUChar("panel", next);
+  Serial.printf("pocketcell panel: restarting with %s (%u)\n", cyd::PANEL_NAMES[next], next);
+  delay(200);
+  ESP.restart();
+}
+
+// A touch held long enough to read: the raw point averaged over its first reads, once lifted. BOOT
+// meanwhile tries the next panel type (the screen may be too scrambled to show the crosses).
 static bool waitTap(mc::in::RawTouch& out) {
   while (touch.read().z) delay(10);  // a finger still down from before
   int32_t sx = 0, sy = 0, n = 0;
   for (;;) {
+    if (digitalRead(cyd::BOOT_BUTTON) == LOW) nextPanel();
+    pollPanelCommand();
     const mc::in::RawTouch t = touch.read();
     if (t.z) {
       if (n < 16) sx += t.x, sy += t.y, ++n;
@@ -50,6 +64,28 @@ static bool waitTap(mc::in::RawTouch& out) {
       sx = sy = n = 0;
     }
     delay(10);
+  }
+}
+
+// "panel N" typed on the serial port (115200): that panel type, kept, and a restart.
+static void pollPanelCommand() {
+  static char line[24];
+  static size_t len = 0;
+  while (Serial.available()) {
+    const int c = Serial.read();
+    if (c != '\r' && c != '\n') {
+      if (len < sizeof(line) - 1) line[len++] = static_cast<char>(c);
+      continue;
+    }
+    line[len] = '\0';
+    len = 0;
+    unsigned v = 0;
+    if (std::sscanf(line, "panel %u", &v) == 1 && v < cyd::PANEL_VARIANTS) {
+      prefs.putUChar("panel", static_cast<uint8_t>(v));
+      Serial.printf("pocketcell panel: restarting with %s (%u)\n", cyd::PANEL_NAMES[v], v);
+      delay(200);
+      ESP.restart();
+    }
   }
 }
 
@@ -68,6 +104,9 @@ static void calibrate() {
       display->drawString("Touch: tap the centre of each cross", cyd::W / 2, cyd::H / 2 - 10);
       display->setTextColor(pal::MUTED, pal::BG);
       display->drawString("a stylus or a fingernail is best", cyd::W / 2, cyd::H / 2 + 10);
+      char p[64];
+      std::snprintf(p, sizeof(p), "panel %s: picture wrong? press BOOT", cyd::PANEL_NAMES[display->variant()]);
+      display->drawString(p, cyd::W / 2, cyd::H / 2 + 30);
       display->drawFastHLine(tx[i] - 12, ty[i], 25, pal::CYAN);
       display->drawFastVLine(tx[i], ty[i] - 12, 25, pal::CYAN);
       waitTap(raw[i]);
@@ -90,6 +129,10 @@ void setup() {
   hw.display = display;
   hw.prefs = &prefs;
 
+  pinMode(cyd::BOOT_BUTTON, INPUT_PULLUP);
+  Serial.printf("pocketcell panel %s (%u); another: BOOT on the calibration screen, or type \"panel N\" (0-%u):",
+                cyd::PANEL_NAMES[display->variant()], display->variant(), cyd::PANEL_VARIANTS - 1);
+  for (uint8_t i = 0; i < cyd::PANEL_VARIANTS; ++i) Serial.printf(" %u %s%s", i, cyd::PANEL_NAMES[i], i + 1 < cyd::PANEL_VARIANTS ? "," : "\n");
   touch.begin(cyd::TOUCH_CLK, cyd::TOUCH_MOSI, cyd::TOUCH_MISO, cyd::TOUCH_CS, cyd::TOUCH_IRQ);
   if (prefs.getBytes("touchcal", &calibration, sizeof(calibration)) != sizeof(calibration) || !calibration.valid) calibrate();
 
