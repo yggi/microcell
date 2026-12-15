@@ -1,0 +1,162 @@
+#include <unity.h>
+
+#include <cstring>
+
+#include <microcell/ppu/kit.h>
+#include <microcell/ppu/ppu.h>
+
+using namespace mc::ppu;
+
+namespace {
+uint16_t bank0[BANK_TILES * TILE_WORDS];
+uint16_t pushed[SCREEN_W * SCREEN_H], full[SCREEN_W * SCREEN_H];
+Ppu ppu;
+
+int flushInto(Ppu& p) {
+  return p.flush([](int x, int y, int w, int h, const uint16_t* px) {
+    for (int j = 0; j < h; ++j) memcpy(pushed + (y + j) * SCREEN_W + x, px + j * w, size_t(w) * 2);
+  });
+}
+// What flush() pushed so far must equal a render of the whole screen.
+void assertPushedIsFull(Ppu& p) {
+  for (int y = 0; y < SCREEN_H; ++y) p.renderLine(y, 0, SCREEN_W, full + y * SCREEN_W);
+  TEST_ASSERT_EQUAL_MEMORY(full, pushed, sizeof full);
+}
+uint16_t px(int x, int y) { return pushed[y * SCREEN_W + x]; }
+
+void start() {
+  memset(bank0, 0, sizeof bank0);
+  inkFont(bank0 + 0x20 * TILE_WORDS, 3, 1);
+  for (int y = 0; y < TILE; ++y) bank0[1 * TILE_WORDS + y] = 0xFFFF;  // tile 1: solid colour 3
+  for (int y = 0; y < TILE; ++y) bank0[2 * TILE_WORDS + y] = 0x5555;  // tile 2: solid colour 1
+  ppu.reset();
+  ppu.setBank(0, bank0);
+  ppu.setBgPalette(0, BLACK, 0x01, 0x11, WHITE);
+  ppu.setBgPalette(1, BLACK, 0x06, 0x16, 0x26);
+  ppu.setSpritePalette(0, 0, 0x0A, 0x1A, 0x2A);
+  flushInto(ppu);
+}
+}  // namespace
+
+void setUp() { start(); }
+void tearDown() {}
+
+void test_first_flush_pushes_every_cell() {
+  ppu.markAll();
+  TEST_ASSERT_EQUAL(COLS * ROWS, flushInto(ppu));
+  TEST_ASSERT_EQUAL(0, flushInto(ppu));
+}
+
+void test_a_write_pushes_its_cell_only() {
+  ppu.put(Ppu::BG, 3, 4, cell(1, 0));
+  TEST_ASSERT_EQUAL(1, flushInto(ppu));
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[WHITE]), px(3 * 8, 4 * 8));
+  assertPushedIsFull(ppu);
+}
+
+void test_drawing_over_itself_costs_nothing() {
+  ppu.put(Ppu::BG, 3, 4, cell(1, 0));
+  flushInto(ppu);
+  ppu.put(Ppu::BG, 3, 4, cell(2, 0));  // a frame, then text over it: the same in the end
+  ppu.put(Ppu::BG, 3, 4, cell(1, 0));
+  TEST_ASSERT_EQUAL(0, flushInto(ppu));
+}
+
+void test_a_palette_change_pushes_the_cells_using_it() {
+  ppu.put(Ppu::BG, 0, 0, cell(1, 1));
+  ppu.put(Ppu::BG, 5, 5, cell(1, 1));
+  flushInto(ppu);
+  ppu.setBgPalette(1, BLACK, 0x06, 0x16, 0x36);
+  TEST_ASSERT_EQUAL(2, flushInto(ppu));
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[0x36]), px(0, 0));
+  assertPushedIsFull(ppu);
+}
+
+void test_fade_steps_the_master_palette() {
+  TEST_ASSERT_EQUAL_HEX8(0x16, faded(0x26, -1));
+  TEST_ASSERT_EQUAL_HEX8(BLACK, faded(0x06, -1));
+  TEST_ASSERT_EQUAL_HEX8(WHITE, faded(0x36, 1));
+  TEST_ASSERT_EQUAL_HEX8(BLACK, faded(BLACK, 3));
+  ppu.put(Ppu::BG, 0, 0, cell(1, 1));
+  ppu.setFade(-1);
+  flushInto(ppu);
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[0x16]), px(0, 0));
+}
+
+void test_a_moved_sprite_pushes_where_it_was_and_is() {
+  ppu.setBank(0, bank0);
+  Sprite& s = ppu.sprite(0);
+  s.x = 16, s.y = 16, s.tile = 1, s.pal = 0, s.flags = 0;
+  TEST_ASSERT_EQUAL(1, flushInto(ppu));
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[0x2A]), px(16, 16));
+  s.x = 20;  // now across two cells
+  TEST_ASSERT_EQUAL(2, flushInto(ppu));
+  assertPushedIsFull(ppu);
+}
+
+void test_sprite_behind_shows_only_over_colour_0() {
+  ppu.put(Ppu::BG, 2, 2, cell(1, 0));  // opaque
+  Sprite& s = ppu.sprite(0);
+  s.x = 16, s.y = 16, s.tile = 1, s.flags = S_BEHIND;
+  Sprite& t = ppu.sprite(1);
+  t.x = 40, t.y = 16, t.tile = 1, t.flags = S_BEHIND;  // over the blank map
+  flushInto(ppu);
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[WHITE]), px(16, 16));
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[0x2A]), px(40, 16));
+}
+
+void test_bands_scroll_separately() {
+  ppu.put(Ppu::BG, 40, 0, cell(1, 0));  // a cell on the second page
+  Band b[2] = {{0, 0, 0}, {2, 320, 0}};
+  ppu.setBands(b, 2);
+  flushInto(ppu);
+  // band 1 shows map x 320.. at screen x 0, rows 2 on: map cell 40 is at x 0, but its row 0 is in band 0
+  ppu.put(Ppu::BG, 40, 3, cell(1, 0));
+  TEST_ASSERT_EQUAL(1, flushInto(ppu));
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[WHITE]), px(0, 24));
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[BLACK]), px(0, 0));
+  assertPushedIsFull(ppu);
+}
+
+void test_the_window_covers_the_map_except_cell_0() {
+  ppu.fill(Ppu::BG, 0, 0, MAP, MAP, cell(1, 0));
+  ppu.put(Ppu::WIN, 1, 1, cell(2, 0));
+  flushInto(ppu);
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[0x01]), px(8, 8));
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[WHITE]), px(0, 0));
+  ppu.setWindow(8, 0);  // the window moves right by a cell
+  flushInto(ppu);
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[0x01]), px(16, 8));
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[WHITE]), px(8, 8));
+  assertPushedIsFull(ppu);
+}
+
+void test_touch_tile_redraws_a_ram_tile() {
+  ppu.put(Ppu::BG, 7, 7, cell(2, 0));
+  flushInto(ppu);
+  plot(&bank0[2 * TILE_WORDS], 0, 0, 3);
+  ppu.touchTile(2);
+  TEST_ASSERT_EQUAL(1, flushInto(ppu));
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[WHITE]), px(56, 56));
+}
+
+void test_text_lands_at_ascii_tiles() {
+  TEST_ASSERT_EQUAL(5, text(ppu, Ppu::BG, 2, 0, "ABC", 0, 0x20));
+  TEST_ASSERT_EQUAL(cell('A', 0), ppu.at(Ppu::BG, 2, 0));
+}
+
+int main() {
+  UNITY_BEGIN();
+  RUN_TEST(test_first_flush_pushes_every_cell);
+  RUN_TEST(test_a_write_pushes_its_cell_only);
+  RUN_TEST(test_drawing_over_itself_costs_nothing);
+  RUN_TEST(test_a_palette_change_pushes_the_cells_using_it);
+  RUN_TEST(test_fade_steps_the_master_palette);
+  RUN_TEST(test_a_moved_sprite_pushes_where_it_was_and_is);
+  RUN_TEST(test_sprite_behind_shows_only_over_colour_0);
+  RUN_TEST(test_bands_scroll_separately);
+  RUN_TEST(test_the_window_covers_the_map_except_cell_0);
+  RUN_TEST(test_touch_tile_redraws_a_ram_tile);
+  RUN_TEST(test_text_lands_at_ascii_tiles);
+  return UNITY_END();
+}

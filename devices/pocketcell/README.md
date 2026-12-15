@@ -74,3 +74,12 @@ pocketcell summary 12 pass, 0 FAIL, 2 skipped, 0 open
 ```
 
 Paste the report into the project thread: the groove phone's sample rate, voice count and frame budget are planned from it.
+
+## Concept art
+
+The phone's screens are drawn by the picture chip (`lib/microcell_core/src/microcell/ppu/`: 8 × 8 tiles in four banks, a 64-colour master palette, 8 + 8 four-colour palettes, a scrolling map split into bands, a window and 64 sprites, pushed to the panel a dirty cell row at a time). `tools/render_screens.cpp` draws the concept screens with it on the desktop, through the same `flush()` the panel will get, and checks every frame against a full render:
+
+```bash
+g++ -std=c++17 -O2 -I ../../lib/microcell_core/src -I src tools/render_screens.cpp -o /tmp/render_screens
+mkdir -p /tmp/cellphone && /tmp/render_screens /tmp/cellphone   # PPM stills, a walk-through, the CHR sheet
+```
