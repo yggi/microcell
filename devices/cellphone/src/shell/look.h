@@ -1,9 +1,10 @@
 #pragma once
 // cell-phone's look on the picture chip: an NES as the operating system of a 90s feature phone,
-// dressed by the Memphis group. Flat neon blocks with a black outline and a hard shadow, zigzag
-// strips, confetti on black. Every palette of a screen is "Memphis": a neon face (0), black (1),
-// an accent that clashes on purpose (2), white (3). What the shell and the concept art share.
-// Pure.
+// in neon. Flat neon blocks with a black outline and a hard shadow on plain black; thin rules
+// under the status bar and over the soft keys. (The Memphis confetti and zigzags of the concept
+// art were dropped after the first run on the CYD: the shapes did not read well on the panel.)
+// Every palette of a screen is a neon face (0), black (1), an accent (2), white (3). What the
+// shell and the concept art share. Pure.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -52,9 +53,11 @@ inline void basePalettes(Ppu& p) {
 
 inline uint32_t hash(int x, int y) { return ((uint32_t(x) * 73856093u) ^ (uint32_t(y) * 19349663u)) * 2654435761u; }
 
-// Memphis confetti on black, on the back layer at column `ox` (0 on screen, 32 off it): one cell
-// in five carries a squiggle, a triangle, a dot grid... the same at either place.
-inline void backdrop(Ppu& p, int ox) {
+// Plain black on the back layer at column `ox` (0 on screen, 32 off it).
+inline void backdrop(Ppu& p, int ox) { p.fill(B, ox, 0, COLS, ROWS, 0); }
+
+// The concept art's Memphis confetti on black (one cell in five a squiggle, a triangle, a dot grid).
+inline void confetti(Ppu& p, int ox) {
   for (int y = 0; y < ROWS; ++y)
     for (int x = 0; x < COLS; ++x) {
       const uint32_t h = hash(x, y);
@@ -100,15 +103,17 @@ inline void statusBar(Ppu& p, T::Chr& chr, int ox, const StatusLine& s) {
   p.touchTile(T::BATTERY), p.touchTile(T::BATTERY + 1);
   p.put(F, ox + 27, 0, cell(T::BATTERY, 0));
   p.put(F, ox + 28, 0, cell(T::BATTERY + 1, 0));
-  p.fill(F, ox, 1, COLS, 1, cell(T::ZIGZAG, 0));
+  p.fill(F, ox, 1, COLS, 1, cell(T::RULE, 0));
 }
 
-// Rows 38-39: a zigzag, then the soft keys (left, home in the middle, right).
-inline void softKeys(Ppu& p, int ox, const char* left, const char* right) {
-  p.fill(F, ox, 38, COLS, 1, cell(T::ZIGZAG, 0, VFLIP));
+// Rows 38-39: a rule, then the soft keys (left, home in the middle, right); with the screen
+// broken, FIX SCREEN in the middle instead of home.
+inline void softKeys(Ppu& p, int ox, const char* left, const char* right, bool fix = false) {
+  p.fill(F, ox, 38, COLS, 1, cell(T::RULE, 0));
   p.fill(F, ox, 39, COLS, 1, cell(' ', 0));
   text(p, F, ox + 1, 39, left, 0);
-  p.put(F, ox + 14, 39, cell(T::HOME, 0));
+  if (fix) text(p, F, ox + 10, 39, "FIX SCREEN", 0);
+  else p.put(F, ox + 14, 39, cell(T::HOME, 0));
   text(p, F, ox + 29 - int(strlen(right)), 39, right, 0);
 }
 

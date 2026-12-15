@@ -6,7 +6,9 @@
 //
 // Between the two cores: the shell writes single bytes of `sim` (a level, a mute, a step, the
 // tempo), which the band reads at its next step or block; a whole SIM changes hands through
-// load(), taken at the start of a block.
+// load(), taken at the start of a block. Also from the shell: which apps are open (an app left
+// alone fades out over seconds and closes: its chip stops), the touch sounds (a seventh chip, in
+// the key, outside the groove), and the broken screen's effects on the mix (glitch.h).
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +20,8 @@
 #include <microcell/groove/tracks.h>
 #include <microcell/mix/sum.h>
 
+#include "glitch.h"
+
 namespace cellphone {
 
 namespace groove = mc::groove;
@@ -28,7 +32,28 @@ public:
   static constexpr size_t BLOCK = 64;
   static constexpr uint32_t RATE = mc::chip::SAMPLE_RATE;
 
+  static constexpr int32_t LIFE = 4096;        // an open app's gain
+  static constexpr int32_t FADE_IN = 4096 / 100;  // per block: 0.2 s
+  static constexpr int32_t FADE_OUT = 1;          // per block: 8 s
+
   groove::Sim sim = groove::freshSim();
+  Glitch glitch;
+
+  // An app open (it plays, fading in) or closed (it fades out, then stops). From the shell.
+  void setOpen(int t, bool open) { open_[t] = open; }
+  bool closed(int t) const { return !open_[t] && life_[t] == 0; }
+  int life(int t) const { return life_[t]; }  // 0..LIFE
+
+  // The touch sounds: a finger down, lifted, a crack, the screen fixed. `y` the height on the
+  // screen (0 top .. 255 bottom): higher is higher in the scale.
+  enum Touch : uint8_t { DOWN = 0, UP, CRACK, FIX };
+  void touchSound(Touch kind, uint8_t y) {
+    const uint8_t h = uiHead_.load(std::memory_order_relaxed);
+    const uint8_t next = uint8_t((h + 1) % UI_QUEUE);
+    if (next == uiTail_.load(std::memory_order_acquire)) return;  // full: drop it
+    uiQueue_[h] = uint8_t(kind << 6 | (y >> 2));
+    uiHead_.store(next, std::memory_order_release);
+  }
 
   void begin() {
     for (int t = 0; t < TRACKS; ++t) {
@@ -38,6 +63,12 @@ public:
       applied_[t] = 0xFF;
       mutedSeen_[t] = false;
     }
+    ui_.reset();
+    ui_.setMelodyVoices(2);
+    mc::chip::applyMelodyPreset(ui_, 9);   // Ring Bell: it rings out by itself
+    mc::chip::applyRhythmPreset(ui_, 3);   // Sci-Fi: the crack, the fix
+    ui_.setVolume(0.5f);
+    glitch.clear();
     applySounds();
     clock_.set(sim.settings);
     clock_.restart();
@@ -63,6 +94,11 @@ public:
     }
     applySounds();
     clock_.set(sim.settings);
+    touchSounds();
+    for (int t = 0; t < TRACKS; ++t) {
+      if (open_[t]) life_[t] = life_[t] + FADE_IN > LIFE ? LIFE : life_[t] + FADE_IN;
+      else life_[t] = life_[t] > FADE_OUT ? life_[t] - FADE_OUT : 0;
+    }
     int32_t bus[BLOCK];
     memset(bus, 0, sizeof bus);
     uint16_t peaks[TRACKS] = {};
@@ -71,18 +107,22 @@ public:
       const uint32_t left = uint32_t(n - done);
       const uint32_t k = clock_.untilStep() < left ? clock_.untilStep() : left;
       for (int t = 0; t < TRACKS; ++t) {
+        if (closed(t)) continue;  // a closed app costs nothing
         int16_t* tmp = scratch_;
         chip_[t].render(tmp, k);
         const groove::Track& tr = sim.tracks[t];
         const uint16_t pk = mc::mix::peak(tmp, k);
         if (pk > peaks[t]) peaks[t] = pk;
-        if (!tr.mute) mc::mix::add(bus + done, tmp, k, tr.level);
+        if (!tr.mute) mc::mix::add(bus + done, tmp, k, (tr.level * life_[t]) >> 12);
       }
+      ui_.render(scratch_, k);
+      mc::mix::add(bus + done, scratch_, k, 40);
       done += k;
       if (clock_.advance(k)) playStep(clock_.step());
     }
     mc::mix::finish(bus, out, n, 64);
-    for (int t = 0; t < TRACKS; ++t) peak_[t] = sim.tracks[t].mute ? 0 : peaks[t];
+    glitch.process(out, n, (clock_.length(0) + clock_.length(1)) / 2, RATE);
+    for (int t = 0; t < TRACKS; ++t) peak_[t] = sim.tracks[t].mute || closed(t) ? 0 : peaks[t];
     mixPeak_ = mc::mix::peak(out, n);
     uint8_t v = 0;
     for (auto& c : chip_)
@@ -115,7 +155,7 @@ private:
     step_ = step;
     for (int t = 0; t < TRACKS; ++t) {
       const groove::Track& tr = sim.tracks[t];
-      if (tr.mute || tr.level == 0) {
+      if (tr.mute || tr.level == 0 || closed(t)) {
         if (!mutedSeen_[t]) chip_[t].allNotesOff(), mutedSeen_[t] = true;
         continue;
       }
@@ -137,6 +177,30 @@ private:
       else mc::chip::applyMelodyPreset(chip_[t], preset);
     }
   }
+
+  void touchSounds() {
+    for (;;) {
+      const uint8_t t = uiTail_.load(std::memory_order_relaxed);
+      if (t == uiHead_.load(std::memory_order_acquire)) return;
+      const uint8_t e = uiQueue_[t];
+      uiTail_.store(uint8_t((t + 1) % UI_QUEUE), std::memory_order_release);
+      const int degree = 13 - ((e & 63) * 14) / 64;  // the top of the screen two octaves up
+      switch (e >> 6) {
+        case DOWN: ui_.noteOn(uint8_t(groove::note(sim.settings, degree, 5)), 90); break;
+        case UP: ui_.noteOn(uint8_t(groove::note(sim.settings, degree - 2, 5)), 60); break;
+        case CRACK: ui_.hit(38, 127), ui_.hit(60, 110); break;
+        default: ui_.hit(42, 100), ui_.noteOn(uint8_t(groove::note(sim.settings, 7, 5)), 80); break;
+      }
+      ui_.allNotesOff();  // the bell rings out on its own
+    }
+  }
+
+  static constexpr uint8_t UI_QUEUE = 16;
+  mc::chip::Chip ui_;
+  uint8_t uiQueue_[UI_QUEUE] = {};
+  std::atomic<uint8_t> uiHead_{0}, uiTail_{0};
+  volatile bool open_[TRACKS] = {true, true, true, true, true, true};
+  volatile int32_t life_[TRACKS] = {LIFE, LIFE, LIFE, LIFE, LIFE, LIFE};
 
   mc::chip::Chip chip_[TRACKS];
   groove::Clock clock_{RATE};

@@ -7,6 +7,12 @@
 // in. Every press gets an answer at once: a ring at the finger, the block it hit sunk into its
 // shadow. Pure: the handset and the desktop tool (tools/render_screens.cpp) run the same code.
 //
+// It opens on a start screen (push it to continue). Every touch, hold and release makes a sound in
+// the key. An app left alone for a minute fades out and closes, so a phone nobody touches goes
+// quiet; touching it (its card or its screen) opens it again. Holding anywhere still breaks the
+// screen: a crack, which is an effect on the mix (glitch.h) for as long as it stays, with the
+// finger dragged around it as its XY pad while liquid crystal oozes out; FIX SCREEN mends it.
+//
 // Until the apps' own screens exist (steps 3 to 6 of docs/cell-phone.md), each app's screen is
 // its track's editor: the 16 steps on lanes, the three sounds, the level, mute, demo and clear.
 #include <cstdint>
@@ -35,8 +41,13 @@ public:
 
 class Shell {
 public:
-  static constexpr int HOME = -1, OPTIONS = OPTIONS_APP, ABOUT = 7;
+  static constexpr int START = -2, HOME = -1, OPTIONS = OPTIONS_APP, ABOUT = 7;
   static constexpr uint32_t LONG_MS = 500, REPEAT_MS = 90, KEEP_MS = 3000;
+  static constexpr uint32_t CRACK_MS = 600;   // a hold this long, the finger still, breaks the screen
+  static constexpr int STILL_PX = 8;
+  static constexpr uint32_t OPEN_MS = 60000;  // an app untouched this long fades out and closes
+  static constexpr int CRACKS = Glitch::SLOTS, DROPS = 11;
+  static constexpr uint8_t CRACK_SPRITE = 8;  // each crack: 16 sprites from here (impact, arms, drops)
   static constexpr int WIPE_FRAMES = 4;
 
   Shell(Ppu& p, tiles::Chr& chr, Band& band, Host& host) : p_(p), chr_(chr), band_(band), host_(host) {}
@@ -46,7 +57,11 @@ public:
     p_.reset();
     for (uint8_t b = 0; b < BANKS; ++b) p_.setBank(b, chr_.bank[b]);
     basePalettes(p_);
-    screen_ = HOME;
+    p_.setSpritePalette(6, 0, m(0, VIOLET), m(2, CYAN), m(2, MAGENTA));  // liquid crystal (cycled)
+    p_.setSpritePalette(7, 0, BLACK, m(1, GREY), WHITE);                 // the cracks
+    inkTitle();
+    for (int t = 0; t < Band::TRACKS; ++t) band_.setOpen(t, false);  // silent until pushed
+    screen_ = START;
     palettesFor(screen_);
     backdrop(p_, 0);
     draw(0);
@@ -57,23 +72,34 @@ public:
 
   // BOOT, or the home key: back to the mixer.
   void home() {
-    if (screen_ != HOME) go(HOME);
+    if (screen_ != HOME && screen_ != START) go(HOME);
   }
+  int cracks() const {
+    int n = 0;
+    for (const Crack& c : crack_) n += c.on;
+    return n;
+  }
+  bool open(int t) const { return t >= 0 && t < Band::TRACKS && openUntil(t); }
 
   // The finger: down (with where) or up. Call on every read.
   void touch(bool down, int x, int y, uint32_t ms) {
     if (down && !down_) {
       down_ = true, downMs_ = ms, lastRepeat_ = ms;
-      tx_ = x, ty_ = y, startY_ = y;
+      tx_ = x, ty_ = y, startX_ = x, startY_ = y;
       dragged_ = longDone_ = false;
+      cracking_ = -1;
       ringAge_ = 0, ringX_ = x, ringY_ = y;
       pressed_ = wipe_ ? NONE_HIT : hit(x, y);
+      band_.touchSound(Band::DOWN, uint8_t(y * 255 / SCREEN_H));
+      wake(trackOf(pressed_), ms);
       const int t = trackOf(pressed_);
       startLevel_ = t >= 0 && t < Band::TRACKS ? band_.sim.tracks[t].level : 0;
       if (kindOf(pressed_) == K_LEVEL) setLevelAt(x, ms);
     } else if (down) {
       tx_ = x, ty_ = y;
-      if (kindOf(pressed_) == K_CARD && trackOf(pressed_) >= 0) {
+      if (cracking_ >= 0) {
+        squeeze(cracking_, x, y);
+      } else if (kindOf(pressed_) == K_CARD && trackOf(pressed_) >= 0) {
         const int dy = startY_ - y;
         if (!dragged_ && (dy > 10 || dy < -10)) dragged_ = true;
         if (dragged_ && !longDone_) {
@@ -87,7 +113,14 @@ public:
       }
     } else if (down_) {
       down_ = false;
-      if (!dragged_ && !longDone_ && pressed_ != NONE_HIT && hit(tx_, ty_) == pressed_) tap(pressed_, ms);
+      band_.touchSound(Band::UP, uint8_t(ty_ * 255 / SCREEN_H));
+      if (screen_ == START && !wipe_) {
+        for (int t = 0; t < Band::TRACKS; ++t) wake(t, ms);
+        go(HOME);
+      } else if (!dragged_ && !longDone_ && cracking_ < 0 && pressed_ != NONE_HIT && hit(tx_, ty_) == pressed_) {
+        tap(pressed_, ms);
+      }
+      cracking_ = -1;
       pressed_ = NONE_HIT;
     }
   }
@@ -95,7 +128,11 @@ public:
   // A frame (about 30 a second): time-driven things, then the screen drawn.
   void frame(uint32_t ms) {
     ++frames_;
-    if (down_ && !longDone_ && !dragged_ && ms - downMs_ >= LONG_MS) longPress(pressed_, ms);
+    now_ = ms;
+    const bool still = (tx_ - startX_) * (tx_ - startX_) + (ty_ - startY_) * (ty_ - startY_) <= STILL_PX * STILL_PX;
+    if (down_ && cracking_ < 0 && !longDone_ && !dragged_ && still && screen_ != START && !wipe_ && !repeats(pressed_) &&
+        kindOf(pressed_) != K_LEVEL && ms - downMs_ >= CRACK_MS)
+      breakScreen(tx_, ty_);
     if (down_ && repeats(pressed_) && ms - downMs_ >= LONG_MS && ms - lastRepeat_ >= REPEAT_MS) {
       lastRepeat_ = ms;
       tap(pressed_, ms);
@@ -103,9 +140,13 @@ public:
     if (keepPending_ && ms - editedMs_ >= KEEP_MS) keepPending_ = false, host_.keep(band_.sim, slot_);
     if (ringAge_ < 99) ++ringAge_;
     touchRing(p_, 0, ringX_, ringY_, down_ ? 0 : ringAge_);
+    if (screen_ != START)
+      for (int t = 0; t < Band::TRACKS; ++t) band_.setOpen(t, openUntil(t));
+    drawCracks();
+    if (whiteout_ > 0) p_.setFade(int8_t(--whiteout_ ? 3 : 0));
     if (wipe_) stepWipe();
     else draw(0);
-    statusBar(p_, chr_, 0, status());
+    if (screen_ != START) statusBar(p_, chr_, 0, status());
   }
 
 private:
@@ -119,6 +160,13 @@ private:
     if (kindOf(h) == K_CARD) return indexOf(h) < Band::TRACKS ? indexOf(h) : -1;
     return screen_ >= 0 && screen_ < Band::TRACKS ? screen_ : -1;
   }
+  // An app touched: open, for another minute.
+  void wake(int t, uint32_t ms) {
+    if (t < 0 || t >= Band::TRACKS) return;
+    touchedAt_[t] = ms, touched_[t] = true;
+    band_.setOpen(t, true);
+  }
+  bool openUntil(int t) const { return touched_[t] && now_ - touchedAt_[t] < OPEN_MS; }
   bool repeats(int h) const { return kindOf(h) == K_MINUS || kindOf(h) == K_PLUS; }
 
   // The home grid's card i: its top left cell.
@@ -132,6 +180,8 @@ private:
     const int cx = x / TILE, cy = y / TILE;
     if (cy >= 38) return id(K_SOFT, cx < 10 ? 0 : (cx < 20 ? 1 : 2));
     switch (screen_) {
+      case START:
+        return NONE_HIT;
       case HOME:
         for (int i = 0; i < APP_COUNT; ++i)
           if (cx >= cardX(i) && cx < cardX(i) + 9 && cy >= cardY(i) && cy < cardY(i) + 10) return id(K_CARD, i);
@@ -166,11 +216,13 @@ private:
     groove::Sim& sim = band_.sim;
     switch (kindOf(h)) {
       case K_SOFT:
-        if (i == 1 && screen_ != HOME) go(HOME);
+        if (i == 1 && cracks()) fix();
+        else if (i == 1 && screen_ != HOME) go(HOME);
         else if (i == 0 && screen_ != HOME) go(screen_ == ABOUT ? OPTIONS : HOME);
         else if (i == 2 && screen_ == OPTIONS) loaded_ = 0, saved_ = host_.saveSim(slot_, sim) ? 45 : -45;
         return;
       case K_CARD:
+        wake(i, ms);
         go(i);
         return;
       case K_STEP: {
@@ -211,17 +263,6 @@ private:
         return;
       default:
         return;
-    }
-  }
-
-  void longPress(int h, uint32_t ms) {
-    longDone_ = true;
-    if (kindOf(h) == K_CARD && trackOf(h) >= 0) {  // mute from the mixer
-      band_.sim.tracks[trackOf(h)].mute ^= 1;
-      edited(ms);
-    } else if (!repeats(h)) {
-      longDone_ = false;  // nothing of its own: let it be a tap when it lifts
-      downMs_ = ms;
     }
   }
 
@@ -274,7 +315,10 @@ private:
 
   // --- screens ---
   void palettesFor(int screen) {
-    if (screen == HOME) {
+    if (screen == START) {
+      p_.setBgPalette(6, BLACK, m(1, GREY), m(2, ORANGE), WHITE);  // the phone
+      p_.setBgPalette(7, BLACK, m(0, VIOLET), BLACK, WHITE);       // PUSH SCREEN, blinking
+    } else if (screen == HOME) {
       for (int i = 0; i < APP_COUNT; ++i) memphis(p_, uint8_t(1 + i), APPS[i].face, APPS[i].accent);
     } else if (screen == OPTIONS || screen == ABOUT) {
       memphis(p_, 1, m(2, MAGENTA), m(2, AMBER));                     // the row being changed
@@ -298,6 +342,7 @@ private:
 
   void drawScreen(int screen, int ox) {
     switch (screen) {
+      case START: drawStart(ox); break;
       case HOME: drawHome(ox); break;
       case OPTIONS: drawOptions(ox); break;
       case ABOUT: drawAbout(ox); break;
@@ -334,9 +379,12 @@ private:
       const uint8_t pal = uint8_t(1 + i);
       const bool track = i < Band::TRACKS;
       const bool muted = track && band_.sim.tracks[i].mute;
-      // a palette effect, no redraw: the face flashes on its notes, greys when muted
+      const bool asleep = track && band_.closed(i);
+      // palette effects, no redraw: the face flashes on its notes, darkens as the app fades out,
+      // greys when it is muted or closed
       uint8_t face = APPS[i].face;
-      if (muted) face = m(0, GREY);
+      if (muted || asleep) face = m(0, GREY);
+      else if (track && band_.life(i) < Band::LIFE) face = uint8_t((face & 0x0F) | (band_.life(i) * 3 / Band::LIFE) << 4);
       else if (track) {
         const int t = i % Band::TRACKS;
         if (uint8_t(band_.hits(t) - seenHits_[t]) != 0) flash_[t] = 2;
@@ -345,15 +393,15 @@ private:
       if (track) seenHits_[i % Band::TRACKS] = band_.hits(i);
       memphis(p_, pal, face, APPS[i].accent);
       block(p_, F, cx, cy, 9, 10, pal, isPressed(id(K_CARD, i)) || (down_ && pressed_ == id(K_CARD, i) && dragged_));
-      zigzag(p_, F, cx + 1, cy + 1, 7, pal);
       mc::ppu::block(p_, F, cx + 3, cy + 2, 3, 3, T::icon(i), pal);
       textCentered(p_, F, cx, 9, cy + 6, APPS[i].name, pal, true);
       p_.fill(F, cx + 1, cy + 8, 7, 1, cell(' ', pal));
-      if (muted) textCentered(p_, F, cx, 9, cy + 8, "MUTE", pal, true);
+      if (asleep) textCentered(p_, F, cx, 9, cy + 8, "Z Z Z", pal, true);
+      else if (muted) textCentered(p_, F, cx, 9, cy + 8, "MUTE", pal, true);
       else if (track) meter(p_, F, cx + 1, cy + 8, 7, band_.sim.tracks[i].level * 56 / 64, T::METER, pal);
     }
     p_.fill(F, ox, 37, COLS, 1, 0);
-    softKeys(p_, ox, "", "");
+    keys(ox, "", "");
   }
 
   static const char* laneName(groove::Role r, int lane) {
@@ -436,7 +484,7 @@ private:
     block(p_, F, ox + 15, 34, 14, 3, 4, isPressed(id(K_CLEAR, 0)));
     textCentered(p_, F, ox + 15, 13, 35, "CLEAR", 4, true);
     p_.fill(F, ox, 37, COLS, 1, 0);
-    softKeys(p_, ox, "BACK", groove::ROLE_NAMES[r]);
+    keys(ox, "BACK", groove::ROLE_NAMES[r]);
   }
 
   static const char* soundName(groove::Role r, uint8_t sound) {
@@ -492,7 +540,7 @@ private:
       else if (kind == 2)
         meter(p_, F, ox + 4, y + 1, 22, s.volume * 176 / 64, T::METER, 4);
     }
-    softKeys(p_, ox, "BACK", "SAVE");
+    keys(ox, "BACK", "SAVE");
   }
 
   static void volumeText(uint8_t v, char* b) {
@@ -520,7 +568,118 @@ private:
     p_.fill(F, ox + 8, 32, 14, 2, cell(' ', 6));
     textCentered(p_, F, ox + 7, 15, 32, "HARDWARE", 6, true);
     textCentered(p_, F, ox + 7, 15, 33, "TEST", 6, true);
-    softKeys(p_, ox, "BACK", "");
+    keys(ox, "BACK", "");
+  }
+
+  void keys(int ox, const char* left, const char* right) { softKeys(p_, ox, left, right, cracks() > 0); }
+
+  // --- the start screen ---
+  static constexpr const char* TITLE_TEXT = "CELL-PHONE";
+  static constexpr const char* TITLE_GLYPHS = "CELPHON-";
+  void inkTitle() {  // the title's letters twice the size, into free CHR (they are drawn by code)
+    for (int g = 0; TITLE_GLYPHS[g]; ++g) {
+      const uint16_t t = uint16_t(T::TITLE + g * 4);
+      tiles::inkBig(chr_.tile(t), chr_.tile(uint16_t(t + 1)), chr_.tile(uint16_t(t + 2)), chr_.tile(uint16_t(t + 3)), TITLE_GLYPHS[g]);
+      for (int k = 0; k < 4; ++k) p_.touchTile(uint16_t(t + k));
+    }
+  }
+  void drawStart(int ox) {
+    // the title's colours chase along its letters: palettes 1..5 turned through the neon hues
+    static const uint8_t HUES[6] = {MAGENTA, ORANGE, AMBER, LIME, CYAN, VIOLET};
+    for (int k = 0; k < 5; ++k) {
+      const uint8_t h = HUES[(k + frames_ / 4) % 6];
+      p_.setBgPalette(uint8_t(1 + k), BLACK, m(0, h), m(1, h), m(2, h));
+    }
+    p_.fill(F, ox, 0, COLS, ROWS, 0);
+    const int n = int(strlen(TITLE_TEXT)), x0 = ox + (COLS - 2 * n) / 2;
+    for (int i = 0; i < n; ++i) {
+      const int g = int(strchr(TITLE_GLYPHS, TITLE_TEXT[i]) - TITLE_GLYPHS);
+      const uint16_t t = uint16_t(T::TITLE + g * 4);
+      const uint8_t pal = uint8_t(1 + i % 5);
+      p_.put(F, x0 + 2 * i, 9, cell(t, pal)), p_.put(F, x0 + 2 * i + 1, 9, cell(uint16_t(t + 1), pal));
+      p_.put(F, x0 + 2 * i, 10, cell(uint16_t(t + 2), pal)), p_.put(F, x0 + 2 * i + 1, 10, cell(uint16_t(t + 3), pal));
+    }
+    textCentered(p_, F, ox, COLS, 13, "THE GROOVE PHONE", 0);
+    mc::ppu::block(p_, F, ox + 13, 17, 3, 3, T::icon(0), 6);
+    p_.setColour(7, 3, (frames_ / 15) % 2 ? BLACK : WHITE);  // the blink: one colour, no redraw
+    textCentered(p_, F, ox, COLS, 27, "PUSH SCREEN TO CONTINUE", 7);
+    textCentered(p_, F, ox, COLS, 37, "MICROCELL 2026", 0);
+  }
+
+  // --- the broken screen ---
+  struct Crack {
+    bool on = false;
+    int16_t x = 0, y = 0;            // the impact
+    int16_t dx[DROPS], dy[DROPS];  // liquid crystal squeezed out, in screen pixels
+    uint8_t drops = 0, born = 0;
+    int16_t lastX = 0, lastY = 0;
+  };
+
+  void breakScreen(int x, int y) {
+    int c = -1;
+    for (int i = 0; i < CRACKS && c < 0; ++i)
+      if (!crack_[i].on) c = i;
+    if (c < 0) c = int(oldest_), oldest_ = uint8_t((oldest_ + 1) % CRACKS);  // all broken: the oldest breaks anew
+    Crack& k = crack_[c];
+    k = Crack();
+    k.on = true, k.x = int16_t(x), k.y = int16_t(y), k.lastX = k.x, k.lastY = k.y, k.born = uint8_t(frames_);
+    k.dx[0] = k.x, k.dy[0] = k.y, k.drops = 1;
+    cracking_ = c;
+    longDone_ = true;
+    Glitch::Slot& g = band_.glitch.slot[c];
+    g.x = 128, g.y = 128, g.on = 1;
+    band_.touchSound(Band::CRACK, uint8_t(y * 255 / SCREEN_H));
+    whiteout_ = 3;  // the glass flashes as it breaks
+  }
+
+  // The finger dragged around a crack: its XY pad, and the crystal squeezed out along the way.
+  void squeeze(int c, int x, int y) {
+    Crack& k = crack_[c];
+    auto pad = [](int d) { d = 128 + d * 2; return uint8_t(d < 0 ? 0 : (d > 255 ? 255 : d)); };
+    band_.glitch.slot[c].x = pad(x - k.x);
+    band_.glitch.slot[c].y = pad(k.y - y);  // up is more
+    const int ddx = x - k.lastX, ddy = y - k.lastY;
+    if (ddx * ddx + ddy * ddy >= 12 * 12 && k.drops < DROPS) {
+      k.dx[k.drops] = int16_t(x), k.dy[k.drops] = int16_t(y), ++k.drops;
+      k.lastX = int16_t(x), k.lastY = int16_t(y);
+    }
+  }
+
+  void fix() {
+    for (int c = 0; c < CRACKS; ++c) crack_[c].on = false;
+    band_.glitch.clear();
+    band_.touchSound(Band::FIX, 128);
+    cracking_ = -1;
+    p_.hideSprites(CRACK_SPRITE, uint8_t(CRACK_SPRITE + CRACKS * 16));
+  }
+
+  void drawCracks() {
+    if (cracks()) p_.cycle(6, true);  // the crystal shimmers
+    for (int c = 0; c < CRACKS; ++c) {
+      const Crack& k = crack_[c];
+      const uint8_t base = uint8_t(CRACK_SPRITE + c * 16);
+      if (!k.on) continue;
+      auto put = [&](uint8_t i, int x, int y, uint16_t tile, uint8_t pal, uint8_t flags) {
+        Sprite& s = p_.sprite(uint8_t(base + i));
+        s.x = int16_t(x), s.y = int16_t(y), s.tile = tile, s.pal = pal, s.flags = flags;
+      };
+      // the drops first, so the glass lies over them
+      const int age = uint8_t(frames_ - k.born);
+      for (int d = 0; d < DROPS; ++d) {
+        if (d >= k.drops) {
+          put(uint8_t(5 + d), 0, 0, 0, 6, S_HIDDEN);
+          continue;
+        }
+        const bool big = d == 0 ? age > 8 : (d % 2 == 0);
+        put(uint8_t(5 + d), k.dx[d] - (big ? 8 : 4), k.dy[d] - (big ? 8 : 4) + (d == 0 ? 0 : (age / 8) % 2), big ? T::SPR_BLOB : T::SPR_DROP,
+            6, uint8_t(big ? S_BIG : 0));
+      }
+      put(0, k.x - 8, k.y - 8, T::SPR_CRACK, 7, S_BIG);
+      put(1, k.x + 4, k.y + 4, T::SPR_CRACK_ARM, 7, S_BIG);
+      put(2, k.x - 20, k.y + 4, T::SPR_CRACK_ARM, 7, S_BIG | S_HFLIP);
+      put(3, k.x + 4, k.y - 20, T::SPR_CRACK_ARM, 7, S_BIG | S_VFLIP);
+      put(4, k.x - 20, k.y - 20, T::SPR_CRACK_ARM, 7, S_BIG | S_HFLIP | S_VFLIP);
+    }
   }
 
   StatusLine status() {
@@ -540,7 +699,7 @@ private:
     if (wipe_) return;
     next_ = screen;
     wipe_ = 1;
-    p_.hideSprites(1);
+    p_.hideSprites(1, CRACK_SPRITE);  // the cracks stay: the glass is broken, not the app
     // out: the bare backdrop with the bars as they are
     backdrop(p_, 32);
     p_.fill(F, 32, 2, COLS, 36, 0);
@@ -579,6 +738,12 @@ private:
   int tx_ = 0, ty_ = 0, startY_ = 0, startLevel_ = 0, pressed_ = NONE_HIT;
   uint32_t downMs_ = 0, lastRepeat_ = 0;
   int ringX_ = -32, ringY_ = -32, ringAge_ = 99;
+  int startX_ = 0, cracking_ = -1;
+  Crack crack_[CRACKS];
+  uint8_t oldest_ = 0, whiteout_ = 0;
+  // the apps' minute
+  uint32_t now_ = 0, touchedAt_[Band::TRACKS] = {};
+  bool touched_[Band::TRACKS] = {};
   // the groove kept
   bool keepPending_ = false;
   uint32_t editedMs_ = 0;

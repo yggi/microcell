@@ -33,6 +33,7 @@ Run on Sebastian's unit (USB-C revision, panel `ILI9342 inv`) on 2026-12-15 with
 - **Touch answers every press.** A pressed widget inverts or sinks at once; anywhere else a small ring marks the touch point and fades within 200 ms; a long press fills a ring around the finger before it fires; a drag shows its value next to the finger. The shell does this, so every app gets it.
 - **An incoming call** rings now and then (below): a fill or a break the groove takes, played live by how you pick up.
 - **No headphone out** for now: the speaker plug alone.
+- **Every touch sounds, apps close when left alone, and the screen can be broken** (step 2b): the phone answers a touch with a bell in the key; an app nobody touched for a minute fades out and stops, so the phone goes quiet when left alone; holding the screen cracks it into an effect on the mix (stutter, crush, low-pass), played as an XY pad by dragging around the crack, until FIX SCREEN.
 - **The DAC turns off sooner**, after 0.2 s of silence instead of 0.5 s, and only when every app is silent or muted.
 
 ## The apps
@@ -87,7 +88,8 @@ Everything a call does is pattern-level (sequencer events replayed, levels, one 
 ## Order of work
 
 1. ~~Hardware and capabilities test~~ (done 2026-12-15).
-2. **Shell** (built, waiting for its first run on the CYD): home screen as mixer, app switching with a push transition, touch feedback, the Settings app, the shared groove, the audio task mixing several chips with the idle-off DAC, SIM slots in NVS, the hardware test as a test mode, and a measured budget with every app's voices sounding.
+2. **Shell** (PR #44; run on Sebastian's CYD 2026-12-15: six chips take 43% of a core, 860 to 880 µs of a 2 ms block on average, 1.36 ms at most, 9 voices sounding at most): home screen as mixer, app switching with a push transition, touch feedback, the Settings app, the shared groove, the audio task mixing several chips with the idle-off DAC, SIM slots in NVS, the hardware test as a test mode, and a measured budget with every app's voices sounding.
+2b. **Interaction** (Sebastian after the first run): a game-style start screen; the calmer look (no Memphis confetti or zigzags); a sound on every touch, hold and release; apps untouched for a minute fade out and close, so the phone turns quiet; breaking the screen as a performance effect (a hold cracks the glass and glitches the mix, the drag around it is the crack's XY pad, liquid crystal oozes out, FIX SCREEN mends it).
 3. **Phone and Adventure**: bass and drums, a groove on their own.
 4. **Arcade**: chords and pads, and the chord loop played by hand.
 5. **Dance, then Jets**.

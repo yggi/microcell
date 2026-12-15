@@ -43,6 +43,8 @@ inline constexpr uint16_t icon(int i) { return uint16_t(ICONS + (i / 5) * 48 + (
 static constexpr uint16_t SPR = 0x200;
 static constexpr uint16_t SPR_RING = SPR + 0, SPR_RING2 = SPR + 2, SPR_HAND = SPR + 4, SPR_HERO = SPR + 6, SPR_SCI = SPR + 8;  // sci: +32 its legs
 static constexpr uint16_t SPR_NOTE = SPR + 10, SPR_PISTON = SPR + 12, SPR_STEAM = SPR + 14, SPR_BOLT = SPR + 32, SPR_BUBBLE = SPR + 34;
+static constexpr uint16_t SPR_BLOB = SPR + 36, SPR_DROP = SPR + 38, SPR_CRACK = SPR + 42, SPR_CRACK_ARM = SPR + 44;  // the broken screen
+static constexpr uint16_t TITLE = POOL2;  // the start screen's big letters, inked when it shows
 // bank 3
 static constexpr uint16_t BIG = 0x300;  // big glyphs "0123456789*#" 2 x 2 tiles, 8 to a sheet row
 inline constexpr uint16_t big(int g) { return uint16_t(BIG + (g / 8) * 32 + (g % 8) * 2); }
@@ -224,6 +226,13 @@ inline void ink(Chr& c) {
   sprite(SPR_PISTON, art::SPR_PISTON, 2);
   sprite(SPR_STEAM, art::SPR_STEAM, 2);
   sprite(SPR_BOLT, art::SPR_BOLT, 2);
+  sprite(SPR_BLOB, art::SPR_BLOB, 2);
+  sprite(SPR_CRACK, art::SPR_CRACK, 2);
+  sprite(SPR_CRACK_ARM, art::SPR_CRACK_ARM, 2);
+  {
+    const char* const* rows = art::SPR_DROP;
+    inkTiles(c.tile(SPR_DROP), rows, 1, 1);
+  }
   {
     const char* const* rows = art::SPR_BUBBLE;
     inkTiles(c.tile(SPR_BUBBLE), rows, 1, 1);

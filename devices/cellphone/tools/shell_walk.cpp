@@ -6,7 +6,7 @@
 //   g++ -std=c++17 -O2 -I ../../lib/microcell_core/src -I src tools/shell_walk.cpp -o /tmp/shell_walk
 //   mkdir -p /tmp/shell && /tmp/shell_walk /tmp/shell
 //
-// writes frame-NNNN.ppm (every frame), groove.wav, and prints each frame's pushed cells.
+// writes frame-NNNN.ppm (every frame of the script, then one a second), groove.wav, and prints each frame's pushed cells.
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -66,27 +66,27 @@ void writeWav(const std::string& path, const std::vector<int16_t>& s, uint32_t r
 struct Touch {
   int at, until, x, y, x2, y2;
   const char* what;
+  int still = 0;  // frames held still before it moves
 };
 // Cells: a home card's centre, an app screen's step, a soft key.
 constexpr int cardCx(int i) { return (1 + (i % 3) * 10) * 8 + 36; }
 constexpr int cardCy(int i) { return (7 + (i / 3) * 10) * 8 + 40; }
 const Touch SCRIPT[] = {
-    {45, 48, cardCx(2), cardCy(2), cardCx(2), cardCy(2), "tap LAB"},
-    {75, 77, (7 + 2) * 8 + 4, 12 * 8 + 4, 0, 0, "a hat on step 3"},
-    {85, 87, (7 + 6 + 1) * 8 + 4, 8 * 8 + 4, 0, 0, "a kick on step 7"},
-    {100, 102, 15 * 8, 26 * 8 + 4, 0, 0, "sound 2"},
-    {125, 127, 2 * 8, 39 * 8 + 4, 0, 0, "BACK"},
-    {150, 172, cardCx(0), cardCy(0), cardCx(0), cardCy(0), "long press PHONE: muted"},
+    {40, 43, 120, 200, 120, 200, "push the start screen"},
+    {75, 78, cardCx(2), cardCy(2), cardCx(2), cardCy(2), "tap LAB"},
+    {105, 107, (7 + 2) * 8 + 4, 12 * 8 + 4, 0, 0, "a hat on step 3"},
+    {115, 117, (7 + 6 + 1) * 8 + 4, 8 * 8 + 4, 0, 0, "a kick on step 7"},
+    {130, 132, 15 * 8, 26 * 8 + 4, 0, 0, "sound 2"},
+    {155, 157, 2 * 8, 39 * 8 + 4, 0, 0, "BACK"},
     {190, 205, cardCx(3), cardCy(3), cardCx(3), cardCy(3) - 40, "drag DANCE up: louder"},
-    {225, 227, cardCx(6), cardCy(6), cardCx(6), cardCy(6), "tap OPTIONS"},
-    {250, 272, 200, 7 * 8 + 4, 200, 7 * 8 + 4, "hold TEMPO +"},
-    {285, 287, 40, 28 * 8 + 4, 0, 0, "select SIM"},
-    {295, 297, 200, 28 * 8 + 4, 0, 0, "SIM + : slot 2, empty"},
-    {305, 307, 220, 39 * 8 + 4, 0, 0, "SAVE"},
-    {330, 332, 40, 31 * 8 + 4, 0, 0, "ABOUT + TEST"},
-    {365, 367, 14 * 8 + 4, 39 * 8 + 4, 0, 0, "home key"},
+    {225, 290, cardCx(1), cardCy(1), cardCx(1) + 60, cardCy(1) - 50, "hold ARCADE: a crack (stutter), then dragged: its XY", 24},
+    {310, 370, 60, 270, 20, 300, "hold low left: a second crack (crush), dragged", 24},
+    {400, 402, 120, 39 * 8 + 4, 0, 0, "FIX SCREEN"},
+    {425, 427, cardCx(6), cardCy(6), cardCx(6), cardCy(6), "tap OPTIONS"},
+    {450, 472, 200, 7 * 8 + 4, 200, 7 * 8 + 4, "hold TEMPO +"},
+    {500, 502, 14 * 8 + 4, 39 * 8 + 4, 0, 0, "home key"},
 };
-constexpr int FRAMES = 400;
+constexpr int FRAMES = 540 + 30 * 75;  // the script, then 75 s untouched: the apps fade out and close
 
 }  // namespace
 
@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
       if (f < t.at || f >= t.until) continue;
       down = true;
       const int x2 = t.x2 || t.y2 ? t.x2 : t.x, y2 = t.x2 || t.y2 ? t.y2 : t.y;
-      const int k = f - t.at, n = t.until - t.at;
+      const int k = f - t.at - t.still < 0 ? 0 : f - t.at - t.still, n = t.until - t.at - t.still;
       x = t.x + (x2 - t.x) * k / n, y = t.y + (y2 - t.y) * k / n;
       if (f == t.at) printf("frame %d: %s\n", f, t.what);
     }
@@ -138,14 +138,17 @@ int main(int argc, char** argv) {
     if (diff) ++bad, fprintf(stderr, "frame %d: %d pixels differ from a full render\n", f, diff);
     cellsTotal += cells;
     if (f > 0 && cells > cellsMax) cellsMax = cells;
-    char name[32];
-    snprintf(name, sizeof name, "/frame-%04d.ppm", f);
-    writePpm(out + name);
+    if (f < 540 || f % 30 == 0) {
+      char name[32];
+      snprintf(name, sizeof name, "/frame-%04d.ppm", f);
+      writePpm(out + name);
+    }
   }
   writeWav(out + "/groove.wav", audio, cellphone::Band::RATE);
   printf("%d frames: %ld cells pushed on average (%ld%%), %d at most after the first; %d frames wrong; groove kept %d times\n", FRAMES,
          cellsTotal / FRAMES, cellsTotal * 100 / FRAMES / (COLS * ROWS), cellsMax, bad, host.keeps);
-  printf("tempo now %d, PHONE muted %d, DANCE level %d, LAB step 3 %d, slot %d\n", band.sim.settings.bpm, band.sim.tracks[0].mute,
-         band.sim.tracks[3].level, band.sim.tracks[2].pattern[2], shell.slot());
+  printf("tempo now %d, DANCE level %d, LAB step 3 %d, cracks %d, apps closed at the end %d %d %d %d %d %d\n", band.sim.settings.bpm,
+         band.sim.tracks[3].level, band.sim.tracks[2].pattern[2], shell.cracks(), band.closed(0), band.closed(1), band.closed(2),
+         band.closed(3), band.closed(4), band.closed(5));
   return bad ? 1 : 0;
 }
