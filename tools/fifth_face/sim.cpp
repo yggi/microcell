@@ -41,5 +41,32 @@ int main(int argc, char** argv) {
   snprintf(s.transpose, sizeof(s.transpose), "+3"); snprintf(s.lastLabel, sizeof(s.lastLabel), "Cutoff");
   snprintf(s.lastValue, sizeof(s.lastValue), "72"); s.controller = true;
   if (argc > 3) s.track = atoi(argv[3]);
+  // the pattern in detail: a few steps, one with locks, a tie, step 5 chosen; a drum track's kick lane
+  s.drums = s.track == 3;
+  for (int i = 0; i < 32; ++i) {
+    auto& sv = s.stepViews[i];
+    if (!((s.steps >> i) & 1u)) continue;
+    sv.flags = fifth::StepView::ACTIVE; sv.vel = static_cast<uint8_t>(60 + (i * 37) % 67);
+    if (s.drums) sv.flags |= i % 4 == 0 ? fifth::StepView::LANE : fifth::StepView::GHOST;
+  }
+  s.stepViews[4].flags = fifth::StepView::ACTIVE | fifth::StepView::LOCKS; s.stepViews[5].flags = fifth::StepView::TIE;
+  s.step = 4; snprintf(s.stepNote, sizeof(s.stepNote), s.drums ? "Step 5  Kick 1 on" : "Step 5  E4 +2");
+  const char* encs[fifth::ENC_BANKS][8] = {{"120", "54%", "16", "1/16", "50%", "<->", "75%", "+0"},
+                                           {"3", "16", "5", "2", "50%", "100%", "0", "Chord"},
+                                           {"3", "100%", "+20", "16", "100", "50%", "100%", "1/8"},
+                                           {"5/24", "2", "", "", "", "", "", ""},
+                                           {"+7", "96", "2st", "80%", "Off", "Off", "64", "2x"},
+                                           {"1/16", "", "", "", "", "", "", ""}};
+  for (int b = 0; b < fifth::ENC_BANKS; ++b)
+    for (int e = 0; e < 8; ++e) snprintf(s.enc[b][e], 6, "%s", encs[b][e]);
+  s.laneCount = s.drums ? 16 : 8; s.lane = 2;
+  for (int l = 0; l < s.laneCount; ++l) {
+    auto& lv = s.lanes[l];
+    if (s.drums) snprintf(lv.name, sizeof(lv.name), "%s", l == 8 ? "Kick 1" : l == 10 ? "Snare 1" : l == 12 ? "CH Hat" : "Perc");
+    else snprintf(lv.name, sizeof(lv.name), l == 2 ? "L3 E4+1" : "Lane %d", l + 1);
+    lv.pulses = static_cast<uint8_t>(l < 4 ? 3 + l : 0); lv.len = 16; lv.live = l < 4; lv.muted = l == 1;
+  }
+  s.laneLen = 16; s.lanePos = 6; s.laneHits = 0x4925; s.laneFlips = 0x0100;
+  s.cellsBars = 24; s.cellsBar = 4; s.cellsWindow = 2; s.cellsWindowStart = 4;
   v.draw(s);
 }

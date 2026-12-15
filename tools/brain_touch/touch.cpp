@@ -1,0 +1,109 @@
+// fifth's touches as the brain takes them (mc::brain::Surface's touch calls), on the computer:
+// a step, a drum lane's step, a step's lock, the tools, the Euclid encoders in either view and the
+// lane rate, a flip, a mute. Built and run by tools/brain_touch/run.sh, with the golden test's stubs.
+#include <cstdio>
+#include <microcell/log.h>
+#include <microcell/storage.h>
+#include <microcell/usb_midi_host.h>
+#include <microcell/brain/brain.h>
+#include "controls.h"
+#include "tape.h"
+
+namespace {
+
+struct Rig {
+  mc::Storage storage{"fifth.brain"};
+  mc::UsbMidiHost usbMidi;
+  golden::TapePort busA{"A"}, busB{"B"}, busC{"C"};
+  mc::brain::Brain brain{storage, busA, busB, busC, usbMidi, fifth::FIFTH};
+  Rig() {
+    brain.wire();
+    brain.start();
+  }
+};
+
+int failures = 0;
+void check(bool ok, const char* what) {
+  if (!ok) {
+    std::printf("FAIL: %s\n", what);
+    ++failures;
+  }
+}
+
+}  // namespace
+
+int main() {
+  using mc::brain::Surface;
+  using mc::brain::ux::Bank;
+  static Rig r;
+  auto& s = r.brain.surface;
+  auto& seq = r.brain.sequencer;
+
+  // a melodic track: a tap switches a step, a lock turns it on with the track's note
+  s.selectTrack(0);
+  s.touchStep(2);
+  check(seq.track(0).steps[2].active, "tap switches a step on");
+  s.touchStepLock(5, 0, 3);  // three detents, a semitone each
+  check(seq.track(0).steps[5].active && seq.track(0).steps[5].pitchOff == 3, "a pitch lock on a rest makes a step");
+  s.touchStepLock(5, 7, 1);
+  check(seq.track(0).steps[5].ratchet == 2, "ratchet");
+  s.touchClearStep(5, false);
+  check(seq.track(0).steps[5].active && !seq.track(0).steps[5].hasLocks(), "clear locks keeps the step");
+  s.touchClearStep(5, true);
+  check(!seq.track(0).steps[5].active, "clear step");
+  s.touchTool(Surface::Tool::RotateRight);
+  check(seq.track(0).steps[3].active && !seq.track(0).steps[2].active, "rotate right");
+  s.touchTool(Surface::Tool::ClearPattern);
+  check(!seq.track(0).steps[3].active, "clear pattern");
+
+  // the Steps bank's encoders: length (2)
+  const uint8_t len = seq.track(0).length;
+  s.touchTurn(Bank::Steps, 2, -1);
+  check(seq.track(0).length == len - 1, "steps bank: length");
+
+  // a drum track: a tap writes the chosen lane's note
+  s.selectTrack(3);
+  check(s.isDrumSeqTrack(), "track 4 plays drums");
+  s.touchDrumLane(10);
+  check(s.selectedDrumPadIdx() == 10, "drum lane chosen");
+  s.touchStep(0);
+  check(seq.stepHasNote(3, 0, s.selectedDrumNote()), "a tap writes the lane's note");
+  s.touchDrumLane(8);
+  s.touchStep(0);
+  check(seq.stepHasNote(3, 0, s.selectedDrumNote()) && seq.stepNoteCount(3, 0) == 2, "a second lane on the same step");
+  s.touchTool(Surface::Tool::ClearLane);
+  check(!seq.stepHasNote(3, 0, s.selectedDrumNote()), "clear lane");
+
+  // Euclid: the chosen lane's pulses, the lanes view's accent, the lane's rate; the view as it was
+  s.touchEuclidLane(9);
+  check(s.euclidLaneIdx() == 9, "euclid lane chosen");
+  const bool view = s.euclidLanesView();
+  s.touchTurn(Bank::Euclid, 2, 3, false);
+  check(seq.euclidLane(3, 9).pulses == 3, "euclid pulses");
+  const uint8_t accent = seq.euclidGlobals().accent;
+  s.touchTurn(Bank::Euclid, 2, 1, true);
+  check(seq.euclidGlobals().accent != accent, "lanes view: accent");
+  check(seq.euclidLane(3, 9).pulses == 3, "lanes view leaves the lane");
+  const uint8_t rate = seq.euclidLane(3, 9).rate;
+  s.touchTurn(Bank::Euclid, 1, 1, false, true);
+  check(seq.euclidLane(3, 9).rate != rate, "lane rate");
+  check(seq.euclidLane(3, 9).len() == 16, "rate leaves the steps");
+  check(s.euclidLanesView() == view, "the controller's view unchanged");
+  s.touchEuclidFlip(1);
+  check(seq.euclidLane(3, 9).flips == 0x2, "flip");
+  s.touchEuclidMute(9);
+  check(seq.euclidLane(3, 9).muted, "mute");
+  s.touchTool(Surface::Tool::EuclidClearLane);
+  check(seq.euclidLane(3, 9).pulses == 0 && !seq.euclidLane(3, 9).muted, "euclid clear lane");
+
+  // what the screen shows of the banks
+  char out[8][6];
+  s.bankValues(Bank::Euclid, out, false);
+  check(std::string(out[0]) == "10", "euclid values: the lane");
+  s.bankValues(Bank::Steps, out);
+  check(std::string(out[2]) == std::to_string(seq.track(3).length), "steps values: the length");
+
+  if (failures) return 1;
+  std::printf("touch: every check passed\n");
+  return 0;
+}

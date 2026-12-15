@@ -77,6 +77,9 @@ struct State {
   std::atomic<uint8_t> setAsk{0};
   std::atomic<bool> setDone{false};
   mc::brain::Set set;
+
+  // the step the screen edits (0xFF none), the brain task's alone; let go when the track changes
+  uint8_t step = 0xFF, stepTrack = 0;
 };
 
 static State* st = nullptr;
@@ -90,13 +93,15 @@ inline bool ask(const FaceAction& act) {
   return true;
 }
 
+static_assert(TOOL_COUNT == static_cast<uint16_t>(mc::brain::Surface::Tool::CellsCueReset) + 1, "face_names.h's tools are Surface::Tool's");
+
 // In the brain task: what the screen asked.
 inline void apply(const FaceAction& a) {
   auto& b = st->brain;
   switch (a.kind) {
     case FaceAction::Kind::Set: b.host.set(a.index, a.value); break;
     case FaceAction::Kind::ToggleStep:
-      b.sequencer.toggleStep(b.surface.activeTrackIdx(), static_cast<uint8_t>(a.index));
+      b.surface.touchStep(static_cast<uint8_t>(a.index & 0x1F));
       b.surface.notifyExternalConfigChanged();
       break;
     case FaceAction::Kind::SelectTrack: b.surface.selectTrack(static_cast<uint8_t>(a.index)); break;
@@ -109,8 +114,145 @@ inline void apply(const FaceAction& a) {
       b.surface.onLk4KeybedMsg(vel ? mc::MidiMsg::noteOn(1, note, vel) : mc::MidiMsg::noteOff(1, note));
       break;
     }
+    case FaceAction::Kind::Turn: {
+      using mc::brain::ux::Bank;
+      const uint8_t enc = static_cast<uint8_t>(a.index & 7);
+      const int d = static_cast<int>(a.value);
+      switch (a.index >> 8) {
+        case ENC_STEPS: b.surface.touchTurn(Bank::Steps, enc, d); break;
+        case ENC_EUCLID: b.surface.touchTurn(Bank::Euclid, enc, d, false); break;
+        case ENC_LANES: b.surface.touchTurn(Bank::Euclid, enc, d, true); break;
+        case ENC_RATE: b.surface.touchTurn(Bank::Euclid, 1, d, false, true); break;
+        case ENC_CELLS: b.surface.touchTurn(Bank::Cells, enc, d); break;
+        case ENC_STEP:
+          if (st->step != 0xFF) b.surface.touchStepLock(st->step, enc, d);
+          break;
+        default: break;
+      }
+      b.surface.notifyExternalConfigChanged();
+      break;
+    }
+    case FaceAction::Kind::SelectStep:
+      st->step = a.index < 32 ? static_cast<uint8_t>(a.index) : 0xFF;
+      st->stepTrack = b.surface.activeTrackIdx();
+      break;
+    case FaceAction::Kind::ClearStep:
+      if (st->step != 0xFF) b.surface.touchClearStep(st->step, a.value > 0);
+      b.surface.notifyExternalConfigChanged();
+      break;
+    case FaceAction::Kind::DrumLane: b.surface.touchDrumLane(static_cast<uint8_t>(a.index)); break;
+    case FaceAction::Kind::Tool:
+      b.surface.touchTool(static_cast<mc::brain::Surface::Tool>(a.index));
+      b.surface.notifyExternalConfigChanged();
+      break;
+    case FaceAction::Kind::EuclidLane: b.surface.touchEuclidLane(static_cast<uint8_t>(a.index)); break;
+    case FaceAction::Kind::EuclidFlip:
+      b.surface.touchEuclidFlip(static_cast<uint8_t>(a.index));
+      b.surface.notifyExternalConfigChanged();
+      break;
+    case FaceAction::Kind::EuclidMute:
+      b.surface.touchEuclidMute(static_cast<uint8_t>(a.index));
+      b.surface.notifyExternalConfigChanged();
+      break;
+    case FaceAction::Kind::CellsBar: b.surface.touchCellsBar(a.index, a.value > 0); break;
     default: break;
   }
+}
+
+// The step chosen for editing: its notes and its locks, as the controller's held-step popup says them.
+inline void publishStep(FaceState& f) {
+  auto& b = st->brain;
+  if (st->stepTrack != f.track) st->step = 0xFF;
+  f.step = st->step;
+  if (f.step == 0xFF) {
+    f.stepNote[0] = 0;
+    for (auto& v : f.enc[ENC_STEP]) std::snprintf(v, sizeof(v), "-");
+    return;
+  }
+  const auto& sp = b.sequencer.track(f.track).steps[f.step];
+  if (f.drums) {
+    std::snprintf(f.stepNote, sizeof(f.stepNote), "Step %u  %s%s", f.step + 1u, b.surface.selectedDrumName(),
+                  b.sequencer.stepHasNote(f.track, f.step, b.surface.selectedDrumNote()) ? " on" : "");
+  } else if (!sp.active) {
+    std::snprintf(f.stepNote, sizeof(f.stepNote), "Step %u  rest", f.step + 1u);
+  } else {
+    const uint8_t nc = b.sequencer.stepNoteCount(f.track, f.step);
+    char nb[8] = "---";
+    const int16_t fn = b.sequencer.stepFirstNote(f.track, f.step);
+    if (fn >= 0) mc::music::formatNote(static_cast<uint8_t>(fn), nb, sizeof(nb));
+    if (nc > 1) std::snprintf(f.stepNote, sizeof(f.stepNote), "Step %u  %s +%u", f.step + 1u, nb, nc - 1u);
+    else std::snprintf(f.stepNote, sizeof(f.stepNote), "Step %u  %s", f.step + 1u, nb);
+  }
+  auto& e = f.enc[ENC_STEP];
+  auto lock = [](char* out, uint8_t v) {
+    if (v == 0xFF) std::snprintf(out, 6, "Off");
+    else std::snprintf(out, 6, "%u", v);
+  };
+  std::snprintf(e[0], 6, "%+d", static_cast<int>(sp.pitchOff));
+  std::snprintf(e[1], 6, "%u", sp.vel);
+  if (sp.tieSteps > 1) std::snprintf(e[2], 6, "%ust", sp.tieSteps);
+  else if (sp.gatePct >= 100) std::snprintf(e[2], 6, "Leg");
+  else std::snprintf(e[2], 6, "%u%%", sp.gatePct);
+  std::snprintf(e[3], 6, "%u%%", sp.prob);
+  lock(e[4], sp.cutLock);
+  lock(e[5], sp.resLock);
+  lock(e[6], sp.fxLock);
+  std::snprintf(e[7], 6, "%ux", sp.ratchet);
+}
+
+// The pattern in detail, the drum lanes, the Euclidean lanes and the Cells piece.
+inline void publishPattern(FaceState& f) {
+  using mc::brain::ux::Bank;
+  auto& b = st->brain;
+  auto& sf = b.surface;
+  const auto& tr = b.sequencer.track(f.track);
+  f.drums = sf.isDrumSeqTrack();
+  f.drumLane = sf.selectedDrumPadIdx();
+  const uint8_t laneNote = sf.selectedDrumNote();
+  for (uint8_t i = 0; i < 32; ++i) {
+    const auto& sp = tr.steps[i];
+    auto& v = f.stepViews[i];
+    v.flags = 0;
+    v.vel = sp.vel;
+    if (sp.active) v.flags |= StepView::ACTIVE;
+    if (sp.active && sp.hasLocks()) v.flags |= StepView::LOCKS;
+    if (b.sequencer.isStepInTieTail(f.track, i)) v.flags |= StepView::TIE;
+    if (f.drums && sp.active) v.flags |= b.sequencer.stepHasNote(f.track, i, laneNote) ? StepView::LANE : StepView::GHOST;
+  }
+  sf.bankValues(Bank::Steps, f.enc[ENC_STEPS]);
+  sf.bankValues(Bank::Euclid, f.enc[ENC_EUCLID], false);
+  sf.bankValues(Bank::Euclid, f.enc[ENC_LANES], true);
+  sf.bankValues(Bank::Cells, f.enc[ENC_CELLS]);
+  publishStep(f);
+
+  const auto& g = b.sequencer.euclidGlobals();
+  f.laneCount = sf.euclidLaneCount();
+  f.lane = sf.euclidLaneIdx();
+  for (uint8_t l = 0; l < f.laneCount && l < 16; ++l) {
+    mc::seq::EuclidLane lv = b.sequencer.euclidLane(f.track, l);
+    lv.touch(g);
+    auto& v = f.lanes[l];
+    sf.euclidLaneName(l, v.name, sizeof(v.name));
+    v.pulses = lv.pulses;
+    v.len = lv.len();
+    v.live = lv.isActive();
+    v.muted = lv.muted;
+    if (l == f.lane) {
+      f.laneLen = lv.curLen();
+      f.lanePos = lv.pos;
+      f.laneHits = lv.hits();
+      f.laneFlips = lv.flips;
+      for (auto& e : f.enc[ENC_RATE]) e[0] = 0;
+      std::snprintf(f.enc[ENC_RATE][0], 6, "%s", mc::seq::RATE_NAMES[lv.rate % mc::seq::RATE_COUNT]);
+    }
+  }
+
+  const auto cs = sf.cellsStatus();
+  f.cellsBars = cs.loaded ? cs.totalBars : 0;
+  f.cellsBar = cs.currentBar;
+  const bool window = sf.cellsPlayer && sf.cellsPlayer->isLoopWindowActive();
+  f.cellsWindow = window ? (sf.cellsLoopBars ? sf.cellsLoopBars : 1) : 0;
+  f.cellsWindowStart = window ? sf.cellsPlayer->loopWindowStartBar() : 0;
 }
 
 inline void publish() {
@@ -156,6 +298,7 @@ inline void publish() {
   f.transposeArmed = b.sequencer.transposer().armed;
   std::snprintf(f.lastLabel, sizeof(f.lastLabel), "%s", b.surface.lastParamLabel());
   std::snprintf(f.lastValue, sizeof(f.lastValue), "%s", b.surface.lastParamValue());
+  publishPattern(f);
   f.controller = st->link.isConnected();
   s.controller = f.controller;
   st->link.name(s.controllerName, sizeof(s.controllerName));

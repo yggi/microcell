@@ -143,7 +143,9 @@ void test_a_brains_own_types_and_keys() {
       {"type": "program", "id": "program", "bind": [{"kind": "nrpn", "number": 258, "follow": "track"}]},
       {"type": "fader", "id": "v", "bind": [{"kind": "nrpn", "number": 260}]},
       {"type": "keyboard", "id": "k", "low": 36, "high": 60},
-      {"type": "perform", "id": "fx"}, {"type": "button", "id": "b"}]}}})";
+      {"type": "perform", "id": "fx"}, {"type": "button", "id": "b"},
+      {"type": "encoder", "id": "e", "bank": "step", "enc": 3}, {"type": "action", "id": "duplicate"},
+      {"type": "drums", "id": "d"}, {"type": "euclid", "id": "eu"}, {"type": "cells", "id": "c"}]}}})";
   TEST_ASSERT_TRUE_MESSAGE(readFace(std::string(text), f, err), err.c_str());
   const auto& n = f.part("p")->nodes;
   TEST_ASSERT_TRUE(n[0].type == NodeType::Program);
@@ -155,6 +157,13 @@ void test_a_brains_own_types_and_keys() {
   TEST_ASSERT_EQUAL_UINT8(60, n[2].high);
   TEST_ASSERT_TRUE(n[3].type == NodeType::Perform);
   TEST_ASSERT_TRUE(n[4].type == NodeType::Button);
+  TEST_ASSERT_TRUE(n[5].type == NodeType::Encoder);
+  TEST_ASSERT_EQUAL_STRING("step", n[5].bank.c_str());
+  TEST_ASSERT_EQUAL_UINT8(3, n[5].enc);
+  TEST_ASSERT_TRUE(n[6].type == NodeType::Action);
+  TEST_ASSERT_TRUE(n[7].type == NodeType::Drums);
+  TEST_ASSERT_TRUE(n[8].type == NodeType::Euclid);
+  TEST_ASSERT_TRUE(n[9].type == NodeType::Cells);
 }
 
 int main() {

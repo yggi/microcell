@@ -17,6 +17,14 @@
    "label": "Steps"
   },
   {
+   "id": "euclid",
+   "label": "Euclid"
+  },
+  {
+   "id": "cells",
+   "label": "Cells"
+  },
+  {
    "id": "mixer",
    "label": "Mixer"
   },
@@ -75,6 +83,12 @@
      "choice": "steps"
     },
     {
+     "choice": "euclid"
+    },
+    {
+     "choice": "cells"
+    },
+    {
      "choice": "mixer"
     },
     {
@@ -90,7 +104,7 @@
      "choice": "routes"
     }
    ],
-   "columns": 9
+   "columns": 11
   },
   "main": {
    "kind": "part",
@@ -670,6 +684,68 @@
        "rows": 2
       },
       {
+       "type": "drums",
+       "id": "drums",
+       "label": "Drum lanes",
+       "size": 8
+      },
+      {
+       "type": "encoder",
+       "id": "step_0",
+       "label": "Pitch",
+       "bank": "step",
+       "enc": 0
+      },
+      {
+       "type": "encoder",
+       "id": "step_1",
+       "label": "Velocity",
+       "bank": "step",
+       "enc": 1
+      },
+      {
+       "type": "encoder",
+       "id": "step_2",
+       "label": "Gate",
+       "bank": "step",
+       "enc": 2
+      },
+      {
+       "type": "encoder",
+       "id": "step_3",
+       "label": "Prob",
+       "bank": "step",
+       "enc": 3
+      },
+      {
+       "type": "encoder",
+       "id": "step_4",
+       "label": "Cutoff",
+       "bank": "step",
+       "enc": 4
+      },
+      {
+       "type": "encoder",
+       "id": "step_5",
+       "label": "Reso",
+       "bank": "step",
+       "enc": 5
+      },
+      {
+       "type": "encoder",
+       "id": "step_6",
+       "label": "FX send",
+       "bank": "step",
+       "enc": 6
+      },
+      {
+       "type": "encoder",
+       "id": "step_7",
+       "label": "Ratchet",
+       "bank": "step",
+       "enc": 7
+      },
+      {
        "type": "knob",
        "id": "length",
        "label": "Length",
@@ -755,6 +831,58 @@
        ]
       },
       {
+       "type": "action",
+       "id": "clear_locks",
+       "label": "Clear locks"
+      },
+      {
+       "type": "action",
+       "id": "clear_step",
+       "label": "Clear step"
+      },
+      {
+       "type": "switch",
+       "id": "record",
+       "label": "Record",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 3,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "action",
+       "id": "rotate_left",
+       "label": "Rotate left"
+      },
+      {
+       "type": "action",
+       "id": "rotate_right",
+       "label": "Rotate right"
+      },
+      {
+       "type": "action",
+       "id": "duplicate",
+       "label": "Copy 1-16"
+      },
+      {
+       "type": "action",
+       "id": "clear_lane",
+       "label": "Clear lane"
+      },
+      {
+       "type": "action",
+       "id": "clear_pattern",
+       "label": "Clear all",
+       "size": 2
+      },
+      {
        "type": "switch",
        "id": "mute",
        "label": "Mute",
@@ -787,15 +915,189 @@
          "follow": "track"
         }
        ]
+      }
+     ]
+    }
+   ]
+  },
+  "euclid-main": {
+   "id": "fifth-euclid",
+   "name": "Euclid",
+   "channel": 1,
+   "children": [
+    {
+     "group": "euclid",
+     "label": "Euclid",
+     "columns": 8,
+     "children": [
+      {
+       "type": "tracks",
+       "id": "tracks",
+       "label": "Tracks",
+       "size": 8
+      },
+      {
+       "type": "euclid",
+       "id": "euclid",
+       "label": "Lanes",
+       "size": 8,
+       "rows": 3
+      },
+      {
+       "type": "encoder",
+       "id": "euclid_0",
+       "label": "Lane",
+       "bank": "euclid",
+       "enc": 0
+      },
+      {
+       "type": "encoder",
+       "id": "euclid_1",
+       "label": "Steps",
+       "bank": "euclid",
+       "enc": 1
+      },
+      {
+       "type": "encoder",
+       "id": "euclid_2",
+       "label": "Pulses",
+       "bank": "euclid",
+       "enc": 2
+      },
+      {
+       "type": "encoder",
+       "id": "euclid_3",
+       "label": "Rotate",
+       "bank": "euclid",
+       "enc": 3
+      },
+      {
+       "type": "encoder",
+       "id": "euclid_4",
+       "label": "Gate",
+       "bank": "euclid",
+       "enc": 4
+      },
+      {
+       "type": "encoder",
+       "id": "euclid_5",
+       "label": "Prob",
+       "bank": "euclid",
+       "enc": 5
+      },
+      {
+       "type": "encoder",
+       "id": "euclid_6",
+       "label": "Mutate",
+       "bank": "euclid",
+       "enc": 6
+      },
+      {
+       "type": "encoder",
+       "id": "euclid_7",
+       "label": "Arp or vel",
+       "bank": "euclid",
+       "enc": 7
+      },
+      {
+       "type": "encoder",
+       "id": "rate_0",
+       "label": "Lane rate",
+       "bank": "rate",
+       "enc": 0
+      },
+      {
+       "type": "encoder",
+       "id": "lanes_1",
+       "label": "All prob",
+       "bank": "lanes",
+       "enc": 1
+      },
+      {
+       "type": "encoder",
+       "id": "lanes_2",
+       "label": "Accent",
+       "bank": "lanes",
+       "enc": 2
+      },
+      {
+       "type": "encoder",
+       "id": "lanes_3",
+       "label": "New steps",
+       "bank": "lanes",
+       "enc": 3
+      },
+      {
+       "type": "encoder",
+       "id": "lanes_4",
+       "label": "New vel",
+       "bank": "lanes",
+       "enc": 4
+      },
+      {
+       "type": "encoder",
+       "id": "lanes_5",
+       "label": "New gate",
+       "bank": "lanes",
+       "enc": 5
+      },
+      {
+       "type": "encoder",
+       "id": "lanes_6",
+       "label": "New prob",
+       "bank": "lanes",
+       "enc": 6
+      },
+      {
+       "type": "action",
+       "id": "euclid_clear_lane",
+       "label": "Clear lane"
+      }
+     ]
+    }
+   ]
+  },
+  "cells-main": {
+   "id": "fifth-cells",
+   "name": "Cells",
+   "channel": 1,
+   "children": [
+    {
+     "group": "cells",
+     "label": "Cells",
+     "columns": 8,
+     "children": [
+      {
+       "type": "cells",
+       "id": "cells",
+       "label": "Bars",
+       "size": 8,
+       "rows": 4
+      },
+      {
+       "type": "encoder",
+       "id": "cells_0",
+       "label": "Bar",
+       "bank": "cells",
+       "enc": 0,
+       "size": 2
+      },
+      {
+       "type": "encoder",
+       "id": "cells_1",
+       "label": "Loop",
+       "bank": "cells",
+       "enc": 1,
+       "size": 2
       },
       {
        "type": "switch",
-       "id": "record",
-       "label": "Record",
+       "id": "cells_mute",
+       "label": "Mute",
        "bind": [
         {
          "kind": "nrpn",
-         "number": 3,
+         "number": 64,
          "range": [
           0,
           16383
@@ -805,13 +1107,26 @@
        ]
       },
       {
-       "type": "keyboard",
-       "id": "keys",
-       "label": "Keys",
-       "size": 8,
-       "rows": 1,
-       "low": 48,
-       "high": 72
+       "type": "switch",
+       "id": "cells_transpose",
+       "label": "Transposes",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 65,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "action",
+       "id": "cells_cue_reset",
+       "label": "Cue reset",
+       "size": 2
       }
      ]
     }
