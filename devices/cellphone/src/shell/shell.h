@@ -17,9 +17,9 @@
 // above the button bar says what a screen does.
 //
 // Each app is a game or a gadget first, its music what it leaves behind (the phone dials numbers;
-// its bassline is the numbers). Until the other apps' own screens exist (steps 3 to 6 of
-// docs/cell-phone.md), each one's screen is its track's editor: the 16 steps on lanes, the three
-// sounds, the level, mute, demo and clear.
+// its bassline is the numbers; the lab's drums are what its machine does, lab.h). Until the other
+// apps' own screens exist (steps 4 to 6 of docs/cell-phone.md), each one's screen is its track's
+// editor: the 16 steps on lanes, the three sounds, the level, mute, demo and clear.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -29,6 +29,7 @@
 
 #include "../band.h"
 #include "dots.h"
+#include "lab.h"
 #include "look.h"
 
 namespace cellphone {
@@ -109,6 +110,7 @@ public:
       else band_.touchSound(Band::DOWN, uint8_t(y * 255 / SCREEN_H));
       if (kindOf(pressed_) == K_WHEEL) startContrast_ = contrast_;
       if (kindOf(pressed_) == K_PAD) padAt(indexOf(pressed_), x, y, ms);
+      if (kindOf(pressed_) == K_LAB) lab_.touchedAt(x);
       const int t = trackOf(pressed_);
       startLevel_ = t >= 0 && t < Band::TRACKS ? band_.sim.tracks[t].level : 0;
       if (kindOf(pressed_) == K_LEVEL) setLevelAt(x, ms);
@@ -177,12 +179,14 @@ public:
     if (whiteout_ > 0) p_.setFade(int8_t(--whiteout_ ? 3 : 0));
     if (wipe_) stepWipe();
     else draw(0);
+    const int shake = screen_ == groove::DRUMS && !wipe_ ? lab_.shake() : 0;
+    if (shake || shaken_) p_.scroll(B, int16_t(shake), 0), shaken_ = shake != 0;  // a kicked machine shakes the room
     if (screen_ != START) statusBar(p_, chr_, 0, status());
   }
 
 private:
   // --- hit targets: a kind and an index ---
-  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE, K_PAD, K_SCREEN };
+  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE, K_PAD, K_SCREEN, K_LAB };
   static constexpr int NONE_HIT = 0;
   static constexpr int id(Kind k, int i) { return (int(k) << 8) | (i & 0xFF); }
   static Kind kindOf(int h) { return Kind(h >> 8); }
@@ -229,6 +233,10 @@ private:
         return NONE_HIT;
       case groove::BASS:
         return phoneHit(cx, cy);
+      case groove::DRUMS: {
+        const int l = lab_.hit(x, y);
+        return l < 0 ? NONE_HIT : id(K_LAB, l);
+      }
       default: {
         const int lanes = laneCount(groove::Role(screen_));
         if (cy >= 7 && cy < laneY(lanes) && cx >= stepX(0) - 1) {
@@ -264,6 +272,9 @@ private:
       case K_CARD:
         wake(i, ms);
         go(i);
+        return;
+      case K_LAB:
+        if (lab_.tap(i, ms)) edited(ms);
         return;
       case K_STEP: {
         const int t = screen_, lane = i / 16, s = i % 16;
@@ -372,6 +383,8 @@ private:
       memphis(p_, 6, m(2, LIME), m(2, MAGENTA));                      // the test button
     } else if (screen == groove::BASS) {
       phonePalettes();
+    } else if (screen == groove::DRUMS) {
+      lab_.palettes();
     } else {
       const App& a = APPS[screen];
       memphis(p_, 1, a.face, a.accent);
@@ -406,6 +419,10 @@ private:
       case START: drawStart(ox); break;
       case HOME: drawHome(ox); break;
       case groove::BASS: drawPhone(ox); break;
+      case groove::DRUMS:
+        lab_.draw(ox, frames_, now_);
+        keys(ox, "BACK", "");
+        break;
       case OPTIONS: drawOptions(ox); break;
       case ABOUT: drawAbout(ox); break;
       default: drawApp(screen, ox); break;
@@ -1074,6 +1091,7 @@ private:
       case HOME: x = 8, y = 16, w = 224, h = 24; return true;                      // the SIM's block
       case groove::BASS: x = LCD_X * TILE, y = LCD_Y * TILE, w = 192, h = 64; return true;  // the LCD
       case OPTIONS: x = 16, y = 24, w = 112, h = 24; return true;                 // the title block
+      case groove::DRUMS: x = 64, y = 20, w = 72, h = 16; return true;           // the shelf of flasks
       case ABOUT: x = 16, y = 64, w = 208, h = 176; return true;                  // the lines
       default: x = 40, y = 24, w = 184, h = 24; return true;                      // the app's header
     }
@@ -1199,6 +1217,9 @@ private:
     }
     if (cracks()) return pick({"HOLD A CRACK TO OPEN IT", "FIX SCREEN MENDS THE GLASS"});
     switch (screen_) {
+      case groove::DRUMS:
+        return pick({"PICK A VERB, THEN A PART", "TAP A CARTRIDGE TO LOAD IT", "USE THE FLYWHEEL: ON, OFF", "KICK IT IF IT MISBEHAVES",
+                     "HOLD THE SHELF TO CRACK IT"});
       case HOME: return pick({"TAP AN APP TO OPEN IT", "DRAG AN APP UP: LOUDER", "HOLD THE TOP TO CRACK IT"});
       case OPTIONS: return pick({"TAP A ROW, THEN - OR +", "SAVE KEEPS IT ON THE SIM"});
       case ABOUT: return "HOLD THE TEXT TO CRACK IT";
@@ -1224,6 +1245,7 @@ private:
     next_ = screen;
     wipe_ = 1;
     p_.hideSprites(1, CRACK_SPRITE);  // the cracks stay: the glass is broken, not the app
+    lab_.leave();
     // out: the bare backdrop with the bars as they are
     backdrop(p_, 32);
     p_.fill(F, 32, 2, COLS, 36, 0);
@@ -1237,6 +1259,7 @@ private:
       if (++wipe_ > WIPE_FRAMES) {  // out: nothing on screen uses the apps' palettes now
         screen_ = next_;
         if (screen_ == OPTIONS) row_ = ROW_TEMPO;
+        if (screen_ == groove::DRUMS) lab_.enter();
         palettesFor(screen_);
         drawScreen(screen_, 32);
       }
@@ -1274,6 +1297,8 @@ private:
   char lcdMsg_[32] = {}, subtitle_[24] = {};
   Lcd lcd_;
   Pad pad_[2];
+  Lab lab_{p_, chr_, band_};
+  bool shaken_ = false;
   // the apps' minute
   uint32_t now_ = 0, touchedAt_[Band::TRACKS] = {};
   bool touched_[Band::TRACKS] = {};

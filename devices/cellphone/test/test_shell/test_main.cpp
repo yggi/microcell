@@ -168,19 +168,64 @@ void test_mixer_sets_levels() {
 
 void test_app_screen_edits_its_track() {
   start();
+  tap(cardX(3), cardY(3));  // DANCE, still its track's editor
+  frames(10);
+  TEST_ASSERT_EQUAL(groove::MELODY, shell->screen());
+  const uint8_t step7 = band.sim.tracks[3].pattern[7];
+  tap((7 + 7 + 1) * 8 + 4, 8 * 8 + 4);  // the top lane, step 8 (index 7)
+  TEST_ASSERT_EQUAL((step7 & 0x7F) == 4 ? 0 : 4, band.sim.tracks[3].pattern[7]);
+  tap(15 * 8, 26 * 8);  // the second sound
+  TEST_ASSERT_EQUAL(1, band.sim.tracks[3].sound);
+  tap(25 * 8, 31 * 8);  // MUTE
+  TEST_ASSERT_EQUAL(1, band.sim.tracks[3].mute);
+  tap(20 * 8, 35 * 8);  // CLEAR
+  for (uint8_t v : band.sim.tracks[3].pattern) TEST_ASSERT_EQUAL(0, v);
+  tap(5 * 8, 35 * 8);  // DEMO
+  uint8_t demo[16];
+  groove::demoPattern(groove::MELODY, demo);
+  TEST_ASSERT_EQUAL_MEMORY(demo, band.sim.tracks[3].pattern, 16);
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
+int verbX(int i) { return (2 + (i % 3) * 5) * 8 + 8; }
+int verbY(int i) { return (31 + (i / 3) * 3) * 8 + 4; }
+
+void test_lab_machine_plays_the_drums() {
+  start();
   tap(cardX(2), cardY(2));
   frames(10);
-  const uint8_t step7 = band.sim.tracks[2].pattern[7];
-  tap((7 + 7 + 1) * 8 + 4, 8 * 8 + 4);  // KICK lane, step 8 (index 7)
-  TEST_ASSERT_EQUAL(step7 ^ groove::KICK, band.sim.tracks[2].pattern[7]);
-  tap(15 * 8, 26 * 8);  // the second sound
-  TEST_ASSERT_EQUAL(1, band.sim.tracks[2].sound);
-  tap(25 * 8, 31 * 8);  // MUTE
-  TEST_ASSERT_EQUAL(1, band.sim.tracks[2].mute);
-  tap(20 * 8, 35 * 8);  // CLEAR
-  for (uint8_t v : band.sim.tracks[2].pattern) TEST_ASSERT_EQUAL(0, v);
-  tap(5 * 8, 35 * 8);  // DEMO
-  TEST_ASSERT_EQUAL(groove::KICK | groove::HAT, band.sim.tracks[2].pattern[0]);
+  TEST_ASSERT_EQUAL(groove::DRUMS, shell->screen());
+  groove::Track& tr = band.sim.tracks[groove::DRUMS];
+  const uint8_t kick = tr.knob[0];
+  tap(100, 46);  // LOOK at the hammer: nothing changes
+  TEST_ASSERT_EQUAL(kick, tr.knob[0]);
+  tap(verbX(Lab::PUSH), verbY(Lab::PUSH));
+  tap(100, 46);  // PUSH the hammer: a peg more on the kick's wheel
+  TEST_ASSERT_EQUAL(groove::wheelPegs(kick) + 1, groove::wheelPegs(tr.knob[0]));
+  uint8_t want[16];
+  groove::wheelsPattern(tr.knob, want);
+  TEST_ASSERT_EQUAL_MEMORY(want, tr.pattern, 16);
+  tap(verbX(Lab::TURN), verbY(Lab::TURN));
+  const uint8_t snare = tr.knob[1];
+  tap(144, 96);  // TURN the snare's wheel a notch
+  TEST_ASSERT_EQUAL((groove::wheelTurn(snare) + 1) % 16, groove::wheelTurn(tr.knob[1]));
+  tap(verbX(Lab::USE), verbY(Lab::USE));
+  tap(196, 156);  // USE the flywheel: the machine stops
+  TEST_ASSERT_EQUAL(1, tr.mute);
+  tap(196, 156);  // and starts
+  TEST_ASSERT_EQUAL(0, tr.mute);
+  tap(22 * 8, 31 * 8);  // the C64 cartridge
+  TEST_ASSERT_EQUAL(1, tr.sound);
+  tap(verbX(Lab::KICK), verbY(Lab::KICK));
+  const uint8_t pegs[4] = {uint8_t(groove::wheelPegs(tr.knob[0])), uint8_t(groove::wheelPegs(tr.knob[1])),
+                           uint8_t(groove::wheelPegs(tr.knob[2])), uint8_t(groove::wheelPegs(tr.knob[3]))};
+  tap(60, 140);  // KICK the tanks: every wheel knocked round, the pegs stay
+  for (int v = 0; v < 4; ++v) TEST_ASSERT_EQUAL(pegs[v], groove::wheelPegs(tr.knob[v]));
+  frames(30);  // the room shakes and settles
+  TEST_ASSERT_EQUAL(0, ppu.band(Ppu::BACK, 0).sx);
+  hold(100, 28, 25);  // the shelf is glass
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  frames(200);  // the machine runs: its wheels turn, frames stay right
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
@@ -336,6 +381,7 @@ int main() {
   RUN_TEST(test_untouched_apps_fade_and_close);
   RUN_TEST(test_mixer_sets_levels);
   RUN_TEST(test_app_screen_edits_its_track);
+  RUN_TEST(test_lab_machine_plays_the_drums);
   RUN_TEST(test_options_change_the_groove_and_keep_sims);
   RUN_TEST(test_phone_dials_a_bassline);
   RUN_TEST(test_sleep_plays_a_cadence_and_closes_all);

@@ -127,6 +127,21 @@ void test_play_by_role() {
   TEST_ASSERT_EQUAL(1, r.alls);
 }
 
+void test_lab_wheels() {
+  uint8_t knob[KNOBS] = {wheel(4, 0), wheel(2, 4), wheel(0, 0), wheel(1, 10)}, pat[16];
+  wheelsPattern(knob, pat);
+  TEST_ASSERT_EQUAL(KICK, pat[0]);
+  TEST_ASSERT_EQUAL(KICK | SNARE, pat[4]);
+  TEST_ASSERT_EQUAL(KICK, pat[8]);
+  TEST_ASSERT_EQUAL(ZAP, pat[10]);
+  TEST_ASSERT_EQUAL(KICK | SNARE, pat[12]);
+  TEST_ASSERT_EQUAL(0, pat[1]);
+  Sim s = freshSim();
+  uint8_t want[16];
+  wheelsPattern(s.tracks[DRUMS].knob, want);
+  TEST_ASSERT_EQUAL_MEMORY(want, s.tracks[DRUMS].pattern, 16);
+}
+
 void test_sim_round_trip() {
   Sim a = freshSim();
   a.settings.bpm = 133, a.settings.key = 7, a.settings.loop.bar[2] = {3, SUS2};
@@ -207,6 +222,7 @@ int main() {
   RUN_TEST(test_clock_straight);
   RUN_TEST(test_clock_swing_keeps_pairs);
   RUN_TEST(test_play_by_role);
+  RUN_TEST(test_lab_wheels);
   RUN_TEST(test_sim_round_trip);
   RUN_TEST(test_sim_rejects_damage);
   RUN_TEST(test_mix_knee);
