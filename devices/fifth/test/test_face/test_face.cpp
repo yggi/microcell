@@ -49,6 +49,25 @@ void test_every_binding_is_a_control() {
   TEST_ASSERT_TRUE(bound >= 19);  // transport 3, mixer 16
 }
 
+// face_json.h is layouts/face.json as tools/fifth_face/embed.py wrote it: one forgotten run is a stale face.
+void test_the_embedded_face_is_the_file() { TEST_ASSERT_TRUE_MESSAGE(faceText() == FACE_JSON, "run tools/fifth_face/embed.py"); }
+
+// The manifest carries the face, whitespace dropped, so cell-universe draws the same pages.
+void test_the_manifest_carries_the_face() {
+  const mc::ControlTable table(FIFTH);
+  std::string m;
+  table.appendManifest(m);
+  const auto at = m.find(",\"layouts\":{\"face\":{\"choices\":[");
+  TEST_ASSERT_TRUE(at != std::string::npos);
+  TEST_ASSERT_EQUAL_CHAR('}', m.back());
+  // read back out of the manifest, it is the same face
+  const auto start = m.find("{\"choices\"", at);
+  mc::ui::Face f;
+  std::string err;
+  TEST_ASSERT_TRUE_MESSAGE(mc::ui::readFace(m.substr(start, m.size() - start - 2), f, err), err.c_str());
+  TEST_ASSERT_EQUAL_INT(6, static_cast<int>(f.choices.size()));
+}
+
 void test_it_fills_the_screen() {
   mc::ui::Face f;
   std::string err;
@@ -67,5 +86,7 @@ int main() {
   RUN_TEST(test_the_face_reads_and_stands);
   RUN_TEST(test_every_binding_is_a_control);
   RUN_TEST(test_it_fills_the_screen);
+  RUN_TEST(test_the_embedded_face_is_the_file);
+  RUN_TEST(test_the_manifest_carries_the_face);
   return UNITY_END();
 }

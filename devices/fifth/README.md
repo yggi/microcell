@@ -19,7 +19,7 @@ Hold the screen while fifth starts to run the hardware test; *Hardware test* on 
 
 The brain runs in a task of its own on core 0, every millisecond; the clock ticks in esp_timer's task, as on companion. The screen runs on core 1 and reads a snapshot the brain task writes every 20 ms (every control's value, the active track's steps, the track labels).
 
-The screen is a face in cell-universe's DeviceFace shape, `layouts/face.json`, read at boot (the library's `ui/face.h`) and drawn by `src/face_view.h`: pages as the face's choices (*Play*: transport and a mixer of the eight tracks' volume and mute; *Steps*: transport, the tracks to choose from and the active track's steps with the playhead), controls bound by NRPN to fifth's own controls. A touch is queued as an action the brain task applies: a control set (as one from the configuration port), a step toggled, a track chosen. Knobs follow a finger up and down from where they were; each control is drawn again only when what it shows changed. `tools/fifth_face/run.sh` draws the pages on a computer. The header shows the USB ports and *Hardware test*.
+The screen is a face in cell-universe's DeviceFace shape, `layouts/face.json`, compiled in as `src/face_json.h` (`tools/fifth_face/embed.py` writes it; a test fails when the two differ), read at boot (the library's `ui/face.h`) and drawn by `src/face_view.h`. Its pages are the face's choices: *Play* (transport, a mixer of the eight tracks' volume and mute), *Steps* (the tracks to choose from and the active track's steps with the playhead), *Mixer* (the L6max's eight strips), *FX* (SAM 2695 reverb and chorus, the Circuit's filter), *Keys* (root, scale, lock, cells), *Routes* (each track's route, channel and program). Controls bind by NRPN to fifth's own controls; an enum shows its option's name. The manifest carries the same face as `"layouts":{"face":...}`, so cell-universe draws these pages too. A touch is queued as an action the brain task applies: a control set (as one from the configuration port), a step toggled, a track chosen. Knobs follow a finger up and down from where they were; a short knob is a bar. Each control is drawn again only when what it shows changed, into a back buffer in PSRAM, and copied to the screen whole, so nothing shows half drawn. `tools/fifth_face/run.sh` draws the pages on a computer. The header shows the USB ports and *Hardware test*.
 
 Not yet: the DIN ins (Port A RX, M5-Bus G7) and the music cable's input do nothing in the brain; the clock pulse on G16 is the test's alone. Nothing of the brain has run on a Tab5 yet.
 
@@ -108,7 +108,7 @@ src/common.h            what both modes share: palette, prefs, USB-C device, UAR
 src/brain_mode.h        the brain on the Tab5's ports, its task, the snapshot, the header
 src/face_view.h         the face on the screen: drawn from the snapshot, played by touch
 src/screen.h            the screen's size and palette
-layouts/face.json       the face (DeviceFace's shape), embedded at build
+layouts/face.json       the face (DeviceFace's shape); src/face_json.h is its copy (embed.py)
 src/controls.h          fifth's controls: the brain's rows, identity model 6 (tested natively)
 src/tiny_midi_link.h    the Launchkey for the brain: mc::UsbMidiLink on TinyUSB's host
 src/test/hardware_test.h the checks and their views, run by mc::hwtest (lib hwtest/: the list, the buttons, the report)

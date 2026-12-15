@@ -148,9 +148,6 @@ inline void brainTask(void*) {
 static constexpr int HEAD_H = 56, TEST_W = 180;
 static FaceView* view = nullptr;
 
-// layouts/face.json, embedded by platformio.ini (board_build.embed_txtfiles)
-extern "C" const char _binary_layouts_face_json_start[];
-
 inline void drawHeader(const Snapshot& s) {
   static uint32_t last = ~0u;
   const uint32_t key = (s.controller ? 1u : 0u) | (s.usbMounted ? 2u : 0u) | (static_cast<uint32_t>(s.controllerName[3]) << 8) |
@@ -222,7 +219,7 @@ inline void setup() {
 
   mc::ui::Face face;
   std::string err;
-  if (!mc::ui::readFace(std::string(_binary_layouts_face_json_start), face, err)) mc::logPrintf("fifth face: %s", err.c_str());
+  if (!mc::ui::readFace(std::string(FACE_JSON), face, err)) mc::logPrintf("fifth face: %s", err.c_str());
   view = new FaceView(b.controlTable, std::move(face));
   view->setBounds(mc::ui::Rect{0, HEAD_H + 8, W, H - HEAD_H - 8});
 

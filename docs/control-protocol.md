@@ -108,6 +108,8 @@ JSON, ASCII, served at `/api/manifest` and by SysEx `03`:
 
 A control may also carry `cc` (its default performance CC), `unit`, `options` (an enum's labels, from `lo`), `persist` (kept in flash), `reboot` (applied after a restart) and `hidden`.
 A device with input modules adds `inputs` (each `id`, `label` and `kind`: `unipolar`, `bipolar`, `gate`, `relative` or `pad`) and `routes`, its default routes (`source` and `control` by id, `target`, `channel`, `number`, `lo`, `hi`, and `curve`, `amount`, `on` where they aren't the default); a device without them has the manifest it always had.
+
+A device that draws a face adds `layouts`, last: `{"face": ...}`, a face in cell-universe's DeviceFace shape (`choices`, `chosen`, `columns`, `areas`, `cells`, `parts` as panels, `look`), its controls bound as `{"kind":"nrpn","number":n,"range":[0,16383]}`, the JSON as the device holds it with the whitespace between tokens dropped (fifth: `devices/fifth/layouts/face.json`, read by the library's `ui/face.h`). A host draws the same pages from it.
 The live routes, which a host may have edited, are read with `30`.
 
 A host keeps the manifest it was built against and compares the hash `hello` returns; a different hash means the device runs other controls, and its manifest can be read over SysEx.

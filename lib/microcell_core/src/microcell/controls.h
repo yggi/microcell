@@ -77,6 +77,9 @@ struct DeviceDecl {
   uint8_t           inputCount = 0;
   const route::Route* routes = nullptr;
   uint8_t           routeCount = 0;
+  // Optional (ui/face.h): the face it draws, as JSON in cell-universe's DeviceFace shape; the
+  // manifest carries it as "layouts":{"face":...}, its whitespace dropped.
+  const char*       layoutFace = nullptr;
 };
 
 static constexpr uint16_t WIRE_MAX = 16383;
@@ -244,7 +247,32 @@ public:
       }
       out += ']';
     }
+    if (dev.layoutFace) {
+      out += ",\"layouts\":{\"face\":";
+      appendCompactJson(out, dev.layoutFace);
+      out += '}';
+    }
     out += '}';
+  }
+
+  // JSON as it is, without the whitespace between its tokens (strings kept whole).
+  template <typename Str>
+  static void appendCompactJson(Str& out, const char* json) {
+    bool inString = false, escaped = false;
+    for (const char* p = json; *p; ++p) {
+      const char c = *p;
+      if (inString) {
+        out += c;
+        if (escaped) escaped = false;
+        else if (c == '\\') escaped = true;
+        else if (c == '"') inString = false;
+      } else if (c == '"') {
+        inString = true;
+        out += c;
+      } else if (c != ' ' && c != '\n' && c != '\r' && c != '\t') {
+        out += c;
+      }
+    }
   }
 
   // One route as JSON, its source and control named by id: the manifest's form, and the web's.

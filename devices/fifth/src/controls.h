@@ -4,6 +4,8 @@
 // manifest and what cell-universe's driver reads come from this table. Pure.
 #include <microcell/brain/controls.h>
 
+#include "face_json.h"
+
 #ifndef FIFTH_VERSION
 #define FIFTH_VERSION "0.0.0-next.1"  // a release sets it (docs/releases.md)
 #endif
@@ -20,7 +22,8 @@ static constexpr uint16_t CONTROL_COUNT = sizeof(CONTROLS) / sizeof(CONTROLS[0])
 // the touchscreen proposal, companion 5). No engines, no program banks, as companion.
 static const mc::DeviceDecl FIFTH = {
   "fifth", "fifth", FIFTH_VERSION, 0x06,
-  CONTROLS, CONTROL_COUNT, nullptr, 0, {0, 0, false},
+  CONTROLS, CONTROL_COUNT, nullptr, 0, {0, 0, false}, nullptr, 0, nullptr, 0,
+  FACE_JSON,  // layouts/face.json: the manifest carries it as "layouts":{"face":...}
 };
 
 }  // namespace fifth
