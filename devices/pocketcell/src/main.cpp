@@ -130,11 +130,27 @@ void setup() {
   hw.prefs = &prefs;
 
   pinMode(cyd::BOOT_BUTTON, INPUT_PULLUP);
-  Serial.printf("pocketcell panel %s (%u); another: BOOT on the calibration screen, or type \"panel N\" (0-%u):",
+  Serial.printf("pocketcell panel %s (%u); another: BOOT on the calibration screen, or type \"panel N\" (0-%u); "
+                "touch again: BOOT within 2 s of starting, or type \"calibrate\"; panels:",
                 cyd::PANEL_NAMES[display->variant()], display->variant(), cyd::PANEL_VARIANTS - 1);
   for (uint8_t i = 0; i < cyd::PANEL_VARIANTS; ++i) Serial.printf(" %u %s%s", i, cyd::PANEL_NAMES[i], i + 1 < cyd::PANEL_VARIANTS ? "," : "\n");
   touch.begin(cyd::TOUCH_CLK, cyd::TOUCH_MOSI, cyd::TOUCH_MISO, cyd::TOUCH_CS, cyd::TOUCH_IRQ);
-  if (prefs.getBytes("touchcal", &calibration, sizeof(calibration)) != sizeof(calibration) || !calibration.valid) calibrate();
+  // BOOT pressed in the first two seconds, or no calibration kept: the crosses (also "calibrate" on
+  // the serial port). Not BOOT held through reset: that starts the ROM's download mode instead.
+  display->fillScreen(pal::BG);
+  display->setFont(&fonts::Font2);
+  display->setTextColor(pal::MUTED, pal::BG);
+  display->setTextDatum(middle_center);
+  display->drawString("press BOOT now to calibrate the touch again", cyd::W / 2, cyd::H / 2);
+  bool bootHeld = false;
+  for (int i = 0; i < 200 && !bootHeld; ++i, delay(10)) bootHeld = digitalRead(cyd::BOOT_BUTTON) == LOW;
+  if (bootHeld) {
+    Serial.println("pocketcell touch: BOOT at start, calibrating again");
+    while (digitalRead(cyd::BOOT_BUTTON) == LOW) delay(10);  // let go first, or BOOT would switch the panel
+  }
+  if (bootHeld || prefs.getBytes("touchcal", &calibration, sizeof(calibration)) != sizeof(calibration) ||
+      !calibration.valid)
+    calibrate();
 
   // The panel drawn off screen, 8 bits a pixel (about 57 KB); without the room, straight on the panel.
   const mc::hwtest::Layout layout(cyd::W, cyd::H);

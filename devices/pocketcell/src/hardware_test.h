@@ -518,6 +518,11 @@ struct SerialCheck : Check<Gfx> {
           delay(200);
           ESP.restart();
         }
+        if (std::strcmp(line, "calibrate") == 0) {
+          hw.calibrateAsked = true;
+          s.print("pocketcell touch: calibrating again");
+          continue;
+        }
         s.print("pocketcell serial heard: %s", line);
         char d[96];
         std::snprintf(d, sizeof(d), "heard \"%s\"", line);
