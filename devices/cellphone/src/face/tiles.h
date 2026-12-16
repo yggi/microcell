@@ -57,7 +57,9 @@ static constexpr uint16_t TITLE = POOL2;  // the start screen's big letters, ink
 static constexpr uint16_t BIG = 0x300;  // big glyphs "0123456789*#" 2 x 2 tiles, 8 to a sheet row
 inline constexpr uint16_t big(int g) { return uint16_t(BIG + (g / 8) * 32 + (g % 8) * 2); }
 static constexpr uint16_t BRICK = 0x340, FLOOR = 0x341, STARS = 0x342, WINDOWS = 0x343, ROOF = 0x344, GROUND = 0x345, SKY = 0x346, PIPE = 0x347, TABLE = 0x348;
-static constexpr uint16_t SPR_ARROW_UP = 0x350, SPR_ARROW_LEFT = 0x352;  // the dance's arrows (16 x 16, in bank 3's gap)
+static constexpr uint16_t SPR_ARROW_UP = 0x350, SPR_ARROW_LEFT = 0x352;  // the small arrows (16 x 16, in bank 3's gap)
+static constexpr uint16_t BIG_ARROW_UP = POOL1, BIG_ARROW_LEFT = POOL1 + 4;  // the dance's arrows, 32 x 32 (4 x 4 tiles of a 16-wide sheet)
+static constexpr uint16_t DPAD = POOL1 + 8, DPAD_PRESSED = POOL1 + 12;  // the arcade's pad: a quarter of it, 4 x 4 tiles each (flipped for the rest)
 static constexpr uint16_t SPR_PLANE = 0x354, SPR_ALIEN = 0x35A, SPR_ALIEN2 = 0x35C, SPR_SHOT = 0x35E, SPR_STAR = 0x35F;  // the jets: planes 0x354 0x356 0x358
 static constexpr uint16_t SURFACE = 0x370;  // 144 tiles, 12 x 12, row-major
 static constexpr int SURFACE_W = 12;
@@ -134,6 +136,62 @@ inline void inkBig(uint16_t* tl, uint16_t* tr, uint16_t* bl, uint16_t* br, char 
       uint8_t v = on(x, y) ? 3 : (on(x - 2, y - 2) ? 1 : 0);
       plot(q[(y / 8) * 2 + x / 8], x & 7, y & 7, v);
     }
+}
+
+// The games' sprites and the arcade's pad, in tiles the phone's panels borrow too (bank 3's gap,
+// the first pool): inked at start and again by the dance, the jets and the arcade when they open.
+inline void inkPlayfield(Chr& c) {
+  auto sprite = [&](uint16_t at, const char* const* rows, int hTiles) {
+    uint16_t tmp[8 * TILE_WORDS];
+    inkTiles(tmp, rows, 2, hTiles);
+    for (int k = 0; k < 2 * hTiles; ++k) memcpy(c.tile(uint16_t(at + (k / 2) * 16 + k % 2)), tmp + k * TILE_WORDS, TILE_WORDS * 2);
+  };
+  auto doubled = [&](uint16_t at, const char* const* rows) {  // a 16 x 16 picture drawn twice the size
+    static char big[32][33];
+    static const char* rowsOut[32];
+    for (int y = 0; y < 32; ++y) {
+      for (int x = 0; x < 32; ++x) big[y][x] = rows[y / 2][x / 2];
+      big[y][32] = 0, rowsOut[y] = big[y];
+    }
+    uint16_t tmp[16 * TILE_WORDS];
+    inkTiles(tmp, rowsOut, 4, 4);
+    for (int k = 0; k < 16; ++k) memcpy(c.tile(uint16_t(at + (k / 4) * 16 + k % 4)), tmp + k * TILE_WORDS, TILE_WORDS * 2);
+  };
+  sprite(SPR_ARROW_UP, art::SPR_ARROW_UP, 2);
+  sprite(SPR_ARROW_LEFT, art::SPR_ARROW_LEFT, 2);
+  doubled(BIG_ARROW_UP, art::SPR_ARROW_UP);
+  doubled(BIG_ARROW_LEFT, art::SPR_ARROW_LEFT);
+  // the arcade's D-pad, one cross 64 x 64 in memphis colours (0 face, 1 black, 2 accent, 3 white):
+  // its top left quarter, raised and pressed (its arms lit, the arrows white)
+  auto inside = [](int x, int y) {
+    if (x < 0 || y < 0 || x > 63 || y > 63) return false;
+    x = x > 31 ? 63 - x : x, y = y > 31 ? 63 - y : y;
+    if ((y < 2 && x < 23) || (x < 2 && y < 23)) return false;  // the arms' ends rounded
+    return x >= 21 || y >= 21;
+  };
+  for (int pressed = 0; pressed < 2; ++pressed) {
+    const uint16_t at = pressed ? DPAD_PRESSED : DPAD;
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 32; ++x) {
+        uint8_t v = 1;
+        if (inside(x, y)) {
+          const bool edge = !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1);
+          const bool rim = !inside(x - 2, y) || !inside(x, y - 2) || !inside(x - 1, y - 1) || !inside(x - 1, y + 1) || !inside(x + 1, y - 1);
+          const int ax = 31 - x, ay = 31 - y;  // the arrows: a triangle in each arm, pointing out
+          const bool arrow = (y >= 5 && y <= 12 && ax <= y - 5) || (x >= 5 && x <= 12 && ay <= x - 5);
+          const int dx = 2 * x - 63, dy = 2 * y - 63, r2 = dx * dx + dy * dy;  // the hub's dimple
+          v = edge ? 1 : (arrow ? 1 : (rim ? (pressed ? 0 : 3) : (r2 >= 100 && r2 < 196 ? 1 : (pressed ? 2 : 0))));
+        }
+        plot(c.tile(uint16_t(at + (y / 8) * 16 + x / 8)), x & 7, y & 7, v);
+      }
+  }
+  sprite(SPR_PLANE, art::SPR_PLANE_PROP, 2);
+  sprite(SPR_PLANE + 2, art::SPR_PLANE_JET, 2);
+  sprite(SPR_PLANE + 4, art::SPR_PLANE_ROCKET, 2);
+  sprite(SPR_ALIEN, art::SPR_ALIEN, 2);
+  sprite(SPR_ALIEN2, art::SPR_ALIEN2, 2);
+  inkTiles(c.tile(SPR_SHOT), art::SPR_SHOT, 1, 1);
+  inkTiles(c.tile(SPR_STAR), art::SPR_STAR, 1, 1);
 }
 
 inline void ink(Chr& c) {
@@ -269,15 +327,7 @@ inline void ink(Chr& c) {
   sprite(SPR_ORB, art::SPR_ORB, 2);
   sprite(SPR_PAPER, art::SPR_PAPER, 2);
   sprite(SPR_FLAG, art::SPR_FLAG, 2);
-  sprite(SPR_ARROW_UP, art::SPR_ARROW_UP, 2);
-  sprite(SPR_ARROW_LEFT, art::SPR_ARROW_LEFT, 2);
-  sprite(SPR_PLANE, art::SPR_PLANE_PROP, 2);
-  sprite(SPR_PLANE + 2, art::SPR_PLANE_JET, 2);
-  sprite(SPR_PLANE + 4, art::SPR_PLANE_ROCKET, 2);
-  sprite(SPR_ALIEN, art::SPR_ALIEN, 2);
-  sprite(SPR_ALIEN2, art::SPR_ALIEN2, 2);
-  inkTiles(c.tile(SPR_SHOT), art::SPR_SHOT, 1, 1);
-  inkTiles(c.tile(SPR_STAR), art::SPR_STAR, 1, 1);
+  inkPlayfield(c);
   // earth: a dark face with pebbles (2) and their shadows (1); grass over the top row
   fillTile(c.tile(DIRT), [](int x, int y) -> uint8_t { return ((x == 1 && y == 1) || (x == 5 && y == 4) || (x == 2 && y == 6)) ? 2 : (((x == 1 && y == 2) || (x == 5 && y == 5) || (x == 2 && y == 7)) ? 1 : 0); });
   fillTile(c.tile(DIRT2), [](int x, int y) -> uint8_t { return ((x == 6 && y == 1) || (x == 3 && y == 3) || (x == 0 && y == 5)) ? 2 : (((x == 6 && y == 2) || (x == 3 && y == 4)) ? 1 : (x == 7 && y == 7 ? 3 : 0)); });

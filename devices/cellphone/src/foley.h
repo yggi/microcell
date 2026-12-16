@@ -2,14 +2,14 @@
 // The office's machines, as sounds: synthesised foley, not a chip. Four voices, one a machine,
 // each restarted by its hit:
 //
-//   0 the bin     the kick: a kicked metal waste-paper bin, a falling thud with a tinny rattle
-//   1 the stapler the clap: a press (a dull click) and, a moment later, the staple biting
-//   2 the stamp   the snare: a wooden thump and the slap of the paper under it
-//   3 the shredder the hats: a motor's buzz and paper torn, a short burst of teeth
+//   0 the bin      the kick: a metal waste-paper bin kicked, a deep falling thump and the tin crashing
+//   1 the stapler  the closed hat: one tight metallic bite
+//   2 the stamp    the tom: a wooden body, falling a little, and the handle's knock
+//   3 the shredder the snare: paper torn, the cutter's body, the motor's grit
 //
 // Two macros over all of them: PAPER (0..255, 128 as built) tunes them down or up an octave,
 // INK (0..255) shortens or lengthens them by up to two times; the room (0..2) is the track's sound:
-// the office, a big open-plan floor (longer, a slap of echo), the basement (darker, crushed).
+// the corner office, a big open-plan floor (longer, a slap of echo), the cellar (darker, crushed).
 // Pure: floats a sample, no heap; about as costly as one chip voice each.
 #include <cmath>
 #include <cstddef>
@@ -104,35 +104,39 @@ private:
     ++v.t;
     float s = 0, end = 0;
     switch (m) {
-      case 0: {  // the bin: a thud falling from 140 to 48 Hz, and the tin rattling
-        const float f = (48.0f + 92.0f * env(t, 0.03f)) * p;
-        s = tri(v.ph1, f) * env(t, 0.16f * len) * 1.1f;
-        const float rattle = (square(v.ph2, 417.0f * p) + square(v.ph3, 593.0f * p)) * 0.5f;
-        s += band(v, rattle + noise() * 0.4f, 1900.0f * p, 3.0f) * env(t, 0.05f * len) * 0.35f;
-        end = 0.6f * len;
+      case 0: {  // the bin kicked: a deep thump falling from 170 to 46 Hz with a click, then the tin crashing
+        const float f = (46.0f + 124.0f * env(t, 0.025f)) * p;
+        s = tri(v.ph1, f) * env(t, 0.22f * len) * 1.0f;
+        s += noise() * env(t, 0.003f) * 0.5f;  // the toe on the tin
+        float crash = 0;  // inharmonic partials, the dented tin ringing
+        crash += square(v.ph2, 347.0f * p) + square(v.ph3, 513.0f * p);
+        v.lp += (noise() - v.lp) * 0.3f;
+        crash = band(v, crash * 0.4f + (noise() - v.lp) * 0.6f, 2600.0f * p, 1.6f);
+        s += crash * env(t, 0.16f * len) * 0.45f * (t < 0.008f ? t / 0.008f : 1.0f);
+        end = 0.7f * len;
         break;
       }
-      case 1: {  // the stapler: a press, then 45 ms later the staple biting (bright, short)
-        const float press = noise() * env(t, 0.006f) * 0.6f;
-        const float t2 = t - 0.045f / (0.6f + 0.4f * len);
-        const float bite = t2 >= 0 ? (noise() * 0.5f + square(v.ph1, 2600.0f * p) * 0.5f) * env(t2, 0.012f * len) : 0;
-        s = band(v, press + bite, 3100.0f * p, 2.0f) * 0.9f + bite * 0.25f;
-        end = 0.25f * len;
+      case 1: {  // the stapler, a closed hat: one tight metallic bite
+        v.lp += (noise() - v.lp) * 0.45f;
+        const float hiss = noise() - v.lp;  // the top of the noise
+        const float metal = (square(v.ph1, 3370.0f * p) + square(v.ph2, 5120.0f * p)) * 0.3f;
+        s = band(v, hiss + metal, 7200.0f * p, 1.2f) * env(t, 0.018f * len) * 0.45f;
+        end = 0.12f * len;
         break;
       }
-      case 2: {  // the stamp: a wooden thump at 190 Hz and the paper's slap
-        s = tri(v.ph1, (190.0f + 120.0f * env(t, 0.01f)) * p) * env(t, 0.05f * len) * 0.8f;
-        s += band(v, noise(), 1250.0f * p, 1.4f) * env(t, 0.03f * len) * 0.9f;
-        end = 0.3f * len;
+      case 2: {  // the stamp, a tom: a wooden body falling from 150 to 104 Hz, the knock of the handle
+        const float f = (104.0f + 46.0f * env(t, 0.06f)) * p;
+        s = tri(v.ph1, f) * env(t, 0.2f * len) * 1.0f;
+        s += band(v, noise(), 880.0f * p, 3.0f) * env(t, 0.012f) * 0.7f;
+        end = 0.8f * len;
         break;
       }
-      default: {  // the shredder: a motor's buzz and torn paper, its teeth at 34 Hz
-        const float teeth = 0.55f + 0.45f * (square(v.ph2, 34.0f * p) > 0 ? 1.0f : 0.0f);
-        v.lp += (noise() - v.lp) * 0.55f;
-        const float torn = (noise() - v.lp) * teeth;  // the high part of the noise
-        const float motor = (square(v.ph1, 96.0f * p) * 0.25f) * env(t, 0.2f * len);
-        const float a = t < 0.004f ? t / 0.004f : env(t - 0.004f, 0.07f * len);
-        s = (torn * 0.7f + motor) * a;
+      default: {  // the shredder, a snare: paper torn (bright noise), the cutter's body, the motor's grit
+        v.lp += (noise() - v.lp) * 0.5f;
+        const float torn = noise() - v.lp * 0.7f;
+        const float teeth = 0.65f + 0.35f * (square(v.ph2, 62.0f * p) > 0 ? 1.0f : 0.0f);
+        const float body = tri(v.ph1, (190.0f + 60.0f * env(t, 0.01f)) * p) * env(t, 0.045f * len);
+        s = torn * teeth * env(t, 0.11f * len) * 0.85f + body * 0.6f;
         end = 0.45f * len;
         break;
       }

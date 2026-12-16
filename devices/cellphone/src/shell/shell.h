@@ -58,7 +58,7 @@ public:
 
 class Shell {
 public:
-  static constexpr int START = -2, HOME = -1, OPTIONS = 8, ABOUT = 9;  // the apps are 0..6, their tracks
+  static constexpr int START = -2, HOME = -1, OPTIONS = 8, ABOUT = 9, CALL = 10;  // the apps are 0..6, their tracks
   static constexpr uint32_t LONG_MS = 500, REPEAT_MS = 90, KEEP_MS = 3000;
   static constexpr uint32_t CRACK_MS = 600;   // a hold this long, the finger still, breaks the screen
   static constexpr int STILL_PX = 8;
@@ -161,9 +161,6 @@ public:
         if (!dragged_ && y - startY_ > 24) dragged_ = true, openOptions();
       } else if (kindOf(pressed_) == K_LEVEL) {
         setLevelAt(x, ms);
-      } else if (kindOf(pressed_) == K_DPAD && indexOf(pressed_) >= Arcade::LAMP) {
-        if (arcade_.knob(indexOf(pressed_), x)) edited(ms);
-        dragged_ = true;
       } else if (kindOf(pressed_) == K_DPAD && indexOf(pressed_) < 4) {  // the thumb rolls round the pad
         const int d = Arcade::padAt(x, y);
         if (d >= 0 && d < 4 && d != indexOf(pressed_)) pressed_ = id(K_DPAD, d), dpad(d, ms);
@@ -210,6 +207,10 @@ public:
       longDone_ = true;
       speedDial(indexOf(pressed_), ms);
     }
+    if (down_ && kindOf(pressed_) == K_LAB && indexOf(pressed_) < Lab::SPOTS && !longDone_ && still && ms - downMs_ >= LONG_MS) {
+      longDone_ = true;  // a part held down breaks
+      lab_.hold(indexOf(pressed_), ms);
+    }
     if (down_ && repeats(pressed_) && ms - downMs_ >= LONG_MS && ms - lastRepeat_ >= REPEAT_MS) {
       lastRepeat_ = ms;
       tap(pressed_, ms);
@@ -223,8 +224,9 @@ public:
         if (want || !band_.isOpen(t)) band_.setOpen(t, want);
         else if (ms - lastDoze_ >= DOZE_GAP_MS) band_.setOpen(t, false), lastDoze_ = ms;
       }
-    const int shown = wipe_ ? next_ : screen_;  // an app's screen plays it alone; home is the mixer
-    band_.solo(shown >= 0 && shown < Band::TRACKS && shown != groove::MELODY ? shown : -1);  // the dance has the band as backing
+    calls(ms);
+    const int shown = wipe_ ? next_ : screen_;  // an app's screen plays it in front; home is the mixer
+    band_.focus(shown >= 0 && shown < Band::TRACKS ? shown : -1);
     drawCracks();
     if (whiteout_ > 0) p_.setFade(int8_t(--whiteout_ ? 3 : 0));
     if (wipe_) stepWipe();
@@ -236,7 +238,7 @@ public:
 
 private:
   // --- hit targets: a kind and an index ---
-  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE, K_PAD, K_SCREEN, K_LAB, K_DPAD, K_TOP, K_OFFICE, K_MODEM, K_DANCE, K_JETS };
+  enum Kind : int { K_NONE = 0, K_CARD, K_SOFT, K_STEP, K_SOUND, K_LEVEL, K_MUTE, K_DEMO, K_CLEAR, K_ROW, K_MINUS, K_PLUS, K_TEST, K_KEY, K_WHEEL, K_PAGE, K_PAD, K_SCREEN, K_LAB, K_DPAD, K_TOP, K_OFFICE, K_MODEM, K_DANCE, K_JETS, K_CALL };
   static constexpr int NONE_HIT = 0;
   static constexpr int id(Kind k, int i) { return (int(k) << 8) | (i & 0xFF); }
   static Kind kindOf(int h) { return Kind(h >> 8); }
@@ -279,6 +281,10 @@ private:
         if (row != row_ || row == ROW_ABOUT) return id(K_ROW, row);
         return id(x < SCREEN_W / 2 ? K_MINUS : K_PLUS, row);
       }
+      case CALL:
+        if (cy >= CALL_BTN_ROW && cy < CALL_BTN_ROW + 10 && cx >= 2 && cx < 28 && (cy - CALL_BTN_ROW) % 5 < 4)
+          return id(K_CALL, ((cy - CALL_BTN_ROW) / 5) * 2 + (cx >= 15 ? 1 : 0));
+        return NONE_HIT;
       case ABOUT:
         if (cy >= 31 && cy < 35 && cx >= 7 && cx < 23) return id(K_TEST, 0);
         return NONE_HIT;
@@ -331,7 +337,9 @@ private:
       case K_SOFT:
         if (i == 1 && cracks()) fix();
         else if (i == 1 && screen_ != HOME) go(HOME);
+        else if (i == 0 && screen_ == CALL) go(callFrom_);  // IGNORE: it rings out
         else if (i == 0 && screen_ != HOME) go(screen_ == ABOUT ? OPTIONS : (screen_ == OPTIONS ? optionsFrom_ : HOME));
+        else if (i == 2 && screen_ == OPTIONS && row_ == ROW_CALLS) ringNow(ms);
         else if (i == 2 && screen_ == OPTIONS) loaded_ = 0, saved_ = host_.saveSim(slot_, sim) ? 45 : -45;
         else if (i == 2 && screen_ == HOME) goToSleep();
         else if (i == 2 && screen_ == groove::BASS) call(ms);
@@ -347,6 +355,9 @@ private:
         return;
       case K_LAB:
         if (lab_.tap(i, ms)) edited(ms);
+        return;
+      case K_CALL:
+        if (band_.call() == Band::RINGING && picked_ < 0) picked_ = i, band_.pickUp(Band::Call(Band::ANSWER + i));
         return;
       case K_DPAD:  // handled on the touch itself
       case K_OFFICE:
@@ -449,9 +460,7 @@ private:
 
   // The arcade's pad touched: a way to steer (0-3) or the action button (4).
   void dpad(int d, uint32_t ms) {
-    if (d == Arcade::LAMP || d == Arcade::AIR) {
-      if (arcade_.knob(d, tx_)) edited(ms);
-    } else if (d == Arcade::ACT) {
+    if (d == Arcade::ACT) {
       arcade_.pressAct(true);
       if (arcade_.act(ms)) edited(ms);
     } else {
@@ -482,6 +491,13 @@ private:
       p_.setBgPalette(4, BLACK, m(0, LIME), m(1, LIME), m(2, LIME));  // the volume
       memphis(p_, 5, m(2, AMBER), m(2, MAGENTA));                     // the title block
       memphis(p_, 6, m(2, LIME), m(2, MAGENTA));                      // the test button
+    } else if (screen == CALL) {
+      memphis(p_, 1, m(2, LIME), m(2, CYAN));      // ANSWER
+      memphis(p_, 2, m(2, RED), m(2, AMBER));      // DROP
+      memphis(p_, 3, m(2, CYAN), m(2, MAGENTA));   // SPEAKER
+      memphis(p_, 4, m(2, AMBER), m(2, VIOLET));   // MAILBOX
+      memphis(p_, 5, m(2, MAGENTA), m(2, AMBER));  // the title block
+      memphis(p_, 6, m(2, ORANGE), m(2, CYAN));    // the handset
     } else if (screen == groove::BASS) {
       phonePalettes();
     } else if (screen == groove::DRUMS) {
@@ -561,6 +577,7 @@ private:
         break;
       case OPTIONS: drawOptions(ox); break;
       case ABOUT: drawAbout(ox); break;
+      case CALL: drawCall(ox); break;
       default: drawApp(screen, ox); break;
     }
   }
@@ -700,6 +717,7 @@ private:
   }
 
   static const char* soundName(groove::Role r, uint8_t sound) {
+    if (r == groove::BASS && sound % 3 == 0) return "DTMF Tones";  // the phone's own line (line.h)
     const uint8_t preset = groove::soundPreset(r, sound % 3);
     return r == groove::DRUMS ? mc::chip::RHYTHM_PRESET_NAMES[preset] : mc::chip::MELODY_PRESET_NAMES[preset];
   }
@@ -752,7 +770,7 @@ private:
       else if (kind == 2)
         meter(p_, F, ox + 4, y + 1, 22, s.volume * 176 / 64, T::METER, 4);
     }
-    keys(ox, "BACK", "SAVE");
+    keys(ox, "BACK", row_ == ROW_CALLS ? "CALL ME" : "SAVE");
   }
 
   static void volumeText(uint8_t v, char* b) {
@@ -994,8 +1012,9 @@ private:
     edited(ms);
   }
 
-  // The LCD's palette at a contrast: gap, off, ghost, on.
+  // The LCD's palette at a contrast: gap, off, ghost, on. The wheel turns the sound too (Band::setContrast).
   void lcdContrast() {
+    band_.setContrast(uint8_t(contrast_));
     static const uint8_t C[5][4] = {
         {m(2, LCD), m(3, LCD), m(3, LCD), m(2, LCD)}, {m(2, LCD), m(3, LCD), m(2, LCD), m(1, LCD)},
         {m(2, LCD), m(3, LCD), m(2, LCD), m(0, LCD)}, {m(1, LCD), m(2, LCD), m(1, LCD), m(0, LCD)},
@@ -1025,6 +1044,18 @@ private:
       if (dialing_ && (frames_ / 8) % 2) l.fill((n - from) * 8, 15, 7, 1);  // the cursor
       // the number as steps: a rest low, a note, an accent taller, a slide joined on
       const int now = int(band_.step() % 16);
+      if (!dialing_) {  // on a call: the digit sounding now, lit up in the number
+        int digits = 0;
+        for (int i = 0; dial_[i]; ++i) digits += dial_[i] >= '0' && dial_[i] <= '9';
+        for (int i = 0, k = 0; dial_[i] && digits; ++i) {
+          if (dial_[i] < '0' || dial_[i] > '9') continue;
+          if (k++ == now % (digits < 16 ? digits : 16) && i >= from) {
+            const char one[2] = {dial_[i], 0};
+            l.fill((i - from) * 8 - 1, 7, 9, 10);
+            l.big((i - from) * 8, 8, one, 0);
+          }
+        }
+      }
       for (int i = 0; i < 16; ++i) {
         const uint8_t v = tr.pattern[i];
         const int x = i * 6 + 1;
@@ -1187,6 +1218,100 @@ private:
     buttonBar(p_, ox, left, middle, right, pressed);
   }
 
+public:
+  // --- the light sensor ---
+  // A reading of the light sensor, raw (0..4095), once a frame: its quick changes play the mix.
+  // A shadow falling fast (a hand over the phone) closes a low-pass by how much darker it got
+  // than the light around, opening again as the hand goes or, held there, over a few seconds; a
+  // flash (a torch) rolls the step playing for a beat. Slow changes (a room's light) do nothing.
+  // On the CYD a darker room reads higher (the LDR's divider; to confirm on a unit).
+  static constexpr bool LIGHT_DARK_IS_HIGH = true;
+  void light(int raw, uint32_t ms) {
+    const int b = LIGHT_DARK_IS_HIGH ? 4095 - raw : raw;  // brightness
+    if (lightBase_ < 0) lightBase_ = b, lightLast_ = b;
+    if (b > lightBase_) lightBase_ += (b - lightBase_ + 3) / 4;  // light comes back at once
+    else lightBase_ -= (lightBase_ - b) / 90;                      // a shadow held is forgotten slowly
+    const int dark = lightBase_ - b, span = lightBase_ / 2 > 200 ? lightBase_ / 2 : 200;
+    shade_ = dark <= 40 ? 0 : (dark >= span ? 255 : (dark - 40) * 255 / (span - 40));
+    band_.setShade(uint8_t(shade_));
+    const int jump = lightBase_ / 4 > 300 ? lightBase_ / 4 : 300;
+    if (b - lightLast_ > jump && ms - lastFlash_ > 400) band_.flash(), lastFlash_ = ms;
+    lightLast_ = b;
+  }
+  int shade() const { return shade_; }
+
+private:
+
+  // --- the incoming call ---
+  static constexpr int CALL_BTN_ROW = 21;
+  // Now and then (Options: CALLS), while the band plays, the phone rings; ringing, the call screen
+  // comes over whatever is open, and goes back there when the call is over.
+  void calls(uint32_t ms) {
+    const groove::Settings& s = band_.sim.settings;
+    bool playing = false;
+    for (int t = 0; t < Band::TRACKS; ++t) playing |= band_.isOpen(t);
+    if (screen_ == START || !s.calls || !playing || band_.sleeping() || band_.callPending()) {
+      nextRing_ = 0;
+    } else if (!nextRing_) {  // rarely: every 3 to 5 minutes; often: every 1 to 2
+      const uint32_t base = s.calls == 1 ? 180000 : 60000;
+      nextRing_ = ms + base + look::hash(int(ms / 1000), 11) % base;
+    } else if (int32_t(ms - nextRing_) >= 0) {
+      ringNow(ms);
+    }
+    if (band_.call() == Band::RINGING && !callShown_ && !wipe_) {
+      callShown_ = true, picked_ = -1;
+      callFrom_ = screen_ == CALL ? HOME : screen_;
+      if (screen_ == OPTIONS || screen_ == ABOUT) callFrom_ = optionsFrom_;
+      go(CALL);
+    }
+    if (callShown_ && !band_.callPending()) {
+      callShown_ = false;
+      if (screen_ == CALL && !wipe_) go(callFrom_);
+    }
+  }
+  void ringNow(uint32_t ms) {
+    if (band_.callPending()) return;
+    caller_ = int(look::hash(int(ms / 7), 13) % groove::SIM_CONTACTS), picked_ = -1, nextRing_ = 0;
+    band_.ring();
+  }
+
+  void drawCall(int ox) {
+    static const char* const BUTTONS[4] = {"ANSWER", "DROP", "SPEAKER", "MAILBOX"};
+    static const char* const WHAT[4] = {"A FILL", "A BREAK", "A BUILD-UP", "A STUTTER"};
+    static const char* const DOING[4] = {"TALKING...", "CALL DROPPED", "ON SPEAKER", "BEEP! LEAVE A MESSAGE"};
+    const Band::Call c = band_.call();
+    const bool ringing = c == Band::RINGING || c == Band::NO_CALL;
+    block(p_, F, ox + 2, 3, 26, 4, 5);
+    p_.fill(F, ox + 3, 4, 24, 2, cell(' ', 5));
+    textCentered(p_, F, ox + 3, 24, 4, ringing ? "INCOMING CALL" : "ON THE LINE", 5, true);
+    textCentered(p_, F, ox + 3, 24, 5, CONTACT_NAMES[caller_], 5, true);
+    // the handset, shaking while it rings
+    const int shake = ringing && (frames_ / 3) % 2 ? 1 : 0;
+    p_.fill(F, ox + 12, 9, 6, 4, 0);
+    mc::ppu::block(p_, F, ox + 13 + shake - (ringing && (frames_ / 3) % 4 == 3 ? 1 : 0), 9, 3, 3, T::icon(0), 6);
+    p_.fill(F, ox + 1, 14, 28, 1, cell(' ', 0));
+    textCentered(p_, F, ox + 1, 28, 14, c == Band::RINGING ? "RING RING..." : (c >= Band::ANSWER ? DOING[c - Band::ANSWER] : ""), 0);
+    p_.fill(F, ox + 1, 16, 28, 1, cell(' ', 0));
+    if (c >= Band::ANSWER) meter(p_, F, ox + 4, 16, 22, band_.callProgress() * 176 / 255, T::METER, 0);
+    else if (c == Band::RINGING) meter(p_, F, ox + 4, 16, 22, 176 - band_.callProgress() * 176 / 255, T::METER, 0);
+    for (int i = 0; i < 4; ++i) {
+      const int x = ox + 2 + (i % 2) * 13, y = CALL_BTN_ROW + (i / 2) * 5;
+      const bool on = picked_ == i || (isPressed(id(K_CALL, i)) && c == Band::RINGING);
+      if (picked_ >= 0 && picked_ != i) {
+        p_.fill(F, x, y, 13, 4, 0);
+        mc::ppu::frame(p_, F, x, y, 13, 4, T::CARD, 0);
+        p_.fill(F, x + 1, y + 1, 11, 2, cell(' ', 0));
+        textCentered(p_, F, x + 1, 11, y + 1, BUTTONS[i], 0);
+        continue;
+      }
+      block(p_, F, x, y, 13, 4, uint8_t(1 + i), on);
+      p_.fill(F, x + 1, y + 1, 11, 2, cell(' ', uint8_t(1 + i)));
+      textCentered(p_, F, x + 1, 11, y + 1, BUTTONS[i], uint8_t(1 + i), true);
+      textCentered(p_, F, x + 1, 11, y + 2, WHAT[i], uint8_t(1 + i), true);
+    }
+    keys(ox, c == Band::RINGING ? "IGNORE" : "BACK", "");
+  }
+
   // --- the start screen ---
   static constexpr const char* TITLE_TEXT = "CELL-PHONE";
   static constexpr const char* TITLE_GLYPHS = "CELPHON-";
@@ -1242,6 +1367,7 @@ private:
       case HOME: x = 8, y = 16, w = 224, h = 24; return true;                      // the SIM's block
       case groove::BASS: x = LCD_X * TILE, y = LCD_Y * TILE, w = 192, h = 64; return true;  // the LCD
       case OPTIONS: x = 16, y = 24, w = 112, h = 24; return true;                 // the title block
+      case CALL: x = 16, y = 24, w = 208, h = 32; return true;                    // the title block
       case groove::DRUMS: x = 64, y = 20, w = 72, h = 16; return true;           // the shelf of flasks
       case groove::CHORDS: x = Arcade::FX, y = Arcade::FY, w = 224, h = 192; return true;  // the dig
       case groove::OFFICE: x = 8, y = 24, w = 224, h = 48; return true;                    // the wall over the desk
@@ -1374,17 +1500,17 @@ private:
     if (cracks()) return pick({"HOLD A CRACK TO OPEN IT", "FIX MENDS THE GLASS"});
     switch (screen_) {
       case groove::DRUMS:
-        return pick({"PICK A VERB, THEN A PART", "TAP A CARTRIDGE TO LOAD IT", "DRAG A COIL: PITCH, DECAY", "USE THE FLYWHEEL: ON, OFF", "KICK IT IF IT MISBEHAVES",
+        return pick({"PICK A VERB, THEN A PART", "TAP A CARTRIDGE TO LOAD IT", "DRAG A COIL: PITCH, DECAY", "USE THE FLYWHEEL: ON, OFF", "KICK A PART: IT CHANGES", "HOLD A PART: IT BREAKS",
                      "HOLD THE SHELF TO CRACK IT"});
       case groove::CHORDS:
         return pick({"STEER THE DIGGER WITH THE PAD", "FLAG: THIS SPOT IS THE BAR NOW", "DEEPER EARTH, RICHER CHORDS", "PUMP A BUG FOUR TIMES",
-                     "A GEM PICKS THE STYLE", "LAMP AND AIR: THE SOUND", "HOLD THE DIG TO CRACK IT"});
+                     "A GEM PICKS THE STYLE", "DEEP DOWN THE LAMP DIMS", "COME UP FOR AIR: LONG CHORDS", "BUGS NEAR: THE CHORDS BITE", "HOLD THE DIG TO CRACK IT"});
       case groove::OFFICE:
-        return pick({"TAP A SLOT: A SHEET IN OR OUT", "- AND +: A MACHINE'S PACE", "PAPER AND INK: THE SOUND", "ROOM: WHERE THE DESK IS",
+        return pick({"TAP A DAY: BOOK THE MACHINE", "- AND +: A MACHINE'S PACE", "PAPER AND INK: THE SOUND", "CORNER, OPEN PLAN, CELLAR", "PRIORITIZE: ALL RESHUFFLED",
                      "HOLD THE WALL TO CRACK IT"});
       case groove::ARPS:
-        return pick({"DRAG THE PLANE: IT FIRES", "SHOOT AN ALIEN: A NOTE", "SHOOT A STAR: NOTE OFF", "LEFT-RIGHT: THE ARP'S SHAPE",
-                     "UP-DOWN: THE ARP'S SPAN", "HANGAR: ANOTHER PLANE", "HOLD THE SCORE TO CRACK IT"});
+        return pick({"DRAG THE PLANE: IT FIRES", "SHOOT AN ALIEN: A NOTE", "SHOOT A STAR: NOTE OFF", "FLY HIGH: HIGHER NOTES",
+                     "SIDEWAYS: PLAIN, BOUNCE, ECHO", "HANGAR: ANOTHER PLANE", "HOLD THE SCORE TO CRACK IT"});
       case groove::MELODY:
         return pick({"TAP A LANE AS ITS ARROW HITS", "A COMBO MAKES THE MELODY LUSH", "CAUGHT STEPS STAY IN THE LOOP", "LIGHTS AND SMOKE: THE SOUND",
                      "HOLD THE SCORE TO CRACK IT"});
@@ -1394,6 +1520,8 @@ private:
       case HOME: return pick({"TAP AN APP TO OPEN IT", "DRAG AN APP UP: LOUDER", "HOLD THE TOP TO CRACK IT"});
       case OPTIONS: return pick({"TAP A ROW, THEN - OR +", "SAVE KEEPS IT ON THE SIM"});
       case ABOUT: return "HOLD THE TEXT TO CRACK IT";
+      case CALL:
+        return band_.call() == Band::RINGING ? pick({"PICK UP: THE GROOVE ANSWERS", "IGNORE IT: IT RINGS OUT"}) : "BACK ON THE ONE";
       default: return pick({"TAP THE STEPS", "HOLD THE TOP TO CRACK IT"});
     }
   }
@@ -1460,6 +1588,10 @@ private:
   Host& host_;
   uint32_t lastDoze_ = 0;
   int screen_ = HOME, next_ = HOME, slot_ = 0, row_ = ROW_TEMPO, optionsFrom_ = HOME;
+  int callFrom_ = HOME, caller_ = 3, picked_ = -1;
+  uint32_t nextRing_ = 0, lastFlash_ = 0;
+  int lightBase_ = -1, lightLast_ = 0, shade_ = 0;
+  bool callShown_ = false;
   int wipe_ = 0;
   uint32_t frames_ = 0;
   // the finger
@@ -1479,11 +1611,11 @@ private:
   Lcd lcd_;
   Pad pad_[2];
   Lab lab_{p_, chr_, band_};
-  Arcade arcade_{p_, band_};
+  Arcade arcade_{p_, chr_, band_};
   Office office_{p_, chr_, band_};
   Modem modem_{p_, band_};
-  Dance dance_{p_, band_};
-  Jets jets_{p_, band_};
+  Dance dance_{p_, chr_, band_};
+  Jets jets_{p_, chr_, band_};
   bool shaken_ = false;
   // the apps' minute
   uint32_t now_ = 0, touchedAt_[Band::TRACKS] = {};

@@ -290,6 +290,7 @@ void setup() {
   // core 0: free with the radio off, so the shell has core 1 to itself
   xTaskCreatePinnedToCore(audioTask, "audio", 8192, nullptr, 5, nullptr, 0);
 
+  analogSetPinAttenuation(cyd::LDR, ADC_0db);  // as the hardware test reads it
   tiles::ink(*chr);
   shell = new Shell(*ppu, *chr, *band, handset);
   shell->begin(prefs.getUChar("slot", 0) % groove::SIM_SLOTS);
@@ -324,6 +325,7 @@ void loop() {
   static uint32_t nextFrame = 0;
   if (int32_t(ms - nextFrame) >= 0) {
     nextFrame = ms + 33;
+    shell->light(analogRead(cyd::LDR), ms);
     shell->frame(ms);
     flush();
   }

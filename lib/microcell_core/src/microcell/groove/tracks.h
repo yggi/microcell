@@ -59,8 +59,21 @@ static constexpr uint8_t DRUM_WHEELS[KNOBS] = {0x40, 0x24, 0xB0, 0x1A};  // 4 ki
 inline constexpr uint8_t wheel(int pegs, int turn) { return uint8_t((pegs & 15) << 4 | (turn & 15)); }
 inline constexpr int wheelPegs(uint8_t w) { return w >> 4; }
 inline constexpr int wheelTurn(uint8_t w) { return w & 15; }
+// Which drum each part plays: the high nibble of the pattern's steps 0..3 (step v for part v),
+// kept when the wheels change; 0 the part's own drum. The hammer: kick, low tom, high tom, crash;
+// the vent: snare, clap, open hat, low tom; the coils: hat, open hat, crash, clap; the tanks: the
+// kit's twelve effects.
+static constexpr int DRUM_VARIANTS[KNOBS] = {4, 4, 4, 12};
+inline uint8_t drumNote(const uint8_t pattern[16], int part) {
+  static const uint8_t NOTES[3][4] = {{36, 41, 48, 49}, {38, 39, 46, 45}, {42, 46, 49, 39}};
+  const int v = (pattern[part] >> 4) % DRUM_VARIANTS[part];
+  return part < 3 ? NOTES[part][v] : uint8_t(60 + v);
+}
+inline void setDrumVariant(uint8_t pattern[16], int part, int variant) {
+  pattern[part] = uint8_t((pattern[part] & 0x0F) | (variant % DRUM_VARIANTS[part]) << 4);
+}
 inline void wheelsPattern(const uint8_t knob[KNOBS], uint8_t pattern[16]) {
-  memset(pattern, 0, 16);
+  for (int i = 0; i < 16; ++i) pattern[i] = uint8_t(i < KNOBS ? pattern[i] & 0xF0 : 0);  // the parts' drums stay
   for (int v = 0; v < KNOBS; ++v) {
     const uint32_t mask = mc::seq::euclidMask(16, uint8_t(wheelPegs(knob[v])), uint8_t(wheelTurn(knob[v])));
     for (int i = 0; i < 16; ++i)
@@ -71,10 +84,11 @@ inline void wheelsPattern(const uint8_t knob[KNOBS], uint8_t pattern[16]) {
 // What a step holds, by role:
 //   BASS    0 rest (the note stops), 1..14 the chord's root + (v - 1) scale degrees; +0x80 an
 //           accent, +0x40 a slide (the note before is held under it: legato, gliding)
-//   CHORDS  0 nothing, 1 strike the bar's chord, 2 let it ring on
-//   DRUMS   KICK | SNARE | HAT | ZAP
+//   CHORDS  0 nothing, 1 strike the bar's chord (voiced close), 2 let it ring on, 3..7 one tone of
+//           it, broken (3 the lowest, upward)
+//   DRUMS   KICK | SNARE | HAT | ZAP (the low nibble; steps 0..3's high nibble: the parts' drums)
 //   MELODY  0 rest, 1..4 the chord's tone v - 1, an octave up
-//   ARPS    0 rest, 1 the next note of the chord's arpeggio (its shape and span: knobs 2 and 3)
+//   ARPS    0 rest (or an echo, by knob 2), 1..12 a rung of the chord's ladder (see arpNote)
 //   NOISE   0 rest, 1 a burst, 2 a long one
 //   OFFICE  see above: eight steps of four machines, and their paces
 inline void demoPattern(Role r, uint8_t out[16]) {
@@ -83,7 +97,7 @@ inline void demoPattern(Role r, uint8_t out[16]) {
       {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
       {KICK | HAT, 0, HAT, 0, SNARE | HAT, 0, HAT, KICK, KICK | HAT, 0, HAT | ZAP, 0, SNARE | HAT, 0, HAT, HAT},
       {3, 0, 0, 2, 0, 0, 1, 0, 0, 0, 2, 0, 3, 0, 0, 0},
-      {1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 0, 1},
+      {1, 2, 3, 4, 0, 3, 2, 0, 1, 2, 3, 5, 0, 4, 0, 3},
       {0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 1, 0},
       {1 | 8, 0, 4, 2, 1, 2, 4 | 8, 0, 1, 1, 1, 1, 0, 0, 0, 0},  // bin, stamp, stapler, shredder; paces 1/8
   };
@@ -94,7 +108,7 @@ inline void demoPattern(Role r, uint8_t out[16]) {
 // pitched roles, rhythm kits for DRUMS.
 inline uint8_t soundPreset(Role r, uint8_t sound) {
   static const uint8_t M[ROLE_COUNT][3] = {
-      {6, 2, 3},     // BASS: SID Filter Bass, Triangle Bass, Periodic Bass
+      {6, 6, 2},     // BASS: (the phone's own DTMF line, not a chip), SID Filter Bass, Triangle Bass
       {7, 4, 10},    // CHORDS: PWM Strings, C64 Chord Arp, Power Fifths
       {0, 1, 5},     // DRUMS: NES, C64, Amiga crunch kits
       {0, 8, 5},     // MELODY: NES Lead, Game Boy Wave, SID Sync Lead
@@ -104,6 +118,33 @@ inline uint8_t soundPreset(Role r, uint8_t sound) {
   };
   return M[r][sound % 3];
 }
+
+// A chord voiced close: each tone moved by octaves into middle C's octave (60..71) and sorted, so
+// one chord moves to the next by steps, the way a player's hand would (voice leading), not by
+// the root's leaps. Returns how many (3, or 4 for a seventh).
+inline int voicedChord(const Settings& s, Chord c, uint8_t out[4]) {
+  uint8_t ns[4];
+  const int n = chordNotes(s, c, 4, ns);
+  for (int i = 0; i < n; ++i) {
+    int v = ns[i];
+    while (v >= 72) v -= 12;
+    while (v < 60) v += 12;
+    out[i] = uint8_t(v);
+    for (int j = i; j > 0 && out[j] < out[j - 1]; --j) {
+      const uint8_t t = out[j];
+      out[j] = out[j - 1], out[j - 1] = t;
+    }
+  }
+  return n;
+}
+
+// The jets' arp: a step's value is a rung of the chord's ladder (1 its root an octave up, then
+// each chord tone above it), so a line written once follows every chord. Knob 2 is how the gaps
+// between the steps are filled: PLAIN, BOUNCE (every other note an octave up) or ECHO (a rest
+// repeats the note two steps back, softer), as the NES composers faked a delay.
+enum ArpMotion : uint8_t { PLAIN = 0, BOUNCE, ECHO };
+inline ArpMotion arpMotion(const Track& t) { return ArpMotion(t.knob[2] * 3 / 256); }
+inline uint8_t arpNote(const uint8_t ns[4], int n, int rung) { return uint8_t(ns[rung % n] + 12 * (1 + rung / n)); }
 
 // What one step of a track plays, into anything with noteOn(note, vel), noteOff(note),
 // hit(note, vel) and allNotesOff() (a chip, or a recorder in tests). `step` counts from the start.
@@ -122,37 +163,38 @@ inline void play(Role r, const Track& t, const Settings& s, uint32_t step, Out& 
       if (!(v & 0x40)) out.allNotesOff();
       out.noteOn(uint8_t(note(s, chord.degree + ((v & 0x3F) - 1), 2)), (v & 0x80) ? 127 : 96);
       return;
-    case CHORDS:
-      if (v == 1 || (step % 16 == 0 && v)) {
+    case CHORDS: {  // 1 strikes the chord, 2 holds it (struck again on a bar's one), 3..7 a tone of it broken
+      uint8_t vs[4];
+      const int vn = voicedChord(s, chord, vs);
+      if (v == 1 || (step % 16 == 0 && v == 2)) {
         out.allNotesOff();
-        for (int i = 0; i < n && i < 3; ++i) out.noteOn(ns[i], 80);
+        for (int i = 0; i < vn; ++i) out.noteOn(vs[i], vn > 3 ? 70 : 80);
+      } else if (v >= 3 && v <= 7) {
+        out.allNotesOff();
+        const int k = v - 3;
+        out.noteOn(uint8_t(vs[k % vn] + 12 * (k / vn)), 84);
       }
       return;
+    }
     case DRUMS:
       for (int i = 0; i < 4; ++i)
-        if (v >> i & 1) out.hit(DRUM_NOTES[i], i == 2 ? 70 : 110);
+        if (v >> i & 1) out.hit(drumNote(t.pattern, i), i == 2 ? 70 : 110);
       return;
     case MELODY:
       if (!v) return;
       out.allNotesOff();
       out.noteOn(uint8_t(ns[(v - 1) % n] + 12), 90);
       return;
-    case ARPS: {  // knob 2 the arp's shape, knob 3 its span (128 each as built: up, two octaves)
-      if (!v) return;
-      out.allNotesOff();
-      const int len = n * (1 + t.knob[3] * 3 / 256);
-      int i;
-      switch (t.knob[2] * 4 / 256) {
-        case 0: i = len - 1 - int(step % uint32_t(len)); break;  // down
-        case 1: {                                                 // up and down
-          const int p = len > 1 ? 2 * len - 2 : 1, k = int(step % uint32_t(p));
-          i = k < len ? k : p - k;
-          break;
-        }
-        case 2: i = int(step % uint32_t(len)); break;                   // up
-        default: i = int((step * 5 + step / 3) % uint32_t(len)); break;  // leaping
+    case ARPS: {
+      const ArpMotion m = arpMotion(t);
+      if (!v) {  // the echo of the note two steps back
+        const uint8_t back = t.pattern[(step + 14) % 16];
+        if (m == ECHO && back && back <= 12) out.allNotesOff(), out.noteOn(arpNote(ns, n, back - 1), 40);
+        return;
       }
-      out.noteOn(uint8_t(ns[i % n] + 12 * (1 + i / n)), 70);
+      out.allNotesOff();
+      const int rung = (v - 1) % 12;
+      out.noteOn(uint8_t(arpNote(ns, n, rung) + (m == BOUNCE && step % 2 ? 12 : 0)), 72);
       return;
     }
     case OFFICE:  // a machine's hit is note 0..3

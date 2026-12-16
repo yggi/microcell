@@ -12,8 +12,14 @@
 // it pops, with a chord stab). Bugs roam the tunnels and catch the digger (back to the surface);
 // a rock falls when the earth under it is dug away, and lands with a crash (squashing a bug, or
 // the digger). Gems change colour as they glow; digging one up picks the chords' style by its
-// colour then: ruby stabs, sapphire pads, emerald plays the off-beats (and the sound with it).
-// The four flags show the chord loop in the ground; the line under the field names them.
+// colour then: ruby stabs, sapphire pads, emerald plays the off-beats, topaz breaks the chord
+// (low, high, middle, high, as the NES accompaniments did), amethyst runs it up like a harp. The
+// four flags show the chord loop in the ground; the line under the field names them.
+//
+// The chords' sound is played by the dig itself, three gauges beside the button: LAMP (how deep
+// the digger is: the deeper, the darker the chords, their cutoff), AIR (filled at the surface,
+// breathed away underground: the chords ring long or get short of breath, their decay) and
+// BUGS (how close the nearest bug is: the tension, the filter's resonance).
 //
 // The groove it writes: the shared chord loop (Settings::loop, a bar a flag) and the CHORDS
 // track's pattern and sound. Pure.
@@ -34,12 +40,13 @@ public:
   static constexpr int FX = 8, FY = 16;           // its top left on the screen
   static constexpr int MSG_ROW = 26, BARS_ROW = 27, PAD_ROW = 28;
   static constexpr uint8_t SPRITE = 40;           // 40..63
+  static constexpr int PAD_X = 4, ACT_X = 17, GAUGE_ROW = 33;  // the cross 8 x 8 cells, the button, the gauges
   enum Dir : int8_t { NONE = -1, UP = 0, RIGHT, DOWN, LEFT };
-  enum Style : uint8_t { STAB = 0, PAD, OFFBEAT, STYLES };
+  enum Style : uint8_t { STAB = 0, PAD, OFFBEAT, BROKEN, HARP, STYLES };
   static constexpr int BUGS = 2, ROCKS = 4, GEMS = 3;
   static constexpr uint32_t SAY_MS = 1800;
 
-  Arcade(Ppu& p, Band& band) : p_(p), band_(band) { newField(); }
+  Arcade(Ppu& p, tiles::Chr& chr, Band& band) : p_(p), chr_(chr), band_(band) { newField(); }
 
   // The chord a spot stands for: its column's degree, its layer's colour. The surface is none.
   static bool chordAt(int cx, int cy, groove::Chord& c) {
@@ -51,6 +58,7 @@ public:
   static int layerOf(int cy) { return cy <= 3 ? groove::TRIAD : (cy <= 6 ? groove::SEVENTH : (cy <= 9 ? groove::SUS4 : groove::SUS2)); }
 
   void enter() {
+    tiles::inkPlayfield(chr_);  // the pad's tiles: the phone's panels borrow them
     // the flags where the loop's chords are (unless one already stands on its chord)
     const groove::Settings& s = band_.sim.settings;
     for (int b = 0; b < 4; ++b) {
@@ -82,15 +90,14 @@ public:
   // --- input ---
   // The D-pad held one way (or let go: NONE).
   void steer(Dir d) { want_ = d; }
-  // Where on the screen is the D-pad's way, or -1 outside it; the action button is 4, the
-  // knobs under it LAMP 5 and AIR 6.
-  static constexpr int ACT = 4, LAMP = 5, AIR = 6;
+  // Where on the screen is the D-pad's way, or -1 outside it; the action button is 4.
+  static constexpr int ACT = 4;
   static int padAt(int x, int y) {
     const int cx = x / TILE, cy = y / TILE;
     if (cy < PAD_ROW || cy > 35) return -1;
-    if (cx >= 18 && cx <= 28) return cy < PAD_ROW + 4 ? ACT : (cy < PAD_ROW + 6 ? LAMP : AIR);
-    if (cx > 16) return -1;
-    const int dx = x - 68, dy = y - 256;
+    if (cx >= ACT_X) return cx <= ACT_X + 11 && cy < PAD_ROW + 4 ? ACT : -1;
+    if (cx > PAD_X + 9) return -1;
+    const int dx = x - (PAD_X + 4) * TILE, dy = y - (PAD_ROW + 4) * TILE;
     if (dx * dx + dy * dy < 64) return -1;  // the hub
     return (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? LEFT : RIGHT) : (dy < 0 ? UP : DOWN);
   }
@@ -172,41 +179,31 @@ public:
       if (b == playing) p_.fill(F, x, BARS_ROW, 7, 1, cell(' ', 6));
       textCentered(p_, F, x, 7, BARS_ROW, t, b == playing ? 6 : 0, b == playing);
     }
-    // the D-pad and the action button
+    // the D-pad (one cross: a quarter of it flipped four ways, the arm held lit) and the button
     p_.fill(F, ox, PAD_ROW, COLS, 8, 0);
-    const bool upDown = held_ == UP, rightDown = held_ == RIGHT, downDown = held_ == DOWN, leftDown = held_ == LEFT;
-    block(p_, F, ox + 6, PAD_ROW, 5, 3, 6, upDown);
-    block(p_, F, ox + 6, PAD_ROW + 5, 5, 3, 6, downDown);
-    block(p_, F, ox + 1, PAD_ROW + 2, 5, 4, 6, leftDown);
-    block(p_, F, ox + 11, PAD_ROW + 2, 5, 4, 6, rightDown);
-    text(p_, F, ox + 8, PAD_ROW + 1, "^", 6, true);
-    text(p_, F, ox + 8, PAD_ROW + 6, "V", 6, true);
-    p_.put(F, ox + 3, PAD_ROW + 3, cell(tiles::ARROW_L, 6));
-    p_.put(F, ox + 13, PAD_ROW + 3, cell(tiles::ARROW_R, 6));
-    block(p_, F, ox + 18, PAD_ROW, 11, 4, 6, actDown_);
-    p_.fill(F, ox + 19, PAD_ROW + 1, 9, 2, cell(' ', 6));
+    for (int ty = 0; ty < 8; ++ty)
+      for (int tx = 0; tx < 8; ++tx) {
+        const int qx = tx < 4 ? tx : 7 - tx, qy = ty < 4 ? ty : 7 - ty;
+        const bool vArm = tx >= 2 && tx <= 5 && (ty <= 2 || ty >= 5) && !((tx == 2 || tx == 5) && (ty == 2 || ty == 5));
+        const bool hArm = ty >= 2 && ty <= 5 && (tx <= 2 || tx >= 5) && !((tx == 2 || tx == 5) && (ty == 2 || ty == 5));
+        const int arm = vArm ? (ty < 4 ? UP : DOWN) : (hArm ? (tx < 4 ? LEFT : RIGHT) : NONE);
+        const uint16_t base = arm != NONE && arm == held_ ? tiles::DPAD_PRESSED : tiles::DPAD;
+        p_.put(F, ox + PAD_X + tx, PAD_ROW + ty, cell(uint16_t(base + qy * 16 + qx), 6, uint16_t((tx >= 4 ? HFLIP : 0) | (ty >= 4 ? VFLIP : 0))));
+      }
+    block(p_, F, ox + ACT_X, PAD_ROW, 12, 4, 6, actDown_);
+    p_.fill(F, ox + ACT_X + 1, PAD_ROW + 1, 10, 2, cell(' ', 6));
     const char* label = bugAhead() >= 0 ? "PUMP" : "FLAG";
-    textCentered(p_, F, ox + 19, 9, PAD_ROW + 1, label, 6, true);
-    textCentered(p_, F, ox + 19, 9, PAD_ROW + 2, bugAhead() >= 0 ? "THE BUG" : "BAR HERE", 6, true);
-    const groove::Track& ch = band_.sim.tracks[groove::CHORDS];
-    for (int k = 0; k < 2; ++k) {  // the lamp and the air hose
-      const int y = PAD_ROW + 5 + k * 2;
-      const uint8_t v = ch.knob[k ? 3 : 0];
-      text(p_, F, ox + 18, y, k ? "AIR" : "LAMP", 0);
-      p_.fill(F, ox + 22, y, 7, 1, cell(tiles::RULE, 0));
-      p_.put(F, ox + 22 + v * 6 / 255, y, cell(tiles::SOLID3, 0));
+    textCentered(p_, F, ox + ACT_X + 1, 10, PAD_ROW + 1, label, 6, true);
+    textCentered(p_, F, ox + ACT_X + 1, 10, PAD_ROW + 2, bugAhead() >= 0 ? "THE BUG" : "BAR HERE", 6, true);
+    // the gauges the dig plays the chords' sound with
+    static const char* const GAUGES[3] = {"LAMP", "AIR", "BUGS"};
+    const uint8_t gv[3] = {lamp_, air_, danger_};
+    for (int k = 0; k < 3; ++k) {
+      const int y = GAUGE_ROW + k, lit = (gv[k] * 7 + 127) / 255;
+      text(p_, F, ox + ACT_X, y, GAUGES[k], 0);
+      for (int i = 0; i < 7; ++i) p_.put(F, ox + ACT_X + 5 + i, y, cell(uint16_t(tiles::SLIDER + (i < lit ? 2 : 0)), 0));
     }
     return changed;
-  }
-  // The digger's knobs, dragged at x: LAMP (the headlamp: the chords' cutoff, knob 0) and AIR
-  // (the air hose: how long they breathe, their decay, knob 3). True if the groove changed.
-  bool knob(int which, int x) {
-    int v = (x - 22 * TILE) * 255 / (6 * TILE);
-    v = v < 0 ? 0 : (v > 255 ? 255 : v);
-    uint8_t& k = band_.sim.tracks[groove::CHORDS].knob[which == LAMP ? 0 : 3];
-    if (k == v) return false;
-    k = uint8_t(v);
-    return true;
   }
   void pressAct(bool down) { actDown_ = down; }
   void heldPad(int d) { held_ = d; }
@@ -222,6 +219,9 @@ public:
   void digAt(int cx, int cy) { dig(cx, cy); }
   int rockY(int i) const { return rocks_[i].y; }
   int found() const { return found_; }
+  uint8_t lamp() const { return lamp_; }
+  uint8_t air() const { return air_; }
+  uint8_t danger() const { return danger_; }
   void putGem(int i, int cx, int cy) { gems_[i].cx = int8_t(cx), gems_[i].cy = int8_t(cy); }
 
 private:
@@ -239,9 +239,10 @@ private:
   struct Gem {
     int8_t cx = 0, cy = 0;
   };
-  static constexpr uint8_t GEM_COLOUR[STYLES] = {look::m(2, look::RED), look::m(2, look::BLUE), look::m(2, look::GREEN)};  // ruby, sapphire, emerald
-  static constexpr const char* GEM_NAMES[STYLES] = {"RUBY", "SAPPHIRE", "EMERALD"};
-  static constexpr const char* STYLE_NAMES[STYLES] = {"THE CHORDS STAB", "THE CHORDS PAD", "THE OFF-BEATS"};
+  static constexpr uint8_t GEM_COLOUR[STYLES] = {look::m(2, look::RED), look::m(2, look::BLUE), look::m(2, look::GREEN), look::m(2, look::AMBER),
+                                                 look::m(2, look::VIOLET)};  // ruby, sapphire, emerald, topaz, amethyst
+  static constexpr const char* GEM_NAMES[STYLES] = {"RUBY", "SAPPHIRE", "EMERALD", "TOPAZ", "AMETHYST"};
+  static constexpr const char* STYLE_NAMES[STYLES] = {"THE CHORDS STAB", "THE CHORDS PAD", "THE OFF-BEATS", "THE CHORD BREAKS", "THE HARP RUNS"};
 
   bool dug(int cx, int cy) const { return cx >= 0 && cy >= 0 && cx < CW && cy < CH && (cy == 0 || (dug_[cy] >> cx & 1)); }
   void dig(int cx, int cy) {
@@ -253,6 +254,11 @@ private:
     return false;
   }
   bool open(int cx, int cy) const { return cx >= 0 && cy >= 0 && cx < CW && cy < CH && !rockAt(cx, cy); }
+  static int isqrt(int v) {
+    int r = 0;
+    while ((r + 1) * (r + 1) <= v) ++r;
+    return r;
+  }
   uint32_t rand_() { return seed_ = seed_ * 1664525u + 1013904223u, seed_ >> 8; }
 
   void say(const char* said, const char* value) {
@@ -290,8 +296,10 @@ private:
         {1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0},  // stabs
         {1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2},  // a pad: struck on the one, let ring
         {0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0},  // the off-beats
+        {3, 5, 4, 5, 3, 5, 4, 5, 3, 5, 4, 5, 3, 5, 4, 5},  // broken: low, high, middle, high
+        {3, 4, 5, 6, 7, 0, 6, 0, 3, 4, 5, 6, 7, 6, 5, 4},  // a harp run up and down
     };
-    static const uint8_t SOUND[STYLES] = {2, 0, 1};  // power fifths, strings, the C64 arp
+    static const uint8_t SOUND[STYLES] = {2, 0, 1, 2, 1};  // power fifths, strings, the C64 arp
     groove::Track& tr = band_.sim.tracks[groove::CHORDS];
     memcpy(tr.pattern, P[st], 16);
     tr.sound = SOUND[st];
@@ -431,6 +439,20 @@ private:
         default: break;
       }
     }
+    // the gauges: the dig plays the chords' sound (only the sound: nothing to keep)
+    lamp_ = uint8_t(230 - (y_ * 176) / ((CH - 1) * 16));
+    if (y_ == 0) air_ = uint8_t(air_ > 247 ? 255 : air_ + 8);
+    else if (f % 2 == 0 && air_) --air_;
+    int near = 1 << 30;
+    for (int i = 0; i < BUGS; ++i)
+      if (bugs_[i].alive) {
+        const int dx = bugs_[i].x - x_, dy = bugs_[i].y - y_, d2 = dx * dx + dy * dy;
+        near = d2 < near ? d2 : near;
+      }
+    const int want = near >= 96 * 96 ? 0 : 255 - int(255 * isqrt(near) / 96);
+    danger_ = uint8_t(danger_ + (want - danger_) / 4);
+    groove::Track& ct = band_.sim.tracks[groove::CHORDS];
+    ct.knob[0] = lamp_, ct.knob[1] = uint8_t(96 + danger_ * 159 / 255), ct.knob[3] = uint8_t(40 + air_ * 215 / 255);
     // a step heard where the digger stands now, named on the line when nothing else is said
     if (now_ - saidAt_ >= SAY_MS) {
       groove::Chord c;
@@ -473,7 +495,9 @@ private:
   }
 
   Ppu& p_;
+  tiles::Chr& chr_;
   Band& band_;
+  uint8_t lamp_ = 230, air_ = 255, danger_ = 0;
   uint16_t dug_[CH] = {};
   int x_ = 0, y_ = 0, lastDugX_ = -1, lastDugY_ = -1, pops_ = 0, found_ = 0, held_ = -1;
   int8_t dir_ = DOWN, want_ = NONE;

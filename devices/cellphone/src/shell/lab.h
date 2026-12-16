@@ -160,6 +160,12 @@ public:
         return true;
       }
       case USE:
+        if (v >= 0 && (band_.broken() >> v & 1)) {  // a broken part mended
+          band_.setBroken(uint8_t(band_.broken() & ~(1 << v)));
+          snprintf(b, sizeof b, "THE %s IS MENDED", PART_NAMES[v]);
+          say(b, "BACK ON ITS WHEEL");
+          return false;
+        }
         if (s == FLYWHEEL) {
           tr.mute ^= 1;
           say(tr.mute ? "THE MACHINE WINDS DOWN." : "IT'S ALIVE! IT'S ALIVE!", tr.mute ? "THE MACHINE IS OFF" : "THE MACHINE IS RUNNING");
@@ -169,16 +175,49 @@ public:
         fired_[v] = 0;
         say(USES[v], val);
         return false;
-      case KICK: {
-        for (int k = 0; k < groove::KNOBS; ++k) tr.knob[k] = groove::wheel(groove::wheelPegs(tr.knob[k]), int(rand_() % 16));
-        changed();
+      case KICK: {  // percussive maintenance: what is kicked comes out different
         shake_ = 10;
         band_.touchSound(Band::CRACK, 200);
+        if (s >= WHEEL0 && s <= WHEEL3) {  // a wheel: its pegs fall where they fall
+          tr.knob[v] = groove::wheel(int(rand_() % 13) + (v == 2 ? 3 : 1), int(rand_() % 16));
+          changed();
+          wheelText(v, val);
+          snprintf(b, sizeof b, "THE %s WHEEL SPINS LOOSE!", PART_NAMES[v]);
+          say(b, val);
+          return true;
+        }
+        if (v >= 0) {  // a part: it sounds different now
+          groove::setDrumVariant(tr.pattern, v, int(rand_() % uint32_t(groove::DRUM_VARIANTS[v])));
+          band_.preview(groove::DRUMS, uint8_t(1 << v));
+          fired_[v] = 0;
+          snprintf(b, sizeof b, "CLANG! THE %s SOUNDS ODD", PART_NAMES[v]);
+          say(b, "KICK IT AGAIN, OR LEAVE IT");
+          return true;
+        }
+        for (int k = 0; k < groove::KNOBS; ++k) tr.knob[k] = groove::wheel(groove::wheelPegs(tr.knob[k]), int(rand_() % 16));
+        changed();
         say("PERCUSSIVE MAINTENANCE!", "EVERY WHEEL KNOCKED ROUND");
         return true;
       }
       default: return false;
     }
+  }
+
+  // A part held down: it breaks (and fires when it likes, not when its wheel says) until USE
+  // mends it. True if something broke.
+  bool hold(int id, uint32_t ms) {
+    now_ = ms;
+    if (id < 0 || id >= SPOTS) return false;
+    const Spot s = Spot(id);
+    const int v = s >= WHEEL0 && s <= WHEEL3 ? s - WHEEL0 : (s <= TANKS ? int(s) : -1);
+    if (v < 0) return false;
+    band_.setBroken(uint8_t(band_.broken() | 1 << v));
+    shake_ = 16;
+    band_.touchSound(Band::CRACK, 60);
+    char b[40];
+    snprintf(b, sizeof b, "KRRRK! THE %s BREAKS", PART_NAMES[v]);
+    say(b, "USE IT TO MEND IT");
+    return true;
   }
 
   // The screen at column `ox`: the cellar, its wheels and what moves, the sentence line, the verbs

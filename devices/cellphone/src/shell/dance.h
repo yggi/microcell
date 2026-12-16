@@ -8,11 +8,12 @@
 // Skill is rewarded: the combo (steps caught in a row) makes the dancer's form, and the form the
 // melody's sound (Band::setLush): from 4 in a row it shines (vibrato, longer notes), from 12 it
 // doubles (unison), from 24 it echoes (a dotted-eighth echo, the pulse width moving). A miss
-// starts over. The chart gets busier as the form grows: quarters first, then eighths, then
-// sixteenths. The other apps are the backing: the dance does not play alone, and every step
-// caught keeps the band awake. The knobs under the floor: LIGHTS (the melody's cutoff) and SMOKE
-// (its decay). Arrows are coloured by their beat, as dance mats do: quarters red, eighths blue,
-// sixteenths yellow. Pure.
+// starts over. The chart is gentle: half the beats to start, every beat from the first form, a
+// few off-beat eighths from the second, never sixteenths; an arrow takes twelve sixteenths to
+// rise, and a step counts half a sixteenth either side as PERFECT, more as GOOD. The other apps
+// are the backing, and every step caught keeps the band awake. The knobs under the floor: LIGHTS
+// (the melody's cutoff) and SMOKE (its decay). Arrows are big (32 x 32) and coloured by their
+// beat: on the beat red, between blue. Pure.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -26,49 +27,51 @@ using namespace mc::ppu;
 
 class Dance {
 public:
-  static constexpr int LANES = 4, LOOK = 8, ARROWS = 16;
-  static constexpr int TARGET_Y = 60, PX_STEP = 22;  // the targets' centre; an arrow rises 22 px a step
-  static constexpr int HEAD_ROW = 2, FLOOR_ROW = 5, FLOOR_END = 32, KNOB_ROW = 32;
+  static constexpr int LANES = 4, LOOK = 12, ARROWS = 6;
+  static constexpr int TARGET_ROW = 6, TARGET_Y = TARGET_ROW * TILE + 16, PX_STEP = 16;  // an arrow rises 16 px a step
+  static constexpr int HEAD_ROW = 2, FLOOR_ROW = 5, STAGE_END = 11, FLOOR_END = 32, KNOB_ROW = 32;
   static constexpr int LANE_ID = 0, LIGHTS_ID = 10, SMOKE_ID = 11;
-  static constexpr uint8_t SPRITE = 40;  // 40..43 the targets, 44..59 the arrows
+  static constexpr uint8_t SPRITE = 40;  // 40..63: six arrows of four sprites
+  static constexpr float PERFECT_STEPS = 0.5f, GOOD_STEPS = 1.25f, LATE_STEPS = 1.5f;
   enum Judge : uint8_t { NONE = 0, PERFECT, GOOD, MISS };
 
-  Dance(Ppu& p, Band& band) : p_(p), band_(band) {}
+  Dance(Ppu& p, tiles::Chr& chr, Band& band) : p_(p), chr_(chr), band_(band) {}
 
   void enter(uint32_t ms) {
+    tiles::inkPlayfield(chr_);  // the phone's panels borrow these tiles
     for (Arrow& a : arrows_) a.state = GONE;
     combo_ = 0, best_ = 0, score_ = 0, judge_ = NONE, judgeAge_ = 99;
     lastStep_ = band_.step(), stepAt_ = ms;
-    spawned_ = lastStep_;
+    spawned_ = lastStep_ + 4;  // a beat's grace before the first arrow
     band_.setLush(0);
   }
-  void leave() { p_.hideSprites(SPRITE, uint8_t(SPRITE + 4 + ARROWS)); }
+  void leave() { p_.hideSprites(SPRITE, 64); }
 
   void palettes() {
     using namespace look;
-    p_.setBgPalette(1, BLACK, m(0, MAGENTA), m(0, CYAN), WHITE);       // the floor: cycled on the beat
-    p_.setBgPalette(2, m(2, VIOLET), BLACK, m(2, AMBER), WHITE);       // the scoreboard
-    p_.setBgPalette(3, BLACK, m(1, VIOLET), m(2, MAGENTA), WHITE);     // the form's pips
-    p_.setBgPalette(6, BLACK, m(0, GREY), m(2, MAGENTA), WHITE);       // judgements and knobs
-    p_.setSpritePalette(1, 0, BLACK, m(1, RED), m(3, ROSE));           // a quarter
-    p_.setSpritePalette(2, 0, BLACK, m(1, BLUE), m(3, CYAN));          // an eighth
-    p_.setSpritePalette(3, 0, BLACK, m(2, AMBER), m(3, AMBER));        // a sixteenth
-    p_.setSpritePalette(4, 0, m(1, GREY), BLACK, m(0, GREY));          // a target
-    p_.setSpritePalette(5, 0, WHITE, m(2, MAGENTA), WHITE);            // a target lit
+    p_.setBgPalette(1, BLACK, m(0, MAGENTA), m(0, CYAN), WHITE);      // the floor: cycled on the beat
+    p_.setBgPalette(2, m(2, VIOLET), BLACK, m(2, AMBER), WHITE);      // the scoreboard
+    p_.setBgPalette(3, BLACK, m(1, VIOLET), m(2, MAGENTA), WHITE);    // the form's pips, the rails
+    p_.setBgPalette(4, BLACK, m(1, GREY), m(0, GREY), m(1, GREY));    // a target
+    p_.setBgPalette(5, BLACK, WHITE, m(2, MAGENTA), WHITE);           // a target lit
+    p_.setBgPalette(6, BLACK, m(0, GREY), m(2, MAGENTA), WHITE);      // judgements and knobs
+    p_.setSpritePalette(1, 0, BLACK, m(1, RED), m(3, ROSE));          // on the beat
+    p_.setSpritePalette(2, 0, BLACK, m(1, BLUE), m(3, CYAN));         // between
   }
 
-  // What is at (x, y): a lane (the whole column of the floor), a knob, or -1.
+  // What is at (x, y): a lane (the whole column of the stage and the floor), a knob, or -1.
   int hit(int x, int y) const {
     const int cy = y / TILE;
     if (cy >= FLOOR_ROW && cy < FLOOR_END) return LANE_ID + laneAt(x);
     if (cy >= KNOB_ROW && cy < KNOB_ROW + 4) return x < 15 * TILE ? LIGHTS_ID : SMOKE_ID;
     return -1;
   }
+  static int laneCol(int l) { return 2 + l * 7; }                  // a lane's target, its left column
+  static int laneX(int l) { return laneCol(l) * TILE + 16; }       // its centre
   static int laneAt(int x) {
-    const int l = x * LANES / SCREEN_W;
+    const int l = (x - 4) / (7 * TILE);
     return l < 0 ? 0 : (l >= LANES ? LANES - 1 : l);
   }
-  static int laneX(int l) { return 30 + l * 60; }  // a lane's centre
 
   // A touch on `id` (down, or dragged for the knobs), at `ms`. True if the groove changed.
   bool touch(int id, int x, bool first, uint32_t ms) {
@@ -91,14 +94,14 @@ public:
     for (int i = 0; i < ARROWS; ++i) {
       const Arrow& a = arrows_[i];
       if (a.state != COMING || a.lane != lane) continue;
-      const float d = pos - float(a.step);
-      if (d < -1.0f || d > 1.0f) continue;
-      if (best < 0 || (d < 0 ? -d : d) < bestD) best = i, bestD = d < 0 ? -d : d;
+      const float d = pos - float(a.step), ad = d < 0 ? -d : d;
+      if (ad > LATE_STEPS) continue;
+      if (best < 0 || ad < bestD) best = i, bestD = ad;
     }
     if (best < 0) return false;  // stepping off the beat: nothing lost, nothing won
     Arrow& a = arrows_[best];
     a.state = CAUGHT, a.age = 0;
-    const bool perfect = bestD <= 0.35f;
+    const bool perfect = bestD <= PERFECT_STEPS;
     judge_ = perfect ? PERFECT : GOOD, judgeAge_ = 0;
     ++combo_;
     best_ = combo_ > best_ ? combo_ : best_;
@@ -134,7 +137,7 @@ public:
     }
     const float pos = position(ms);
     for (Arrow& a : arrows_) {
-      if (a.state == COMING && pos - float(a.step) > 1.0f) {  // gone past: missed
+      if (a.state == COMING && pos - float(a.step) > LATE_STEPS) {  // gone past: missed
         a.state = MISSED, a.age = 0;
         judge_ = MISS, judgeAge_ = 0, combo_ = 0;
         band_.setLush(0);
@@ -157,12 +160,23 @@ public:
     const bool onBeat = pos - float(s - s % 4) < 0.5f;
     p_.setColour(1, 1, m(onBeat ? 1 : 0, HUES[beat % 6]));
     p_.setColour(1, 2, m(0, HUES[(beat + 3) % 6]));
+    p_.setColour(4, 1, onBeat ? m(2, GREY) : m(1, GREY));  // the targets pulse with the beat
     for (int y = FLOOR_ROW; y < FLOOR_END; ++y)
       for (int x = 0; x < COLS; ++x) {
-        const bool rail = x == 7 || x == 15 || x == 22;  // between the lanes
-        p_.put(B, ox + x, y, rail ? cell(T::SOLID3, 3) : cell((x / 3 + y / 3) % 2 ? T::SOLID1 : T::SOLID2, 1));
+        const bool rail = x == 0 || x == 8 || x == 15 || x == 22 || x == 29;
+        uint16_t c;
+        if (y < STAGE_END) c = cell(0, 1);  // the stage: black, the targets on it
+        else if (rail) c = cell(T::SOLID3, 3);
+        else c = cell(((x + 1) / 4 + (y - STAGE_END) / 4) % 2 ? T::SOLID1 : T::SOLID2, 1);  // the dance floor, big squares
+        p_.put(B, ox + x, y, c);
       }
     p_.fill(F, ox, FLOOR_ROW, COLS, FLOOR_END - FLOOR_ROW, 0);
+    for (int l = 0; l < LANES; ++l) {  // the targets: big outlined arrows on the stage
+      const uint8_t pal = lit_[l] < 5 ? 5 : 4;
+      for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) p_.put(F, ox + laneCol(l) + i, TARGET_ROW + j, targetCell(l, i, j, pal));
+      if (lit_[l] < 99) ++lit_[l];
+    }
     // the scoreboard
     block(p_, F, ox + 1, HEAD_ROW, 28, 3, 2);
     char b[32];
@@ -171,13 +185,15 @@ public:
     static const char* const FORMS[Band::LUSH_MAX + 1] = {"PLAIN", "SHINE", "DOUBLE", "ECHO"};
     textCentered(p_, F, ox + 9, 12, HEAD_ROW + 1, FORMS[band_.lush()], 2, true);
     for (int i = 0; i < Band::LUSH_MAX; ++i) p_.put(F, ox + 23 + i * 2, HEAD_ROW + 1, cell(i < band_.lush() ? T::SOLID3 : T::SOLID1, 3));
-    // the judgement and the combo, in the middle of the floor
-    if (judgeAge_ < 24) {
+    // the judgement and the combo, big, in the middle of the floor
+    if (judgeAge_ < 30) {
       static const char* const SAY[4] = {"", "PERFECT!", "GOOD", "MISS"};
-      textCentered(p_, F, ox, COLS, 18, SAY[judge_], 6);
+      textCentered(p_, F, ox, COLS, 20, SAY[judge_], 6);
       if (combo_ >= 2) {
-        snprintf(b, sizeof b, "%u COMBO", unsigned(combo_));
-        textCentered(p_, F, ox, COLS, 19, b, 6);
+        snprintf(b, sizeof b, "%u", unsigned(combo_ % 1000));
+        const int n = int(strlen(b));
+        for (int i = 0; i < n; ++i) big(p_, F, ox + 15 - n + i * 2, 22, b[i], 6);
+        text(p_, F, ox + 15 + n, 23, "COMBO", 6);
       }
       ++judgeAge_;
     }
@@ -185,19 +201,13 @@ public:
     p_.fill(F, ox, KNOB_ROW, COLS, 4, cell(' ', 6));
     knob(ox + 1, "LIGHTS", tr.knob[0]);
     knob(ox + 16, "SMOKE", tr.knob[3]);
-    // the targets and the arrows
+    // the arrows rising
     const bool show = ox == 0;
-    for (int l = 0; l < LANES; ++l) {
-      Sprite& t = p_.sprite(uint8_t(SPRITE + l));
-      arrow(t, l, laneX(l), TARGET_Y, lit_[l] < 4 ? 5 : 4, show);
-      if (lit_[l] < 99) ++lit_[l];
-    }
     for (int i = 0; i < ARROWS; ++i) {
       const Arrow& a = arrows_[i];
-      Sprite& sp = p_.sprite(uint8_t(SPRITE + 4 + i));
       const int y = TARGET_Y + int((float(a.step) - pos) * PX_STEP);
-      const bool on = show && (a.state == COMING || (a.state == CAUGHT && a.age < 4)) && y < KNOB_ROW * TILE - 8;
-      arrow(sp, a.lane, laneX(a.lane), a.state == CAUGHT ? TARGET_Y - a.age * 3 : y, a.step % 4 == 0 ? 1 : (a.step % 2 == 0 ? 2 : 3), on);
+      const bool on = show && (a.state == COMING || (a.state == CAUGHT && a.age < 5)) && y < KNOB_ROW * TILE - 16;
+      arrow(i, a.lane, laneX(a.lane), a.state == CAUGHT ? TARGET_Y - a.age * 4 : y, a.step % 4 == 0 ? 1 : 2, on);
     }
     (void)frames;
   }
@@ -229,16 +239,16 @@ private:
     uint8_t lane = 0, state = GONE, age = 0;
   };
 
-  // The chart at step `s`: a lane, or -1. Quarters always (but some bars breathe on their last
-  // beat); eighths from the first form on, sixteenths from the second; the lanes walk, mostly
-  // by one, sometimes leaping.
+  // The chart at step `s`: a lane, or -1. Steps on the beat only to start with (the first and
+  // third of a bar, some seconds and fourths), every beat from the first form, a few off-beat
+  // eighths from the second; never sixteenths. The lanes walk, mostly by one, sometimes leaping.
   int chart(uint32_t s) {
     const uint32_t h = look::hash(int(s), 77);
     const uint8_t form = band_.lush();
     bool on = false;
-    if (s % 4 == 0) on = s % 16 != 12 || (h & 1);
-    else if (s % 2 == 0) on = form >= 1 && (h & 3) != 0;
-    else on = form >= 2 && (h & 7) < 2;
+    if (s % 8 == 0) on = true;
+    else if (s % 4 == 0) on = form >= 1 || (h & 3) == 0;
+    else if (s % 2 == 0) on = form >= 2 && (h & 3) == 0;
     if (!on) return -1;
     const int move = int((h >> 4) % 5);  // 0 1 2: down, stay, up; 3 4: a leap
     int l = lastLane_ + (move < 3 ? move - 1 : (move == 3 ? 2 : -2));
@@ -247,17 +257,30 @@ private:
     return lastLane_;
   }
 
-  void arrow(Sprite& s, int lane, int cx, int cy, uint8_t pal, bool on) {
-    if (!on) {
-      s.flags = S_HIDDEN;
-      return;
-    }
-    s.x = int16_t(cx - 8), s.y = int16_t(cy - 8), s.pal = pal;
-    switch (lane) {
-      case 0: s.tile = tiles::SPR_ARROW_LEFT, s.flags = S_BIG; break;
-      case 1: s.tile = tiles::SPR_ARROW_UP, s.flags = S_BIG | S_VFLIP; break;
-      case 2: s.tile = tiles::SPR_ARROW_UP, s.flags = S_BIG; break;
-      default: s.tile = tiles::SPR_ARROW_LEFT, s.flags = S_BIG | S_HFLIP; break;
+  // Lane l's arrow, 32 x 32: its quarter (qx, qy) of the picture, with the flips that turn it.
+  static void quarter(int lane, int qx, int qy, uint16_t& tile, uint8_t& flags) {
+    const bool left = lane == 0 || lane == 3, hflip = lane == 3, vflip = lane == 1;
+    const int sx = hflip ? 1 - qx : qx, sy = vflip ? 1 - qy : qy;
+    tile = uint16_t((left ? tiles::BIG_ARROW_LEFT : tiles::BIG_ARROW_UP) + sy * 32 + sx * 2);
+    flags = uint8_t(S_BIG | (hflip ? S_HFLIP : 0) | (vflip ? S_VFLIP : 0));
+  }
+  static uint16_t targetCell(int lane, int i, int j, uint8_t pal) {
+    const bool left = lane == 0 || lane == 3, hflip = lane == 3, vflip = lane == 1;
+    const int sx = hflip ? 3 - i : i, sy = vflip ? 3 - j : j;
+    return cell(uint16_t((left ? tiles::BIG_ARROW_LEFT : tiles::BIG_ARROW_UP) + sy * 16 + sx), pal, uint16_t((hflip ? HFLIP : 0) | (vflip ? VFLIP : 0)));
+  }
+
+  void arrow(int slot, int lane, int cx, int cy, uint8_t pal, bool on) {
+    for (int q = 0; q < 4; ++q) {
+      Sprite& s = p_.sprite(uint8_t(SPRITE + slot * 4 + q));
+      if (!on) {
+        s.flags = S_HIDDEN;
+        continue;
+      }
+      uint16_t tile;
+      uint8_t flags;
+      quarter(lane, q & 1, q >> 1, tile, flags);
+      s.x = int16_t(cx - 16 + (q & 1) * 16), s.y = int16_t(cy - 16 + (q >> 1) * 16), s.tile = tile, s.flags = flags, s.pal = pal;
     }
   }
 
@@ -269,6 +292,7 @@ private:
   }
 
   Ppu& p_;
+  tiles::Chr& chr_;
   Band& band_;
   Arrow arrows_[ARROWS];
   uint32_t lastStep_ = 0, stepAt_ = 0, spawned_ = 0, score_ = 0;

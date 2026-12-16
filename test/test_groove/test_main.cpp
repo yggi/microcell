@@ -109,9 +109,35 @@ void test_play_by_role() {
   TEST_ASSERT_EQUAL(1, r.ons);
   TEST_ASSERT_EQUAL(note(s, 4, 2), r.lastNote);
   r = Recorder();
-  play(CHORDS, t, s, 32, r);  // bar 2: vi = Am
+  play(CHORDS, t, s, 32, r);  // bar 2: vi = Am, voiced close: C E A
   TEST_ASSERT_EQUAL(3, r.ons);
-  TEST_ASSERT_EQUAL(69, r.notes[0]);
+  TEST_ASSERT_EQUAL(60, r.notes[0]);
+  TEST_ASSERT_EQUAL(64, r.notes[1]);
+  TEST_ASSERT_EQUAL(69, r.notes[2]);
+  r = Recorder();
+  t.pattern[3] = 5;  // a broken tone: the voiced chord's third from below
+  play(CHORDS, t, s, 3, r);  // bar 0: I = C, voiced C E G
+  TEST_ASSERT_EQUAL(1, r.ons);
+  TEST_ASSERT_EQUAL(67, r.lastNote);
+  r = Recorder();
+  t.pattern[3] = 0;
+  Track a;
+  a.pattern[0] = 1, a.pattern[1] = 3;  // the arp's ladder: rung 0 the root an octave up, rung 2 the fifth
+  a.knob[2] = 0;                       // PLAIN
+  play(ARPS, a, s, 0, r);
+  TEST_ASSERT_EQUAL(72, r.lastNote);
+  play(ARPS, a, s, 1, r);
+  TEST_ASSERT_EQUAL(79, r.lastNote);
+  r = Recorder();
+  a.knob[2] = 255;  // ECHO: a rest repeats the note two steps back, softer
+  play(ARPS, a, s, 2, r);
+  TEST_ASSERT_EQUAL(1, r.ons);
+  TEST_ASSERT_EQUAL(72, r.lastNote);
+  TEST_ASSERT_TRUE(r.lastVel < 60);
+  r = Recorder();
+  a.knob[2] = 128;  // BOUNCE: the odd steps an octave up
+  play(ARPS, a, s, 1, r);
+  TEST_ASSERT_EQUAL(91, r.lastNote);
   r = Recorder();
   t.pattern[1] = 0;
   play(MELODY, t, s, 1, r);  // a rest plays nothing
@@ -128,7 +154,7 @@ void test_play_by_role() {
 }
 
 void test_lab_wheels() {
-  uint8_t knob[KNOBS] = {wheel(4, 0), wheel(2, 4), wheel(0, 0), wheel(1, 10)}, pat[16];
+  uint8_t knob[KNOBS] = {wheel(4, 0), wheel(2, 4), wheel(0, 0), wheel(1, 10)}, pat[16] = {};
   wheelsPattern(knob, pat);
   TEST_ASSERT_EQUAL(KICK, pat[0]);
   TEST_ASSERT_EQUAL(KICK | SNARE, pat[4]);
@@ -136,8 +162,16 @@ void test_lab_wheels() {
   TEST_ASSERT_EQUAL(ZAP, pat[10]);
   TEST_ASSERT_EQUAL(KICK | SNARE, pat[12]);
   TEST_ASSERT_EQUAL(0, pat[1]);
+  // a part's drum (the lab's KICK) rides in the high nibble and outlives the wheels
+  setDrumVariant(pat, 0, 2);
+  TEST_ASSERT_EQUAL(48, drumNote(pat, 0));  // the hammer as a high tom
+  TEST_ASSERT_EQUAL(42, drumNote(pat, 2));  // the coils as they were
+  knob[0] = wheel(3, 1);
+  wheelsPattern(knob, pat);
+  TEST_ASSERT_EQUAL(48, drumNote(pat, 0));
+  TEST_ASSERT_EQUAL(KICK, pat[1] & 0x0F);
   Sim s = freshSim();
-  uint8_t want[16];
+  uint8_t want[16] = {};
   wheelsPattern(s.tracks[DRUMS].knob, want);
   TEST_ASSERT_EQUAL_MEMORY(want, s.tracks[DRUMS].pattern, 16);
 }
