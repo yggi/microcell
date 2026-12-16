@@ -412,6 +412,7 @@ public:
   // Keybed (USB port 0): keys, pitch, mod, sustain, Custom 1-4 pass-through, native Drum pads
   // ===========================================================================================
   void handleKeybedPort(const mc::MidiMsg& ev, uint8_t type) {
+    noteKey(ev);
     bool isNote = (type == 0x90 || type == 0x80);
     // The Launchkey's own Drum pad mode (Shift + Pad 10) plays on Ch 10 -> the drum track
     if (isNote && (ev.status & 0x0F) == 9) {
@@ -791,6 +792,17 @@ public:
   }
   void touchStepLock(uint8_t step, uint8_t enc, int delta) {
     for (int i = 0; i < std::abs(delta); ++i) steps.applyStepPLockEncoder(step & 0x1F, enc & 7, delta > 0 ? 1 : -1, true);
+  }
+  // A step's notes moved a semitone at a time (a chord as a whole), as a touch screen drags it.
+  void touchStepNote(uint8_t step, int delta) {
+    if (!delta || !seq.track(activeTrack).steps[step & 0x1F].active) return;
+    seq.shiftStepNotes(activeTrack, step & 0x1F, delta);
+    char title[20], val[8] = "---";
+    const int16_t fn = seq.stepFirstNote(activeTrack, step & 0x1F);
+    if (fn >= 0) mc::music::formatNote(static_cast<uint8_t>(fn), val, sizeof(val));
+    snprintf(title, sizeof(title), "S%02d NOTE", (step & 0x1F) + 1);
+    showPopup(title, val);
+    padsDirty = true;
   }
   void touchClearStep(uint8_t step, bool whole) {
     char title[20];

@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include <microcell/brain/pattern.h>
 #include <microcell/brain/set.h>
 
 using namespace mc::brain;
@@ -115,6 +116,42 @@ void test_file_names() {
   TEST_ASSERT_EQUAL_INT(40, static_cast<int>(setFileName(std::string(60, 'x')).size()));
 }
 
+// A pattern: written and read the same; another format refused; the presets each what they say.
+void test_patterns() {
+  using namespace mc::brain;
+  Pattern p;
+  p.name = "Night bass";
+  p.length = 12;
+  p.rate = 4;
+  SetStep st;
+  st.index = 3;
+  st.active = true;
+  st.noteCount = 2;
+  st.notes[0] = 36, st.vels[0] = 100, st.notes[1] = 48, st.vels[1] = 90;
+  st.tieSteps = 2;
+  p.steps.push_back(st);
+  Pattern r;
+  std::string err;
+  TEST_ASSERT_TRUE_MESSAGE(readPattern(writePattern(p), r, err), err.c_str());
+  TEST_ASSERT_EQUAL_STRING(writePattern(p).c_str(), writePattern(r).c_str());
+  TEST_ASSERT_EQUAL_INT(12, r.length);
+  TEST_ASSERT_EQUAL_INT(2, r.steps[0].tieSteps);
+  TEST_ASSERT_FALSE(readPattern("{\"format\":\"microcell-set\",\"version\":1}", r, err));
+  const auto presets = presetPatterns();
+  TEST_ASSERT_EQUAL_INT(5, static_cast<int>(presets.size()));
+  TEST_ASSERT_TRUE(presets[0].drums);  // four on the floor: the kick on every beat
+  int kicks = 0;
+  for (const auto& s : presets[0].steps)
+    for (uint8_t n = 0; n < s.noteCount; ++n) kicks += s.notes[n] == 36;
+  TEST_ASSERT_EQUAL_INT(4, kicks);
+  TEST_ASSERT_EQUAL_INT(3, presets[2].steps[0].noteCount);  // the chord pad's chords
+  TEST_ASSERT_EQUAL_INT(16, presets[3].playing());          // the arpeggio on every step
+  for (const auto& q : presets) {
+    TEST_ASSERT_TRUE(q.playing() > 0);
+    for (const auto& s : q.steps) TEST_ASSERT_TRUE(s.index < q.length && s.index + s.tieSteps <= q.length);
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_round_trip);
@@ -122,5 +159,6 @@ int main(int, char**) {
   RUN_TEST(test_refuses_and_forgives);
   RUN_TEST(test_what_a_set_holds);
   RUN_TEST(test_file_names);
+  RUN_TEST(test_patterns);
   return UNITY_END();
 }

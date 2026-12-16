@@ -13,6 +13,9 @@ for page in $(python3 -c "import json,sys; print(' '.join(c['id'] for c in json.
   python3 "$here/render.py" "$out/$page.txt" "$out/$page.png"
   echo "$out/$page.png"
 done
-"$out/sim" "$root/devices/fifth/layouts/face.json" @sets > "$out/sets.txt"  # the Sets screen
-python3 "$here/render.py" "$out/sets.txt" "$out/sets.png"
-echo "$out/sets.png"
+# fifth's own screens: Sets, its question before a load, the keyboard for a name, Patterns, Settings
+for own in sets load name patterns settings; do
+  "$out/sim" "$root/devices/fifth/layouts/face.json" "@$own" > "$out/$own.txt"
+  python3 "$here/render.py" "$out/$own.txt" "$out/$own.png"
+  echo "$out/$own.png"
+done

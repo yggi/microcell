@@ -1,13 +1,16 @@
 #pragma once
 // fifth's sets on its card: /sets/<name>.json, one file a set (lib microcell/brain/set.h has the
-// format), and a layout on the card that overrides the built-in one (/layouts/face.json), so a face
-// can be tried without a flash. The card is read and written on core 1, never by the brain's task.
+// format); the set playing kept as it changes in /sets/.playing.json (hidden from the list), so a
+// restart loses nothing; patterns in /patterns/<name>.json (microcell/brain/pattern.h); and a layout on
+// the card that overrides the built-in one (/layouts/face.json), so a face can be tried without a
+// flash. The card is read and written on core 1, never by the brain's task.
 #include <Arduino.h>
 #include <FS.h>
 #include <algorithm>
 #include <string>
 #include <vector>
 
+#include <microcell/brain/pattern.h>
 #include <microcell/brain/set.h>
 #include <microcell/log.h>
 
@@ -18,9 +21,11 @@ namespace fifth {
 namespace sets {
 
 static constexpr const char* DIR = "/sets";
+static constexpr const char* PATTERNS = "/patterns";
+static constexpr const char* PLAYING = "/sets/.playing.json";
 static constexpr const char* LAYOUT = "/layouts/face.json";
 
-inline std::string pathOf(const std::string& name) { return std::string(DIR) + "/" + name + ".json"; }
+inline std::string pathOf(const std::string& name, const char* dir = DIR) { return std::string(dir) + "/" + name + ".json"; }
 
 // The card, mounted at boot. False (with card::notMountedWhy()) when there is none to use.
 inline bool begin() {
@@ -30,17 +35,19 @@ inline bool begin() {
   }
   fs::FS& f = *card::fs();
   if (!f.exists(DIR)) f.mkdir(DIR);
+  if (!f.exists(PATTERNS)) f.mkdir(PATTERNS);
   mc::logPrintf("fifth sets: card %s, %llu MB", card::way(), static_cast<unsigned long long>(card::sizeMb()));
   return true;
 }
 
 inline bool ready() { return card::fs() != nullptr; }
 
-// The sets on the card, by name, newest name first (names start with their date).
-inline std::vector<std::string> list() {
+// The sets on the card (or the patterns), by name, newest name first (a new set's name starts with
+// its date).
+inline std::vector<std::string> list(const char* in = DIR) {
   std::vector<std::string> out;
   if (!ready()) return out;
-  File dir = card::fs()->open(DIR);
+  File dir = card::fs()->open(in);
   if (!dir || !dir.isDirectory()) return out;
   for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
     std::string n = f.name();
@@ -64,14 +71,16 @@ inline bool readFile(const std::string& path, std::string& text) {
   return true;
 }
 
-// Writes the set beside its file, then puts it in place: a pulled card leaves the old set whole.
-inline bool save(const std::string& name, const std::string& text, std::string& err) {
+inline bool exists(const std::string& name, const char* dir = DIR) { return ready() && card::fs()->exists(pathOf(name, dir).c_str()); }
+
+// Writes the file beside its place, then puts it there: a pulled card leaves the old one whole.
+inline bool writeFile(const std::string& path, const std::string& text, std::string& err) {
   if (!ready()) {
     err = card::notMountedWhy();
     return false;
   }
   fs::FS& f = *card::fs();
-  const std::string path = pathOf(name), tmp = std::string(DIR) + "/.saving.tmp";
+  const std::string tmp = path.substr(0, path.find_last_of('/')) + "/.saving.tmp";  // beside it, on the same folder
   File out = f.open(tmp.c_str(), FILE_WRITE);
   if (!out) {
     err = "the card refused a new file";
@@ -90,6 +99,10 @@ inline bool save(const std::string& name, const std::string& text, std::string& 
     return false;
   }
   return true;
+}
+
+inline bool save(const std::string& name, const std::string& text, std::string& err, const char* dir = DIR) {
+  return writeFile(pathOf(name, dir), text, err);
 }
 
 inline bool load(const std::string& name, mc::brain::Set& set, std::string& err) {
@@ -114,7 +127,7 @@ inline std::string newName() {
   } else {
     base = "set";
   }
-  const auto have = list();
+  const auto have = list();  // never one the card holds
   auto taken = [&](const std::string& n) { return std::find(have.begin(), have.end(), n) != have.end(); };
   if (base != "set" && !taken(base)) return base;
   for (int i = 2; i < 1000; ++i) {
@@ -122,6 +135,15 @@ inline std::string newName() {
     if (!taken(n)) return n;
   }
   return base + " x";
+}
+
+inline bool loadPattern(const std::string& name, mc::brain::Pattern& p, std::string& err) {
+  std::string text;
+  if (!readFile(pathOf(name, PATTERNS), text)) {
+    err = ready() ? "no such pattern on the card" : card::notMountedWhy();
+    return false;
+  }
+  return mc::brain::readPattern(text, p, err);
 }
 
 }  // namespace sets

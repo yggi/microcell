@@ -11,7 +11,10 @@
 // bank's page pressed or let go and a key of the keybed played, as the Launchkey's.
 // Sets (sets.h): the header's Sets opens the Sets screen; saving takes the set in the brain's task and
 // writes it to the card from loop(), loading reads it in loop() and gives it in the brain's task. The
-// last set saved or loaded is loaded again at boot (prefs "set").
+// set playing is kept on the card as it changes (/sets/.playing.json) and played again at boot, with
+// the name of the set it came from (prefs "set" when there is none). Patterns (microcell/brain/
+// pattern.h) go in and out of the active track the same way, from the Patterns screen. Settings: the
+// screen follows the controller's encoder bank (prefs "follow"), the way to the hardware test.
 // Only main.cpp includes it.
 #include <Arduino.h>
 #include <M5Unified.h>
@@ -30,7 +33,10 @@
 #include "face_view.h"
 #include "rtc_clock.h"
 #include "sets.h"
+#include "patterns_view.h"
+#include "screens.h"
 #include "sets_view.h"
+#include "settings_view.h"
 #include "tiny_midi_link.h"
 
 namespace fifth {
@@ -44,6 +50,7 @@ struct Snapshot {
   bool controller = false;
   char controllerName[16] = "";
   char bank[24] = "";
+  int8_t bankIndex = -1;  // the controller's encoder bank (mc::brain::ux::Bank)
   bool usbMounted = false;
   uint32_t configMessages = 0;
 };
@@ -72,11 +79,13 @@ struct State {
   FaceAction actions[ACTIONS];
   std::atomic<uint8_t> aHead{0}, aTail{0};
 
-  // a set taken from or given to the brain, in its task (SET_TAKE, SET_GIVE), one at a time
-  static constexpr uint8_t SET_TAKE = 1, SET_GIVE = 2;
+  // a set or a track's pattern taken from or given to the brain, in its task, one at a time
+  static constexpr uint8_t SET_TAKE = 1, SET_GIVE = 2, PATTERN_TAKE = 3, PATTERN_GIVE = 4;
   std::atomic<uint8_t> setAsk{0};
   std::atomic<bool> setDone{false};
   mc::brain::Set set;
+  mc::brain::Pattern pattern;
+  uint8_t patternTrack = 0;
 
   // the step the screen edits (0xFF none), the brain task's alone; let go when the track changes
   uint8_t step = 0xFF, stepTrack = 0;
@@ -109,11 +118,20 @@ inline void apply(const FaceAction& a) {
       b.surface.touchPad(static_cast<mc::brain::ux::Bank>(a.index >> 8), static_cast<uint8_t>(a.index & 0xFF), a.value > 0);
       break;
     case FaceAction::Kind::Key: {
-      // as the Launchkey's keys: channel 1, the keybed's
+      // as the Launchkey's keys: channel 1, the keybed's; a drum pad on channel 10, as its drum pads
+      const uint8_t ch = (a.index & FaceAction::KEY_DRUM) ? 10 : 1;
       const uint8_t note = static_cast<uint8_t>(a.index & 0x7F), vel = static_cast<uint8_t>(a.value);
-      b.surface.onLk4KeybedMsg(vel ? mc::MidiMsg::noteOn(1, note, vel) : mc::MidiMsg::noteOff(1, note));
+      b.surface.onLk4KeybedMsg(vel ? mc::MidiMsg::noteOn(ch, note, vel) : mc::MidiMsg::noteOff(ch, note));
       break;
     }
+    case FaceAction::Kind::StepLock:
+      b.surface.touchStepLock(static_cast<uint8_t>(a.index & 0x1F), static_cast<uint8_t>((a.index >> 8) & 7), static_cast<int>(a.value));
+      b.surface.notifyExternalConfigChanged();
+      break;
+    case FaceAction::Kind::StepNote:
+      b.surface.touchStepNote(static_cast<uint8_t>(a.index & 0x1F), static_cast<int>(a.value));
+      b.surface.notifyExternalConfigChanged();
+      break;
     case FaceAction::Kind::Turn: {
       using mc::brain::ux::Bank;
       const uint8_t enc = static_cast<uint8_t>(a.index & 7);
@@ -214,6 +232,15 @@ inline void publishPattern(FaceState& f) {
     auto& v = f.stepViews[i];
     v.flags = 0;
     v.vel = sp.vel;
+    v.gate = sp.gatePct;
+    v.tie = sp.tieSteps;
+    // its lowest note, its pitch offset added, and how many it plays
+    mc::seq::StepClipboard c;
+    b.sequencer.copyStep(f.track, i, c);
+    int low = 128;
+    for (uint8_t n = 0; n < c.noteCount; ++n) low = std::min<int>(low, c.notes[n]);
+    v.notes = c.noteCount;
+    v.note = low < 128 ? static_cast<uint8_t>(std::max(0, std::min(127, low + sp.pitchOff))) : 0xFF;
     if (sp.active) v.flags |= StepView::ACTIVE;
     if (sp.active && sp.hasLocks()) v.flags |= StepView::LOCKS;
     if (b.sequencer.isStepInTieTail(f.track, i)) v.flags |= StepView::TIE;
@@ -276,7 +303,20 @@ inline void publish() {
     v.muted = b.sequencer.isTrackEffectivelyMuted(t);
     v.solo = tr.solo;
     v.activity = b.surface.trackActivity(t, now);
+    v.hasSteps = false;
+    for (uint8_t i = 0; i < tr.length && i < 32 && !v.hasSteps; ++i) v.hasSteps = tr.steps[i].active;
+    v.hasLanes = false;
+    const auto& g = b.sequencer.euclidGlobals();
+    for (uint8_t l = 0; l < mc::seq::EuclidRig::LANES && !v.hasLanes; ++l) {
+      mc::seq::EuclidLane lv = tr.euclid.lanes[l];
+      if (!lv.used) continue;
+      lv.touch(g);
+      v.hasLanes = lv.isActive();
+    }
   }
+  for (auto& k : f.keysHeld) k = 0;
+  for (uint8_t n = 0; n < 128; ++n)
+    if (b.surface.keyHeld(n)) f.keysHeld[n >> 5] |= 1u << (n & 31);
   const auto& tr = b.sequencer.track(f.track);
   f.length = tr.length;
   f.curStep = tr.curStep;
@@ -303,6 +343,7 @@ inline void publish() {
   s.controller = f.controller;
   st->link.name(s.controllerName, sizeof(s.controllerName));
   std::snprintf(s.bank, sizeof(s.bank), "%s", b.surface.bankTitle());
+  s.bankIndex = static_cast<int8_t>(b.surface.currentBank());
   s.usbMounted = tud_mounted();
   s.configMessages = st->configMessages;
   st->front.store(back);
@@ -323,10 +364,13 @@ inline void brainTask(void*) {
       }
     }
     if (const uint8_t ask = st->setAsk.load()) {
-      if (ask == State::SET_TAKE)
-        mc::brain::takeSet(b, FIFTH.id, FIFTH_VERSION, st->set.name, st->set.saved, st->set);
-      else
-        mc::brain::giveSet(b, st->set);
+      switch (ask) {
+        case State::SET_TAKE: mc::brain::takeSet(b, FIFTH.id, FIFTH_VERSION, st->set.name, st->set.saved, st->set); break;
+        case State::SET_GIVE: mc::brain::giveSet(b, st->set); break;
+        case State::PATTERN_TAKE: mc::brain::takePattern(b, st->patternTrack, st->pattern.name, st->pattern); break;
+        case State::PATTERN_GIVE: mc::brain::givePattern(b, st->patternTrack, st->pattern); break;
+        default: break;
+      }
       st->setAsk.store(0);
       st->setDone.store(true);
     }
@@ -348,16 +392,37 @@ inline void brainTask(void*) {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The screen: a header (the ports, the way to the test) over the face (layouts/face.json).
+// The screen: a header (the ports, the set playing, Sets and Settings) over the face (layouts/face.json)
+// or one of fifth's own screens (Sets, Patterns, Settings), with a question or the on-screen keyboard
+// over them when one is asked.
 
-static constexpr int HEAD_H = 56, TEST_W = 180, SETS_W = 120;
+static constexpr int HEAD_H = 56, SETTINGS_W = 180, SETS_W = 120;
+static constexpr int SETS_X = W - SETTINGS_W - 8 - SETS_W - 12;
+enum class Screen : uint8_t { Face, Sets, Patterns, Settings };
+static Screen screen = Screen::Face;
 static FaceView* view = nullptr;
 static SetsView* setsView = nullptr;
-static bool setsOpen = false;
-static std::string currentSet;  // the set playing, as the card names it; empty when unsaved
+static PatternsView* patternsView = nullptr;
+static SettingsView* settingsView = nullptr;
+static ui::Dialog dialog;
+static ui::TextEntry entry;
+static std::string currentSet;  // the set the one playing came from, as the card names it; empty for a new one
+static std::string baseline;    // that set as the brain played it when saved or loaded (playingText's way)
+static bool changed = false;    // the set playing differs from it
+static std::string lastKept;    // the set playing as last kept on the card
 static uint32_t headerGen = 0;  // bumped when the header's own text changes
+static bool follow = true;      // the screen follows the controller's encoder bank
+inline mc::ui::Rect below() { return {0, HEAD_H + 8, W, H - HEAD_H - 8}; }
 
-// From loop(): has the brain's task take or give st->set, and waits (a set is a few ms of work).
+// What a question or the keyboard is asked for, and the name it is about.
+enum class Pending : uint8_t {
+  None, LoadSet, SaveFirstName, SaveFirstOverwrite, SaveOver, SaveNewName, SaveNewOverwrite,
+  PatternLoad, PatternName, PatternOverwrite, HardwareTest
+};
+static Pending pending = Pending::None;
+static std::string pendingName, pendingLoad;
+
+// From loop(): has the brain's task take or give st->set or st->pattern, and waits (a few ms of work).
 inline bool onBrain(uint8_t ask) {
   st->setDone.store(false);
   st->setAsk.store(ask);
@@ -368,40 +433,344 @@ inline bool onBrain(uint8_t ask) {
   return false;
 }
 
-inline void showSets(const std::string& note) {
-  setsView->show(sets::list(), currentSet, sets::ready(), sets::ready() ? note : card::notMountedWhy());
+// A set as its music alone (no name, no time, no firmware): two alike are the same music.
+inline std::string musicOf(mc::brain::Set s) {
+  s.name.clear();
+  s.saved.clear();
+  s.device.clear();
+  s.firmware.clear();
+  return mc::brain::writeSet(s);
 }
 
-inline void saveSet(bool asNew) {
-  const std::string name = (asNew || currentSet.empty()) ? sets::newName() : currentSet;
-  st->set.name = name;
+// The set playing now, taken in the brain's task.
+inline bool takePlaying(mc::brain::Set& out) {
+  st->set.name = currentSet;
   st->set.saved = rtc::iso();
-  if (!onBrain(State::SET_TAKE)) return setsView->say("The brain did not answer; nothing saved");
+  if (!onBrain(State::SET_TAKE)) return false;
+  out = st->set;
+  return true;
+}
+
+// The set playing kept on the card when it changed (every few seconds), and whether it differs from
+// the set it came from.
+static constexpr uint32_t KEEP_MS = 5000;
+inline void keepPlaying(bool now = false) {
+  static uint32_t last = 0;
+  if (!now && millis() - last < KEEP_MS) return;
+  last = millis();
+  mc::brain::Set s;
+  if (!takePlaying(s)) return;
+  const std::string music = musicOf(s);
+  const bool was = changed;
+  changed = music != baseline;
+  if (was != changed) ++headerGen;
+  if (music == lastKept || !sets::ready()) return;
   std::string err;
-  if (!sets::save(name, mc::brain::writeSet(st->set), err)) return setsView->say("Not saved: " + err);
+  if (sets::writeFile(sets::PLAYING, mc::brain::writeSet(s), err)) lastKept = music;
+  else mc::logPrintf("fifth sets: the set playing not kept: %s", err.c_str());
+}
+
+// The set playing is now `name`'s, as the brain plays it.
+inline void nowPlaying(const std::string& name) {
   currentSet = name;
   prefs.putString("set", name.c_str());
+  mc::brain::Set s;
+  if (takePlaying(s)) baseline = lastKept = musicOf(s);
+  changed = false;
   ++headerGen;
+  std::string err;
+  if (takePlaying(s) && sets::ready()) sets::writeFile(sets::PLAYING, mc::brain::writeSet(s), err);
+}
+
+inline std::string trackWords(const FaceState& f) {
+  char b[24];
+  std::snprintf(b, sizeof(b), "T%u %s", f.track + 1u, f.tracks[f.track].label);
+  return b;
+}
+
+// ---- the Sets screen
+
+// The chosen set's details: the set playing as the brain has it, a saved one as its file says.
+inline void describeChosen() {
+  mc::brain::Set s;
+  std::string err;
+  if (setsView->choice() < 0) {
+    if (takePlaying(s)) setsView->details(describeSet(s));
+    else setsView->details({"The brain did not answer"});
+  } else if (sets::load(setsView->chosenName(), s, err)) {
+    setsView->details(describeSet(s));
+  } else {
+    setsView->details({"Not readable: " + err});
+  }
+}
+
+inline void showSets(const std::string& note) {
+  keepPlaying(true);
+  setsView->show(sets::list(), currentSet, changed, sets::ready(), sets::ready() ? note : card::notMountedWhy());
+  describeChosen();
+}
+
+inline void openScreen(Screen to) {
+  screen = to;
+  dialog.close();
+  entry.close();
+  pending = Pending::None;
+  ++headerGen;
+  if (to == Screen::Face) view->choose(view->page());  // the face again, all of it
+}
+
+inline void saveSet(const std::string& name) {
+  mc::brain::Set s;
+  if (!takePlaying(s)) return setsView->say("The brain did not answer; nothing saved");
+  s.name = name;
+  std::string err;
+  if (!sets::save(name, mc::brain::writeSet(s), err)) return setsView->say("Not saved: " + err);
   mc::logPrintf("fifth sets: saved %s", name.c_str());
+  nowPlaying(name);
   showSets("Saved " + name);
+  setsView->choose(name);
+  describeChosen();
 }
 
 inline void loadSet(const std::string& name) {
   std::string err;
   if (!sets::load(name, st->set, err)) return setsView->say(name + " not loaded: " + err);
   if (!onBrain(State::SET_GIVE)) return setsView->say("The brain did not answer; " + name + " not loaded");
-  currentSet = name;
-  prefs.putString("set", name.c_str());
-  ++headerGen;
   mc::logPrintf("fifth sets: loaded %s", name.c_str());
-  setsOpen = false;
-  view->choose(view->page());  // the face again, all of it
+  nowPlaying(name);
+  openScreen(Screen::Face);
 }
+
+// A name typed for a set: kept, or asked about first when the card already has one by that name.
+inline void savedAs(const std::string& typed, Pending overwrite, bool thenLoad) {
+  const std::string name = mc::brain::setFileName(typed);
+  if (name.empty()) return;
+  entry.close();
+  setsView->redraw();
+  if (sets::exists(name)) {
+    pending = overwrite;
+    pendingName = name;
+    dialog.ask("Save over " + name + "?", {"The card already has a set by that name.", "It is replaced by the set playing."},
+               {"Save over it", "Cancel"}, true);
+    return;
+  }
+  pending = Pending::None;
+  saveSet(name);
+  if (thenLoad) loadSet(pendingLoad);
+}
+
+inline void setsTap(int x, int y) {
+  switch (setsView->tap(x, y)) {
+    case SetsView::Ask::Choose: describeChosen(); break;
+    case SetsView::Ask::Load: {
+      const std::string name = setsView->chosenName();
+      keepPlaying(true);
+      if (!changed) return loadSet(name);
+      pending = Pending::LoadSet;
+      pendingLoad = name;
+      dialog.ask("Save the set playing first?",
+                 {currentSet.empty() ? "The set playing was never saved." : "The set playing has changes since " + currentSet + ".",
+                  "Loading " + name + " replaces it."},
+                 {"Save it first", "Load without", "Cancel"});
+      break;
+    }
+    case SetsView::Ask::SaveOver:
+      pending = Pending::SaveOver;
+      pendingName = setsView->chosenName();
+      dialog.ask("Save over " + pendingName + "?", {"The set saved as " + pendingName + " is replaced", "by the set playing."},
+                 {"Save over it", "Cancel"}, true);
+      break;
+    case SetsView::Ask::SaveNew:
+      pending = Pending::SaveNewName;
+      entry.begin("A name for the set playing", sets::newName());
+      break;
+    case SetsView::Ask::Back: openScreen(Screen::Face); break;
+    default: break;
+  }
+}
+
+// ---- the Patterns screen
+
+inline void previewPattern() {
+  if (patternsView->chosenIsPreset()) {
+    const auto presets = mc::brain::presetPatterns();
+    patternsView->preview(presets[patternsView->choice()], true);
+    return;
+  }
+  mc::brain::Pattern p;
+  std::string err;
+  const bool ok = sets::loadPattern(patternsView->chosenName(), p, err);
+  patternsView->preview(p, ok);
+  if (!ok) patternsView->say(err);
+}
+
+inline void showPatterns(const FaceState& f, const std::string& note) {
+  patternsView->show(mc::brain::presetPatterns(), sets::list(sets::PATTERNS), trackWords(f), sets::ready(),
+                     sets::ready() ? note : card::notMountedWhy());
+  previewPattern();
+}
+
+inline bool chosenPattern(mc::brain::Pattern& p) {
+  if (patternsView->chosenIsPreset()) {
+    p = mc::brain::presetPatterns()[patternsView->choice()];
+    return true;
+  }
+  std::string err;
+  return sets::loadPattern(patternsView->chosenName(), p, err);
+}
+
+inline void loadPattern(const FaceState& f) {
+  if (!chosenPattern(st->pattern)) return patternsView->say("Not readable");
+  st->patternTrack = f.track;
+  if (!onBrain(State::PATTERN_GIVE)) return patternsView->say("The brain did not answer");
+  mc::logPrintf("fifth patterns: %s into track %u", st->pattern.name.c_str(), f.track + 1u);
+  openScreen(Screen::Face);
+}
+
+inline void savePattern(const FaceState& f, const std::string& name) {
+  st->pattern.name = name;
+  st->patternTrack = f.track;
+  if (!onBrain(State::PATTERN_TAKE)) return patternsView->say("The brain did not answer; nothing saved");
+  std::string err;
+  if (!sets::save(name, mc::brain::writePattern(st->pattern), err, sets::PATTERNS)) return patternsView->say("Not saved: " + err);
+  showPatterns(f, "Saved " + name);
+}
+
+inline void patternsTap(int x, int y, const FaceState& f) {
+  switch (patternsView->tap(x, y)) {
+    case PatternsView::Ask::Choose: previewPattern(); break;
+    case PatternsView::Ask::Load: {
+      bool any = false;
+      for (const auto& v : f.stepViews) any = any || (v.flags & StepView::ACTIVE);
+      if (!any) return loadPattern(f);
+      pending = Pending::PatternLoad;
+      dialog.ask("Replace " + trackWords(f) + "'s steps?", {"Its steps, length and rate become " + patternsView->chosenName() + "'s.",
+                                                            "Its sound and its Euclidean lanes stay."},
+                 {"Replace", "Cancel"}, true);
+      break;
+    }
+    case PatternsView::Ask::SaveNew:
+      pending = Pending::PatternName;
+      entry.begin("A name for " + trackWords(f) + "'s pattern", std::string(f.tracks[f.track].label) + " pattern");
+      break;
+    case PatternsView::Ask::Back: openScreen(Screen::Face); break;
+    default: break;
+  }
+}
+
+// ---- the Settings screen
+
+inline void showSettings(const Snapshot& s) {
+  std::vector<std::string> about;
+  about.push_back(std::string("fifth ") + FIFTH_VERSION);
+  about.push_back(std::string("Controller (USB-A): ") + (s.controller ? s.controllerName : "none"));
+  about.push_back(std::string("Computer (USB-C): ") + (s.usbMounted ? "connected" : "not connected"));
+  about.push_back(std::string("Card: ") + (sets::ready() ? card::way() : card::notMountedWhy()));
+  settingsView->show(follow, about);
+}
+
+inline void settingsTap(int x, int y, const Snapshot& s) {
+  switch (settingsView->tap(x, y)) {
+    case SettingsView::Ask::Follow:
+      follow = !follow;
+      prefs.putBool("follow", follow);
+      showSettings(s);
+      break;
+    case SettingsView::Ask::HardwareTest:
+      pending = Pending::HardwareTest;
+      dialog.ask("Restart into the hardware test?", {"The brain stops until the test's header is tapped.", "The set playing is kept."},
+                 {"Restart", "Cancel"});
+      break;
+    case SettingsView::Ask::Back: openScreen(Screen::Face); break;
+    default: break;
+  }
+}
+
+// ---- a question answered, a name typed
+
+inline void answered(int a, const Snapshot& s) {
+  dialog.close();
+  const Pending p = pending;
+  pending = Pending::None;
+  setsView->redraw();
+  patternsView->redraw();
+  settingsView->redraw();
+  switch (p) {
+    case Pending::LoadSet:
+      if (a == 0) {
+        pending = Pending::SaveFirstName;
+        entry.begin("Save the set playing as", sets::newName());
+      } else if (a == 1) {
+        loadSet(pendingLoad);
+      }
+      break;
+    case Pending::SaveOver:
+    case Pending::SaveNewOverwrite:
+      if (a == 0) saveSet(pendingName);
+      break;
+    case Pending::SaveFirstOverwrite:
+      if (a == 0) {
+        saveSet(pendingName);
+        loadSet(pendingLoad);
+      }
+      break;
+    case Pending::PatternLoad:
+      if (a == 0) loadPattern(s.face);
+      break;
+    case Pending::PatternOverwrite:
+      if (a == 0) savePattern(s.face, pendingName);
+      break;
+    case Pending::HardwareTest:
+      if (a == 0) {
+        keepPlaying(true);
+        prefs.putUChar("mode", MODE_TEST);
+        delay(100);
+        ESP.restart();
+      }
+      break;
+    default: break;
+  }
+}
+
+inline void typed(ui::TextEntry::Ask a, const Snapshot& s) {
+  if (a == ui::TextEntry::Ask::None) return;
+  const Pending p = pending;
+  if (a == ui::TextEntry::Ask::Cancel) {
+    entry.close();
+    pending = Pending::None;
+    setsView->redraw();
+    patternsView->redraw();
+    return;
+  }
+  switch (p) {
+    case Pending::SaveNewName: savedAs(entry.text(), Pending::SaveNewOverwrite, false); break;
+    case Pending::SaveFirstName: savedAs(entry.text(), Pending::SaveFirstOverwrite, true); break;
+    case Pending::PatternName: {
+      const std::string name = mc::brain::setFileName(entry.text());
+      if (name.empty()) return;
+      entry.close();
+      patternsView->redraw();
+      if (sets::exists(name, sets::PATTERNS)) {
+        pending = Pending::PatternOverwrite;
+        pendingName = name;
+        dialog.ask("Save over " + name + "?", {"The card already has a pattern by that name.", "It is replaced by this track's."},
+                   {"Save over it", "Cancel"}, true);
+      } else {
+        pending = Pending::None;
+        savePattern(s.face, name);
+      }
+      break;
+    }
+    default: entry.close(); break;
+  }
+}
+
+// ---- the header
 
 inline void drawHeader(const Snapshot& s) {
   static uint32_t last = ~0u;
   const uint32_t key = (s.controller ? 1u : 0u) | (s.usbMounted ? 2u : 0u) | (static_cast<uint32_t>(s.controllerName[3]) << 8) |
-                       (s.configMessages ? 4u : 0u) | (setsOpen ? 8u : 0u) | (headerGen << 16);
+                       (s.configMessages ? 4u : 0u) | (static_cast<uint32_t>(screen) << 4) | (headerGen << 16);
   if (key == last) return;
   last = key;
   auto& d = M5.Display;
@@ -419,53 +788,123 @@ inline void drawHeader(const Snapshot& s) {
   std::snprintf(line, sizeof(line), "USB-C %s", s.usbMounted ? "connected" : "-");
   d.drawString(line, 420, HEAD_H / 2);
   d.setTextColor(pal::MUTED, pal::SURFACE);
-  d.drawString(FIFTH_VERSION, 640, HEAD_H / 2);
+  d.drawString(FIFTH_VERSION, 600, HEAD_H / 2);
+  // the set playing, and whether it changed since it was saved or loaded
   d.setTextColor(pal::TEXT, pal::SURFACE);
-  d.drawString(currentSet.empty() ? "unsaved set" : currentSet.c_str(), 800, HEAD_H / 2);
-  const int setsX = W - TEST_W - 8 - SETS_W - 12;
-  d.fillRoundRect(setsX, 8, SETS_W, HEAD_H - 16, 8, setsOpen ? pal::CYAN : pal::DIM);
+  std::string set = currentSet.empty() ? std::string("a new set") : currentSet;
+  d.drawString(set.c_str(), 740, HEAD_H / 2);
+  if (changed && !currentSet.empty()) {
+    d.setTextColor(pal::AMBER, pal::SURFACE);
+    d.drawString("changed", 752 + d.textWidth(set.c_str()), HEAD_H / 2);
+  }
+  const bool setsOn = screen == Screen::Sets, settingsOn = screen == Screen::Settings;
+  d.fillRoundRect(SETS_X, 8, SETS_W, HEAD_H - 16, 8, setsOn ? pal::CYAN : pal::DIM);
   d.setTextDatum(middle_center);
-  d.setTextColor(setsOpen ? pal::BG : pal::TEXT, setsOpen ? pal::CYAN : pal::DIM);
-  d.drawString("Sets", setsX + SETS_W / 2, HEAD_H / 2);
-  d.fillRoundRect(W - TEST_W - 8, 8, TEST_W, HEAD_H - 16, 8, pal::DIM);
-  d.setTextDatum(middle_center);
-  d.setTextColor(pal::TEXT, pal::DIM);
-  d.drawString("Hardware test", W - TEST_W / 2 - 8, HEAD_H / 2);
+  d.setTextColor(setsOn ? pal::BG : pal::TEXT, setsOn ? pal::CYAN : pal::DIM);
+  d.drawString("Sets", SETS_X + SETS_W / 2, HEAD_H / 2);
+  d.fillRoundRect(W - SETTINGS_W - 8, 8, SETTINGS_W, HEAD_H - 16, 8, settingsOn ? pal::CYAN : pal::DIM);
+  d.setTextColor(settingsOn ? pal::BG : pal::TEXT, settingsOn ? pal::CYAN : pal::DIM);
+  d.drawString("Settings", W - SETTINGS_W / 2 - 8, HEAD_H / 2);
+}
+
+// ---- touch: the first finger plays the face as before; every other one plays only the keys and the
+// pads, so chords can be held; on fifth's own screens and the header a finger is a tap
+
+static int primaryId = -1;
+
+inline void queue(int asked, const Snapshot& s) {
+  for (int i = 0; i < asked; ++i) {
+    const FaceAction& a = view->action(i);
+    if (a.kind == FaceAction::Kind::Open) {
+      // a screen of fifth's own (SCREEN_IDS): the Patterns screen
+      if (a.index == 0) {
+        openScreen(Screen::Patterns);
+        showPatterns(s.face, "");
+      }
+      continue;
+    }
+    ask(a);
+  }
+}
+
+inline void headerTap(int x, const Snapshot& s) {
+  if (x >= W - SETTINGS_W - 16) {
+    if (screen == Screen::Settings) return openScreen(Screen::Face);
+    openScreen(Screen::Settings);
+    showSettings(s);
+  } else if (x >= SETS_X && x < SETS_X + SETS_W) {
+    if (screen == Screen::Sets) return openScreen(Screen::Face);
+    openScreen(Screen::Sets);
+    showSets("");
+  }
 }
 
 inline void handleTouch(const Snapshot& s) {
   const uint8_t n = M5.Touch.getCount();
-  if (n == 0) return;
-  const auto& t = M5.Touch.getDetail(0);
-  if (t.wasPressed() && t.y < HEAD_H && t.x > W - TEST_W - 16) {
-    prefs.putUChar("mode", MODE_TEST);
-    delay(100);
-    ESP.restart();
-  }
-  const int setsX = W - TEST_W - 8 - SETS_W - 12;
-  if (t.wasPressed() && t.y < HEAD_H && t.x >= setsX && t.x < setsX + SETS_W) {
-    setsOpen = !setsOpen;
-    if (setsOpen) showSets("");
-    else view->choose(view->page());
-    return;
-  }
-  if (setsOpen) {
-    if (!t.wasPressed()) return;
-    std::string name;
-    switch (setsView->tap(t.x, t.y, name)) {
-      case SetsView::Ask::Save: saveSet(false); break;
-      case SetsView::Ask::SaveNew: saveSet(true); break;
-      case SetsView::Ask::Load: loadSet(name); break;
-      case SetsView::Ask::Back:
-        setsOpen = false;
-        view->choose(view->page());
-        break;
-      default: break;
+  bool seen[6] = {};
+  bool primarySeen = false;
+  for (uint8_t i = 0; i < n; ++i) {
+    const auto& t = M5.Touch.getDetail(i);
+    const int id = t.id;
+    if (id < 6) seen[id] = true;
+    if (t.wasPressed() && t.y < HEAD_H) {
+      headerTap(t.x, s);
+      continue;
     }
-    return;
+    if (screen != Screen::Face || dialog.open() || entry.open()) {
+      if (!t.wasPressed()) continue;
+      if (entry.open()) typed(entry.tap(t.x, t.y), s);
+      else if (dialog.open()) {
+        const int a = dialog.tap(t.x, t.y);
+        if (a >= 0) answered(a, s);
+      } else if (screen == Screen::Sets) setsTap(t.x, t.y);
+      else if (screen == Screen::Patterns) patternsTap(t.x, t.y, s.face);
+      else if (screen == Screen::Settings) settingsTap(t.x, t.y, s);
+      continue;
+    }
+    if (id == primaryId || (primaryId < 0 && t.wasPressed() && !view->playsKey(id))) {
+      primaryId = id;
+      primarySeen = true;
+      queue(view->touch(t.x, t.y, t.wasPressed(), t.wasReleased(), s.face), s);
+      if (t.wasReleased()) primaryId = -1;
+    } else {
+      queue(view->touchKey(id, t.x, t.y, t.wasPressed(), t.wasReleased(), s.face), s);
+    }
   }
-  const int asked = view->touch(t.x, t.y, t.wasPressed(), t.wasReleased(), s.face);
-  for (int i = 0; i < asked; ++i) ask(view->action(i));
+  // a finger gone without its release seen: let go of what it held
+  if (primaryId >= 0 && !primarySeen) {
+    queue(view->touch(0, 0, false, true, s.face), s);
+    primaryId = -1;
+  }
+  for (int id = 0; id < 6; ++id)
+    if (!seen[id] && view->playsKey(id)) queue(view->touchKey(id, 0, 0, false, true, s.face), s);
+}
+
+// The controller's encoder bank turned to another: the face's page for it (when it has one).
+inline const char* pageForBank(int8_t bank) {
+  using mc::brain::ux::Bank;
+  switch (static_cast<Bank>(bank)) {
+    case Bank::Sound: return "sound";
+    case Bank::Tone: return "tone";
+    case Bank::MixTracks: return "mixer";
+    case Bank::MixL6: return "l6";
+    case Bank::FxMaster: return "fx";
+    case Bank::TrackConfig: return "routes";
+    case Bank::Steps: return "steps";
+    case Bank::Euclid: return "euclid";
+    case Bank::Cells: return "cells";
+    case Bank::Global: return "keys";
+    default: return nullptr;
+  }
+}
+inline void followController(const Snapshot& s) {
+  static int8_t last = -1;
+  if (s.bankIndex == last) return;
+  const bool first = last < 0;
+  last = s.bankIndex;
+  if (first || !follow || !s.controller || screen != Screen::Face) return;
+  const char* page = pageForBank(s.bankIndex);
+  if (page && view->page() != page) view->choose(page);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -511,21 +950,35 @@ inline void setup() {
   b.midiClockOut.addOutput(st->usbMusic);
   st->link.begin();
 
-  // the clock (a believable date for sets), the card, and the last set, before the brain's task runs
+  // the clock (a believable date for sets), the card, and the set playing when fifth stopped (else
+  // the last set saved or loaded), before the brain's task runs; the set it came from played first,
+  // so what changed since is known
   rtc::ensure();
-  std::string note;
+  follow = prefs.getBool("follow", true);
   if (sets::begin()) {
-    const String last = prefs.getString("set", "");
-    if (last.length()) {
-      std::string err;
-      if (sets::load(last.c_str(), st->set, err)) {
-        mc::brain::giveSet(b, st->set);
-        currentSet = last.c_str();
-        mc::logPrintf("fifth sets: %s loaded at boot", currentSet.c_str());
-      } else {
-        mc::logPrintf("fifth sets: %s not loaded at boot: %s", last.c_str(), err.c_str());
-      }
+    std::string text, err;
+    mc::brain::Set playing;
+    const bool havePlaying = sets::readFile(sets::PLAYING, text) && mc::brain::readSet(text, playing, err);
+    const std::string base = havePlaying ? playing.name : std::string(prefs.getString("set", "").c_str());
+    mc::brain::Set from;
+    if (!base.empty() && sets::load(base, from, err)) {
+      mc::brain::giveSet(b, from);
+      currentSet = base;
+      mc::brain::Set taken;
+      mc::brain::takeSet(b, FIFTH.id, FIFTH_VERSION, base, "", taken);
+      baseline = musicOf(taken);
+      mc::logPrintf("fifth sets: %s loaded at boot", base.c_str());
+    } else if (!base.empty()) {
+      mc::logPrintf("fifth sets: %s not loaded at boot: %s", base.c_str(), err.c_str());
     }
+    if (havePlaying && musicOf(playing) != musicOf(from)) {
+      mc::brain::giveSet(b, playing);
+      mc::logPrintf("fifth sets: the set playing at the last stop played again");
+    }
+    mc::brain::Set now;
+    mc::brain::takeSet(b, FIFTH.id, FIFTH_VERSION, currentSet, "", now);
+    lastKept = musicOf(now);
+    changed = !currentSet.empty() && lastKept != baseline;
   }
   publish();
 
@@ -534,8 +987,15 @@ inline void setup() {
 
   view = new FaceView(b.controlTable, loadFace());
   view->setBounds(mc::ui::Rect{0, HEAD_H + 8, W, H - HEAD_H - 8});
+  const mc::ui::Rect below{0, HEAD_H + 8, W, H - HEAD_H - 8};
   setsView = new SetsView();
-  setsView->setBounds(mc::ui::Rect{0, HEAD_H + 8, W, H - HEAD_H - 8});
+  setsView->setBounds(below);
+  patternsView = new PatternsView();
+  patternsView->setBounds(below);
+  settingsView = new SettingsView();
+  settingsView->setBounds(below);
+  dialog.setBounds(below);
+  entry.setBounds(below);
 
   M5.Display.fillScreen(pal::BG);
   mc::logPrintf("fifth %s: brain up", FIFTH_VERSION);
@@ -551,11 +1011,27 @@ inline void loop() {
   if (now - frameMs >= 16) {
     frameMs = now;
     drawHeader(s);
-    if (setsOpen) {
-      if (setsView->draw(view->surface())) view->show(setsView->area());
+    followController(s);
+    auto& d = view->surface();
+    if (entry.open()) {
+      if (entry.draw(d)) view->show(entry.area());
+    } else if (screen == Screen::Face) {
+      view->draw(s.face);
+      if (dialog.open() && dialog.draw(d)) view->show(dialog.area());
+    } else {
+      bool drew = false;
+      if (screen == Screen::Sets) drew = setsView->draw(d);
+      else if (screen == Screen::Patterns) drew = patternsView->draw(d);
+      else if (screen == Screen::Settings) drew = settingsView->draw(d);
+      if (drew) {
+        if (dialog.open()) dialog.redraw();
+        view->show(below());
+      }
+      if (dialog.open() && dialog.draw(d)) view->show(dialog.area());
     }
-    else view->draw(s.face);
   }
+  // the set playing kept on the card as it changes (not while a screen of fifth's own waits on it)
+  if (screen == Screen::Face && !dialog.open() && !entry.open()) keepPlaying();
   delay(2);
 }
 

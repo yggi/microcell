@@ -393,6 +393,26 @@ public:
     return span;
   }
 
+  // Every note of a step moved by `delta` semitones (a chord as a whole), kept within 0 to 127.
+  void shiftStepNotes(uint8_t tIdx, uint8_t sIdx, int delta) {
+    Lock lk(seqMutex);
+    Step& st = tracks[tIdx & 0x07].steps[sIdx & 0x1F];
+    for (int16_t cur = st.headNote; cur >= 0; cur = notePool[cur].next)
+      notePool[cur].note = static_cast<uint8_t>(constrain(static_cast<int>(notePool[cur].note) + delta, 0, 127));
+  }
+
+  // The longest tie a step can hold: up to the next step that plays, never past the pattern's end
+  // (a tie over a step that plays would sound under it; one past the end, over the pattern's start).
+  uint8_t maxTie(uint8_t tIdx, uint8_t sIdx) const {
+    const Track& tr = tracks[tIdx & 0x07];
+    const uint8_t len = constrain(tr.length, 1, 32);
+    sIdx &= 0x1F;
+    if (sIdx >= len) return 1;
+    for (uint8_t s = sIdx + 1; s < len; ++s)
+      if (tr.steps[s].active) return static_cast<uint8_t>(s - sIdx);
+    return static_cast<uint8_t>(len - sIdx);
+  }
+
   // Returns true if sIdx falls inside a preceding active step's multi-step tie tail.
   bool isStepInTieTail(uint8_t tIdx, uint8_t sIdx) const {
     const Track& tr = tracks[tIdx & 0x07];
@@ -963,7 +983,7 @@ public:
       if (effProb < 100 && nextRand100() >= static_cast<uint8_t>(effProb)) continue;
 
       uint8_t rat = constrain(st.ratchet, 1, 4);
-      uint8_t tie = constrain(st.tieSteps, 1, len);
+      uint8_t tie = constrain(st.tieSteps, 1, len - sIdx);  // a tie ends with the pattern
       uint8_t gatePct = st.gatePct ? st.gatePct : tr.defaultGate;
       uint8_t subTicks = max<uint8_t>(1, stepTicks / rat);
       uint8_t subGateTicks = max<uint8_t>(1, static_cast<uint8_t>((subTicks * gatePct) / 100));

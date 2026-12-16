@@ -34,6 +34,8 @@ struct TrackView {
   bool muted = false;    // muted as it sounds (a solo elsewhere mutes it)
   bool solo = false;
   uint8_t activity = 0;  // its notes sounding, 0 none to 127
+  bool hasSteps = false;  // steps that play
+  bool hasLanes = false;  // Euclidean lanes that play
 };
 
 // A step of the active track as the steps show it.
@@ -41,6 +43,10 @@ struct StepView {
   enum : uint8_t { ACTIVE = 1, LOCKS = 2, TIE = 4, LANE = 8, GHOST = 16 };
   uint8_t flags = 0;  // on; with locks; inside a tie; the chosen drum lane plays on it; other notes do
   uint8_t vel = 100;
+  uint8_t note = 0xFF;  // the lowest note it plays (its pitch offset added), 0xFF none
+  uint8_t notes = 0;    // how many it plays
+  uint8_t gate = 75;    // percent, 100 legato
+  uint8_t tie = 1;      // steps it holds over
 };
 
 // A Euclidean lane of the active track.
@@ -84,6 +90,9 @@ struct FaceState {
   // the Cells piece: its bars, the one playing, a loop window held
   uint32_t cellsBars = 0, cellsBar = 0, cellsWindowStart = 0;
   uint8_t cellsWindow = 0;  // bars, 0 none
+  // the keys held on the controller (and its drum pads), a bit a note
+  uint32_t keysHeld[4] = {};
+  bool keyHeld(int note) const { return note >= 0 && note < 128 && ((keysHeld[note >> 5] >> (note & 31)) & 1u); }
 };
 
 // What a touch asks of the brain.
@@ -94,9 +103,15 @@ struct FaceAction {
   // encoder (index = EncBank << 8 | enc, value the steps turned). SelectStep: the step to edit (0xFF
   // none). ClearStep: its locks (value 0) or all of it (1). DrumLane, EuclidLane, EuclidFlip,
   // EuclidMute: by index. Tool: mc::brain::Surface::Tool by index. CellsBar: a bar pressed (value 1)
-  // or let go (0).
+  // or let go (0). A Key with KEY_DRUM in its index is a drum pad (channel 10, as the Launchkey's
+  // drum pads). StepLock: a step's lock turned (index = lock << 8 | step, value the detents, the
+  // locks as the step encoders: 0 pitch, 1 velocity, 2 gate and ties). StepNote: a step's notes moved
+  // (index the step, value semitones). Open: a screen of the device's own (index a SCREEN_IDS entry),
+  // never sent to the brain.
+  static constexpr uint16_t KEY_DRUM = 0x100;
   enum class Kind : uint8_t {
-    None, Set, ToggleStep, SelectTrack, Pad, Key, Turn, SelectStep, ClearStep, DrumLane, Tool, EuclidLane, EuclidFlip, EuclidMute, CellsBar
+    None, Set, ToggleStep, SelectTrack, Pad, Key, Turn, SelectStep, ClearStep, DrumLane, Tool, EuclidLane, EuclidFlip, EuclidMute, CellsBar,
+    StepLock, StepNote, Open
   } kind = Kind::None;
   uint16_t index = 0;
   float value = 0;
@@ -112,6 +127,8 @@ public:
     held = nullptr;
     hint = nullptr;
     pageTint = 0;
+    helperDrawn = false;
+    for (auto& f : fingers) f = KeyFinger{};
     for (const auto& c : face.choices)
       if (c.id == id) pageTint = c.tint;
     placed.clear();
@@ -120,7 +137,7 @@ public:
     });
     for (const auto& a : areas) {
       const mc::ui::Cell* c = face.cell(a.name);
-      Area area{a.name, a.r, c, nullptr, {}, ~0u};
+      Area area{a.name, a.r, c, nullptr, {}, ~0u, false};
       if (c && c->kind == mc::ui::Cell::Kind::Part) {
         area.panel = face.part(mc::ui::partFor(c->part, chosen));
         if (area.panel) {
@@ -145,28 +162,53 @@ public:
       d.fillRect(bounds.x, bounds.y, bounds.w, bounds.h, col(face.look.face));
       dirty.push_back(bounds);
     }
+    // the touch helper: where it was drawn is drawn again when it moves or goes
+    const Helper want = helperWanted(s);
+    if (helperDrawn && !full && (want.kind == HelperKind::None || !same(want.r, helperRect))) uncover(helperRect);
+    if (want.kind == HelperKind::None || full) helperDrawn = false;
+    bool under = false;  // something under the helper drawn again: the helper over it again
     for (auto& a : placed) {
       if (!a.cell) continue;
       switch (a.cell->kind) {
-        case mc::ui::Cell::Kind::Keys: if (full) drawKeys(a); break;
+        case mc::ui::Cell::Kind::Keys:
+          if (!full && !a.stale) break;
+          drawKeys(a);
+          if (!full) dirty.push_back(a.r);
+          a.stale = false;
+          under = under || overlaps(a.r, want.r);
+          break;
         case mc::ui::Cell::Kind::Screen: {
           const uint32_t k = screenKey(s);
-          if (k == a.drawn && !full) break;
+          if (k == a.drawn && !full && !a.stale) break;
           a.drawn = k;
+          a.stale = false;
           drawScreen(a, s);
           if (!full) dirty.push_back(a.r);
+          under = under || overlaps(a.r, want.r);
           break;
         }
         case mc::ui::Cell::Kind::Part:
-          if (full) drawPanelFrame(a);
+          if (full || a.stale) drawPanelFrame(a);
+          a.stale = false;
           for (auto& n : a.nodes) {
             const uint32_t k = keyOf(n, s);
             if (k == n.drawn && !full) continue;
             n.drawn = k;
             drawNode(n, s);
             if (!full) dirty.push_back(n.r);
+            under = under || overlaps(n.r, want.r);
           }
           break;
+      }
+    }
+    if (want.kind != HelperKind::None) {
+      const uint32_t k = helperKey(want, s);
+      if (!helperDrawn || k != helperDrawnKey || under || full) {
+        drawHelper(want, s);
+        helperDrawn = true;
+        helperDrawnKey = k;
+        helperRect = want.r;
+        if (!full) dirty.push_back(want.r);
       }
     }
     full = false;
@@ -182,10 +224,12 @@ public:
     const uint32_t now = millis();
     if (released) {
       letGo(s, now);
+      keyUp(PRIMARY);
       return outN;
     }
     if (pressed) {
       letGo(s, now);  // a release never seen
+      keyUp(PRIMARY);
       for (auto& a : placed) {
         if (!a.r.contains(x, y) || !a.cell) continue;
         if (a.cell->kind == mc::ui::Cell::Kind::Keys) {
@@ -194,7 +238,12 @@ public:
         }
         for (auto& n : a.nodes)
           if (n.r.contains(x, y)) {
+            if (n.node->type == mc::ui::NodeType::Keyboard) {
+              keyDown(PRIMARY, n, x, y, s);
+              break;
+            }
             target = &n;
+            pressMs = now;
             press = mc::ui::Press(timingOf(*n.node));
             press.down(x, y, now);
             pressNode(n, x, y, s);
@@ -204,11 +253,11 @@ public:
       }
       return outN;
     }
-    if (!target) return 0;
-    if (held && held->node->type == mc::ui::NodeType::Keyboard) {
-      slideKey(*held, x, y);
+    if (fingerOf(PRIMARY)) {
+      keyMove(PRIMARY, x, y, s);
       return outN;
     }
+    if (!target) return 0;
     switch (press.at(x, y, now, spin != 0)) {
       case mc::ui::Press::Event::Hold: holdNode(*target, s); break;
       case mc::ui::Press::Event::Repeat: spinBy(*target, s, spin); break;
@@ -219,6 +268,28 @@ public:
     return outN;
   }
   const FaceAction& action(int i) const { return out_[i]; }
+
+  // Another finger than the first (`id` the touch screen's own): it plays the keys and the pads alone,
+  // so a chord can be held. Lifted (or lost: `released`) lets its key go.
+  int touchKey(int id, int x, int y, bool pressed, bool released, const FaceState& s) {
+    outN = 0;
+    if (released) keyUp(id);
+    else if (pressed) {
+      if (PlacedNode* n = keyboardAt(x, y)) keyDown(id, *n, x, y, s);
+    } else {
+      keyMove(id, x, y, s);
+    }
+    return outN;
+  }
+  // Whether a finger by that id plays a key now (else a new one does only on the keys).
+  bool playsKey(int id) const {
+    for (const auto& f : fingers)
+      if (f.id == id) return true;
+    return false;
+  }
+  bool keysAt(int x, int y) const { return onKeys(x, y); }
+  // Whether the touch helper is on the screen (as last drawn).
+  bool helperShown() const { return helperDrawn; }
 
   const std::string& page() const { return chosen; }
 
@@ -252,6 +323,7 @@ private:
     const mc::ui::Panel* panel;
     std::vector<PlacedNode> nodes;
     uint32_t drawn;
+    bool stale;  // drawn over (by the touch helper): drawn again whole
   };
 
   const mc::ControlTable& table;
@@ -369,10 +441,29 @@ private:
   float dragSent = 0, dragPending = 0;
   uint32_t dragSentMs = 0;
   bool dragOwed = false;
-  // a key, a pad or a button held down, and what letting go of it sends
+  // a pad or a button held down, and what letting go of it sends
   PlacedNode* held = nullptr;
   FaceAction heldRelease;
-  int heldNote = -1;
+  // the keys under the fingers, each finger by its id (the first finger's PRIMARY); the octave the
+  // keys are moved by, and its key while pressed
+  struct KeyFinger {
+    int id = -1;
+    PlacedNode* node = nullptr;
+    int note = -1;
+    bool drum = false;
+  };
+  static constexpr int PRIMARY = 1000;
+  KeyFinger fingers[6];
+  int octave = 0, octavePressed = 0, octaveId = -1;
+  // when the finger came down on its control (the touch helper waits a little: a tap shows none)
+  uint32_t pressMs = 0;
+  // the touch helper as last drawn
+  bool helperDrawn = false;
+  mc::ui::Rect helperRect{0, 0, 0, 0};
+  uint32_t helperDrawnKey = 0;
+  // a step dragged: which way (0 not yet, 1 across: gate and ties, 2 up and down: note or velocity),
+  // and the detents sent so far each way
+  int stepDragAxis = 0, stepSentX = 0, stepSentY = 0;
   // the step under the finger (a tap toggles it, a hold chooses it)
   int heldStep = -1;
   // a spinner's side pressed (-1 minus, 1 plus, 0 neither) and the value it has stepped to
@@ -404,6 +495,11 @@ private:
     const int t = fifth::toolOf(id.c_str());
     if (t >= 0) {
       out = {FaceAction::Kind::Tool, static_cast<uint16_t>(t), 0};
+      return true;
+    }
+    const int screen = screenOf(id.c_str());
+    if (screen >= 0) {
+      out = {FaceAction::Kind::Open, static_cast<uint16_t>(screen), 0};
       return true;
     }
     if (isStepTool(id.c_str()) && s.step != 0xFF) {
@@ -495,7 +591,7 @@ private:
       case mc::ui::NodeType::Steps:
         h = mix(mix(mix(mix(h, s.steps), s.length), s.playing ? s.curStep : 0xFF), s.track);
         h = mix(mix(mix(h, s.step), s.drums), s.tracks[s.track].route);
-        for (const auto& v : s.stepViews) h = mix(h, v.flags);
+        for (const auto& v : s.stepViews) h = mix(mix(h, v.flags | v.vel << 8), v.note | v.notes << 8 | v.gate << 16 | v.tie << 24);
         break;
       case mc::ui::NodeType::Encoder: {
         const int b = encBank(*n.node);
@@ -523,7 +619,7 @@ private:
         h = mix(h, s.track);
         for (const auto& t : s.tracks) {
           h = mixText(mixText(h, t.label), t.patch);
-          h = mix(mix(mix(h, t.route), t.muted | t.solo << 1), t.activity >> 5);
+          h = mix(mix(mix(h, t.route), t.muted | t.solo << 1 | t.hasSteps << 2 | t.hasLanes << 3), t.activity >> 4);
         }
         break;
       case mc::ui::NodeType::Program: {
@@ -535,7 +631,9 @@ private:
         h = mix(mix(h, s.fxOn), s.fxTargets);
         break;
       case mc::ui::NodeType::Keyboard:
-        h = mix(mix(h, static_cast<uint32_t>(heldNote + 1)), held == &n);
+        h = mix(mix(mix(h, static_cast<uint32_t>(octave + 8)), octavePressed + 2), s.drums);
+        for (const auto& f : fingers) h = mix(h, static_cast<uint32_t>(f.note + 1));
+        for (const auto k : s.keysHeld) h = mix(h, k);
         break;
       case mc::ui::NodeType::Button:
         h = mix(h, held == &n);
@@ -546,6 +644,8 @@ private:
           const int i = table.indexOfNrpn(static_cast<uint16_t>(b.nrpn + (b.follow ? s.track * TRACK_STRIDE : 0)));
           h = mixValue(h, i >= 0 ? s.values[i] : 0);
         }
+        if (n.node->view == "play") h = mix(mix(h, s.beat), s.playing | s.recording << 1);
+        if (n.node->view == "record") h = mix(h, s.recording | s.playing << 1);
         if (n.node->type == mc::ui::NodeType::Fader || n.node->type == mc::ui::NodeType::Switch) {
           // a track's fader or mute shows whether it sounds
           const int t = trackOf(*n.node);
@@ -605,7 +705,7 @@ private:
     return mixText(h, s.cellsName);
   }
 
-  // The device's screen, as the AtomS3R's: the transport and tempo with the beat, MIDI on each port
+  // The device's screen, as the AtomS3R's: the tempo with the beat, MIDI on each port
   // (U the controller, A B C the buses), the Cells loop, the active track and its sound, the
   // transposition, and the value changed last.
   void drawScreen(const Area& a, const FaceState& s) {
@@ -615,12 +715,7 @@ private:
     d.fillRoundRect(r.x, r.y, r.w, r.h, 10, bg);
     d.drawRoundRect(r.x, r.y, r.w, r.h, 10, line);
     const int top = r.y + 10, mid = r.y + r.h / 2;
-    int x = r.x + 18;
-    // transport: a dot recording, a triangle playing, a square stopped
-    if (s.recording) d.fillCircle(x + 12, mid, 12, col(0xE5484D));
-    else if (s.playing) d.fillTriangle(x, mid - 14, x, mid + 14, x + 24, mid, col(0x2EC27E));
-    else d.fillRect(x + 1, mid - 11, 22, 22, muted);
-    x += 40;
+    int x = r.x + 18;  // the transport's state is on its own keys (Play, Record)
     char buf[48];
     d.setFont(&fonts::DejaVu40);
     d.setTextDatum(middle_left);
@@ -756,7 +851,7 @@ private:
       case mc::ui::NodeType::Steps: return drawSteps(r, s);
       case mc::ui::NodeType::Program: return drawProgram(n, s);
       case mc::ui::NodeType::Perform: return drawPerform(r, s);
-      case mc::ui::NodeType::Keyboard: return drawKeyboard(n);
+      case mc::ui::NodeType::Keyboard: return drawKeyboard(n, s);
       case mc::ui::NodeType::Drums: return drawDrums(r, s);
       case mc::ui::NodeType::Euclid: return drawEuclid(r, s);
       case mc::ui::NodeType::Cells: return drawCells(r, s);
@@ -834,6 +929,8 @@ private:
         break;
       }
       case mc::ui::NodeType::Switch:
+        if (n.node->view == "play" || n.node->view == "record") return drawTransportKey(n, s);
+        // fall through
       case mc::ui::NodeType::Button: {
         const int i = indexOf(*n.node, s);
         const bool on = n.node->type == mc::ui::NodeType::Button ? held == &n : norm(i, s) >= 0.5f;
@@ -906,6 +1003,33 @@ private:
         fit(n.node->label.empty() ? n.node->id.c_str() : n.node->label.c_str(), r.x + r.w / 2, r.y + r.h / 2, r.w - 12, 18);
         break;
     }
+  }
+
+  // Play and Record: the key is the transport's light too. Play stopped: a green triangle; playing:
+  // lit green, beating with the quarter notes (a tap stops it). Record off: a red dot;
+  // armed or recording: lit red (pulsing while it records as it plays).
+  void drawTransportKey(const PlacedNode& n, const FaceState& s) {
+    auto& d = gfx();
+    const auto& r = n.r;
+    const bool play = n.node->view == "play";
+    const uint32_t lit = play ? 0x2EC27E : 0xE5484D;
+    const int i = indexOf(*n.node, s);
+    const bool on = norm(i, s) >= 0.5f;
+    const bool pulse = play ? s.beat : (s.playing && s.beat);
+    const uint32_t fillRgb = on ? (pulse ? mc::ui::hue::mix(lit, 0xFFFFFF, 50) : lit) : face.look.key;
+    const uint16_t fill = col(fillRgb), ink = on ? col(face.look.face) : col(face.look.ink);
+    d.fillRoundRect(r.x, r.y, r.w, r.h, 8, fill);
+    // the icon alone, in the middle, when the key is too narrow for its word
+    const bool words = r.w >= 110;
+    const int iconW = std::min(34, r.h - 24), cx = words ? r.x + 14 + iconW / 2 : r.x + r.w / 2, cy = r.y + r.h / 2;
+    const uint16_t icon = on ? col(face.look.face) : col(lit);
+    if (play) d.fillTriangle(cx - iconW / 2 + 3, cy - iconW / 2, cx - iconW / 2 + 3, cy + iconW / 2, cx + iconW / 2, cy, icon);
+    else d.fillCircle(cx, cy, iconW / 2 - 2, icon);
+    if (!words) return;
+    d.setTextDatum(middle_left);
+    d.setTextColor(ink, fill);
+    const char* word = play ? (on ? "Playing" : "Play") : (on ? (s.playing ? "Recording" : "Armed") : "Record");
+    fit(word, r.x + 22 + iconW, cy, r.w - 30 - iconW, 18, 12);
   }
 
   // A control that goes both ways from its middle: one below zero, a pan, or one the face says is
@@ -1031,14 +1155,16 @@ private:
       const float cut = roleNorm(n, s, "cutoff"), res = roleNorm(n, s, "resonance", 0);
       c.handles[c.count++] = {"cutoff", "resonance", p.x + static_cast<int>(cut * p.w), bottom - static_cast<int>(res * p.h), p.x, p.w};
     } else if (n.view == "envelope") {
-      const int q = p.w / 4;
+      // each point slides along its own third: the attack's peak, the decay's end (and the sustain
+      // up and down, when there is one), the release's end after the key is let go at two thirds
+      const int q = p.w / 3;
       const float sus = roleNorm(n, s, "sustain", 0.55f);
       const int a = p.x + static_cast<int>(roleNorm(n, s, "attack") * q);
-      const int dEnd = a + static_cast<int>(roleNorm(n, s, "decay") * q), gate = dEnd + q / 2;
-      const int rEnd = gate + static_cast<int>(roleNorm(n, s, "release") * q);
+      const int dEnd = p.x + q + static_cast<int>(roleNorm(n, s, "decay") * q);
+      const int rEnd = p.x + 2 * q + static_cast<int>(roleNorm(n, s, "release") * q);
       c.handles[c.count++] = {"attack", nullptr, a, p.y, p.x, q};
-      c.handles[c.count++] = {"decay", indexOfRole(n, s, "sustain") >= 0 ? "sustain" : nullptr, dEnd, bottom - static_cast<int>(sus * p.h), a, q};
-      c.handles[c.count++] = {"release", nullptr, rEnd, bottom, gate, q};
+      c.handles[c.count++] = {"decay", indexOfRole(n, s, "sustain") >= 0 ? "sustain" : nullptr, dEnd, bottom - static_cast<int>(sus * p.h), p.x + q, q};
+      c.handles[c.count++] = {"release", nullptr, rEnd, bottom, p.x + 2 * q, q};
     } else if (n.view == "vibrato") {
       const int mid = p.y + p.h / 2;
       const int dx = p.x + static_cast<int>(roleNorm(n, s, "delay") * p.w * 0.45f);
@@ -1063,8 +1189,8 @@ private:
       e.attack = static_cast<float>(c.handles[0].x - p.x);
       e.decay = static_cast<float>(c.handles[1].x - c.handles[0].x);
       e.sustain = 1.0f - static_cast<float>(c.handles[1].y - p.y) / p.h;
-      e.gate = static_cast<float>(c.handles[1].x - p.x + p.w / 8);
-      e.release = static_cast<float>(c.handles[2].x - (c.handles[1].x + p.w / 8));
+      e.gate = static_cast<float>(2 * (p.w / 3));
+      e.release = static_cast<float>(c.handles[2].x - (p.x + 2 * (p.w / 3)));
       y = (1.0f - e.at(static_cast<float>(x - p.x))) * p.h;
     } else if (n.view == "vibrato") {
       const float period = vibPeriod(p, roleNorm(n, s, "rate"));
@@ -1103,10 +1229,9 @@ private:
     fit(line, r.x + r.w - 12, r.y + 10, r.w - lw - 40, 18, 12);
     // the grid, the area under the curve, the curve
     const uint16_t grid = col(mc::ui::hue::mix(face.look.key, face.look.line, 140));
-    for (int k = 1; k < 4; ++k) {
-      d.fillRect(p.x + k * p.w / 4, p.y, 1, p.h, grid);
-      d.fillRect(p.x, p.y + k * p.h / 4, p.w, 1, grid);
-    }
+    const int cols = n.node->view == "envelope" ? 3 : 4;  // the envelope's thirds, each a point's
+    for (int k = 1; k < cols; ++k) d.fillRect(p.x + k * (p.w / cols), p.y, 1, p.h, grid);
+    for (int k = 1; k < 4; ++k) d.fillRect(p.x, p.y + k * p.h / 4, p.w, 1, grid);
     const uint16_t under = col(deep(tint, 70)), stroke = col(tint);
     constexpr int STEP = 3;
     int px = p.x, py = p.y + curveAt(*n.node, s, c, p.x);
@@ -1120,6 +1245,46 @@ private:
       if (x > p.x) d.drawWideLine(px, py, x, y, 1.5f, stroke);
       px = x, py = y;
     }
+    // the handle held: the ways it slides drawn through it (its stretch across, its height), and its
+    // values over it, large
+    if (target == &n && curveHandle >= 0 && curveHandle < c.count) {
+      const auto& hd = c.handles[curveHandle];
+      const uint16_t guide = col(face.look.ink);
+      int from = 0, to = 0, top = 0, foot = 0;
+      if (guideOf(*n.node, c, curveHandle, from, to, top, foot)) {
+        if (to > from) {
+          d.fillRect(from, hd.y - 1, to - from, 3, guide);
+          d.fillRect(from, hd.y - 9, 3, 19, guide);
+          d.fillRect(to - 3, hd.y - 9, 3, 19, guide);
+        }
+        if (foot > top) {
+          d.fillRect(hd.x - 1, top, 3, foot - top, guide);
+          d.fillRect(hd.x - 9, top, 19, 3, guide);
+          d.fillRect(hd.x - 9, foot - 3, 19, 3, guide);
+        }
+      }
+      char said[48] = "", one[16];
+      for (const char* role : {hd.across, hd.up}) {
+        if (!role) continue;
+        const int i = indexOfRole(*n.node, s, role);
+        if (i < 0) continue;
+        valueText(*n.node, i, s, one, sizeof(one));
+        std::string name = role;
+        name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+        const size_t len = std::strlen(said);
+        std::snprintf(said + len, sizeof(said) - len, "%s%s %s", len ? "  " : "", name.c_str(), one);
+      }
+      d.setFont(&fonts::DejaVu24);
+      const int tw = std::min<int>(d.textWidth(said) + 24, p.w), th = 36;
+      const int bx = std::max(p.x, std::min(hd.x - tw / 2, p.x + p.w - tw));
+      int byTop = hd.y - 30 - th >= r.y + 4 ? hd.y - 30 - th : hd.y + 30;
+      byTop = std::max(r.y + 4, std::min(byTop, r.y + r.h - th - 4));  // inside the curve's own key
+      d.fillRoundRect(bx, byTop, tw, th, 10, col(0x0B0D12));
+      d.drawRoundRect(bx, byTop, tw, th, 10, stroke);
+      d.setTextDatum(middle_center);
+      d.setTextColor(col(face.look.ink), col(0x0B0D12));
+      fit(said, bx + tw / 2, byTop + th / 2, tw - 12, 24, 18);
+    }
     // the handles, the one held larger
     for (int h = 0; h < c.count; ++h) {
       const auto& hd = c.handles[h];
@@ -1127,6 +1292,34 @@ private:
       d.fillCircle(hd.x, hd.y, on ? 15 : 11, col(face.look.ink));
       d.fillCircle(hd.x, hd.y, on ? 11 : 7, on ? stroke : col(deep(tint, 160)));
     }
+  }
+
+  // Where a handle slides: across from `from` to `to` (at its height), up from `top` to `foot` (where
+  // it is across); false for neither.
+  bool guideOf(const mc::ui::Node& n, const CurveShape& c, int h, int& from, int& to, int& top, int& foot) const {
+    const auto& hd = c.handles[h];
+    const auto& p = c.plot;
+    from = to = top = foot = 0;
+    if (hd.across) {
+      if (n.view == "vibrato" && std::strcmp(hd.across, "rate") == 0) {
+        // the crest's place for the slowest rate to the fastest
+        from = hd.from + static_cast<int>(vibPeriod(p, 1) * 1.25f);
+        to = hd.from + static_cast<int>(vibPeriod(p, 0) * 1.25f);
+      } else {
+        from = hd.from;
+        to = hd.from + hd.span;
+      }
+    }
+    if (hd.up) {
+      if (n.view == "vibrato") {
+        top = p.y + p.h / 2 - static_cast<int>(p.h * 0.48f);
+        foot = p.y + p.h / 2;
+      } else {
+        top = p.y;
+        foot = p.y + p.h;
+      }
+    }
+    return to > from || foot > top;
   }
 
   int nearestHandle(const PlacedNode& n, const FaceState& s, int x, int y) const {
@@ -1189,7 +1382,9 @@ private:
   }
 
   // A key per track: its name, its sound, its route's colour along the bottom, lit while its notes
-  // sound, the active one in the accent; muted ones dimmed, solo ones marked.
+  // sound (a flash of its route's colour, the active one a bar that fills), the active one in the
+  // accent; muted ones dimmed and outlined with an M, solo ones an S; whether its steps play (a
+  // grid) and its Euclidean lanes (a ring) in its top left.
   void drawTracks(const mc::ui::Rect& r, const FaceState& s) {
     auto& d = gfx();
     d.fillRect(r.x, r.y, r.w, r.h, col(face.look.face));
@@ -1198,20 +1393,46 @@ private:
       const auto& tv = s.tracks[t];
       const int x = r.x + t * (w + 6);
       const bool on = t == s.track;
+      const uint32_t route = ROUTE_COLOURS[tv.route & 3];
       const uint32_t base = on ? accent() : face.look.key;
-      const uint16_t fill = tv.activity > 16 && !on ? col(blend(face.look.key, ROUTE_COLOURS[tv.route & 3], tv.activity)) : col(base);
+      const bool sounding = tv.activity > 16;
+      const uint16_t fill = sounding && !on ? col(blend(face.look.key, route, tv.activity)) : col(base);
       d.fillRoundRect(x, r.y, w, r.h, 8, fill);
       const uint16_t ink = on ? col(face.look.face) : tv.muted ? col(0x8A93A0) : col(face.look.ink);
       d.setTextColor(ink, fill);
       d.setTextDatum(top_center);
-      fit(tv.label, x + w / 2, r.y + 8, w - 12, 18);
+      fit(tv.label, x + w / 2, r.y + 8, w - 64, 18);
       if (r.h >= 70) {
         d.setTextDatum(middle_center);
         fit(tv.patch, x + w / 2, r.y + r.h / 2 + 6, w - 12, 18, 12);
       }
-      d.fillRoundRect(x + 6, r.y + r.h - 10, w - 12, 5, 2, col(ROUTE_COLOURS[tv.route & 3]));
-      if (tv.muted) d.drawRoundRect(x, r.y, w, r.h, 8, col(0xE5484D));
-      if (tv.solo) d.fillCircle(x + w - 12, r.y + 12, 5, col(0xF5C524));
+      // the route's colour along the bottom; the active one's fills while its notes sound
+      d.fillRoundRect(x + 6, r.y + r.h - 10, w - 12, 5, 2, col(route));
+      if (on && sounding) d.fillRoundRect(x + 6, r.y + r.h - 14, (w - 12) * std::min<int>(tv.activity, 127) / 127, 9, 3, col(0xFFFFFF));
+      // what plays on it: steps (a small grid), Euclidean lanes (a ring)
+      const uint16_t mark = on ? col(face.look.face) : col(face.look.ink);
+      int mx = x + 8;
+      if (tv.hasSteps) {
+        for (int k = 0; k < 4; ++k) d.fillRect(mx + (k % 2) * 6, r.y + 9 + (k / 2) * 6, 4, 4, mark);
+        mx += 16;
+      }
+      if (tv.hasLanes) d.fillArc(mx + 5, r.y + 14, 6, 3, 0, 360, mark);
+      // muted: outlined, an M; solo: an S
+      d.setFont(&fonts::DejaVu12);
+      d.setTextDatum(middle_center);
+      if (tv.muted) {
+        d.drawRoundRect(x, r.y, w, r.h, 8, col(0xE5484D));
+        d.drawRoundRect(x + 1, r.y + 1, w - 2, r.h - 2, 7, col(0xE5484D));
+        d.fillRoundRect(x + w - 22, r.y + 6, 16, 16, 4, col(0xE5484D));
+        d.setTextColor(col(face.look.face), col(0xE5484D));
+        d.drawString("M", x + w - 14, r.y + 14);
+      }
+      if (tv.solo) {
+        const int sx = x + w - (tv.muted ? 42 : 22);
+        d.fillRoundRect(sx, r.y + 6, 16, 16, 4, col(0xF5C524));
+        d.setTextColor(col(face.look.face), col(0xF5C524));
+        d.drawString("S", sx + 8, r.y + 14);
+      }
     }
   }
 
@@ -1238,20 +1459,47 @@ private:
     d.fillRect(r.x, r.y, r.w, r.h, col(face.look.face));
     int w, h, rows;
     stepGrid(r, s.length, w, h, rows);
-    const uint16_t acc = s.drums ? col(drumColour(s.drumLane)) : col(ROUTE_COLOURS[s.tracks[s.track].route & 3]);
+    const uint32_t accRgb = s.drums ? drumColour(s.drumLane) : ROUTE_COLOURS[s.tracks[s.track].route & 3];
+    const uint16_t acc = col(accRgb), ink = col(face.look.face);
     for (int i = 0; i < s.length && i < 32; ++i) {
       const int x = r.x + (i % 16) * (w + 6), y = r.y + (i / 16) * (h + 8);
       const auto& v = s.stepViews[i];
       const bool on = s.drums ? (v.flags & StepView::LANE) : (v.flags & StepView::ACTIVE), here = s.playing && i == s.curStep;
+      const bool tail = !s.drums && !on && (v.flags & StepView::TIE);
       uint16_t fill = on ? acc : col(face.look.key);
       if (!on && s.drums && (v.flags & StepView::ACTIVE)) fill = col(0x34404E);  // other lanes play here
-      if (!on && !s.drums && (v.flags & StepView::TIE)) fill = col(0x1F6F78);     // held over from a tie
-      if (here) fill = on ? col(0xFFFFFF) : col(0x8A93A0);
+      if (tail) fill = col(deep(accRgb, 110));                                     // held over from a tie
+      if (here) fill = on || tail ? col(0xFFFFFF) : col(0x8A93A0);
       d.fillRoundRect(x, y, w, h, 6, fill);
-      // velocity as the height of a bar inside a step that plays
-      if (on && !here) d.fillRect(x + 4, y + h - 8 - (h - 16) * v.vel / 127, 4, (h - 16) * v.vel / 127, col(face.look.face));
+      // a tie: a band through the middle, from the step that holds it across the rests it holds over
+      const int by = y + h / 2 - 4;
+      const uint16_t band = here ? col(0x3A3F48) : col(0xDDE6F0);
+      if (tail) {
+        const bool more = i + 1 < s.length && (i + 1) % 16 && (s.stepViews[i + 1].flags & StepView::TIE);
+        const int x0 = i % 16 ? x - 6 : x, x1 = more ? x + w : x + w / 2;
+        d.fillRect(x0, by, x1 - x0, 8, band);
+      } else if (on && !s.drums && v.tie > 1) {
+        d.fillRect(x + w / 2, by, w - w / 2, 8, band);
+      }
+      if (on && !here) {
+        // velocity as the height of a bar, the gate as a line along the bottom (to the edge: legato)
+        d.fillRect(x + 4, y + h - 8 - (h - 16) * v.vel / 127, 4, (h - 16) * v.vel / 127, ink);
+        if (!s.drums && v.tie <= 1) d.fillRect(x + 10, y + h - 12, (w - 14) * std::min<int>(v.gate, 100) / 100, 3, ink);
+      }
       if (v.flags & StepView::LOCKS) d.fillCircle(x + w - 9, y + 9, 5, col(0xF5A524));
-      if (i % 4 == 0) d.fillRect(x + 4, y + h - 6, w - 8, 3, col(face.look.ink));
+      if (i % 4 == 0) d.fillRect(x + 4, y + h - 6, w - 8, 3, here || on ? ink : col(face.look.ink));
+      // a melodic step's note: its name along the top (and how many more it plays)
+      if (on && !s.drums && v.note != 0xFF && h >= 40) {
+        char nb[12];
+        noteName(v.note, nb, sizeof(nb));
+        d.setTextDatum(top_center);
+        d.setTextColor(ink, fill);
+        fit(nb, x + w / 2, y + 8, w - 16, 18, 12);
+        if (v.notes > 1 && h >= 70) {
+          std::snprintf(nb, sizeof(nb), "+%u", v.notes - 1u);
+          fit(nb, x + w / 2, y + 30, w - 16, 12, 12);
+        }
+      }
       if (i == s.step) {
         d.drawRoundRect(x, y, w, h, 6, col(0xFFFFFF));
         d.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 5, col(0xFFFFFF));
@@ -1531,68 +1779,368 @@ private:
   }
 
   // ---- a keyboard that plays as the Launchkey's keys: on the active track, transposing or
-  // recording as they do
+  // recording as they do, an octave at a time up or down (the keys on its left). On a drum track it
+  // is the Launchkey's sixteen drum pads instead, in their order, each its GM drum. A key lights
+  // while a finger holds it and while the controller's key holds it. Each finger plays its own key.
 
   static bool isBlack(int note) {
-    const int k = note % 12;
+    const int k = ((note % 12) + 12) % 12;
     return k == 1 || k == 3 || k == 6 || k == 8 || k == 10;
   }
-  int whiteCount(const mc::ui::Node& n) const {
+  static constexpr int OCT_W = 96;
+  static bool padsFor(const FaceState& s) { return s.drums; }
+  // the keys' own rectangle, beside the octave keys
+  static mc::ui::Rect keysArea(const mc::ui::Rect& r) { return {r.x + OCT_W + 8, r.y, r.w - OCT_W - 8, r.h}; }
+  static mc::ui::Rect octaveKey(const mc::ui::Rect& r, int dir) {
+    const int h = (r.h - 2 * 6) / 3;
+    return {r.x, dir > 0 ? r.y : r.y + r.h - h, OCT_W, h};
+  }
+  // the lowest and highest note shown, the node's range moved by the octave chosen (never past 0 to 127)
+  int lowOf(const mc::ui::Node& n) const { return n.low + 12 * octaveFor(n); }
+  int highOf(const mc::ui::Node& n) const { return n.high + 12 * octaveFor(n); }
+  int octaveFor(const mc::ui::Node& n) const {
+    int o = octave;
+    while (o > 0 && n.high + 12 * o > 127) --o;
+    while (o < 0 && n.low + 12 * o < 0) ++o;
+    return o;
+  }
+  int whiteCount(int low, int high) const {
     int c = 0;
-    for (int k = n.low; k <= n.high; ++k) c += !isBlack(k);
+    for (int k = low; k <= high; ++k) c += !isBlack(k);
     return c;
   }
-  // The note under (x, y): a black key over its white neighbours in its top three fifths.
-  int noteAt(const PlacedNode& n, int x, int y) const {
-    const auto& r = n.r;
-    const int whites = whiteCount(*n.node);
-    if (!whites) return -1;
+  static mc::ui::Rect padCell(const mc::ui::Rect& r, int lane) {
+    const int w = (r.w - 7 * 6) / 8, h = (r.h - 6) / 2;
+    return {r.x + (lane % 8) * (w + 6), r.y + (lane / 8) * (h + 6), w, h};
+  }
+  // The note under (x, y): a pad's drum, or a key (a black key over its white neighbours in its top
+  // three fifths); -1 for none.
+  int noteAt(const PlacedNode& n, int x, int y, const FaceState& s) const {
+    if (padsFor(s)) {
+      for (int l = 0; l < 16; ++l)
+        if (padCell(n.r, l).contains(x, y)) return mc::gm::DRUM_PAD_NOTES[l];
+      return -1;
+    }
+    const auto r = keysArea(n.r);
+    const int low = lowOf(*n.node), high = highOf(*n.node);
+    const int whites = whiteCount(low, high);
+    if (!whites || x < r.x) return -1;
     const float ww = static_cast<float>(r.w) / whites;
     const int wi = static_cast<int>((x - r.x) / ww);
-    int note = n.node->low, seen = -1;
-    for (; note <= n.node->high; ++note)
+    int note = low, seen = -1;
+    for (; note <= high; ++note)
       if (!isBlack(note) && ++seen == wi) break;
-    if (note > n.node->high) return -1;
+    if (note > high) return -1;
     if (y < r.y + r.h * 3 / 5) {
       const float within = (x - r.x) / ww - wi;
-      if (within < 0.3f && note - 1 >= n.node->low && isBlack(note - 1)) return note - 1;
-      if (within > 0.7f && note + 1 <= n.node->high && isBlack(note + 1)) return note + 1;
+      if (within < 0.3f && note - 1 >= low && isBlack(note - 1)) return note - 1;
+      if (within > 0.7f && note + 1 <= high && isBlack(note + 1)) return note + 1;
     }
     return note;
   }
+  bool fingerOn(int note) const {
+    for (const auto& f : fingers)
+      if (f.id >= 0 && f.note == note) return true;
+    return false;
+  }
+  static void noteName(int note, char* out, size_t n) {
+    static constexpr const char* NAMES[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    if (note < 0 || note > 127) std::snprintf(out, n, "-");
+    else std::snprintf(out, n, "%s%d", NAMES[note % 12], note / 12 - 1);
+  }
 
-  void drawKeyboard(const PlacedNode& n) {
+  void drawKeyboard(const PlacedNode& n, const FaceState& s) {
     auto& d = gfx();
     const auto& r = n.r;
-    d.fillRect(r.x, r.y, r.w, r.h, col(face.look.face));
-    const int whites = whiteCount(*n.node);
+    const uint16_t bg = col(face.look.face), acc = col(accent()), ctl = col(0x9B7BFF);
+    d.fillRect(r.x, r.y, r.w, r.h, bg);
+    if (padsFor(s)) {
+      // the drum pads: lit while a finger or the controller's pad holds them
+      d.setTextDatum(middle_center);
+      for (int l = 0; l < 16; ++l) {
+        const auto c = padCell(r, l);
+        const int note = mc::gm::DRUM_PAD_NOTES[l];
+        const bool on = fingerOn(note) || s.keyHeld(note);
+        const uint16_t lc = col(drumColour(static_cast<uint8_t>(l)));
+        const uint16_t fill = on ? lc : col(face.look.key);
+        d.fillRoundRect(c.x, c.y, c.w, c.h, 8, fill);
+        if (!on) d.fillRoundRect(c.x + 8, c.y + c.h - 10, c.w - 16, 4, 2, lc);
+        d.setTextColor(on ? bg : col(face.look.ink), fill);
+        fit(mc::gm::DRUM_PAD_NAMES[l], c.x + c.w / 2, c.y + c.h / 2 - 2, c.w - 10, 18, 12);
+      }
+      return;
+    }
+    // the octave keys and what the keys reach
+    const int o = octaveFor(*n.node);
+    char buf[16];
+    for (int dir = 1; dir >= -1; dir -= 2) {
+      const auto k = octaveKey(r, dir);
+      const bool pressed = octavePressed == dir;
+      const uint16_t fill = pressed ? acc : col(face.look.key);
+      d.fillRoundRect(k.x, k.y, k.w, k.h, 8, fill);
+      const int cx = k.x + k.w / 2, cy = k.y + k.h / 2, a = 12;
+      const uint16_t ink = pressed ? bg : col(face.look.ink);
+      if (dir > 0) d.fillTriangle(cx - a, cy + a / 2, cx + a, cy + a / 2, cx, cy - a / 2 - 2, ink);
+      else d.fillTriangle(cx - a, cy - a / 2, cx + a, cy - a / 2, cx, cy + a / 2 + 2, ink);
+    }
+    d.setTextDatum(middle_center);
+    d.setTextColor(o ? acc : col(face.look.ink), bg);
+    noteName(lowOf(*n.node), buf, sizeof(buf));
+    fit(buf, r.x + OCT_W / 2, r.y + r.h / 2 - 10, OCT_W - 8, 24, 18);
+    d.setTextColor(col(0x8A93A0), bg);
+    std::snprintf(buf, sizeof(buf), o ? "Oct %+d" : "Oct 0", o);
+    fit(buf, r.x + OCT_W / 2, r.y + r.h / 2 + 16, OCT_W - 8, 18, 12);
+    const auto kr = keysArea(r);
+    const int low = lowOf(*n.node), high = highOf(*n.node), whites = whiteCount(low, high);
     if (!whites) return;
-    const float ww = static_cast<float>(r.w) / whites;
-    const uint16_t acc = col(accent());
+    const float ww = static_cast<float>(kr.w) / whites;
+    // a key a finger holds in the page's colour, one the controller holds in violet
+    auto litOf = [&](int k, uint16_t idle) { return fingerOn(k) ? acc : s.keyHeld(k) ? ctl : idle; };
     int wi = 0;
-    for (int k = n.node->low; k <= n.node->high; ++k) {
+    for (int k = low; k <= high; ++k) {
       if (isBlack(k)) continue;
-      const int x = r.x + static_cast<int>(wi * ww);
-      d.fillRoundRect(x + 1, r.y, static_cast<int>(ww) - 2, r.h, 6, k == heldNote ? acc : col(0xE8E9EE));
+      const int x = kr.x + static_cast<int>(wi * ww);
+      const uint16_t fill = litOf(k, col(0xE8E9EE));
+      d.fillRoundRect(x + 1, kr.y, static_cast<int>(ww) - 2, kr.h, 6, fill);
       if (k % 12 == 0) {
-        char buf[8];
-        std::snprintf(buf, sizeof(buf), "C%d", k / 12 - 1);
+        noteName(k, buf, sizeof(buf));
         d.setFont(&fonts::DejaVu12);
         d.setTextDatum(bottom_center);
-        d.setTextColor(col(0x3A3D44), col(0xE8E9EE));
-        d.drawString(buf, x + static_cast<int>(ww / 2), r.y + r.h - 6);
+        d.setTextColor(col(0x3A3D44), fill);
+        d.drawString(buf, x + static_cast<int>(ww / 2), kr.y + kr.h - 6);
       }
       ++wi;
     }
     wi = 0;
-    for (int k = n.node->low; k <= n.node->high; ++k) {
+    for (int k = low; k <= high; ++k) {
       if (isBlack(k)) {
-        const int x = r.x + static_cast<int>(wi * ww - ww * 0.3f);
-        d.fillRoundRect(x, r.y, static_cast<int>(ww * 0.6f), r.h * 3 / 5, 4, k == heldNote ? acc : col(0x17181C));
+        const int x = kr.x + static_cast<int>(wi * ww - ww * 0.3f);
+        d.fillRoundRect(x, kr.y, static_cast<int>(ww * 0.6f), kr.h * 3 / 5, 4, litOf(k, col(0x17181C)));
       } else {
         ++wi;
       }
     }
+  }
+
+  // A finger down on the keyboard: the octave keys, or a key (a pad) played; each finger by its id.
+  void keyDown(int id, PlacedNode& n, int x, int y, const FaceState& s) {
+    if (!padsFor(s)) {
+      for (int dir = 1; dir >= -1; dir -= 2)
+        if (octaveKey(n.r, dir).contains(x, y)) {
+          const int before = octaveFor(*n.node);
+          octave = std::max(-4, std::min(4, before + dir));
+          octave = octaveFor(*n.node);
+          octavePressed = dir;
+          octaveId = id;
+          return;
+        }
+    }
+    const int note = noteAt(n, x, y, s);
+    if (note < 0) return;
+    KeyFinger* f = fingerOf(id);
+    if (!f) f = fingerOf(-1);
+    if (!f) return;
+    if (f->note >= 0) keyUp(id);
+    *f = KeyFinger{id, &n, note, padsFor(s)};
+    // harder towards the front of the key, the bottom of a pad
+    const auto& r = n.r;
+    const int vel = std::min(127, std::max(40, 40 + 87 * (y - r.y) / std::max(1, r.h)));
+    emit({FaceAction::Kind::Key, static_cast<uint16_t>(note | (f->drum ? FaceAction::KEY_DRUM : 0)), static_cast<float>(vel)});
+  }
+  // A finger sliding over the keys: the key it leaves let go, the one it reaches played.
+  void keyMove(int id, int x, int y, const FaceState& s) {
+    KeyFinger* f = fingerOf(id);
+    if (!f || !f->node || !f->node->r.contains(x, y)) return;
+    const int note = noteAt(*f->node, x, y, s);
+    if (note == f->note || note < 0) return;
+    emit({FaceAction::Kind::Key, static_cast<uint16_t>(f->note | (f->drum ? FaceAction::KEY_DRUM : 0)), 0});
+    f->note = note;
+    f->drum = padsFor(s);
+    emit({FaceAction::Kind::Key, static_cast<uint16_t>(note | (f->drum ? FaceAction::KEY_DRUM : 0)), 90});
+  }
+  void keyUp(int id) {
+    if (id == octaveId) octavePressed = 0, octaveId = -1;
+    KeyFinger* f = fingerOf(id);
+    if (!f) return;
+    if (f->note >= 0) emit({FaceAction::Kind::Key, static_cast<uint16_t>(f->note | (f->drum ? FaceAction::KEY_DRUM : 0)), 0});
+    *f = KeyFinger{};
+  }
+  KeyFinger* fingerOf(int id) {
+    for (auto& f : fingers)
+      if (f.id == id) return &f;
+    return nullptr;
+  }
+  bool onKeys(int x, int y) const {
+    for (const auto& a : placed)
+      for (const auto& n : a.nodes)
+        if (n.node->type == mc::ui::NodeType::Keyboard && n.r.contains(x, y)) return true;
+    return false;
+  }
+  PlacedNode* keyboardAt(int x, int y) {
+    for (auto& a : placed)
+      for (auto& n : a.nodes)
+        if (n.node->type == mc::ui::NodeType::Keyboard && n.r.contains(x, y)) return &n;
+    return nullptr;
+  }
+
+  // ---- the touch helper: while a finger holds a knob, a fader, an encoder or drags a step, a large
+  // gauge of it with its value where the finger came down (above it, for what is only words), gone
+  // when the finger lifts
+
+  enum class HelperKind : uint8_t { None, Dial, Bar, Words, Step };
+  struct Helper {
+    HelperKind kind = HelperKind::None;
+    mc::ui::Rect r{0, 0, 0, 0};
+  };
+  static constexpr uint32_t HELPER_MS = 150;  // a tap shows none
+  static bool same(const mc::ui::Rect& a, const mc::ui::Rect& b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; }
+  static bool overlaps(const mc::ui::Rect& a, const mc::ui::Rect& b) {
+    return a.w > 0 && b.w > 0 && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  }
+  mc::ui::Rect clampIn(mc::ui::Rect r) const {
+    r.x = std::max(bounds.x + 4, std::min(r.x, bounds.x + bounds.w - r.w - 4));
+    r.y = std::max(bounds.y + 4, std::min(r.y, bounds.y + bounds.h - r.h - 4));
+    return r;
+  }
+  Helper helperWanted(const FaceState& s) const {
+    Helper h;
+    if (!target || !press.isDown()) return h;
+    const auto& n = *target->node;
+    const bool long_ = press.dragged() || millis() - pressMs >= HELPER_MS;
+    const int sx = press.startX(), sy = press.startY();
+    switch (n.type) {
+      case mc::ui::NodeType::Knob:
+        if (n.view == "segments" || (n.view == "spinner" && (spin || !press.dragged()))) return h;
+        if (!long_) return h;
+        h.kind = HelperKind::Dial;
+        h.r = clampIn({sx - 150, sy - 215, 300, 330});  // the ring's middle under the finger
+        return h;
+      case mc::ui::NodeType::Fader:
+        if (!long_) return h;
+        h.kind = HelperKind::Bar;
+        h.r = clampIn({sx - 100, sy - 190, 200, 380});
+        return h;
+      case mc::ui::NodeType::Encoder: {
+        if (!press.dragged()) return h;
+        const int b = encBank(n);
+        if (b < 0 || (b == ENC_STEP && s.step == 0xFF)) return h;
+        h.kind = HelperKind::Words;
+        break;
+      }
+      case mc::ui::NodeType::Steps:
+        if (!press.dragged() || heldStep < 0 || !stepDragAxis) return h;
+        h.kind = HelperKind::Step;
+        break;
+      default: return h;
+    }
+    // words: above the finger, below it near the top
+    mc::ui::Rect r{sx - 180, sy - 70 - 180, 360, 180};
+    if (r.y < bounds.y + 4) r.y = sy + 70;
+    h.r = clampIn(r);
+    return h;
+  }
+  uint32_t helperKey(const Helper& h, const FaceState& s) const {
+    uint32_t k = mix(mix(2166136261u, static_cast<uint32_t>(h.kind)), stateKey(*target, s));
+    return mix(k, static_cast<uint32_t>(holdShown(*target) * 12) | static_cast<uint32_t>(stepDragAxis) << 8);
+  }
+  // What the helper covered drawn again: the face's ground, the frames and every control under it.
+  void uncover(const mc::ui::Rect& r) {
+    auto& d = gfx();
+    d.fillRect(r.x, r.y, r.w, r.h, col(face.look.face));
+    for (auto& a : placed) {
+      if (!overlaps(a.r, r)) continue;
+      a.stale = true;
+      for (auto& n : a.nodes)
+        if (overlaps(n.r, r)) n.drawn = ~n.drawn;
+    }
+    dirty.push_back(r);
+    helperDrawn = false;
+  }
+
+  void drawHelper(const Helper& h, const FaceState& s) {
+    auto& d = gfx();
+    const auto& r = h.r;
+    const auto& n = *target->node;
+    const uint32_t tint = tintOf(n);
+    const uint16_t bg = col(0x0B0D12), ink = col(face.look.ink), acc = col(tint), line = col(face.look.line);
+    d.fillRoundRect(r.x, r.y, r.w, r.h, 18, bg);
+    d.drawRoundRect(r.x, r.y, r.w, r.h, 18, acc);
+    d.drawRoundRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 17, acc);
+    char val[32], label[40];
+    std::snprintf(label, sizeof(label), "%s", n.label.c_str());
+    const int i = indexOf(n, s);
+    if (h.kind == HelperKind::Dial || h.kind == HelperKind::Bar) valueText(n, i, s, val, sizeof(val));
+    d.setTextDatum(top_center);
+    d.setTextColor(col(0xA0A8B4), bg);
+    if (h.kind == HelperKind::Dial) {
+      fit(label, r.x + r.w / 2, r.y + 14, r.w - 24, 24, 18);
+      d.setTextColor(ink, bg);
+      fit(val, r.x + r.w / 2, r.y + 44, r.w - 24, 40, 24);
+      const int cx = r.x + r.w / 2, cy = r.y + 215, rad = 100;
+      const float v = norm(i, s);
+      d.fillArc(cx, cy, rad, rad - 22, 135, 405, line);
+      if (bipolar(n, i)) {
+        const float a = 135 + 270 * v;
+        if (std::fabs(a - 270) >= 1) d.fillArc(cx, cy, rad, rad - 22, std::min(a, 270.0f), std::max(a, 270.0f), acc);
+        d.fillRect(cx - 2, cy - rad - 4, 4, 10, ink);
+      } else if (v > 0) {
+        d.fillArc(cx, cy, rad, rad - 22, 135, 135 + 270 * v, acc);
+      }
+      // where the value is: a dot on the ring
+      const float a = (135 + 270 * v) * 3.14159265f / 180;
+      d.fillCircle(cx + static_cast<int>(std::cos(a) * (rad - 11)), cy + static_cast<int>(std::sin(a) * (rad - 11)), 14, ink);
+      d.setTextDatum(bottom_center);
+      d.setTextColor(col(0x8A93A0), bg);
+      d.setFont(&fonts::DejaVu12);
+      d.drawString("up and down", cx, r.y + r.h - 8);
+    } else if (h.kind == HelperKind::Bar) {
+      fit(label, r.x + r.w / 2, r.y + 14, r.w - 24, 24, 18);
+      d.setTextColor(ink, bg);
+      fit(val, r.x + r.w / 2, r.y + 44, r.w - 24, 40, 24);
+      const int bw = 72, bx = r.x + (r.w - bw) / 2, by = r.y + 104, bh = r.h - 104 - 18;
+      const int fh = static_cast<int>(bh * norm(i, s));
+      d.fillRoundRect(bx, by, bw, bh, 10, line);
+      if (fh > 0) d.fillRoundRect(bx, by + bh - fh, bw, fh, 10, acc);
+      d.fillRoundRect(bx - 10, by + bh - fh - 6, bw + 20, 12, 5, ink);
+    } else if (h.kind == HelperKind::Words) {
+      const int b = encBank(n);
+      fit(label, r.x + r.w / 2, r.y + 16, r.w - 24, 24, 18);
+      d.setTextColor(ink, bg);
+      fit(b >= 0 ? s.enc[b][n.enc & 7] : "-", r.x + r.w / 2, r.y + 62, r.w - 24, 40, 24);
+      d.setTextColor(col(0x8A93A0), bg);
+      d.setTextDatum(bottom_center);
+      fit("up and down to turn", r.x + r.w / 2, r.y + r.h - 12, r.w - 24, 18, 12);
+    } else if (h.kind == HelperKind::Step) {
+      const auto& v = s.stepViews[heldStep & 31];
+      std::snprintf(label, sizeof(label), "Step %d", heldStep + 1);
+      fit(label, r.x + r.w / 2, r.y + 12, r.w - 24, 18, 12);
+      // the step's note (a drum step's velocity) big, its gate under it; the way the finger moves lit
+      if (s.drums) std::snprintf(val, sizeof(val), "Vel %u", v.vel);
+      else noteName(v.note, val, sizeof(val));
+      if (!s.drums && v.notes > 1) {
+        const size_t len = std::strlen(val);
+        std::snprintf(val + len, sizeof(val) - len, " +%u", v.notes - 1u);
+      }
+      d.setTextColor(stepDragAxis == 2 ? acc : ink, bg);
+      fit(val, r.x + r.w / 2, r.y + 38, r.w - 24, 40, 24);
+      gateText(v, label, sizeof(label));
+      d.setTextColor(stepDragAxis == 1 ? acc : ink, bg);
+      fit(label, r.x + r.w / 2, r.y + 92, r.w - 24, 24, 18);
+      d.setTextColor(col(0x8A93A0), bg);
+      d.setTextDatum(bottom_center);
+      fit(s.drums ? "left, right: gate and ties   up, down: velocity" : "left, right: gate and ties   up, down: note", r.x + r.w / 2,
+          r.y + r.h - 12, r.w - 24, 18, 12);
+    }
+    const float p = holdShown(*target);
+    if (p > 0 && h.kind == HelperKind::Dial) {
+      d.fillRoundRect(r.x + 30, r.y + r.h - 34, r.w - 60, 6, 3, line);
+      d.fillRoundRect(r.x + 30, r.y + r.h - 34, static_cast<int>((r.w - 60) * p), 6, 3, ink);
+    }
+  }
+  static void gateText(const StepView& v, char* out, size_t n) {
+    if (v.tie > 1) std::snprintf(out, n, "Tied over %u steps", v.tie);
+    else if (v.gate >= 100) std::snprintf(out, n, "Legato");
+    else std::snprintf(out, n, "Gate %u%%", v.gate);
   }
 
   // ---- touch
@@ -1660,7 +2208,6 @@ private:
     spin = 0;
     if (held) {
       held = nullptr;
-      heldNote = -1;
       emit(heldRelease);
       heldRelease = FaceAction{};
     }
@@ -1809,6 +2356,7 @@ private:
         stepGrid(r, s.length, w, h, rows);
         const int i = ((y - r.y) / (h + 8)) * 16 + (x - r.x) / (w + 6);
         heldStep = i >= 0 && i < s.length ? i : -1;
+        stepDragAxis = stepSentX = stepSentY = 0;
         return;
       }
       case mc::ui::NodeType::Encoder:
@@ -1859,16 +2407,6 @@ private:
         }
         return;
       }
-      case mc::ui::NodeType::Keyboard: {
-        const int note = noteAt(n, x, y);
-        if (note < 0) return;
-        held = &n;
-        heldNote = note;
-        heldRelease = {FaceAction::Kind::Key, static_cast<uint16_t>(note), 0};
-        // harder towards the front of the key
-        const int vel = std::min(127, std::max(40, 40 + 87 * (y - r.y) / std::max(1, r.h)));
-        return emit({FaceAction::Kind::Key, static_cast<uint16_t>(note), static_cast<float>(vel)});
-      }
       default: return;
     }
   }
@@ -1877,23 +2415,6 @@ private:
     const int w = (r.w - 7 * 6) / 8;
     const int t = (x - r.x) / (w + 6);
     return t >= 0 && t <= 7 ? t : -1;
-  }
-
-  // A finger sliding over the keyboard: the key it leaves let go, the one it reaches played. The
-  // release of the first comes now, the next key on the following move.
-  void slideKey(PlacedNode& n, int x, int y) {
-    if (!n.r.contains(x, y)) return;
-    const int note = noteAt(n, x, y);
-    if (note < 0) return;
-    if (heldRelease.kind == FaceAction::Kind::None) {
-      // the last key was let go: this one sounds
-      heldNote = note;
-      heldRelease = {FaceAction::Kind::Key, static_cast<uint16_t>(note), 0};
-      return emit({FaceAction::Kind::Key, static_cast<uint16_t>(note), 90});
-    }
-    if (note == heldNote) return;
-    emit(heldRelease);
-    heldRelease = FaceAction{};
   }
 
   void pressProgram(PlacedNode& n, int x, int y, const FaceState& s) {
@@ -1992,7 +2513,37 @@ private:
         return;
       }
       case mc::ui::NodeType::Curve: return dragCurve(n, x, y, s);
+      case mc::ui::NodeType::Steps: return dragStep(x, y, s);
       default: return;
+    }
+  }
+
+  // A step dragged: across its gate (shorter to the left; past legato, tied over the rests after it),
+  // up and down its notes a semitone at a time (a drum step's velocity), whichever way the finger
+  // went first. A step that does not play is left alone.
+  static constexpr int STEP_GATE_PX = 24, STEP_NOTE_PX = 18, STEP_AXIS_PX = 14;
+  void dragStep(int x, int y, const FaceState& s) {
+    if (heldStep < 0) return;
+    const auto& v = s.stepViews[heldStep & 31];
+    const bool plays = s.drums ? (v.flags & StepView::LANE) : (v.flags & StepView::ACTIVE);
+    if (!plays) return;
+    const int dx = x - press.startX(), dy = press.startY() - y;
+    if (!stepDragAxis) {
+      if (std::abs(dx) < STEP_AXIS_PX && std::abs(dy) < STEP_AXIS_PX) return;
+      stepDragAxis = std::abs(dx) >= std::abs(dy) ? 1 : 2;
+    }
+    const uint16_t step = static_cast<uint16_t>(heldStep);
+    if (stepDragAxis == 1) {
+      const int want = dx / STEP_GATE_PX, d = want - stepSentX;
+      if (!d) return;
+      stepSentX = want;
+      emit({FaceAction::Kind::StepLock, static_cast<uint16_t>(2 << 8 | step), static_cast<float>(d)});
+    } else {
+      const int want = dy / STEP_NOTE_PX, d = want - stepSentY;
+      if (!d) return;
+      stepSentY = want;
+      if (s.drums) emit({FaceAction::Kind::StepLock, static_cast<uint16_t>(1 << 8 | step), static_cast<float>(d * 2)});
+      else emit({FaceAction::Kind::StepNote, step, static_cast<float>(d)});
     }
   }
 

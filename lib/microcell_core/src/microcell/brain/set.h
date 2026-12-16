@@ -135,6 +135,67 @@ inline uint8_t u8(const mc::ui::json::Value& v, uint8_t fallback, int lo = 0, in
   return static_cast<uint8_t>(n);
 }
 
+// A track's steps, as a set and a pattern hold them: only what differs from a new step.
+inline void writeSteps(std::string& out, const std::vector<SetStep>& steps) {
+  const SetStep d;
+  for (size_t k = 0; k < steps.size(); ++k) {
+    const SetStep& st = steps[k];
+    if (k) out += ',';
+    out += "{\"i\":";
+    out += std::to_string(st.index);
+    if (st.active) out += ",\"on\":true";
+    if (st.noteCount) {
+      out += ",\"notes\":[";
+      for (uint8_t n = 0; n < st.noteCount; ++n) {
+        if (n) out += ',';
+        out += '[';
+        out += std::to_string(st.notes[n]);
+        out += ',';
+        out += std::to_string(st.vels[n]);
+        out += ']';
+      }
+      out += ']';
+    }
+    if (st.pitchOff != d.pitchOff) field(out, "pitch", st.pitchOff);
+    if (st.vel != d.vel) field(out, "vel", st.vel);
+    if (st.gatePct != d.gatePct) field(out, "gate", st.gatePct);
+    if (st.tieSteps != d.tieSteps) field(out, "tie", st.tieSteps);
+    if (st.prob != d.prob) field(out, "prob", st.prob);
+    if (st.cutLock != d.cutLock) field(out, "cutoff", st.cutLock);
+    if (st.resLock != d.resLock) field(out, "resonance", st.resLock);
+    if (st.fxLock != d.fxLock) field(out, "fx", st.fxLock);
+    if (st.ratchet != d.ratchet) field(out, "ratchet", st.ratchet);
+    out += '}';
+  }
+}
+
+// A track's steps from their JSON (forgiving: a step out of range is skipped, a field missing kept new).
+inline void readSteps(const mc::ui::json::Value& items, std::vector<SetStep>& steps) {
+  for (const auto& j : items.items) {
+    if (!j["i"].isNumber() || j["i"].n < 0 || j["i"].n >= SET_STEPS) continue;
+    SetStep st;
+    st.index = static_cast<uint8_t>(j["i"].n);
+    st.active = j["on"].flag();
+    for (const auto& n : j["notes"].items) {
+      if (st.noteCount >= SET_STEP_NOTES) break;
+      st.notes[st.noteCount] = u8(n[size_t(0)], 60, 0, 127);
+      st.vels[st.noteCount] = u8(n[size_t(1)], 100, 1, 127);
+      ++st.noteCount;
+    }
+    const long pitch = static_cast<long>(j["pitch"].num(0));
+    st.pitchOff = static_cast<int8_t>(pitch < -24 ? -24 : pitch > 24 ? 24 : pitch);
+    st.vel = u8(j["vel"], st.vel, 1, 127);
+    st.gatePct = u8(j["gate"], st.gatePct, 5, 100);
+    st.tieSteps = u8(j["tie"], st.tieSteps, 1, 32);
+    st.prob = u8(j["prob"], st.prob, 0, 100);
+    st.cutLock = u8(j["cutoff"], st.cutLock);
+    st.resLock = u8(j["resonance"], st.resLock);
+    st.fxLock = u8(j["fx"], st.fxLock);
+    st.ratchet = u8(j["ratchet"], st.ratchet, 1, 4);
+    steps.push_back(st);
+  }
+}
+
 }  // namespace setdetail
 
 // The set as its file holds it.
@@ -160,40 +221,11 @@ inline std::string writeSet(const Set& s) {
     num(out, s.controls[i].second);
   }
   out += "},\n\"tracks\":[";
-  const SetStep d;
   for (uint8_t t = 0; t < SET_TRACKS; ++t) {
     const SetTrack& tr = s.tracks[t];
     out += t ? ",\n{" : "\n{";
     out += "\"steps\":[";
-    for (size_t k = 0; k < tr.steps.size(); ++k) {
-      const SetStep& st = tr.steps[k];
-      if (k) out += ',';
-      out += "{\"i\":";
-      out += std::to_string(st.index);
-      if (st.active) out += ",\"on\":true";
-      if (st.noteCount) {
-        out += ",\"notes\":[";
-        for (uint8_t n = 0; n < st.noteCount; ++n) {
-          if (n) out += ',';
-          out += '[';
-          out += std::to_string(st.notes[n]);
-          out += ',';
-          out += std::to_string(st.vels[n]);
-          out += ']';
-        }
-        out += ']';
-      }
-      if (st.pitchOff != d.pitchOff) field(out, "pitch", st.pitchOff);
-      if (st.vel != d.vel) field(out, "vel", st.vel);
-      if (st.gatePct != d.gatePct) field(out, "gate", st.gatePct);
-      if (st.tieSteps != d.tieSteps) field(out, "tie", st.tieSteps);
-      if (st.prob != d.prob) field(out, "prob", st.prob);
-      if (st.cutLock != d.cutLock) field(out, "cutoff", st.cutLock);
-      if (st.resLock != d.resLock) field(out, "resonance", st.resLock);
-      if (st.fxLock != d.fxLock) field(out, "fx", st.fxLock);
-      if (st.ratchet != d.ratchet) field(out, "ratchet", st.ratchet);
-      out += '}';
-    }
+    writeSteps(out, tr.steps);
     out += "],\"lanes\":[";
     for (size_t k = 0; k < tr.lanes.size(); ++k) {
       const auto& l = tr.lanes[k].lane;
@@ -255,29 +287,7 @@ inline bool readSet(const std::string& text, Set& s, std::string& err) {
   const auto& tracks = v["tracks"];
   for (uint8_t t = 0; t < SET_TRACKS && t < tracks.items.size(); ++t) {
     SetTrack& tr = s.tracks[t];
-    for (const auto& j : tracks[t]["steps"].items) {
-      if (!j["i"].isNumber() || j["i"].n < 0 || j["i"].n >= SET_STEPS) continue;
-      SetStep st;
-      st.index = static_cast<uint8_t>(j["i"].n);
-      st.active = j["on"].flag();
-      for (const auto& n : j["notes"].items) {
-        if (st.noteCount >= SET_STEP_NOTES) break;
-        st.notes[st.noteCount] = u8(n[size_t(0)], 60, 0, 127);
-        st.vels[st.noteCount] = u8(n[size_t(1)], 100, 1, 127);
-        ++st.noteCount;
-      }
-      const long pitch = static_cast<long>(j["pitch"].num(0));
-      st.pitchOff = static_cast<int8_t>(pitch < -24 ? -24 : pitch > 24 ? 24 : pitch);
-      st.vel = u8(j["vel"], st.vel, 1, 127);
-      st.gatePct = u8(j["gate"], st.gatePct, 5, 100);
-      st.tieSteps = u8(j["tie"], st.tieSteps, 1, 32);
-      st.prob = u8(j["prob"], st.prob, 0, 100);
-      st.cutLock = u8(j["cutoff"], st.cutLock);
-      st.resLock = u8(j["resonance"], st.resLock);
-      st.fxLock = u8(j["fx"], st.fxLock);
-      st.ratchet = u8(j["ratchet"], st.ratchet, 1, 4);
-      tr.steps.push_back(st);
-    }
+    readSteps(tracks[t]["steps"], tr.steps);
     for (const auto& j : tracks[t]["lanes"].items) {
       if (!j["i"].isNumber() || j["i"].n < 0 || j["i"].n >= SET_LANES) continue;
       SetLane sl;

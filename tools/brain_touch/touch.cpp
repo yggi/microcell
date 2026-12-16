@@ -56,6 +56,24 @@ int main() {
   s.touchTool(Surface::Tool::ClearPattern);
   check(!seq.track(0).steps[3].active, "clear pattern");
 
+  // a step's notes dragged up and down; its gate dragged past legato into a tie over the rests after
+  // it, up to the next step that plays
+  s.touchStep(0);
+  s.touchStep(4);
+  const int16_t note = seq.stepFirstNote(0, 0);
+  s.touchStepNote(0, 3);
+  check(seq.stepFirstNote(0, 0) == note + 3, "a step's note moved up three semitones");
+  s.touchStepNote(0, -5);
+  check(seq.stepFirstNote(0, 0) == note - 2, "and down five");
+  s.touchStepLock(0, 2, 30);  // far past legato
+  check(seq.track(0).steps[0].tieSteps == 4, "a tie holds over the rests, up to the next step");
+  check(seq.isStepInTieTail(0, 3) && !seq.isStepInTieTail(0, 4), "the rests it holds over");
+  s.touchStepLock(4, 2, 40);
+  check(seq.track(0).steps[4].tieSteps == seq.track(0).length - 4, "a tie ends with the pattern");
+  s.touchStepLock(0, 2, -1);
+  check(seq.track(0).steps[0].tieSteps == 3, "a tie shortened a step");
+  s.touchTool(Surface::Tool::ClearPattern);
+
   // the Steps bank's encoders: length (2)
   const uint8_t len = seq.track(0).length;
   s.touchTurn(Bank::Steps, 2, -1);

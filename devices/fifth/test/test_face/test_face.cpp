@@ -69,11 +69,11 @@ void test_every_encoder_and_action_is_known() {
       }
       if (n.type == mc::ui::NodeType::Action) {
         ++actions;
-        TEST_ASSERT_TRUE_MESSAGE(toolOf(n.id.c_str()) >= 0 || isStepTool(n.id.c_str()), n.id.c_str());
+        TEST_ASSERT_TRUE_MESSAGE(toolOf(n.id.c_str()) >= 0 || isStepTool(n.id.c_str()) || screenOf(n.id.c_str()) >= 0, n.id.c_str());
       }
     }
   TEST_ASSERT_TRUE(encoders >= 25);  // the step's 8, Euclid's 15, Cells' 2
-  TEST_ASSERT_EQUAL_INT(TOOL_COUNT + 2, actions);  // each tool once, and the step's two
+  TEST_ASSERT_EQUAL_INT(TOOL_COUNT + 2 + SCREEN_COUNT, actions);  // each tool once, the step's two, each screen
 }
 
 // Every view, hold, format and curve role is one the screen draws: one it doesn't is a control drawn
@@ -103,8 +103,14 @@ void test_every_view_hold_and_role_is_known() {
         }
         continue;
       }
-      TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"", "spinner", "segments", "bipolar"}), n.id.c_str());
+      TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"", "spinner", "segments", "bipolar", "play", "record"}), n.id.c_str());
       if (n.view.empty()) continue;
+      if (n.view == "play" || n.view == "record") {
+        // the transport's keys: a switch bound to clock.play or seq.record
+        TEST_ASSERT_TRUE_MESSAGE(n.type == mc::ui::NodeType::Switch, n.id.c_str());
+        TEST_ASSERT_EQUAL_INT_MESSAGE(n.view == "play" ? 1 : 3, n.bind[0].nrpn, n.id.c_str());
+        continue;
+      }
       TEST_ASSERT_TRUE_MESSAGE(n.type == mc::ui::NodeType::Knob, n.id.c_str());
       if (n.view == "spinner") ++spinners;
       if (n.view == "segments") {
