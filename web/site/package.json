@@ -1,0 +1,15 @@
+{
+  "name": "@microcell/site",
+  "private": true,
+  "version": "0.1.0",
+  "description": "microcell's homepage on Pages: a card for every device and a page each, rendered from devices/*/device.md",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "marked": "15.0.12",
+    "yaml": "2.9.1"
+  }
+}

@@ -236,6 +236,13 @@ class TestManifest(unittest.TestCase):
             self.assertRegex(h, r"^[0-9a-f]{8}$")
             self.assertIn('"version":"9.9.9"', text)
 
+    def test_the_command_prints_the_manifest_with_json(self):
+        import contextlib, io, json
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(R.main(["manifest", "--target", "chipcell/s3-devkitc", "--version", "0.1.0", "--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["device"], "chipcell")
+
 
 if __name__ == "__main__":
     unittest.main()

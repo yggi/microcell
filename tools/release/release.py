@@ -475,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("manifest")
     m.add_argument("--target", required=True)
     m.add_argument("--version", required=True)
+    m.add_argument("--json", action="store_true", help="print the manifest itself, not its hash")
     c = sub.add_parser("collect")
     c.add_argument("--target", required=True)
     c.add_argument("--version", required=True)
@@ -507,8 +508,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "flags":
             print(" ".join(defines(args.device, args.env)))
         elif args.cmd == "manifest":
-            h, _ = manifest(find_target(args.target), args.version)
-            print(h)
+            h, text = manifest(find_target(args.target), args.version)
+            print(text if args.json else h)
         elif args.cmd == "collect":
             t = find_target(args.target)
             # a device without a controls table (fifth's hardware test) carries no manifest

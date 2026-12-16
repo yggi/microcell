@@ -121,6 +121,32 @@ jobs:
       - run: pip install platformio
       - run: pio test -d devices/cellphone -e native
 
+  site:
+    # The homepage (web/site): a card a device and a page each, rendered from devices/*/device.md,
+    # the builds in targets.json and each firmware's manifest (compiled natively); kept for Pages.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web/site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/site/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: web/site/dist
+          retention-days: 14
+
   flasher:
     # The web flasher (web/flasher): its types, its tests against the firmware's own receiver
     # compiled natively, and its page, kept for Pages.
@@ -269,7 +295,7 @@ jobs:
             --title "microcell $GITHUB_REF_NAME" --generate-notes --verify-tag
 
   pages:
-    needs: [plan, assemble, release, flasher]
+    needs: [plan, assemble, release, flasher, site]
     # The release job is skipped on main; run anyway, unless something before failed.
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.channel != 'pr' }}
     runs-on: ubuntu-latest
@@ -279,7 +305,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}flasher/
+      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -302,6 +328,10 @@ jobs:
         with:
           name: flasher
           path: site/flasher
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: site
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
