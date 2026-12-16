@@ -87,9 +87,16 @@ struct State {
   mc::brain::Pattern pattern;
   uint8_t patternTrack = 0;
 
-  // the step the screen edits (0xFF none), the brain task's alone; let go when the track changes
+  // the step the screen edits (0xFF none), the brain task's alone; let go when the track changes.
+  // Held: a finger holds it (the keys toggle its notes); else its details show until stepUntil.
   uint8_t step = 0xFF, stepTrack = 0;
+  bool stepHeld = false;
+  uint32_t stepUntil = 0;
+  uint8_t stepToggles = 0;  // the keys' toggles on it last seen
 };
+
+// How long a step's details stay without a touch, a key or a turn on them.
+static constexpr uint32_t DETAILS_MS = 5000;
 
 static State* st = nullptr;
 
@@ -104,9 +111,51 @@ inline bool ask(const FaceAction& act) {
 
 static_assert(TOOL_COUNT == static_cast<uint16_t>(mc::brain::Surface::Tool::CellsCueReset) + 1, "face_names.h's tools are Surface::Tool's");
 
+// The step the screen edits let go: the keys play again.
+inline void letStepGo() {
+  st->step = 0xFF;
+  st->stepHeld = false;
+  st->brain.surface.setEditStep(-1);
+}
+// The step's details stay a while longer.
+inline void stepStays() { st->stepUntil = millis() + DETAILS_MS; }
+
+// A step chosen (FaceAction::SelectStep): held, let go (the details show, unless the keys toggled
+// its notes while it was held: that was a note-edit, and the view is as it was), kept a while
+// longer, or none.
+inline void selectStep(const FaceAction& a) {
+  auto& sf = st->brain.surface;
+  if (a.index >= 32) return letStepGo();
+  switch (static_cast<uint8_t>(a.value)) {
+    case FaceAction::STEP_HOLD:
+      st->step = static_cast<uint8_t>(a.index);
+      st->stepTrack = sf.activeTrackIdx();
+      st->stepHeld = true;
+      sf.setEditStep(static_cast<int8_t>(a.index));
+      st->stepToggles = 0;
+      break;
+    case FaceAction::STEP_LET_GO:
+      if (st->step != a.index) break;
+      st->stepHeld = false;
+      if (sf.editToggleCount()) return letStepGo();
+      sf.setEditStep(static_cast<int8_t>(a.index));  // the details' keys count from here
+      st->stepToggles = 0;
+      stepStays();
+      break;
+    default:
+      if (st->step == a.index) stepStays();
+      break;
+  }
+}
+
 // In the brain task: what the screen asked.
 inline void apply(const FaceAction& a) {
   auto& b = st->brain;
+  // what is done to the step whose details show keeps them a while longer
+  if (st->step != 0xFF && (a.kind == FaceAction::Kind::StepLock || a.kind == FaceAction::Kind::StepNote ||
+                           a.kind == FaceAction::Kind::ClearStep || a.kind == FaceAction::Kind::Key ||
+                           (a.kind == FaceAction::Kind::Turn && (a.index >> 8) == ENC_STEP)))
+    stepStays();
   switch (a.kind) {
     case FaceAction::Kind::Set: b.host.set(a.index, a.value); break;
     case FaceAction::Kind::ToggleStep:
@@ -150,10 +199,7 @@ inline void apply(const FaceAction& a) {
       b.surface.notifyExternalConfigChanged();
       break;
     }
-    case FaceAction::Kind::SelectStep:
-      st->step = a.index < 32 ? static_cast<uint8_t>(a.index) : 0xFF;
-      st->stepTrack = b.surface.activeTrackIdx();
-      break;
+    case FaceAction::Kind::SelectStep: selectStep(a); break;
     case FaceAction::Kind::ClearStep:
       if (st->step != 0xFF) b.surface.touchClearStep(st->step, a.value > 0);
       b.surface.notifyExternalConfigChanged();
@@ -180,8 +226,20 @@ inline void apply(const FaceAction& a) {
 // The step chosen for editing: its notes and its locks, as the controller's held-step popup says them.
 inline void publishStep(FaceState& f) {
   auto& b = st->brain;
-  if (st->stepTrack != f.track) st->step = 0xFF;
+  const uint32_t now = millis();
+  if (st->step != 0xFF) {
+    // the controller's keys toggling its notes keep the details too; they go with the track, or in time
+    const uint8_t toggles = b.surface.editToggleCount();
+    if (toggles != st->stepToggles) st->stepToggles = toggles, stepStays();
+    if (st->stepTrack != f.track || (!st->stepHeld && static_cast<int32_t>(now - st->stepUntil) >= 0)) letStepGo();
+  }
   f.step = st->step;
+  f.stepHeld = st->stepHeld;
+  f.stepLeft = 0;
+  if (f.step != 0xFF && !f.stepHeld) {
+    const int32_t left = static_cast<int32_t>(st->stepUntil - now);
+    f.stepLeft = static_cast<uint8_t>(left <= 0 ? 0 : (left * 10 + DETAILS_MS - 1) / DETAILS_MS);
+  }
   if (f.step == 0xFF) {
     f.stepNote[0] = 0;
     for (auto& v : f.enc[ENC_STEP]) std::snprintf(v, sizeof(v), "-");
@@ -241,6 +299,18 @@ inline void publishPattern(FaceState& f) {
     for (uint8_t n = 0; n < c.noteCount; ++n) low = std::min<int>(low, c.notes[n]);
     v.notes = c.noteCount;
     v.note = low < 128 ? static_cast<uint8_t>(std::max(0, std::min(127, low + sp.pitchOff))) : 0xFF;
+    // the notes it sounds, low to high (as many as the view keeps)
+    v.chord = 0;
+    for (uint8_t n = 0; n < c.noteCount; ++n) {
+      const int sounding = std::max(0, std::min(127, c.notes[n] + (f.drums ? 0 : sp.pitchOff)));
+      uint8_t at = v.chord;
+      while (at > 0 && v.chordNotes[at - 1] > sounding) --at;
+      if (at >= StepView::CHORD_MAX) continue;
+      if (at < v.chord && v.chordNotes[at] == sounding) continue;
+      for (uint8_t k = std::min<uint8_t>(v.chord, StepView::CHORD_MAX - 1); k > at; --k) v.chordNotes[k] = v.chordNotes[k - 1];
+      v.chordNotes[at] = static_cast<uint8_t>(sounding);
+      v.chord = std::min<uint8_t>(v.chord + 1, StepView::CHORD_MAX);
+    }
     if (sp.active) v.flags |= StepView::ACTIVE;
     if (sp.active && sp.hasLocks()) v.flags |= StepView::LOCKS;
     if (b.sequencer.isStepInTieTail(f.track, i)) v.flags |= StepView::TIE;
@@ -516,6 +586,7 @@ inline void openScreen(Screen to) {
   entry.close();
   pending = Pending::None;
   ++headerGen;
+  if (to != Screen::Face) ask({FaceAction::Kind::SelectStep, 0xFF, 0});  // a step edited is let go: the keys play
   if (to == Screen::Face) view->choose(view->page());  // the face again, all of it
 }
 
@@ -904,7 +975,9 @@ inline void followController(const Snapshot& s) {
   last = s.bankIndex;
   if (first || !follow || !s.controller || screen != Screen::Face) return;
   const char* page = pageForBank(s.bankIndex);
-  if (page && view->page() != page) view->choose(page);
+  if (!page || view->page() == page) return;
+  if (s.face.step != 0xFF) ask({FaceAction::Kind::SelectStep, 0xFF, 0});  // a step edited goes with its page
+  view->choose(page);
 }
 
 // ---------------------------------------------------------------------------------------------------

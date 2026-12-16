@@ -145,7 +145,7 @@ private:
   // tie's band across the steps it holds over
   void drawSteps(lgfx::LovyanGFX& d, mc::ui::Rect r) const {
     const int rows = shown.length > 16 ? 2 : 1, gap = 6, w = (r.w - 15 * gap) / 16, h = std::min(120, (r.h - (rows - 1) * 12) / rows);
-    const uint16_t lit = shown.drums ? col(0xF5486D) : col(0x00C8F0);
+    const uint16_t lit = shown.drums ? col(mc::ui::theme::category(330)) : col(mc::ui::theme::category(210));
     for (int i = 0; i < shown.length && i < 32; ++i) {
       const int x = r.x + (i % 16) * (w + gap), y = r.y + (i / 16) * (h + 12);
       const mc::brain::SetStep* st = nullptr;
@@ -154,10 +154,10 @@ private:
       bool held = false;
       for (const auto& s : shown.steps)
         if (s.active && s.tieSteps > 1 && i > s.index && i < s.index + s.tieSteps) held = true;
-      const uint16_t fill = st ? lit : held ? col(0x0E5266) : pal::DIM;
+      const uint16_t fill = st ? lit : held ? col(tones::RAISED) : pal::DIM;
       d.fillRoundRect(x, y, w, h, 6, fill);
-      if (held) d.fillRect(x - gap, y + h / 2 - 4, w + gap, 8, col(0xDDE6F0));
-      if (st && st->tieSteps > 1) d.fillRect(x + w / 2, y + h / 2 - 4, w - w / 2, 8, col(0xDDE6F0));
+      if (held) d.fillRect(x - gap, y + h / 2 - 4, w + gap, 8, col(tones::WHITE_KEY));
+      if (st && st->tieSteps > 1) d.fillRect(x + w / 2, y + h / 2 - 4, w - w / 2, 8, col(tones::WHITE_KEY));
       if (i % 4 == 0) d.fillRect(x + 4, y + h - 6, w - 8, 3, st ? pal::BG : pal::TEXT);
       if (!st || !st->noteCount) continue;
       char nb[8];

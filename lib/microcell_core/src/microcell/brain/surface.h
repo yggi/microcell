@@ -414,6 +414,8 @@ public:
   void handleKeybedPort(const mc::MidiMsg& ev, uint8_t type) {
     noteKey(ev);
     bool isNote = (type == 0x90 || type == 0x80);
+    // A step being edited (a screen holds it or shows its details): a key toggles its note there
+    if (type == 0x90 && ev.data2 > 0 && editStep >= 0 && toggleEditNote(ev)) return;
     // The Launchkey's own Drum pad mode (Shift + Pad 10) plays on Ch 10 -> the drum track
     if (isNote && (ev.status & 0x0F) == 9) {
       handleNativeDrumPad(ev, type);
@@ -790,6 +792,17 @@ public:
     }
     padsDirty = statDirty = true;
   }
+  // A step whose notes the keys toggle instead of playing them (a screen holds the step or shows its
+  // details), -1 none: the keybed's keys toggle a melodic step's sounding notes (its pitch offset
+  // taken off), the drum pads (channel 10) a drum step's; each toggled note sounds while its key is
+  // held. How many it has toggled since it was set tells a screen whether the hold edited notes.
+  void setEditStep(int8_t step) {
+    editStep = step < 32 ? step : static_cast<int8_t>(-1);
+    editToggles = 0;
+  }
+  int8_t editingStep() const { return editStep; }
+  uint8_t editToggleCount() const { return editToggles; }
+
   void touchStepLock(uint8_t step, uint8_t enc, int delta) {
     for (int i = 0; i < std::abs(delta); ++i) steps.applyStepPLockEncoder(step & 0x1F, enc & 7, delta > 0 ? 1 : -1, true);
   }
@@ -876,6 +889,31 @@ public:
   mc::surface::Page& page() const { return *bankPages[static_cast<uint8_t>(currentBank())]; }
 
 private:
+  int8_t editStep = -1;
+  uint8_t editToggles = 0;
+
+  // A key's note toggled on the step being edited, sounding while held; false when it is not for it
+  // (a drum pad on a melodic track), and the key does what it always does.
+  bool toggleEditNote(const mc::MidiMsg& ev) {
+    const bool pad = (ev.status & 0x0F) == 9, drums = isDrumSeqTrack();
+    if (pad && !drums) return false;
+    const Track& tr = seq.track(activeTrack);
+    const uint8_t step = static_cast<uint8_t>(editStep), key = ev.data1 & 0x7F, vel = ev.data2 & 0x7F;
+    const int stored = drums ? key : key - tr.steps[step].pitchOff;
+    if (stored < 0 || stored > 127) return true;
+    const bool on = seq.toggleStepNote(activeTrack, step, static_cast<uint8_t>(stored), vel);
+    ++editToggles;
+    char title[20], val[24], nb[8];
+    mc::music::formatNote(key, nb, sizeof(nb));
+    snprintf(title, sizeof(title), "STP %02d", step + 1);
+    snprintf(val, sizeof(val), "%s %s", nb, on ? "on" : "off");
+    showPopup(title, val);
+    padsDirty = statDirty = true;
+    if (pad) voices.noteOn(tr.bus, tr.midiCh, key, vel);  // let go as a drum pad is (handleNativeDrumPad)
+    else liveKeys.sound(tr.bus, tr.midiCh, key, vel);     // let go as a key is (liveKeys.release)
+    return true;
+  }
+
   TrackPlayPage trackPlay{*this};
   MixerPage mixer{*this};
   FxPage fx{*this};

@@ -1,10 +1,13 @@
 #include <unity.h>
 
+#include <algorithm>
+
 #include <microcell/ui/curves.h>
 #include <microcell/ui/face.h>
 #include <microcell/ui/gesture.h>
 #include <microcell/ui/hues.h>
 #include <microcell/ui/text.h>
+#include <microcell/ui/theme.h>
 #include <microcell/ui/json.h>
 
 using namespace mc::ui;
@@ -289,6 +292,79 @@ void test_text_is_cut_to_fit() {
   TEST_ASSERT_EQUAL_INT(12, fitSize("Expression", 10, sizes, 3, sized));
 }
 
+void test_the_wheel_places_points_and_pitches() {
+  namespace c = mc::color;
+  // any scale: its place in the cycle is the angle, the cycle the turn of the helix
+  TEST_ASSERT_EQUAL_FLOAT(90, c::angleOf(3, 12));
+  TEST_ASSERT_EQUAL_FLOAT(180, c::angleOf(-2, 4));
+  TEST_ASSERT_EQUAL_FLOAT(0, c::angleOf(7, 7));
+  TEST_ASSERT_EQUAL_INT(1, c::turnOf(7, 7));
+  TEST_ASSERT_EQUAL_INT(-1, c::turnOf(-0.5f, 12));
+  // pitch as cells' pitchHue: a semitone 30 degrees, C at 0, whatever the octave
+  TEST_ASSERT_EQUAL_FLOAT(0, c::pitchAngle(60));
+  TEST_ASSERT_EQUAL_FLOAT(210, c::pitchAngle(43));
+  TEST_ASSERT_EQUAL_FLOAT(330, c::pitchAngle(-1));
+  TEST_ASSERT_EQUAL_INT(4, c::octaveOf(60));
+  TEST_ASSERT_EQUAL_INT(-1, c::octaveOf(0));
+  // the naturals in the painter's order: C red, D orange, E yellow, F green, G blue, A violet, B pink
+  TEST_ASSERT_EQUAL_HEX32(c::RING[0], c::ring(c::pitchAngle(0)));
+  TEST_ASSERT_EQUAL_STRING("orange", c::RING_NAMES[static_cast<int>(c::pitchAngle(2)) / 30]);
+  TEST_ASSERT_EQUAL_STRING("yellow", c::RING_NAMES[static_cast<int>(c::pitchAngle(4)) / 30]);
+  TEST_ASSERT_EQUAL_STRING("green", c::RING_NAMES[static_cast<int>(c::pitchAngle(5)) / 30]);
+  TEST_ASSERT_EQUAL_STRING("blue", c::RING_NAMES[static_cast<int>(c::pitchAngle(7)) / 30]);
+  TEST_ASSERT_EQUAL_STRING("violet", c::RING_NAMES[static_cast<int>(c::pitchAngle(9)) / 30]);
+  TEST_ASSERT_EQUAL_STRING("pink", c::RING_NAMES[static_cast<int>(c::pitchAngle(11)) / 30]);
+  // between anchors, between their colours; all the way round, back to the start
+  TEST_ASSERT_EQUAL_HEX32(c::mix(c::RING[0], c::RING[1], 0.5f), c::ring(15));
+  TEST_ASSERT_EQUAL_HEX32(c::RING[0], c::ring(360));
+}
+
+void test_the_wheel_washes_and_shades() {
+  namespace c = mc::color;
+  TEST_ASSERT_EQUAL_HEX32(0x808080, c::grey(0.5f) & 0xFEFEFE);
+  // no saturation: the grey as light as the colour; full: the colour
+  const int l = c::luma(c::RING[7]);
+  TEST_ASSERT_EQUAL_HEX32(c::rgb(l, l, l), c::wash(c::RING[7], 0));
+  TEST_ASSERT_EQUAL_HEX32(c::RING[7], c::wash(c::RING[7], 1));
+  // height: 0 black, 0.5 itself, 1 white
+  TEST_ASSERT_EQUAL_HEX32(0x000000, c::shade(c::RING[3], 0));
+  TEST_ASSERT_EQUAL_HEX32(c::RING[3], c::shade(c::RING[3], 0.5f));
+  TEST_ASSERT_EQUAL_HEX32(0xFFFFFF, c::shade(c::RING[3], 1));
+  // a note: its pitch's colour, darker low and brighter high, kept readable at the ends
+  TEST_ASSERT_EQUAL_HEX32(c::RING[0], c::note(60));
+  TEST_ASSERT_TRUE(c::luma(c::note(36)) < c::luma(c::note(60)));
+  TEST_ASSERT_TRUE(c::luma(c::note(84)) > c::luma(c::note(60)));
+  TEST_ASSERT_EQUAL_HEX32(c::note(0), c::note(-12 + 12));
+  TEST_ASSERT_TRUE(c::luma(c::note(0)) > 20 && c::luma(c::note(127)) < 250);
+}
+
+void test_the_theme_says_how_specific() {
+  namespace c = mc::color;
+  // a note is more saturated than a category, a category than a page, a page than a choice
+  auto chroma = [](uint32_t x) {
+    const int hi = std::max({c::red(x), c::green(x), c::blue(x)}), lo = std::min({c::red(x), c::green(x), c::blue(x)});
+    return hi - lo;
+  };
+  TEST_ASSERT_TRUE(chroma(theme::note(67)) > chroma(theme::category(210)));
+  TEST_ASSERT_TRUE(chroma(theme::category(210)) > chroma(theme::page(210)));
+  TEST_ASSERT_TRUE(chroma(theme::page(210)) > chroma(theme::choice(210, false)));
+  // a dark ground, bright things on it
+  TEST_ASSERT_TRUE(c::luma(theme::ground()) < c::luma(theme::key()));
+  TEST_ASSERT_TRUE(c::luma(theme::key()) < c::luma(theme::line()));
+  TEST_ASSERT_TRUE(c::luma(theme::ink()) > 220);
+  TEST_ASSERT_TRUE(c::luma(theme::choice(0, true)) > c::luma(theme::choice(0, false)));
+  // pages round the ring in their order
+  TEST_ASSERT_EQUAL_FLOAT(0, theme::pageAngle(0, 11));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 360.0f * 4 / 11, theme::pageAngle(4, 11));
+  // a face names a point on the wheel: "@angle/saturation/lightness"
+  TEST_ASSERT_EQUAL_HEX32(theme::page(210), hue::parse("@210/42/66", 0));
+  TEST_ASSERT_EQUAL_HEX32(c::RING[7], hue::parse("@210", 0));
+  TEST_ASSERT_EQUAL_HEX32(c::tone(90, 0.3f, 0.5f), hue::parse("@90/30", 0));
+  TEST_ASSERT_EQUAL_HEX32(7, hue::parse("@", 7));
+  TEST_ASSERT_EQUAL_HEX32(7, hue::parse("@90/x", 7));
+  TEST_ASSERT_EQUAL_HEX32(7, hue::parse("@1/2/3/4", 7));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_json_reads_what_a_face_holds);
@@ -303,5 +379,8 @@ int main() {
   RUN_TEST(test_a_press_is_a_tap_a_hold_or_a_drag);
   RUN_TEST(test_curves_have_their_shapes);
   RUN_TEST(test_text_is_cut_to_fit);
+  RUN_TEST(test_the_wheel_places_points_and_pitches);
+  RUN_TEST(test_the_wheel_washes_and_shades);
+  RUN_TEST(test_the_theme_says_how_specific);
   return UNITY_END();
 }

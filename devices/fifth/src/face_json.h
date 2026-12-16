@@ -6,57 +6,57 @@ inline constexpr const char FACE_JSON[] = R"face({
   {
    "id": "play",
    "label": "Play",
-   "tint": "#48DCFF"
+   "tint": "#C8908D"
   },
   {
    "id": "sound",
    "label": "Sound",
-   "tint": "#C47CFF"
+   "tint": "#D1A792"
   },
   {
    "id": "tone",
    "label": "Tone",
-   "tint": "#FF8A64"
+   "tint": "#DEC19C"
   },
   {
    "id": "steps",
    "label": "Steps",
-   "tint": "#A8EC38"
+   "tint": "#E7DAA7"
   },
   {
    "id": "euclid",
    "label": "Euclid",
-   "tint": "#9A88FF"
+   "tint": "#CFDCAB"
   },
   {
    "id": "cells",
    "label": "Cells",
-   "tint": "#F474F0"
+   "tint": "#9CCAB1"
   },
   {
    "id": "mixer",
    "label": "Mixer",
-   "tint": "#3CF0C8"
+   "tint": "#92B8C7"
   },
   {
    "id": "l6",
    "label": "L6max",
-   "tint": "#FF78A8"
+   "tint": "#949FC8"
   },
   {
    "id": "fx",
    "label": "FX",
-   "tint": "#FFB040"
+   "tint": "#A89ACA"
   },
   {
    "id": "keys",
    "label": "Keys",
-   "tint": "#60F070"
+   "tint": "#C19DCA"
   },
   {
    "id": "routes",
    "label": "Routes",
-   "tint": "#6EA2FF"
+   "tint": "#D3A5BE"
   }
  ],
  "chosen": "play",
@@ -151,7 +151,7 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "tint": "green",
+       "tint": "@150/62/56",
        "view": "play"
       },
       {
@@ -169,7 +169,7 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "tint": "red",
+       "tint": "@0/78/52",
        "view": "record"
       },
       {
@@ -374,7 +374,7 @@ inline constexpr const char FACE_JSON[] = R"face({
        "label": "Filter",
        "view": "lowpass",
        "size": 2,
-       "tint": "cyan",
+       "tint": "@180/62/56",
        "bind": [
         {
          "kind": "nrpn",
@@ -530,7 +530,7 @@ inline constexpr const char FACE_JSON[] = R"face({
        "view": "envelope",
        "size": 3,
        "rows": 2,
-       "tint": "orange",
+       "tint": "@60/62/56",
        "bind": [
         {
          "kind": "nrpn",
@@ -574,7 +574,7 @@ inline constexpr const char FACE_JSON[] = R"face({
        "view": "vibrato",
        "size": 3,
        "rows": 2,
-       "tint": "violet",
+       "tint": "@270/62/56",
        "bind": [
         {
          "kind": "nrpn",
@@ -682,69 +682,13 @@ inline constexpr const char FACE_JSON[] = R"face({
        "id": "steps",
        "label": "Steps",
        "size": 8,
-       "rows": 2
+       "rows": 3
       },
       {
        "type": "drums",
        "id": "drums",
        "label": "Drum lanes",
        "size": 8
-      },
-      {
-       "type": "encoder",
-       "id": "step_0",
-       "label": "Pitch",
-       "bank": "step",
-       "enc": 0
-      },
-      {
-       "type": "encoder",
-       "id": "step_1",
-       "label": "Velocity",
-       "bank": "step",
-       "enc": 1
-      },
-      {
-       "type": "encoder",
-       "id": "step_2",
-       "label": "Gate",
-       "bank": "step",
-       "enc": 2
-      },
-      {
-       "type": "encoder",
-       "id": "step_3",
-       "label": "Prob",
-       "bank": "step",
-       "enc": 3
-      },
-      {
-       "type": "encoder",
-       "id": "step_4",
-       "label": "Cutoff",
-       "bank": "step",
-       "enc": 4
-      },
-      {
-       "type": "encoder",
-       "id": "step_5",
-       "label": "Reso",
-       "bank": "step",
-       "enc": 5
-      },
-      {
-       "type": "encoder",
-       "id": "step_6",
-       "label": "FX send",
-       "bank": "step",
-       "enc": 6
-      },
-      {
-       "type": "encoder",
-       "id": "step_7",
-       "label": "Ratchet",
-       "bank": "step",
-       "enc": 7
       },
       {
        "type": "knob",
@@ -833,16 +777,6 @@ inline constexpr const char FACE_JSON[] = R"face({
        ]
       },
       {
-       "type": "action",
-       "id": "clear_locks",
-       "label": "Clear locks"
-      },
-      {
-       "type": "action",
-       "id": "clear_step",
-       "label": "Clear step"
-      },
-      {
        "type": "switch",
        "id": "record",
        "label": "Record",
@@ -890,7 +824,7 @@ inline constexpr const char FACE_JSON[] = R"face({
        "type": "action",
        "id": "patterns",
        "label": "Patterns",
-       "tint": "amber"
+       "tint": "@90/62/56"
       },
       {
        "type": "switch",
@@ -3337,11 +3271,11 @@ inline constexpr const char FACE_JSON[] = R"face({
   }
  },
  "look": {
-  "face": "#080810",
-  "key": "#202630",
-  "ink": "#eeeeee",
-  "line": "#3a3f48",
-  "accent": "#00c8f0"
+  "face": "#090909",
+  "key": "#242424",
+  "ink": "#ededed",
+  "line": "#404040",
+  "accent": "#6195d4"
  }
 }
 )face";
