@@ -51,6 +51,10 @@ export const DEVICES: readonly DeviceInfo[] = [
   // its BOOT and RST buttons, and esptool resets it by DTR/RTS as a dev board.
   { id: 'cellphone', name: 'cell-phone', chips: ['esp32'], usb: 'none', updates: false,
     blurb: 'The groove phone on a Cheap Yellow Display: 8-bit apps that are sound toys, each playing on in the background.' },
+  // The Guition ESP32-4848S040 (devices/voxcell/README.md): an S3 behind a CH340 serial bridge (its own
+  // USB pins carry the touch bus and the panel), so no USB MIDI; BOOT and RST, and esptool resets it by DTR/RTS.
+  { id: 'voxcell', name: 'vox-cell', chips: ['esp32s3'], usb: 'none', updates: false,
+    blurb: 'An ambient synth on a square 4-inch touch panel; for now the board’s hardware test.' },
 ];
 
 export const deviceById = (id: string | undefined) => DEVICES.find((d) => d.id === id);

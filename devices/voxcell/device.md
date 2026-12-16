@@ -1,0 +1,46 @@
+---
+device: voxcell
+name: vox-cell
+tagline: An ambient synth to sit with. Shimmering pads, a slow beat and a Game of Life that plays along, on a square four-inch touch panel.
+role: synth
+status: built
+order: 7
+look:
+  hue: violet
+  ink: teal
+icon:
+  - "################"
+  - "#xxxxxxxxxxxxxx#"
+  - "#x++xxxxxxxooxx#"
+  - "#x++xxxxxxxooxx#"
+  - "#xxxxx--xxxxxxx#"
+  - "#xxxx----xxxxxx#"
+  - "#xxxxx--xxxx++x#"
+  - "#xxxxxxxxxxx++x#"
+  - "#xoox++xxxxxxxx#"
+  - "#xooxx++xxx--xx#"
+  - "#xxxxxx++xx--xx#"
+  - "#xxxxxxxxxxxxxx#"
+  - "#xx--xxxxoo++xx#"
+  - "#xx--xxxxoo++xx#"
+  - "#xxxxxxxxxxxxxx#"
+  - "################"
+facts:
+  - label: Hardware
+    value: Guition ESP32-4848S040 (ESP32-S3, 16 MB flash, 8 MB PSRAM)
+  - label: Screen
+    value: 4 inch 480 x 480 IPS, capacitive, five fingers
+  - label: Sound
+    value: I2S at 48 kHz, to its speaker amp or a DAC on header H1
+  - label: MIDI
+    value: DIN on header H1 (UART0); no USB MIDI (a CH340 serial bridge)
+  - label: Now
+    value: the board's hardware and capabilities test
+links:
+  - label: README
+    href: README.md
+---
+
+The calm end of the family, the opposite of the cell-phone: a meditation device with long, shimmering pads, a minimal beat and playful ways to touch it. Behind it runs a coloured Game of Life, as on the cell-overview pages, whose newborn cells pluck notes and whose colonies glow where fingers have been.
+
+For now the firmware is the board's **hardware test**: the panel, five-finger touch, sound out, a synth bench that says how many pad voices and how much reverb fit a core, the Game of Life's frame rate, whether the sound stays whole while the screen, the flash and the radio work hard, microSD, DIN MIDI and Wi-Fi.

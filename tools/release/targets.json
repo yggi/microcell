@@ -119,6 +119,15 @@
       "board": "cyd",
       "chip": "esp32",
       "version_macro": "CELLPHONE_VERSION"
+    },
+    {
+      "device": "voxcell",
+      "name": "vox-cell",
+      "model": 0,
+      "env": "4848s040",
+      "board": "4848s040",
+      "chip": "esp32s3",
+      "version_macro": "VOXCELL_VERSION"
     }
   ]
 }
