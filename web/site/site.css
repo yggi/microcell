@@ -1,0 +1,151 @@
+/* microcell's homepage, in cell-phone's look: an NES as the operating system of a 90s feature
+   phone, neon blocks on black. The colours are the picture chip's (the --<hue>-<row> variables
+   above, written from ppu.h); every title is its 8x8 font, drawn as SVG at whole pixels. */
+
+* { box-sizing: border-box; }
+html { background: #000; }
+body {
+  margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+  background: #000; color: var(--grey-pale);
+  font: 15px/1.6 ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  /* the LCD's pixel grid, faintly */
+  background-image: linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px);
+  background-size: 4px 4px;
+}
+a { color: var(--cyan-neon); }
+a:hover { color: var(--cyan-pale); }
+code { font: inherit; font-size: .9em; color: var(--lime-neon); }
+.px { display: inline-block; vertical-align: -.12em; height: 1em; width: auto; overflow: visible; }
+:focus-visible { outline: 2px solid var(--amber-neon); outline-offset: 2px; }
+
+/* the status bar, and the zigzag under it (cell-phone's ZIGZAG tile, in violet.neon) */
+.status {
+  position: sticky; top: 0; z-index: 2; background: #000;
+  display: flex; gap: 2rem; align-items: center; padding: .55rem 1.25rem .4rem; font-size: 16px;
+}
+.status a { color: var(--grey-pale); text-decoration: none; }
+.status .battery { margin-left: auto; width: 26px; height: 12px; border: 2px solid var(--grey-pale); padding: 2px; position: relative; }
+.status .battery::after { content: ""; position: absolute; right: -6px; top: 2px; width: 3px; height: 4px; background: var(--grey-pale); }
+.status .battery i { display: block; height: 100%; width: 70%; background: var(--grey-pale); }
+.words { display: inline; }
+.words .px { margin-bottom: .2em; }
+.zig {
+  height: 16px; margin: 0 0 1.5rem;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' shape-rendering='crispEdges'%3E%3Cpath fill='%23c47cff' d='M0 2h1v2H0zM1 3h1v2H1zM2 4h1v2H2zM3 5h1v2H3zM4 5h1v2H4zM5 4h1v2H5zM6 3h1v2H6zM7 2h1v2H7z'/%3E%3C/svg%3E") repeat-x;
+  background-size: 16px 16px;
+  position: sticky; top: 2.3rem; z-index: 2; background-color: #000;
+}
+
+main { flex: 1; width: 100%; max-width: 68rem; margin: 0 auto; padding: 0 1.25rem 2rem; }
+
+/* home: the SIM block, then the cards */
+.sim { border: 4px solid var(--violet-strong); padding: 1.25rem 1.5rem; margin-bottom: 1.5rem; }
+.sim h1 { margin: 0 0 .75rem; font-size: 48px; line-height: 1; color: var(--magenta-neon); text-shadow: none; }
+.sim p { margin: 0; max-width: 46rem; color: var(--grey-pale); }
+
+.grid { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); }
+.card {
+  display: flex; flex-direction: column; align-items: center; gap: .6rem; height: 100%;
+  padding: 1.5rem 1.25rem 1rem; text-decoration: none; text-align: center;
+  background: var(--hue); color: var(--ink-deep);
+  box-shadow: 6px 6px 0 var(--hue-deep);
+  transition: transform .08s steps(2), box-shadow .08s steps(2);
+}
+.card:hover, .card:focus-visible { transform: translate(-3px, -3px); box-shadow: 9px 9px 0 var(--hue-deep); color: var(--ink-deep); }
+.card:active { transform: translate(3px, 3px); box-shadow: 3px 3px 0 var(--hue-deep); }
+.card .icon { width: 96px; height: 96px; }
+.card .name { font-size: 24px; line-height: 1; color: var(--ink-deep); }
+.card .tag { flex: 1; font-size: 14px; line-height: 1.45; color: #000; }
+.card .foot { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-top: .25rem; font-size: 12px; color: var(--hue-deep); }
+
+/* how far a device has come: cell-phone's level meter, in three steps */
+.meter { display: inline-flex; gap: 3px; padding: 3px; background: #000; }
+.meter i { width: 22px; height: 8px; background: var(--grey-deep); }
+.meter i.on { background: var(--grey-pale); }
+
+.tip { text-align: center; font-size: 16px; color: var(--grey-pale); margin: 2rem 0 .5rem; }
+.tip a { color: var(--grey-pale); text-decoration: none; }
+.tip a:hover { color: var(--amber-neon); }
+
+/* the button bar: big blocks along the bottom */
+.bar {
+  position: sticky; bottom: 0; z-index: 2; background: #000;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; padding: .75rem 1.25rem;
+  border-top: 4px solid var(--violet-strong);
+}
+.bar a {
+  display: flex; align-items: center; justify-content: center; min-height: 2.75rem;
+  background: var(--violet-neon); color: #000; text-decoration: none; font-size: 16px;
+}
+.bar a:hover { background: var(--violet-pale); color: #000; }
+.bar a:active { background: var(--magenta-neon); }
+
+/* a device's page: its header in its colours */
+.head {
+  display: flex; align-items: center; gap: 1.75rem; padding: 1.5rem 1.75rem; margin-bottom: 1.75rem;
+  background: var(--hue); color: var(--ink-deep); box-shadow: 8px 8px 0 var(--hue-deep);
+}
+.head .icon { flex: none; width: 128px; height: 128px; }
+.head h1 { margin: 0 0 .6rem; font-size: 40px; line-height: 1; color: var(--ink-deep); }
+.head .tag { margin: 0 0 .9rem; color: #000; font-size: 16px; max-width: 40rem; }
+.head .state { margin: 0; display: flex; align-items: center; gap: .75rem; font-size: 12px; color: var(--hue-deep); }
+
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 2rem; align-items: start; }
+
+.prose { max-width: 44rem; }
+.prose > :first-child { margin-top: 0; }
+.prose h2, .prose h3, .prose h4, section h2 { font-weight: normal; line-height: 1; }
+.prose h2 { font-size: 24px; margin: 2rem 0 .9rem; color: var(--hue); }
+.prose h3, .prose h4 { font-size: 16px; margin: 1.6rem 0 .6rem; color: var(--hue-pale); }
+.prose ul, .prose ol { padding-left: 1.4rem; }
+.prose li { margin: .3rem 0; }
+.prose li::marker { color: var(--hue); }
+.prose strong { color: #fff; }
+.prose img { max-width: 100%; image-rendering: pixelated; border: 4px solid var(--hue-deep); }
+.prose blockquote { margin: 1rem 0; padding: .25rem 1rem; border-left: 4px solid var(--hue); color: var(--grey-neon); }
+.prose pre { background: var(--grey-deep); padding: .75rem 1rem; overflow: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin: .5rem 0 1rem; }
+th, td { text-align: left; vertical-align: top; padding: .35rem .6rem .35rem 0; border-bottom: 2px solid #1c1c22; }
+th { color: var(--grey-neon); font-weight: normal; }
+td code { display: block; font-size: 12px; color: var(--grey-neon); }
+
+/* the facts: cell-phone's Options screen */
+.panel { border: 4px solid var(--violet-strong); padding: 1rem 1.1rem; }
+.panel .title { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin: 0 0 1rem; font-size: 16px; color: var(--cyan-neon); }
+.chip { background: var(--amber-neon); color: #000; padding: .45rem .7rem .4rem; }
+.panel dl { margin: 0; }
+.panel dl div { padding: .5rem 0; border-bottom: 2px solid #1c1c22; }
+.panel dt { font-size: 12px; color: var(--grey-pale); margin-bottom: .25rem; }
+.panel dd { margin: 0; color: var(--cyan-neon); font-size: 14px; }
+.links { list-style: none; padding: 0; margin: 1rem 0 0; display: grid; gap: .5rem; }
+.links a { display: block; padding: .55rem .7rem .45rem; background: var(--magenta-neon); color: #000; text-decoration: none; font-size: 12px; }
+.links a:hover { background: var(--magenta-pale); }
+
+section { margin-top: 2.5rem; }
+section h2 { font-size: 24px; margin: 0 0 .75rem; color: var(--hue); }
+.lead { color: var(--grey-neon); margin: 0 0 1rem; }
+.engine-row { display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+.engine { border: 4px solid var(--hue-deep); padding: 1rem 1.1rem; }
+.engine h3 { margin: 0 0 .4rem; font-size: 16px; font-weight: normal; color: var(--hue-pale); display: flex; gap: .75rem; align-items: baseline; flex-wrap: wrap; }
+.engine ol { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: .4rem; counter-reset: p; }
+.engine li { counter-increment: p; background: var(--hue); color: #000; padding: .1rem .5rem; font-size: 13px; }
+.engine li::before { content: counter(p) " "; color: var(--hue-deep); }
+
+details { border-bottom: 2px solid #1c1c22; }
+summary { cursor: pointer; padding: .7rem 0; font-size: 14px; color: var(--grey-pale); list-style: none; display: flex; align-items: center; gap: .75rem; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "+"; color: var(--hue); font-weight: bold; width: 1ch; }
+details[open] summary::before { content: "-"; }
+summary .n { color: var(--cyan-neon); font-size: 13px; }
+
+@media (max-width: 52rem) {
+  .cols { grid-template-columns: 1fr; }
+  .head { flex-direction: column; align-items: flex-start; }
+  .head .icon { width: 96px; height: 96px; }
+  .head h1 { font-size: 24px; }
+  .sim h1 { font-size: 32px; }
+  .status { gap: 1rem; font-size: 12px; }
+  .zig { top: 1.9rem; }
+  .bar a { font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) { .card { transition: none; } }

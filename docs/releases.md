@@ -112,6 +112,8 @@ A tag fails to build until both are in place.
 ## Pages
 
 ```
+index.html, site.css                the homepage, devices/<device>/index.html a page each (web/site)
+flasher/                            the flasher (web/flasher)
 firmware/index.json                 latest, every release (newest first), next
 firmware/v0.1.0/release.json
 firmware/v0.1.0/<device>/<board>/{bootloader,partitions,otadata,app}.bin, manifest.json

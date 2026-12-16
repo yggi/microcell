@@ -26,10 +26,11 @@ tools/
   companion_golden/       plays one session on companion at a commit and now, compares every byte it sends
   release/                what CI builds, checks and publishes as a release (docs/releases.md)
 web/
+  site/                   the homepage (on Pages at /): a card a device and a page each, from devices/*/device.md
   flasher/                updates over USB MIDI and full flashes over USB serial, from a browser (on Pages at /flasher/)
 ```
 
-Each `devices/<name>/` is a standalone PlatformIO project that pulls in the library via `lib_extra_dirs = ../../lib`.
+Each `devices/<name>/` is a standalone PlatformIO project that pulls in the library via `lib_extra_dirs = ../../lib`, with a `device.md` that is its page on the homepage ([web/site](web/site/README.md)).
 
 Built firmware is never committed: CI builds every device for every board, a tag `vX.Y.Z` makes a GitHub Release, and Pages serves the files to browsers ([docs/releases.md](docs/releases.md)).
 
