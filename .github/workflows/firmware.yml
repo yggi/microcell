@@ -122,7 +122,8 @@ jobs:
       - run: pio test -d devices/cellphone -e native
 
   voxcell:
-    # vox-cell's bench, Game of Life and GT911 bytes on the computer (its build is in `build`).
+    # vox-cell's bench, Game of Life and GT911 bytes on the computer, and its port of a cells note
+    # against cells' own render (its build is in `build`).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -135,6 +136,11 @@ jobs:
           key: pio-voxcell-${{ hashFiles('devices/voxcell/platformio.ini') }}
       - run: pip install platformio
       - run: pio test -d devices/voxcell -e native
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # cells' saw bass by cells itself (at cell-universe's pin) and by src/cells_note.h: -80 dB or under
+      - run: devices/voxcell/tools/cells_golden/run.sh
 
   site:
     # The homepage (web/site): a card a device and a page each, rendered from devices/*/device.md,

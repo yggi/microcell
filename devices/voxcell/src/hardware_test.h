@@ -1,8 +1,9 @@
 #pragma once
 // vox-cell's hardware and capabilities test on the Guition 4848S040 (mc::hwtest): every part the
 // ambient synth would use, checked one by one on its own screen, with a report on the USB serial port.
-// Beyond "does it work", three checks measure what the concept depends on: how many pad voices and
-// how much reverb render in time at 48 kHz (Synth budget), how fast the Game of Life and a full frame
+// Beyond "does it work", four checks measure what the concept depends on: how many pad voices and
+// how much reverb render in time at 48 kHz (Synth budget), what a note of cells' renderer ported to
+// C++ costs (Cells note, cells_note.h), how fast the Game of Life and a full frame
 // reach the panel (Frames), and whether the sound stays whole while the screen, the flash and the
 // radio work hard (Steady sound).
 //
@@ -23,6 +24,7 @@
 
 #include "bench.h"
 #include "board_4848.h"
+#include "cells_note.h"
 #include "display_4848.h"
 #include "life.h"
 
@@ -67,6 +69,10 @@ struct Audio {
   // the bench, timed in the task
   volatile bool benchAsked = false, benchDone = false;
   volatile uint32_t benchVoiceUs = 0, benchReverbUs = 0;  // per second of audio: one voice dry, the reverb alone
+  // cells' saw bass (cells_note.h), timed in the task: a second of one note, then of eight on one voice
+  volatile bool cellsAsked = false, cellsDone = false;
+  volatile uint32_t cellsOneUs = 0, cellsEightUs = 0;
+  const cellsport::Wave* cellsWave = nullptr;
 
   bool begin() {
     if (started) return true;
@@ -93,6 +99,12 @@ struct Audio {
         a.runBench();
         a.benchAsked = false;
         a.benchDone = true;
+        sounding = false;
+      }
+      if (a.cellsAsked) {
+        a.runCells();
+        a.cellsAsked = false;
+        a.cellsDone = true;
         sounding = false;
       }
       if (a.playing && (a.restart || !sounding)) a.pad.start(a.voices, esp_random()), sounding = true, a.restart = false;
@@ -129,6 +141,31 @@ struct Audio {
     for (uint32_t i = 0; i < 48000 / BLOCK; ++i) pad.reverb.process(buf, BLOCK);
     benchReverbUs = static_cast<uint32_t>(esp_timer_get_time() - t0);
     pad.start(0, 1);
+  }
+
+  // cells' saw bass as cell-universe's seed has it (cutoff .4, res .3: lpf 60 to 1236 Hz, Q 6.1 dB),
+  // a second of one key held on its voice, then of eight keys on it (a voice filters its notes'
+  // sum once): what a note costs, and what the voice's filter and the block's work cost.
+  void runCells() {
+    using namespace cellsport;
+    static Voice<8> v;
+    static float buf[BLOCK];
+    const EnvTrack lpf{60, 1236, 0.003f, 0.3f, 0.35f, 0.08f};
+    for (int keys : {1, 8}) {
+      v = Voice<8>{};
+      v.wave = cellsWave;
+      v.lpq = 6.1f;
+      for (int k = 0; k < keys; ++k)
+        v.press(0, 65.406f * std::pow(2.0f, (k * 5 % 24) / 12.0f), 0.25f, 0.004f, 0.25f, 0.6f, 0.08f);
+      schedule(v.lpf, lpf, 0, 600);
+      const int64_t t0 = esp_timer_get_time();
+      for (uint32_t i = 0; i < 48000 / BLOCK; ++i) {
+        std::memset(buf, 0, sizeof(buf));
+        v.render(buf, BLOCK);
+      }
+      const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - t0);
+      (keys == 1 ? cellsOneUs : cellsEightUs) = us;
+    }
   }
 };
 inline Audio audio;
@@ -356,6 +393,64 @@ struct BudgetCheck : Check<Gfx> {
     std::snprintf(l, sizeof(l), "the reverb: 4 lines, 4 all-passes, %u KB", static_cast<unsigned>(bench::Reverb::bytes() >> 10));
     g.drawString(l, v.x, v.y + LINE);
     g.drawString("vox-cell's pad wants 12 voices", v.x, v.y + 2 * LINE);
+  }
+};
+
+// cells' renderer on the device: the seed's saw bass through cells_note.h (proven against cells' own
+// render on the desktop by tools/cells_golden), timed. Its wave's tables (88 KB) are built in PSRAM
+// on core 0 the first time, about a second.
+struct CellsCheck : Check<Gfx> {
+  CellsCheck() : Check({"cells", "Cells note", "notes of cells' saw bass that fit half a core at 48 kHz", Verdict::Auto}) {}
+  cellsport::Wave wave;
+  bool waiting = false;
+  uint32_t buildMs = 0;
+  void open(Suite& s) override { measure(s); }
+  uint8_t actions() const override { return 1; }
+  const char* actionLabel(uint8_t) const override { return "Measure"; }
+  void action(Suite& s, uint8_t) override { measure(s); }
+  void measure(Suite& s) {
+    if (!audio.begin()) {
+      s.set(*this, Status::Fail, "I2S didn't start");
+      return;
+    }
+    if (!wave.tables) {
+      auto* mem = static_cast<float*>(heap_caps_malloc(cellsport::Wave::BYTES, MALLOC_CAP_SPIRAM));
+      auto* scratch = static_cast<double*>(heap_caps_malloc(2 * cellsport::TABLE * sizeof(double), MALLOC_CAP_SPIRAM));
+      if (!mem || !scratch) {
+        free(mem), free(scratch);
+        s.set(*this, Status::Fail, "no PSRAM for the wave's tables");
+        return;
+      }
+      const uint32_t t0 = millis();
+      wave.build(cellsport::Builtin::Sawtooth, mem, scratch);
+      buildMs = millis() - t0;
+      free(scratch);
+    }
+    audio.cellsWave = &wave;
+    audio.playing = false;
+    audio.cellsDone = false;
+    audio.cellsAsked = true;
+    waiting = true;
+    s.detail(*this, "measuring, about 2 s");
+  }
+  void poll(Suite& s, uint32_t) override {
+    if (!waiting || !audio.cellsDone) return;
+    waiting = false;
+    const float one = audio.cellsOneUs / 1e6f, eight = audio.cellsEightUs / 1e6f;  // of a core
+    const float note = (eight - one) / 7, voice = one - note;                        // a note; a voice's filter and block
+    // notes that fit half a core, as eight-note voices: each voice its filter, each note its own
+    const int fit = note > 0 ? static_cast<int>(0.5f / (note + voice / 8)) : 0;
+    char d[112];
+    std::snprintf(d, sizeof(d), "a note %.2f%% of a core, a voice's filter %.2f%%: %d notes in 50%% (tables %u ms)", note * 100,
+                  voice * 100, fit, static_cast<unsigned>(buildMs));
+    s.set(*this, fit >= 24 ? Status::Pass : Status::Fail, d);  // a pad's 12 voices, twice over
+  }
+  void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {
+    g.setTextColor(pal::MUTED, pal::SURFACE);
+    g.drawString("cells' saw bass, ported: a band-limited table,", v.x, v.y);
+    g.drawString("its envelope, a moving low-pass on its voice", v.x, v.y + LINE);
+    g.drawString("matches cells' own render to -92 dB (desktop)", v.x, v.y + 2 * LINE);
+    g.drawString("passes at 24 notes in half a core", v.x, v.y + 3 * LINE);
   }
 };
 
@@ -668,6 +763,7 @@ inline BacklightCheck backlightCheck;
 inline TouchCheck touchCheck;
 inline SoundCheck soundCheck;
 inline BudgetCheck budgetCheck;
+inline CellsCheck cellsCheck;
 inline FramesCheck framesCheck;
 inline SteadyCheck steadyCheck;
 inline SdCheck sdCheck;
@@ -675,7 +771,7 @@ inline MidiCheck midiCheck;
 inline WifiCheck wifiCheck;
 
 inline Check<Gfx>* const CHECKS[] = {&chipCheck,  &displayCheck, &backlightCheck, &touchCheck,
-                                     &soundCheck, &budgetCheck,  &framesCheck,    &steadyCheck,
+                                     &soundCheck, &budgetCheck,  &cellsCheck,     &framesCheck,    &steadyCheck,
                                      &sdCheck,    &midiCheck,    &wifiCheck};
 inline constexpr uint8_t CHECK_COUNT = sizeof(CHECKS) / sizeof(CHECKS[0]);
 inline mc::hwtest::CheckState states[CHECK_COUNT];

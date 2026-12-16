@@ -37,6 +37,7 @@ Two columns of checks; a tap opens one, the header's left goes back, **Report** 
 - **Touch**: rings follow up to five fingers; passes at three at once.
 - **Sound out** (yours): eight pad voices with the reverb at 48 kHz over I2S. **Side** plays both, left only or right only: the NS4168 plays the right side; a DAC on H1 plays both. A drag sets the volume.
 - **Synth budget**: a pad voice and the reverb timed on core 1; passes when 12 voices and the reverb fit half a core.
+- **Cells note**: cells' saw bass (cell-universe's seed instrument) through `src/cells_note.h`, a port of cells' renderer for one note path, timed on core 1 with one key and with eight on its voice; passes when 24 notes fit half a core. `tools/cells_golden/run.sh` proves the port against cells' own render (cells at cell-universe's pin, 366d5b30): the difference is 92 dB under the sound.
 - **Frames**: a full frame timed, then the Game of Life (32 × 20 cells of 15 pixels, fading in and out, only changed cells drawn); passes at 30 frames a second. A finger drops cells.
 - **Steady sound**: 12 voices playing for 10 s while the lower screen is redrawn in full every loop; **+ Flash** adds flash writes, **+ Wi-Fi** a scan. Passes with no underrun (a DMA buffer sent as silence).
 - **microSD**: 256 KB written and read back, timed (skipped without a card).
