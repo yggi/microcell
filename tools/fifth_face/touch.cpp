@@ -74,6 +74,13 @@ static mc::ui::Rect where(const mc::ui::Face& f, const std::string& page, const 
   std::exit(1);
 }
 
+// The middle of step i's column on a melodic track's piano roll (face_view.h's rollColumn), 16 steps.
+static int stepX(const mc::ui::Rect& r, int i) {
+  const int x0 = r.x + 44 + 6;
+  const float w = static_cast<float>(r.x + r.w - x0 + 6) / 16;
+  return x0 + static_cast<int>(i * w + w / 2) - 3;
+}
+
 int main(int argc, char** argv) {
   (void)argc;
   mc::ui::Face f;
@@ -161,17 +168,72 @@ int main(int argc, char** argv) {
   }
   v.choose("steps");
   v.draw(s);
-  {  // a step: a tap toggles it, a hold chooses it and toggles nothing
+  {  // a step: a tap toggles it; a hold edits it (held, then let go), toggling nothing
     const auto r = where(f, "steps", "steps");
     auto fg = fresh();
-    const int w = (r.w - 90) / 16;
-    fg.down(r.x + 2 * (w + 6) + w / 2, r.y + 20);
+    fg.down(stepX(r, 2), r.y + 20);
     fg.up();
     check(fg.count(Kind::ToggleStep, 2) == 1, "steps: a tap toggles");
-    fg.down(r.x + 2 * (w + 6) + w / 2, r.y + 20);
+    fg.down(stepX(r, 2), r.y + r.h - 20);
     fg.hold(600);
+    check(fg.asked.back().kind == Kind::SelectStep && fg.asked.back().index == 2 && fg.asked.back().value == FaceAction::STEP_HOLD,
+          "steps: a hold holds it for the keys");
     fg.up();
-    check(fg.count(Kind::SelectStep, 2) == 1 && fg.count(Kind::ToggleStep) == 1, "steps: a hold chooses, toggles nothing");
+    check(fg.asked.back().kind == Kind::SelectStep && fg.asked.back().index == 2 && fg.asked.back().value == FaceAction::STEP_LET_GO,
+          "steps: let go, it says so (the brain decides on the details)");
+    check(fg.count(Kind::ToggleStep) == 1, "steps: a hold toggles nothing");
+  }
+  {  // note-edit: a step held, a second finger's key goes to the brain as a key (it toggles the note)
+    v.choose("play");
+    v.draw(s);
+    const auto r = where(f, "play", "steps");
+    const auto kr = where(f, "play", "keys");
+    auto fg = fresh();
+    fg.down(stepX(r, 6), r.y + r.h / 2);
+    fg.hold(600);
+    s.step = 6, s.stepHeld = true;  // the brain took the hold
+    v.draw(s);
+    std::vector<FaceAction> keys;
+    int n = v.touchKey(2, kr.x + 104 + 4, kr.y + kr.h - 20, true, false, s);
+    for (int i = 0; i < n; ++i) keys.push_back(v.action(i));
+    n = v.touchKey(2, 0, 0, false, true, s);
+    for (int i = 0; i < n; ++i) keys.push_back(v.action(i));
+    check(keys.size() == 2 && keys[0].kind == Kind::Key && keys[0].index == 48 && keys[0].value > 0 && keys[1].value == 0,
+          "note-edit: a key played while a step is held goes as a key, on and off");
+    fg.up();
+    check(fg.asked.back().kind == Kind::SelectStep && fg.asked.back().value == FaceAction::STEP_LET_GO, "note-edit: the step let go");
+    s.step = 0xFF, s.stepHeld = false;  // the keys toggled notes: the brain let it go, no details
+    v.draw(s);
+    v.choose("steps");
+    v.draw(s);
+  }
+  {  // the details: shown once the step is let go; a key in them sounds as a key, a lock turns, Done
+    // lets the step go; any touch on them keeps them
+    s.step = 3, s.stepHeld = false, s.stepLeft = 10;
+    s.stepViews[3].flags = fifth::StepView::ACTIVE;
+    s.stepViews[3].chord = 1, s.stepViews[3].chordNotes[0] = 62;
+    v.draw(s);
+    const auto r = where(f, "steps", "steps");
+    const int top = r.y + r.h + 8;           // the details, below the steps
+    const int keysY = top + 64 + 50;          // their keys' lower half (white keys)
+    auto fg = fresh();
+    fg.down(r.x + 14 + 4, keysY);             // the first white key: C of the step's lowest note's octave
+    fg.up();
+    check(fg.count(Kind::Key, 60) == 2 && fg.count(Kind::SelectStep, 3) == 1, "details: their first key is C4, on and off, and keeps them");
+    const int lockX = r.x + 14 + (r.w - 28) * 56 / 100 + 14 + 20;  // the first lock: Pitch
+    fg.down(lockX, top + 64 + 20);
+    fg.hold(200, lockX, top + 64 + 20 - 3 * 14 - 4);
+    fg.up();
+    int turned = 0;
+    for (const auto& a : fg.asked)
+      if (a.kind == Kind::Turn && a.index == (fifth::ENC_STEP << 8 | 0)) turned += static_cast<int>(a.value);
+    check(turned == 3, "details: the pitch lock dragged up three detents");
+    fg.down(r.x + r.w - 14 - 50, top + 8 + 20);  // Done
+    fg.up();
+    check(fg.count(Kind::SelectStep, 0xFF) == 1, "details: Done lets the step go");
+    s.step = 0xFF;
+    s.stepViews[3] = fifth::StepView{};
+    v.draw(s);
   }
   {  // an action that cannot be undone: a tap does nothing, a hold does it
     const auto r = where(f, "steps", "clear_pattern");
@@ -193,7 +255,7 @@ int main(int argc, char** argv) {
     s.stepViews[3].flags = fifth::StepView::ACTIVE;
     s.stepViews[3].note = 60;
     auto fg = fresh();
-    const int w = (r.w - 90) / 16, x = r.x + 3 * (w + 6) + w / 2, y = r.y + r.h / 2;
+    const int x = stepX(r, 3), y = r.y + r.h / 2;
     fg.down(x, y);
     fg.hold(200, x + 80, y);
     v.draw(s);
@@ -214,7 +276,7 @@ int main(int argc, char** argv) {
       if (a.kind == Kind::StepNote && a.index == 3) notes += static_cast<int>(a.value);
     check(notes == 2 && up.count(Kind::StepLock) == 0, "step drag: up raises its notes two semitones");
     auto rest = fresh();
-    const int xr = r.x + 9 * (w + 6) + w / 2;
+    const int xr = stepX(r, 9);
     rest.down(xr, y);
     rest.hold(200, xr + 80, y);
     rest.up();

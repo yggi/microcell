@@ -2,11 +2,14 @@
 // Colours by name, from the picture chip's master palette (microcell/ppu/ppu.h): sixteen hues in
 // four brightnesses, cell-phone's colours, so fifth's face and cell-phone's screens are one family.
 // A face names a tint as "#rrggbb" or as a hue ("amber"), a brightness after a dot when not the
-// neon one ("amber.deep", "violet.pale"). Pure.
+// neon one ("amber.deep", "violet.pale"), or as a point on the colour wheel (microcell/color/
+// wheel.h): "@angle", "@angle/saturation" or "@angle/saturation/lightness", the last two in percent
+// ("@210/42/66", a page's wash of blue; saturation 100 and lightness 50 when not said). Pure.
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
+#include "../color/wheel.h"
 #include "../ppu/ppu.h"
 
 namespace mc::ui::hue {
@@ -31,6 +34,21 @@ inline int column(const char* name, size_t len) {
 // "#rrggbb", "name" or "name.row" as 0xRRGGBB; `fallback` when it is none of them.
 inline uint32_t parse(const char* s, uint32_t fallback) {
   if (!s || !*s) return fallback;
+  if (s[0] == '@') {
+    // a point on the wheel: its angle, then its saturation and lightness in percent
+    float v[3] = {0, 100, 50};
+    const char* p = s + 1;
+    for (int i = 0; i < 3; ++i) {
+      char* end = nullptr;
+      v[i] = std::strtof(p, &end);
+      if (end == p) return fallback;
+      p = end;
+      if (!*p) break;
+      if (*p != '/' || i == 2) return fallback;
+      ++p;
+    }
+    return mc::color::tone(v[0], v[1] / 100.0f, v[2] / 100.0f);
+  }
   if (s[0] == '#') {
     if (std::strlen(s) != 7) return fallback;
     char* end = nullptr;

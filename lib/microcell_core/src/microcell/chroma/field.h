@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "../color/wheel.h"
 #include "../midi.h"
 #include "../out/light.h"
 
@@ -545,9 +546,9 @@ public:
   }
 
   Color3f noteToChromaticRgb(uint8_t note) const {
-    int semi = note % 12;
+    // the pitch's angle on the family's wheel (microcell/color/wheel.h), drawn on the LEDs' own HSL
     int oct = (int)(note / 12) - 1;
-    float hue = semi * 30.0f;
+    float hue = mc::color::pitchAngle(note);
     float l = clampf(0.50f + (oct - (int)cfg.baseOctave) * 0.115f, 0.11f, 0.91f);
     return hslToRgb01(hue, 1.0f, l);
   }

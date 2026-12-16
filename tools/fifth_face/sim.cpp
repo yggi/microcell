@@ -1,5 +1,6 @@
 // fifth's face drawn on the computer (tools/fifth_face/run.sh): face_view.h as the device runs it,
 // its drawing calls printed, a made-up state (playing, track 1, a few steps, track 3 muted).
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include "face_view.h"
@@ -104,8 +105,13 @@ int main(int argc, char** argv) {
     sv.flags = fifth::StepView::ACTIVE; sv.vel = static_cast<uint8_t>(60 + (i * 37) % 67);
     if (s.drums) sv.flags |= i % 4 == 0 ? fifth::StepView::LANE : fifth::StepView::GHOST;
   }
-  s.stepViews[4].flags = fifth::StepView::ACTIVE | fifth::StepView::LOCKS; s.stepViews[5].flags = fifth::StepView::TIE;
-  s.step = 4; snprintf(s.stepNote, sizeof(s.stepNote), s.drums ? "Step 5  Kick 1 on" : "Step 5  E4 +2");
+  s.stepViews[4].flags = fifth::StepView::ACTIVE | fifth::StepView::LOCKS; s.stepViews[4].tie = 2; s.stepViews[5].flags = fifth::StepView::TIE;
+  // step 5 being edited when FIFTH_STEP says so: "held" (a finger on it), "details" (let go)
+  const char* stepMode = std::getenv("FIFTH_STEP");
+  s.step = stepMode ? 4 : 0xFF;
+  s.stepHeld = stepMode && std::string(stepMode) == "held";
+  s.stepLeft = 7;
+  snprintf(s.stepNote, sizeof(s.stepNote), s.drums ? "Step 5  Kick 1 on" : "Step 5  E4 +2");
   const char* encs[fifth::ENC_BANKS][8] = {{"120", "54%", "16", "1/16", "50%", "<->", "75%", "+0"},
                                            {"3", "16", "5", "2", "50%", "100%", "0", "Chord"},
                                            {"3", "100%", "+20", "16", "100", "50%", "100%", "1/8"},
@@ -122,18 +128,31 @@ int main(int argc, char** argv) {
     lv.pulses = static_cast<uint8_t>(l < 4 ? 3 + l : 0); lv.len = 16; lv.live = l < 4; lv.muted = l == 1;
   }
   // melodic steps' notes and gates; a tie over steps 13 and 14; the tracks' patterns; keys the controller holds
+  if (s.drums) {
+    for (int i = 0; i < 32; ++i) {
+      auto& sv = s.stepViews[i];
+      if (!(sv.flags & fifth::StepView::ACTIVE)) continue;
+      sv.chord = 0;
+      sv.chordNotes[sv.chord++] = 42;
+      if (i % 4 == 0) sv.chordNotes[sv.chord++] = 36;
+      if (i % 8 == 4) sv.chordNotes[sv.chord++] = 38;
+    }
+  }
   if (!s.drums) {
     for (int i = 0; i < 32; ++i) {
       auto& sv = s.stepViews[i];
       if (!(sv.flags & fifth::StepView::ACTIVE)) continue;
-      sv.note = static_cast<uint8_t>(48 + (i * 5) % 14); sv.notes = i == 8 ? 3 : 1; sv.gate = static_cast<uint8_t>(40 + (i * 13) % 61);
+      sv.note = static_cast<uint8_t>(48 + (i * 5) % 14); sv.notes = i == 8 ? 3 : i == 4 ? 2 : 1; sv.gate = static_cast<uint8_t>(40 + (i * 13) % 61);
+      // a chord on 9 (a triad), a fifth on 5
+      sv.chord = sv.notes;
+      for (int k = 0; k < sv.notes; ++k) sv.chordNotes[k] = static_cast<uint8_t>(sv.note + (k == 0 ? 0 : i == 4 ? 7 : k * 4 - (k == 2)));
     }
     s.stepViews[12].tie = 3; s.stepViews[13].flags = fifth::StepView::TIE; s.stepViews[14].flags = fifth::StepView::TIE;
     s.stepViews[15].flags &= ~fifth::StepView::ACTIVE;
   }
   for (int t = 0; t < 8; ++t) { s.tracks[t].hasSteps = t < 4; s.tracks[t].hasLanes = t == 1 || t == 3; }
   s.tracks[5].solo = true;
-  for (int k : {60, 64, 67, 36, 42}) s.keysHeld[k >> 5] |= 1u << (k & 31);
+  for (int k : {36, 42}) s.keysHeld[k >> 5] |= 1u << (k & 31);
   s.laneLen = 16; s.lanePos = 6; s.laneHits = 0x4925; s.laneFlips = 0x0100;
   s.cellsBars = 24; s.cellsBar = 4; s.cellsWindow = 2; s.cellsWindowStart = 4;
   v.draw(s);

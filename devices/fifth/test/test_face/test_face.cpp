@@ -72,8 +72,8 @@ void test_every_encoder_and_action_is_known() {
         TEST_ASSERT_TRUE_MESSAGE(toolOf(n.id.c_str()) >= 0 || isStepTool(n.id.c_str()) || screenOf(n.id.c_str()) >= 0, n.id.c_str());
       }
     }
-  TEST_ASSERT_TRUE(encoders >= 25);  // the step's 8, Euclid's 15, Cells' 2
-  TEST_ASSERT_EQUAL_INT(TOOL_COUNT + 2 + SCREEN_COUNT, actions);  // each tool once, the step's two, each screen
+  TEST_ASSERT_TRUE(encoders >= 17);  // Euclid's 15, Cells' 2 (a step's locks are in its details)
+  TEST_ASSERT_EQUAL_INT(TOOL_COUNT + SCREEN_COUNT, actions);  // each tool once, each screen (a step's two are in its details)
 }
 
 // Every view, hold, format and curve role is one the screen draws: one it doesn't is a control drawn

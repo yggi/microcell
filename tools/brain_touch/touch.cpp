@@ -79,6 +79,28 @@ int main() {
   s.touchTurn(Bank::Steps, 2, -1);
   check(seq.track(0).length == len - 1, "steps bank: length");
 
+  // note-edit: while a step is being edited the keys toggle its notes (its pitch offset taken off),
+  // sounding them, and count what they toggled; let go, they play again
+  s.touchStep(6);
+  const int16_t first = seq.stepFirstNote(0, 6);
+  s.touchStepLock(6, 0, 2);  // the step sounds two semitones up
+  s.setEditStep(6);
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOn(1, 64, 90));
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOff(1, 64));
+  check(seq.stepHasNote(0, 6, 62) && seq.stepNoteCount(0, 6) == 2, "note-edit: a key adds its note, the offset taken off");
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOn(1, first + 2, 90));
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOff(1, first + 2));
+  check(!seq.stepHasNote(0, 6, static_cast<uint8_t>(first)) && seq.stepNoteCount(0, 6) == 1, "note-edit: the note it plays again takes it off");
+  check(s.editToggleCount() == 2, "note-edit: two toggles counted");
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOn(10, 36, 90));
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOff(10, 36));
+  check(!seq.stepHasNote(0, 6, 36) && s.editToggleCount() == 2, "note-edit: a drum pad on a melodic track toggles nothing");
+  s.setEditStep(-1);
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOn(1, 70, 90));
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOff(1, 70));
+  check(!seq.stepHasNote(0, 6, 68) && seq.stepNoteCount(0, 6) == 1 && s.editToggleCount() == 0, "note-edit: let go, the keys play");
+  s.touchTool(Surface::Tool::ClearPattern);
+
   // a drum track: a tap writes the chosen lane's note
   s.selectTrack(3);
   check(s.isDrumSeqTrack(), "track 4 plays drums");
@@ -91,6 +113,11 @@ int main() {
   check(seq.stepHasNote(3, 0, s.selectedDrumNote()) && seq.stepNoteCount(3, 0) == 2, "a second lane on the same step");
   s.touchTool(Surface::Tool::ClearLane);
   check(!seq.stepHasNote(3, 0, s.selectedDrumNote()), "clear lane");
+  s.setEditStep(2);  // a drum step edited: the pads toggle their drums on it
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOn(10, 38, 90));
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOff(10, 38));
+  check(seq.stepHasNote(3, 2, 38), "note-edit: a drum pad toggles its drum on a drum step");
+  s.setEditStep(-1);
 
   // Euclid: the chosen lane's pulses, the lanes view's accent, the lane's rate; the view as it was
   s.touchEuclidLane(9);
