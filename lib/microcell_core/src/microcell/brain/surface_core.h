@@ -76,6 +76,17 @@ public:
   bool isDawActive() const { return lk.isDawActive(); }
 
   // The Launchkey sent something within the window (the screen's USB dot).
+  // The keys held on the controller's keybed (and its drum pads, on channel 10) as it sent them,
+  // before any transposing, a bit a note: a screen shows them on its own keys.
+  bool keyHeld(uint8_t note) const { return (keysHeld[(note >> 5) & 3] >> (note & 31)) & 1u; }
+  void noteKey(const mc::MidiMsg& ev) {
+    const uint8_t type = ev.status & 0xF0, note = ev.data1 & 0x7F;
+    if (type != 0x90 && type != 0x80) return;
+    const uint32_t bit = 1u << (note & 31);
+    if (type == 0x90 && ev.data2 > 0) keysHeld[note >> 5] |= bit;
+    else keysHeld[note >> 5] &= ~bit;
+  }
+
   bool surfaceActive(uint32_t nowMs, uint32_t winMs = 120) const {
     return seenSurface && (nowMs - lastSurfaceMs < winMs);
   }
@@ -400,6 +411,7 @@ public:
   mc::gear::Sam2695& synth;
   mc::gear::LiveTrakL6max& l6;
   volatile uint32_t lastSurfaceMs = 0;
+  uint32_t keysHeld[4] = {};
   volatile bool seenSurface = false;
   mc::TransposeEngine& transpose;
   mc::surface::LaunchkeyMk4& lk;

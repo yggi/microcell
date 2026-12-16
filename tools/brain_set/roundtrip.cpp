@@ -79,5 +79,35 @@ int main() {
   size_t steps = 0;
   for (const auto& t : again.tracks) steps += t.steps.size();
   std::printf("identical: %zu controls, %zu steps, %zu bytes\n", again.controls.size(), steps, second.size());
+
+  // a pattern: track 2's taken, written, read and given to track 6 of the other brain, taken again
+  Pattern pa;
+  takePattern(a.brain, 1, "two", pa);
+  const std::string pText = writePattern(pa);
+  Pattern pRead;
+  if (!readPattern(pText, pRead, err)) return fail(err.c_str());
+  givePattern(b.brain, 5, pRead);
+  Pattern pAgain;
+  takePattern(b.brain, 5, "two", pAgain);
+  pAgain.drums = pa.drums;  // a track's own: track 6 is no drum track either
+  if (writePattern(pAgain) != pText) {
+    std::printf("--- taken\n%s--- given back\n%s", pText.c_str(), writePattern(pAgain).c_str());
+    return fail("the pattern given back differs");
+  }
+  if (b.brain.sequencer.track(5).length != 12) return fail("the pattern's length");
+  // the presets: each written and read the same, each played into a track as written
+  for (const auto& preset : presetPatterns()) {
+    Pattern r;
+    if (!readPattern(writePattern(preset), r, err) || writePattern(r) != writePattern(preset)) return fail(preset.name.c_str());
+    givePattern(b.brain, 6, preset);
+    Pattern back;
+    takePattern(b.brain, 6, preset.name, back);
+    back.drums = preset.drums;
+    if (writePattern(back) != writePattern(preset)) {
+      std::printf("--- preset\n%s--- played\n%s", writePattern(preset).c_str(), writePattern(back).c_str());
+      return fail(preset.name.c_str());
+    }
+  }
+  std::printf("patterns: one round trip, %zu presets\n", presetPatterns().size());
   return 0;
 }

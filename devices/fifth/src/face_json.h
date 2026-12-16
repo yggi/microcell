@@ -151,7 +151,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "tint": "green"
+       "tint": "green",
+       "view": "play"
       },
       {
        "type": "switch",
@@ -168,7 +169,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "tint": "red"
+       "tint": "red",
+       "view": "record"
       },
       {
        "type": "knob",
@@ -854,7 +856,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          ],
          "channel": 1
         }
-       ]
+       ],
+       "view": "record"
       },
       {
        "type": "action",
@@ -881,8 +884,13 @@ inline constexpr const char FACE_JSON[] = R"face({
        "type": "action",
        "id": "clear_pattern",
        "label": "Clear all",
-       "size": 2,
        "hold": "confirm"
+      },
+      {
+       "type": "action",
+       "id": "patterns",
+       "label": "Patterns",
+       "tint": "amber"
       },
       {
        "type": "switch",

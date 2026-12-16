@@ -248,6 +248,14 @@ public:
             st.tieSteps = static_cast<uint8_t>(constrain(2 + ((val - 81) * 14) / 46, 2, 16));
             st.gatePct = 85;
           }
+          {
+            // a tie holds over the rests after it, up to the next step that plays or the pattern's end
+            const uint8_t most = ctx.seq.maxTie(ctx.activeTrack, stepIdx);
+            if (st.tieSteps > most) {
+              st.tieSteps = most > 1 ? most : 1;
+              if (most <= 1) st.gatePct = 100;
+            }
+          }
           snprintf(title, sizeof(title), "S%02d GATE", stepIdx + 1);
           if (st.tieSteps > 1) { snprintf(vBuf, sizeof(vBuf), "%dst TIE", st.tieSteps); hasBar = true; barVal = st.tieSteps; barMin = 1; barMax = 16; }
           else if (st.gatePct >= 100) { snprintf(vBuf, sizeof(vBuf), "100%% LEG"); hasBar = true; barVal = 100; barMin = 5; barMax = 100; }

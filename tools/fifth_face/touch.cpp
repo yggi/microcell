@@ -188,5 +188,103 @@ int main(int argc, char** argv) {
     fg.up();
     check(fg.count(Kind::Tool) == 2, "action: Rotate left goes at a touch");
   }
+  {  // a step dragged: across its gate, up its note; neither toggles it
+    const auto r = where(f, "steps", "steps");
+    s.stepViews[3].flags = fifth::StepView::ACTIVE;
+    s.stepViews[3].note = 60;
+    auto fg = fresh();
+    const int w = (r.w - 90) / 16, x = r.x + 3 * (w + 6) + w / 2, y = r.y + r.h / 2;
+    fg.down(x, y);
+    fg.hold(200, x + 80, y);
+    v.draw(s);
+    check(v.helperShown(), "step drag: the helper shows while it drags");
+    fg.up();
+    v.draw(s);
+    check(!v.helperShown(), "step drag: the helper goes with the finger");
+    int gate = 0;
+    for (const auto& a : fg.asked)
+      if (a.kind == Kind::StepLock && (a.index & 0xFF) == 3 && (a.index >> 8) == 2) gate += static_cast<int>(a.value);
+    check(gate == 3 && fg.count(Kind::ToggleStep) == 0, "step drag: right lengthens its gate three detents, toggles nothing");
+    auto up = fresh();
+    up.down(x, y);
+    up.hold(200, x, y - 40);
+    up.up();
+    int notes = 0;
+    for (const auto& a : up.asked)
+      if (a.kind == Kind::StepNote && a.index == 3) notes += static_cast<int>(a.value);
+    check(notes == 2 && up.count(Kind::StepLock) == 0, "step drag: up raises its notes two semitones");
+    auto rest = fresh();
+    const int xr = r.x + 9 * (w + 6) + w / 2;
+    rest.down(xr, y);
+    rest.hold(200, xr + 80, y);
+    rest.up();
+    check(rest.count(Kind::StepLock) == 0 && rest.count(Kind::ToggleStep) == 0, "step drag: a rest is left alone");
+  }
+  {  // the Patterns key opens the Patterns screen
+    const auto r = where(f, "steps", "patterns");
+    auto fg = fresh();
+    fg.down(r.x + r.w / 2, r.y + r.h / 2);
+    fg.up();
+    check(fg.count(Kind::Open, 0) == 1 && fg.count(Kind::Tool) == 0, "patterns: its key opens the Patterns screen");
+  }
+  v.choose("sound");
+  v.draw(s);
+  {  // the touch helper: on a knob held, not on a tap
+    const auto r = where(f, "sound", "volume");
+    auto fg = fresh();
+    fg.down(r.x + r.w / 2, r.y + r.h / 2);
+    stubMillis += 50;
+    v.draw(s);
+    check(!v.helperShown(), "helper: not at once (a tap shows none)");
+    fg.hold(200, r.x + r.w / 2, r.y + r.h / 2 - 30);
+    v.draw(s);
+    check(v.helperShown(), "helper: a knob held shows it");
+    fg.up();
+    v.draw(s);
+    check(!v.helperShown(), "helper: gone when the finger lifts");
+  }
+  v.choose("play");
+  v.draw(s);
+  {  // the transport: Play is the light and the key
+    const auto r = where(f, "play", "play");
+    const int play = table.indexOfNrpn(1);
+    auto fg = fresh();
+    fg.down(r.x + r.w / 2, r.y + r.h / 2);
+    fg.up();
+    check(s.values[play] == 1, "transport: a tap on Play plays");
+    fg.down(r.x + r.w / 2, r.y + r.h / 2);
+    fg.up();
+    check(s.values[play] == 0, "transport: a tap on it playing stops");
+  }
+  {  // the keys: an octave up, then a key; two fingers, two keys, each let go by its own
+    const auto r = where(f, "play", "keys");
+    auto fg = fresh();
+    fg.down(r.x + 40, r.y + 20);  // the octave up key
+    fg.up();
+    const int x0 = r.x + 104 + 4;  // the first white key: C3 (48), an octave up C4 (60)
+    fg.down(x0, r.y + r.h - 20);
+    check(fg.count(Kind::Key, 60) == 1, "keys: an octave up plays C4 where C3 was");
+    std::vector<FaceAction> second;
+    const int n = v.touchKey(3, x0 + 3 * ((r.w - 104) / 15), r.y + r.h - 20, true, false, s);
+    for (int i = 0; i < n; ++i) second.push_back(v.action(i));
+    check(n == 1 && second[0].kind == Kind::Key && second[0].index == 65 && second[0].value > 0, "keys: a second finger plays its own key");
+    fg.up();
+    check(fg.asked.back().kind == Kind::Key && fg.asked.back().index == 60 && fg.asked.back().value == 0, "keys: the first finger lifted lets its key go");
+    const int m = v.touchKey(3, 0, 0, false, true, s);
+    check(m == 1 && v.action(0).index == 65 && v.action(0).value == 0, "keys: the second lifted lets its own go");
+    fg.down(r.x + 40, r.y + r.h - 20);  // the octave down key: back
+    fg.up();
+  }
+  {  // a drum track: the keys are the drum pads, on channel 10
+    s.drums = true;
+    v.draw(s);
+    const auto r = where(f, "play", "keys");
+    auto fg = fresh();
+    const int pw = (r.w - 42) / 8, ph = (r.h - 6) / 2;
+    fg.down(r.x + pw / 2, r.y + ph + 6 + ph / 2);  // the bottom row's first: Kick 1
+    fg.up();
+    check(fg.count(Kind::Key, FaceAction::KEY_DRUM | 36) == 2, "pads: a drum track's first bottom pad is the kick, on channel 10");
+    s.drums = false;
+  }
   return failures ? 1 : 0;
 }

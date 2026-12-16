@@ -4,6 +4,7 @@
 // gear hears the set as it would hear the same knobs turned. tools/brain_set proves a set given back
 // is the set taken.
 #include <microcell/brain/brain.h>
+#include "pattern.h"
 #include "set.h"
 
 namespace mc {
@@ -12,6 +13,65 @@ namespace brain {
 static_assert(Sequencer::NUM_TRACKS == SET_TRACKS && Sequencer::MAX_STEPS == SET_STEPS, "a set holds every track and step");
 static_assert(EuclidRig::LANES == SET_LANES, "a set holds every Euclid lane");
 static_assert(StepClipboard::MAX_NOTES == SET_STEP_NOTES, "a set's step holds what the clipboard does");
+
+// A track's steps that hold anything, lowest note first in each.
+inline void takeSteps(Brain& b, uint8_t t, std::vector<SetStep>& steps) {
+  auto& seq = b.sequencer;
+  for (uint8_t i = 0; i < SET_STEPS; ++i) {
+    StepClipboard c;
+    seq.copyStep(t, i, c);
+    SetStep st;
+    st.index = i;
+    st.active = c.active;
+    st.pitchOff = c.pitchOff;
+    st.vel = c.vel;
+    st.gatePct = c.gatePct;
+    st.tieSteps = c.tieSteps;
+    st.prob = c.prob;
+    st.cutLock = c.cutLock;
+    st.resLock = c.resLock;
+    st.fxLock = c.fxLock;
+    st.ratchet = c.ratchet;
+    st.noteCount = c.noteCount;
+    // lowest note first: the sequencer keeps a step's notes newest first, a set in one order
+    for (uint8_t n = 0; n < c.noteCount; ++n) {
+      uint8_t k = n;
+      for (; k > 0 && st.notes[k - 1] > c.notes[n]; --k) {
+        st.notes[k] = st.notes[k - 1];
+        st.vels[k] = st.vels[k - 1];
+      }
+      st.notes[k] = c.notes[n];
+      st.vels[k] = c.vels[n];
+    }
+    if (st.worthKeeping()) steps.push_back(st);
+  }
+}
+
+// A track's steps replaced by these.
+inline void giveSteps(Brain& b, uint8_t t, const std::vector<SetStep>& steps) {
+  auto& seq = b.sequencer;
+  seq.clearTrackPattern(t);
+  for (const SetStep& st : steps) {
+    StepClipboard c;
+    c.valid = true;
+    c.active = st.active;
+    c.pitchOff = st.pitchOff;
+    c.vel = st.vel;
+    c.gatePct = st.gatePct;
+    c.tieSteps = st.tieSteps;
+    c.prob = st.prob;
+    c.cutLock = st.cutLock;
+    c.resLock = st.resLock;
+    c.fxLock = st.fxLock;
+    c.ratchet = st.ratchet;
+    c.noteCount = st.noteCount;
+    for (uint8_t n = 0; n < st.noteCount; ++n) {
+      c.notes[n] = st.notes[n];
+      c.vels[n] = st.vels[n];
+    }
+    seq.pasteStep(t, st.index, c);
+  }
+}
 
 // What the brain plays now, as a set named `name` (`saved` is when, ISO 8601, or empty).
 inline void takeSet(Brain& b, const char* device, const char* firmware, const std::string& name, const std::string& saved,
@@ -27,34 +87,7 @@ inline void takeSet(Brain& b, const char* device, const char* firmware, const st
   }
   auto& seq = b.sequencer;
   for (uint8_t t = 0; t < SET_TRACKS; ++t) {
-    for (uint8_t i = 0; i < SET_STEPS; ++i) {
-      StepClipboard c;
-      seq.copyStep(t, i, c);
-      SetStep st;
-      st.index = i;
-      st.active = c.active;
-      st.pitchOff = c.pitchOff;
-      st.vel = c.vel;
-      st.gatePct = c.gatePct;
-      st.tieSteps = c.tieSteps;
-      st.prob = c.prob;
-      st.cutLock = c.cutLock;
-      st.resLock = c.resLock;
-      st.fxLock = c.fxLock;
-      st.ratchet = c.ratchet;
-      st.noteCount = c.noteCount;
-      // lowest note first: the sequencer keeps a step's notes newest first, a set in one order
-      for (uint8_t n = 0; n < c.noteCount; ++n) {
-        uint8_t k = n;
-        for (; k > 0 && st.notes[k - 1] > c.notes[n]; --k) {
-          st.notes[k] = st.notes[k - 1];
-          st.vels[k] = st.vels[k - 1];
-        }
-        st.notes[k] = c.notes[n];
-        st.vels[k] = c.vels[n];
-      }
-      if (st.worthKeeping()) s.tracks[t].steps.push_back(st);
-    }
+    takeSteps(b, t, s.tracks[t].steps);
     seq.withLock([&] {
       const auto& lanes = seq.track(t).euclid.lanes;
       for (uint8_t l = 0; l < SET_LANES; ++l) {
@@ -74,27 +107,7 @@ inline void takeSet(Brain& b, const char* device, const char* firmware, const st
 inline void giveSet(Brain& b, const Set& s) {
   auto& seq = b.sequencer;
   for (uint8_t t = 0; t < SET_TRACKS; ++t) {
-    seq.clearTrackPattern(t);
-    for (const SetStep& st : s.tracks[t].steps) {
-      StepClipboard c;
-      c.valid = true;
-      c.active = st.active;
-      c.pitchOff = st.pitchOff;
-      c.vel = st.vel;
-      c.gatePct = st.gatePct;
-      c.tieSteps = st.tieSteps;
-      c.prob = st.prob;
-      c.cutLock = st.cutLock;
-      c.resLock = st.resLock;
-      c.fxLock = st.fxLock;
-      c.ratchet = st.ratchet;
-      c.noteCount = st.noteCount;
-      for (uint8_t n = 0; n < st.noteCount; ++n) {
-        c.notes[n] = st.notes[n];
-        c.vels[n] = st.vels[n];
-      }
-      seq.pasteStep(t, st.index, c);
-    }
+    giveSteps(b, t, s.tracks[t].steps);
     seq.withLock([&] {
       auto& lanes = seq.track(t).euclid.lanes;
       for (auto& l : lanes) l.reset();
@@ -108,6 +121,31 @@ inline void giveSet(Brain& b, const Set& s) {
     const int i = b.controlTable.indexOf(c.first.c_str());
     if (i >= 0 && inSet(b.controlTable.at(static_cast<uint16_t>(i)))) b.host.set(static_cast<uint16_t>(i), c.second);
   }
+  b.surface.notifyExternalConfigChanged();
+}
+
+// A track's pattern: its steps, length and rate.
+inline void takePattern(Brain& b, uint8_t t, const std::string& name, Pattern& p) {
+  p = Pattern{};
+  p.name = name;
+  const auto& tr = b.sequencer.track(t);
+  p.drums = tr.midiCh == 10;
+  p.length = tr.length;
+  p.rate = tr.clockDivIdx;
+  takeSteps(b, t, p.steps);
+}
+
+// A pattern into track `t`: its steps replace the track's, its length and rate set as their controls
+// set them. The track's sound, its Euclidean lanes and the rest stay.
+inline void givePattern(Brain& b, uint8_t t, const Pattern& p) {
+  giveSteps(b, t, p.steps);
+  char id[16];
+  std::snprintf(id, sizeof(id), "t%u.length", t + 1u);
+  int i = b.controlTable.indexOf(id);
+  if (i >= 0) b.host.set(static_cast<uint16_t>(i), p.length);
+  std::snprintf(id, sizeof(id), "t%u.rate", t + 1u);
+  i = b.controlTable.indexOf(id);
+  if (i >= 0) b.host.set(static_cast<uint16_t>(i), p.rate);
   b.surface.notifyExternalConfigChanged();
 }
 

@@ -3,17 +3,72 @@
 #include <fstream>
 #include <sstream>
 #include "face_view.h"
+#include "patterns_view.h"
 #include "sets_view.h"
+#include "settings_view.h"
 #include "controls.h"
 int main(int argc, char** argv) {
   std::ifstream in(argv[1]); std::stringstream ss; ss << in.rdbuf();
   mc::ui::Face f; std::string err;
   if (!mc::ui::readFace(ss.str(), f, err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
-  if (argc > 2 && std::string(argv[2]) == "@sets") {  // the Sets screen, with a few made-up sets
+  // fifth's own screens, with made-up sets and patterns: @sets, @load (its question), @name (the
+  // keyboard), @patterns, @settings
+  const std::string own = argc > 2 ? argv[2] : "";
+  const mc::ui::Rect below{0, 64, 1280, 656};
+  auto madeUp = []() {
+    mc::brain::Set s;
+    s.name = "Night drive";
+    s.saved = "2026-12-15T22:41:00";
+    s.firmware = "0.0.0-next.5";
+    s.controls = {{"clock.bpm", 104}, {"clock.swing", 58}, {"keys.root", 45}, {"keys.scale", 2}, {"t1.program", 4},
+                  {"t2.program", 33}, {"t3.program", 89}, {"t4.channel", 10}, {"t4.program", 16}, {"t5.route", 2}};
+    for (int t = 0; t < 4; ++t)
+      for (int i = 0; i < 5 + 2 * t; ++i) {
+        mc::brain::SetStep st;
+        st.index = static_cast<uint8_t>(i * 2);
+        st.active = true;
+        s.tracks[t].steps.push_back(st);
+      }
+    s.tracks[3].lanes.resize(3);
+    return s;
+  };
+  if (own == "@sets" || own == "@load") {
     fifth::SetsView sv;
-    sv.setBounds(mc::ui::Rect{0, 64, 1280, 656});
-    sv.show({"2026-12-15 0612", "2026-12-14 2310", "2026-12-14 1955 2", "2026-12-14 1955", "Night drive", "Jam with Ola"},
-            "2026-12-15 0612", true, "Saved 2026-12-15 0612");
+    sv.setBounds(below);
+    sv.show({"Night drive", "Jam with Ola", "2026-12-15 0612", "2026-12-14 2310", "2026-12-14 1955"}, "Night drive", true, true, "");
+    sv.choose("Jam with Ola");
+    auto s = madeUp();
+    s.name = "Jam with Ola";
+    sv.details(fifth::describeSet(s));
+    sv.draw(M5.Display);
+    if (own == "@load") {
+      fifth::ui::Dialog d;
+      d.setBounds(below);
+      d.ask("Save the set playing first?", {"The set playing has changes since Night drive.", "Loading Jam with Ola replaces it."},
+            {"Save it first", "Load without", "Cancel"});
+      d.draw(M5.Display);
+    }
+    return 0;
+  }
+  if (own == "@name") {
+    fifth::ui::TextEntry e;
+    e.setBounds(below);
+    e.begin("A name for the set playing", "2026-12-16 0712");
+    e.draw(M5.Display);
+    return 0;
+  }
+  if (own == "@patterns") {
+    fifth::PatternsView pv;
+    pv.setBounds(below);
+    pv.show(mc::brain::presetPatterns(), {"Night bass", "Ola's hats"}, "T1 SAM 1", true, "");
+    pv.preview(mc::brain::presetPatterns()[0], true);
+    pv.draw(M5.Display);
+    return 0;
+  }
+  if (own == "@settings") {
+    fifth::SettingsView sv;
+    sv.setBounds(below);
+    sv.show(true, {"fifth 0.0.0-next.5", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
     sv.draw(M5.Display);
     return 0;
   }
@@ -66,7 +121,34 @@ int main(int argc, char** argv) {
     else snprintf(lv.name, sizeof(lv.name), l == 2 ? "L3 E4+1" : "Lane %d", l + 1);
     lv.pulses = static_cast<uint8_t>(l < 4 ? 3 + l : 0); lv.len = 16; lv.live = l < 4; lv.muted = l == 1;
   }
+  // melodic steps' notes and gates; a tie over steps 13 and 14; the tracks' patterns; keys the controller holds
+  if (!s.drums) {
+    for (int i = 0; i < 32; ++i) {
+      auto& sv = s.stepViews[i];
+      if (!(sv.flags & fifth::StepView::ACTIVE)) continue;
+      sv.note = static_cast<uint8_t>(48 + (i * 5) % 14); sv.notes = i == 8 ? 3 : 1; sv.gate = static_cast<uint8_t>(40 + (i * 13) % 61);
+    }
+    s.stepViews[12].tie = 3; s.stepViews[13].flags = fifth::StepView::TIE; s.stepViews[14].flags = fifth::StepView::TIE;
+    s.stepViews[15].flags &= ~fifth::StepView::ACTIVE;
+  }
+  for (int t = 0; t < 8; ++t) { s.tracks[t].hasSteps = t < 4; s.tracks[t].hasLanes = t == 1 || t == 3; }
+  s.tracks[5].solo = true;
+  for (int k : {60, 64, 67, 36, 42}) s.keysHeld[k >> 5] |= 1u << (k & 31);
   s.laneLen = 16; s.lanePos = 6; s.laneHits = 0x4925; s.laneFlips = 0x0100;
   s.cellsBars = 24; s.cellsBar = 4; s.cellsWindow = 2; s.cellsWindowStart = 4;
   v.draw(s);
+  // a finger: "x,y" held, or "x,y,tx,ty" dragged to (tx, ty); the face drawn again over the first
+  if (argc > 4) {
+    int x = 0, y = 0, tx = -1, ty = -1;
+    std::sscanf(argv[4], "%d,%d,%d,%d", &x, &y, &tx, &ty);
+    v.touch(x, y, true, false, s);
+    for (int t = 1; t <= 20; ++t) {
+      stubMillis += 16;
+      const int px = tx < 0 ? x : x + (tx - x) * t / 20, py = ty < 0 ? y : y + (ty - y) * t / 20;
+      const int n = v.touch(px, py, false, false, s);
+      for (int i = 0; i < n; ++i)
+        if (v.action(i).kind == fifth::FaceAction::Kind::Set) s.values[v.action(i).index] = v.action(i).value;
+    }
+    v.draw(s);
+  }
 }
