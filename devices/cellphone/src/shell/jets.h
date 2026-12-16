@@ -5,8 +5,10 @@
 // Now and then an alien dives at the plane; if it rams it, a star goes out.
 //
 // The plane is the stick: it follows the finger over the sky and fires once a sixteenth while the
-// finger is down. Where it flies is the arp: left to right its shape (down, up and down, up,
-// leaping), low to high its span (one to three octaves). Three planes in the hangar, each a sound
+// finger is down. Its altitude is the note: a shot fired low writes the chord's root, higher up
+// each rung of the chord's ladder above it (eight rungs, marked at the sky's right edge), so a
+// line is written by flying up and down while firing, and it follows every chord. Left to right
+// it is how the gaps are filled (groove::ArpMotion): PLAIN, BOUNCE (octaves), ECHO. Three planes in the hangar, each a sound
 // and its own two macros under the sky (Band::planeMacros): PROP (THROTTLE revs the engine, FLAPS
 // darken), JET (THROTTLE spools each note up, FLAPS whistle), ROCKET (THROTTLE burns, FLAPS
 // swoop). The stars blink as their steps play. Pure.
@@ -25,16 +27,18 @@ class Jets {
 public:
   static constexpr int SLOTS = 16, SHOTS = 4, STARS = 14;
   static constexpr int HEAD_ROW = 2, SKY_ROW = 4, SKY_END = 32, KNOB_ROW = 32;
-  static constexpr int PLANE_MIN_Y = 196, PLANE_MAX_Y = 236, PLANE_MAX_X = 216;
+  static constexpr int PLANE_MIN_Y = 140, PLANE_MAX_Y = 236, PLANE_MAX_X = 216;
+  static constexpr int RUNGS = 8, RUNG_H = (PLANE_MAX_Y - PLANE_MIN_Y) / RUNGS;
   static constexpr int SKY_ID = 0, THROTTLE_ID = 1, FLAPS_ID = 2, HANGAR_ID = 3;
   static constexpr uint8_t SPRITE = 40;  // 40..55 the aliens, 56..59 shots, 60 the plane, 61 a blast
 
-  Jets(Ppu& p, Band& band) : p_(p), band_(band) {}
+  Jets(Ppu& p, tiles::Chr& chr, Band& band) : p_(p), chr_(chr), band_(band) {}
 
   void enter() {
+    tiles::inkPlayfield(chr_);  // the phone's panels borrow these tiles
     const groove::Track& tr = band_.sim.tracks[groove::ARPS];
     px_ = float(tr.knob[2]) * PLANE_MAX_X / 255.0f;
-    py_ = float(PLANE_MAX_Y) - float(tr.knob[3]) * (PLANE_MAX_Y - PLANE_MIN_Y) / 255.0f;
+    py_ = float(PLANE_MAX_Y - RUNG_H * 2);
     tx_ = px_, ty_ = py_;
     for (Shot& s : shots_) s.on = false;
     diver_ = -1, diveAt_ = 0, hurt_ = 0, boom_ = 99;
@@ -97,8 +101,7 @@ public:
     ty_ = ty_ < PLANE_MIN_Y ? PLANE_MIN_Y : (ty_ > PLANE_MAX_Y ? PLANE_MAX_Y : ty_);
     px_ += (tx_ - px_) * 0.35f, py_ += (ty_ - py_) * 0.35f;
     const uint8_t shape = uint8_t(px_ * 255.0f / PLANE_MAX_X + 0.5f);
-    const uint8_t span = uint8_t((PLANE_MAX_Y - py_) * 255.0f / (PLANE_MAX_Y - PLANE_MIN_Y) + 0.5f);
-    if (tr.knob[2] != shape || tr.knob[3] != span) tr.knob[2] = shape, tr.knob[3] = span, changed = true;
+    if (tr.knob[2] != shape) tr.knob[2] = shape, changed = true;
     // a shot a sixteenth while the finger is down
     const uint32_t s = band_.step();
     if (s != lastStep_) {
@@ -118,7 +121,7 @@ public:
         if (sh.x + 4 >= sx && sh.x + 4 < sx + 16 && sh.y >= sy && sh.y < sy + 16) {
           sh.on = false;
           uint8_t& v = tr.pattern[i];
-          v = v ? 0 : 1;  // an alien down: a star; a star shot: the alien back
+          v = v ? 0 : uint8_t(1 + sh.rung);  // an alien down: a star, the shot's note; a star shot: the alien back
           if (v) band_.preview(groove::ARPS, 1), score_ += 100;
           if (i == diver_) diver_ = -1;
           boom_ = 0, boomX_ = sx, boomY_ = sy;
@@ -179,10 +182,19 @@ public:
     // the scoreboard: the plane, the score, the arp the stick makes
     block(p_, F, ox + 1, HEAD_ROW, 28, 2, 2);
     char b[32];
-    static const char* const SHAPES[4] = {"DOWN", "UP+DN", "UP", "LEAP"};
-    snprintf(b, sizeof b, "%05u  ARP %s %dOCT", unsigned(score_ % 100000), SHAPES[tr.knob[2] * 4 / 256], 1 + tr.knob[3] * 3 / 256);
+    static const char* const MOTIONS[3] = {"PLAIN", "BOUNCE", "ECHO"};
+    const groove::Settings& st = band_.sim.settings;
+    uint8_t ns[4];
+    const int n = groove::chordNotes(st, st.loop.bar[(band_.step() / 16) % groove::LOOP_BARS], 4, ns);
+    snprintf(b, sizeof b, "%05u NOTE %-2s %s", unsigned(score_ % 100000), groove::KEY_NAMES[groove::arpNote(ns, n, rung()) % 12],
+             MOTIONS[groove::arpMotion(tr)]);
     p_.fill(F, ox + 2, HEAD_ROW, 26, 1, cell(' ', 2));
     text(p_, F, ox + 2, HEAD_ROW, b, 2, true);
+    // the ladder: a mark a rung, the plane's lit
+    for (int r = 0; r < RUNGS; ++r) {
+      const int row = (PLANE_MAX_Y - r * RUNG_H + 8) / TILE;
+      p_.put(F, ox + 29, row, cell(uint16_t(r == rung() ? '<' : '-'), r == rung() ? 2 : 6));
+    }
     // the macros and the hangar
     p_.fill(F, ox, KNOB_ROW, 19, 4, cell(' ', 6));
     knob(ox, KNOB_ROW, "THROTTLE", tr.knob[0]);
@@ -227,6 +239,11 @@ public:
   }
 
   uint32_t score() const { return score_; }
+  // The rung the plane's altitude is on: 0 low (the root) .. RUNGS - 1.
+  int rung() const {
+    const int r = (PLANE_MAX_Y - int(py_) + RUNG_H / 2) / RUNG_H;
+    return r < 0 ? 0 : (r >= RUNGS ? RUNGS - 1 : r);
+  }
   int planeX() const { return int(px_); }
   int planeY() const { return int(py_); }
   // Where slot i's alien (or star) is now, its top left (the formation sways; the diver dives).
@@ -243,13 +260,13 @@ public:
 private:
   struct Shot {
     bool on = false;
-    int x = 0, y = 0;
+    int x = 0, y = 0, rung = 0;
   };
 
   void fire() {
     for (Shot& s : shots_)
       if (!s.on) {
-        s.on = true, s.x = int(px_) + 4, s.y = int(py_) - 4;
+        s.on = true, s.x = int(px_) + 4, s.y = int(py_) - 4, s.rung = rung();
         return;
       }
   }
@@ -262,6 +279,7 @@ private:
   }
 
   Ppu& p_;
+  tiles::Chr& chr_;
   Band& band_;
   Shot shots_[SHOTS];
   float px_ = 100, py_ = 220, tx_ = 100, ty_ = 220;

@@ -176,7 +176,7 @@ void test_mixer_sets_levels() {
   hold(cardX(3), cardY(3), 10, -30);  // dragged up
   TEST_ASSERT_TRUE(band.sim.tracks[3].level > before);
   TEST_ASSERT_EQUAL(Shell::HOME, shell->screen());
-  TEST_ASSERT_EQUAL(-1, band.soloed());  // home is the mixer: every app heard
+  TEST_ASSERT_EQUAL(-1, band.focused());  // home is the mixer: every app heard
   TEST_ASSERT_EQUAL(32, band.sim.tracks[0].level);  // levels start at half
   frames(100);  // three seconds after the last edit: kept
   TEST_ASSERT_TRUE(host->keeps >= 1);
@@ -184,7 +184,7 @@ void test_mixer_sets_levels() {
 }
 
 // The jets: aliens shot down are the arp's steps (stars), a star shot brings the alien back; the
-// plane's place is the arp's shape and span; the hangar changes the plane.
+// plane's altitude is the note a shot writes, its side the arp's motion; the hangar changes the plane.
 void test_jets_squadron_is_the_arp() {
   start();
   tap(cardX(4), cardY(4));
@@ -196,17 +196,22 @@ void test_jets_squadron_is_the_arp() {
   // fly to the far left, low, and fire for two seconds
   for (int i = 0; i < 60; ++i) shell->touch(true, 10, 254, now), frame();
   shell->touch(false, 0, 0, now), frame();
-  int stars = 0;
-  for (uint8_t v : tr.pattern) stars += v != 0;
-  TEST_ASSERT_TRUE(stars >= 1);
+  int stars = 0, roots = 0;
+  for (uint8_t v : tr.pattern) {
+    stars += v != 0, roots += v == 1;  // fired low: the root (the first shots while the plane sank, a rung or two up)
+    TEST_ASSERT_TRUE(v <= 3);
+  }
+  TEST_ASSERT_TRUE(stars >= 1 && roots >= 1);
   TEST_ASSERT_TRUE(j.score() >= 100);
-  TEST_ASSERT_TRUE(tr.knob[2] < 32);  // far left: the arp goes down
-  TEST_ASSERT_TRUE(tr.knob[3] < 32);  // low: one octave
-  // to the right, high
-  for (int i = 0; i < 20; ++i) shell->touch(true, 230, 200, now), frame();
+  TEST_ASSERT_EQUAL(groove::PLAIN, groove::arpMotion(tr));  // far left
+  // to the right, high: higher notes, the echo
+  for (int i = 0; i < 40; ++i) shell->touch(true, 230, 150, now), frame();
   shell->touch(false, 0, 0, now), frame();
-  TEST_ASSERT_TRUE(tr.knob[2] > 200);
-  TEST_ASSERT_TRUE(tr.knob[3] > 200);
+  TEST_ASSERT_EQUAL(groove::ECHO, groove::arpMotion(tr));
+  TEST_ASSERT_EQUAL(Jets::RUNGS - 1, j.rung());
+  int high = 0;
+  for (uint8_t v : tr.pattern) high += v == Jets::RUNGS;
+  TEST_ASSERT_TRUE(high >= 1);
   tap(24 * 8, 33 * 8);  // the hangar: the jet
   TEST_ASSERT_EQUAL(1, tr.sound);
   for (int i = 0; i < 8; ++i) shell->touch(true, 40 + i * 14, 33 * 8 + 4, now), frame();  // THROTTLE up
@@ -226,7 +231,7 @@ void test_dance_rewards_skill() {
   tap(cardX(3), cardY(3));
   frames(10);
   TEST_ASSERT_EQUAL(groove::MELODY, shell->screen());
-  TEST_ASSERT_EQUAL(-1, band.soloed());  // the others are the backing
+  TEST_ASSERT_EQUAL(groove::MELODY, band.focused());  // in front, the band behind
   Dance& d = shell->dance();
   // a perfect dancer: tap each lane when its next arrow's step begins
   int caught = 0;
@@ -266,7 +271,7 @@ void test_lab_machine_plays_the_drums() {
   tap(cardX(2), cardY(2));
   frames(10);
   TEST_ASSERT_EQUAL(groove::DRUMS, shell->screen());
-  TEST_ASSERT_EQUAL(groove::DRUMS, band.soloed());  // an open app plays alone
+  TEST_ASSERT_EQUAL(groove::DRUMS, band.focused());  // an open app plays in front
   groove::Track& tr = band.sim.tracks[groove::DRUMS];
   const uint8_t kick = tr.knob[0];
   tap(100, 46);  // LOOK at the hammer: nothing changes
@@ -274,7 +279,7 @@ void test_lab_machine_plays_the_drums() {
   tap(verbX(Lab::PUSH), verbY(Lab::PUSH));
   tap(100, 46);  // PUSH the hammer: a peg more on the kick's wheel
   TEST_ASSERT_EQUAL(groove::wheelPegs(kick) + 1, groove::wheelPegs(tr.knob[0]));
-  uint8_t want[16];
+  uint8_t want[16] = {};
   groove::wheelsPattern(tr.knob, want);
   TEST_ASSERT_EQUAL_MEMORY(want, tr.pattern, 16);
   tap(verbX(Lab::TURN), verbY(Lab::TURN));
@@ -291,8 +296,14 @@ void test_lab_machine_plays_the_drums() {
   tap(verbX(Lab::KICK), verbY(Lab::KICK));
   const uint8_t pegs[4] = {uint8_t(groove::wheelPegs(tr.knob[0])), uint8_t(groove::wheelPegs(tr.knob[1])),
                            uint8_t(groove::wheelPegs(tr.knob[2])), uint8_t(groove::wheelPegs(tr.knob[3]))};
-  tap(60, 140);  // KICK the tanks: every wheel knocked round, the pegs stay
+  tap(60, 140);  // KICK the tanks: they sound different (another effect), the wheels stay
   for (int v = 0; v < 4; ++v) TEST_ASSERT_EQUAL(pegs[v], groove::wheelPegs(tr.knob[v]));
+  TEST_ASSERT_TRUE(groove::drumNote(tr.pattern, 3) >= 60 && groove::drumNote(tr.pattern, 3) < 72);
+  hold(60, 140, 25);  // held down: the tanks break
+  TEST_ASSERT_EQUAL(8, band.broken());
+  tap(verbX(Lab::USE), verbY(Lab::USE));
+  tap(60, 140);  // USE mends them
+  TEST_ASSERT_EQUAL(0, band.broken());
   frames(30);  // the room shakes and settles
   TEST_ASSERT_EQUAL(0, ppu.band(Ppu::BACK, 0).sx);
   // the coils are sliders: the left one's charge is the kit's pitch, the right one's its decay
@@ -351,12 +362,17 @@ void test_arcade_digs_for_chords() {
   TEST_ASSERT_EQUAL(7 * 16, a.rockY(2));
   hold(120, 100, 25);  // the dig is glass too
   TEST_ASSERT_EQUAL(1, shell->cracks());
-  for (int i = 0; i < 8; ++i) shell->touch(true, 226 - i * 6, 33 * 8 + 4, now), frame();  // the LAMP dimmed
-  shell->touch(false, 0, 0, now), frame();
-  TEST_ASSERT_TRUE(band.sim.tracks[groove::CHORDS].knob[0] < 128);
-  for (int i = 0; i < 8; ++i) shell->touch(true, 190 + i * 6, 35 * 8 + 4, now), frame();  // more AIR
-  shell->touch(false, 0, 0, now), frame();
-  TEST_ASSERT_TRUE(band.sim.tracks[groove::CHORDS].knob[3] > 128);
+  // the dig plays the sound: deeper, a dimmer lamp; underground, the air runs low; a bug near, tension
+  const groove::Track& ct = band.sim.tracks[groove::CHORDS];
+  TEST_ASSERT_TRUE(a.lamp() < 200);
+  TEST_ASSERT_EQUAL(a.lamp(), ct.knob[0]);
+  TEST_ASSERT_TRUE(a.air() < 255);
+  TEST_ASSERT_TRUE(ct.knob[3] < 255);
+  const int cx = (a.diggerX() + 8) / 16, cy = (a.diggerY() + 8) / 16;
+  a.placeBug(1, cx + 2, cy);
+  frames(6);
+  TEST_ASSERT_TRUE(a.danger() > 64);
+  TEST_ASSERT_TRUE(ct.knob[1] > 128);
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
@@ -475,22 +491,24 @@ void test_office_processes_paper() {
   tap(cardX(6), cardY(6));
   frames(10);
   TEST_ASSERT_EQUAL(groove::OFFICE, shell->screen());
-  TEST_ASSERT_EQUAL(groove::OFFICE, band.soloed());
+  TEST_ASSERT_EQUAL(groove::OFFICE, band.focused());
   const uint8_t* pat = band.sim.tracks[groove::OFFICE].pattern;
-  tap((6 + 0) * 8 + 8, 14 * 8 + 4);       // the bin's first slot
-  tap((6 + 4 * 2 + 1) * 8 + 8, 18 * 8 + 4);  // the stapler's fifth
+  tap(3 * 8 + 8, 14 * 8 + 4);   // the bin's week, its first day
+  tap(15 * 8 + 8, 19 * 8 + 4);  // the stapler's week, its fifth day
   TEST_ASSERT_EQUAL(1, pat[0]);
   TEST_ASSERT_EQUAL(2, pat[4]);
-  tap(29 * 8, 18 * 8 + 4);  // the stapler faster: x2
+  tap(27 * 8 + 4, 17 * 8 + 4);  // the stapler faster: x2
   TEST_ASSERT_EQUAL(0, pat[9]);
-  tap(23 * 8 + 4, 14 * 8 + 4);  // the bin slower: 2:3
+  tap(20 * 8 + 4, 13 * 8 + 4);  // the bin slower: 2:3
   TEST_ASSERT_EQUAL(2, pat[8]);
   // PAPER dragged right: the machines higher
   for (int i = 0; i < 8; ++i) shell->touch(true, 40 + i * 16, 31 * 8 + 4, now), frame();
   shell->touch(false, 0, 0, now), frame();
   TEST_ASSERT_TRUE(band.sim.tracks[groove::OFFICE].knob[0] > 128);
-  tap(24 * 8, 32 * 8);  // ROOM: the open-plan floor
+  tap(24 * 8, 31 * 8);  // ROOM: the open-plan floor
   TEST_ASSERT_EQUAL(1, band.sim.tracks[groove::OFFICE].sound);
+  tap(24 * 8, 34 * 8);  // PRIORITIZE: everything reshuffled, the bin still on the first day
+  TEST_ASSERT_EQUAL(1, pat[0] & 1);
   const uint8_t hits = band.hits(groove::OFFICE);
   frames(90);  // three seconds: the bin and the stapler at work
   TEST_ASSERT_TRUE(uint8_t(band.hits(groove::OFFICE) - hits) >= 2);
@@ -552,6 +570,74 @@ void test_options_from_the_status_bar() {
   tap(16, 39 * 8 + 4);  // BACK: the phone again
   frames(10);
   TEST_ASSERT_EQUAL(groove::BASS, shell->screen());
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
+// The incoming call: CALL ME in Options rings from the next bar; the call screen comes over;
+// MAILBOX picked: the answering machine replays the beat; then back where the call came in.
+void test_incoming_call() {
+  start();
+  tap(cardX(0), cardY(0));
+  frames(10);
+  tap(120, 6);  // the status bar: Options
+  frames(10);
+  TEST_ASSERT_EQUAL(Shell::OPTIONS, shell->screen());
+  tap(60, 25 * 8 + 4);  // the CALLS row
+  tap(25 * 8, 39 * 8 + 4);  // CALL ME
+  TEST_ASSERT_TRUE(band.callPending());
+  for (int i = 0; i < 150 && band.call() != cellphone::Band::RINGING; ++i) frame();
+  TEST_ASSERT_EQUAL(cellphone::Band::RINGING, band.call());
+  frames(12);
+  TEST_ASSERT_EQUAL(Shell::CALL, shell->screen());
+  tap(21 * 8, 27 * 8);  // MAILBOX
+  frames(6);
+  TEST_ASSERT_EQUAL(cellphone::Band::MAILBOX, band.call());
+  for (int i = 0; i < 200 && band.call() != cellphone::Band::NO_CALL; ++i) frame();
+  TEST_ASSERT_EQUAL(cellphone::Band::NO_CALL, band.call());
+  frames(12);
+  TEST_ASSERT_EQUAL(groove::BASS, shell->screen());  // back where it rang
+  // DROP: everything but the drums goes quiet for the bars of the call
+  band.ring();
+  for (int i = 0; i < 150 && band.call() != cellphone::Band::RINGING; ++i) frame();
+  frames(12);
+  tap(21 * 8, 22 * 8);  // DROP
+  frames(6);
+  TEST_ASSERT_EQUAL(cellphone::Band::DROP, band.call());
+  TEST_ASSERT_EQUAL(0, wrongFrames);
+}
+
+// The light sensor's quick changes play the mix; slow ones do nothing. The contrast wheel too.
+void test_light_and_contrast_play_the_mix() {
+  start();
+  const int bright = 4095 - 3000;  // the raw reading: a darker room reads higher
+  for (int i = 0; i < 60; ++i) shell->light(bright, now), frame();
+  TEST_ASSERT_EQUAL(0, shell->shade());
+  for (int i = 0; i < 3; ++i) shell->light(4095 - 900, now), frame();  // a hand over the sensor
+  TEST_ASSERT_TRUE(shell->shade() > 200);
+  for (int i = 0; i < 300; ++i) shell->light(4095 - 900, now), frame();  // held there: forgotten
+  TEST_ASSERT_TRUE(shell->shade() < 60);
+  for (int i = 0; i < 2; ++i) shell->light(bright, now), frame();  // the hand gone: open again
+  TEST_ASSERT_EQUAL(0, shell->shade());
+  for (int i = 0; i < 300; ++i) shell->light(4095 - (3000 - i * 2), now), frame();  // dusk: slow
+  TEST_ASSERT_TRUE(shell->shade() < 40);
+  shell->light(4095 - 4000, now), frame();  // a torch: a roll
+  frames(4);
+  TEST_ASSERT_TRUE(band.rolling());
+  // the mix through the wheel: hard drives it louder, washed out darker
+  int16_t buf[cellphone::Band::BLOCK];
+  auto loudness = [&](uint8_t c) {
+    band.setContrast(c);
+    long sum = 0;
+    for (int i = 0; i < 400; ++i) {
+      band.render(buf, cellphone::Band::BLOCK);
+      for (int16_t v : buf) sum += v < 0 ? -v : v;
+    }
+    return sum;
+  };
+  for (int t = 0; t < groove::ROLE_COUNT; ++t) groove::demoPattern(groove::Role(t), band.sim.tracks[t].pattern);
+  const long mid = loudness(2), hard = loudness(4);
+  TEST_ASSERT_TRUE(hard > mid);
+  band.setContrast(2);
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
@@ -619,6 +705,8 @@ int main() {
   RUN_TEST(test_dance_rewards_skill);
   RUN_TEST(test_modem_dials_the_bbs);
   RUN_TEST(test_options_from_the_status_bar);
+  RUN_TEST(test_incoming_call);
+  RUN_TEST(test_light_and_contrast_play_the_mix);
   RUN_TEST(test_band_plays_in_time);
   RUN_TEST(test_glitch_effects);
   return UNITY_END();
