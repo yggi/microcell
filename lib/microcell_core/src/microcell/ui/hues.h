@@ -4,7 +4,7 @@
 // A face names a tint as "#rrggbb" or as a hue ("amber"), a brightness after a dot when not the
 // neon one ("amber.deep", "violet.pale"), or as a point on the colour wheel (microcell/color/
 // wheel.h): "@angle", "@angle/saturation" or "@angle/saturation/lightness", the last two in percent
-// ("@210/42/66", a page's wash of blue; saturation 100 and lightness 50 when not said). Pure.
+// ("@210/42/66", a page's wash of light blue; saturation 100 and the ring's lightness, 72, when not said; lightness is OKLCH's). Pure.
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -36,7 +36,7 @@ inline uint32_t parse(const char* s, uint32_t fallback) {
   if (!s || !*s) return fallback;
   if (s[0] == '@') {
     // a point on the wheel: its angle, then its saturation and lightness in percent
-    float v[3] = {0, 100, 50};
+    float v[3] = {0, 100, mc::color::RING_LIGHT * 100};
     const char* p = s + 1;
     for (int i = 0; i < 3; ++i) {
       char* end = nullptr;
