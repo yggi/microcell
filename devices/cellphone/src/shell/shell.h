@@ -1220,25 +1220,34 @@ private:
 
 public:
   // --- the light sensor ---
-  // A reading of the light sensor, raw (0..4095), once a frame: its quick changes play the mix.
-  // A shadow falling fast (a hand over the phone) closes a low-pass by how much darker it got
-  // than the light around, opening again as the hand goes or, held there, over a few seconds; a
-  // flash (a torch) rolls the step playing for a beat. Slow changes (a room's light) do nothing.
-  // On the CYD a darker room reads higher (the LDR's divider; to confirm on a unit).
+  // A reading of the light sensor, raw (0..4095), once a frame. Brightness is the master filter's
+  // cutoff (the room's light, within the range seen lately: dark closes it, bright opens it) and
+  // the colours' drift (darker, the wheel's hues drift round, up to three hues); a flash (a
+  // torch) rolls the step playing for a beat. On the CYD a darker room reads higher (confirmed by
+  // Sebastian's unit, 2026-12-18).
   static constexpr bool LIGHT_DARK_IS_HIGH = true;
+  static constexpr int LIGHT_SPAN_MIN = 300, DRIFT_MAX = 24;  // eighths of a hue
   void light(int raw, uint32_t ms) {
     const int b = LIGHT_DARK_IS_HIGH ? 4095 - raw : raw;  // brightness
-    if (lightBase_ < 0) lightBase_ = b, lightLast_ = b;
-    if (b > lightBase_) lightBase_ += (b - lightBase_ + 3) / 4;  // light comes back at once
-    else lightBase_ -= (lightBase_ - b) / 90;                      // a shadow held is forgotten slowly
-    const int dark = lightBase_ - b, span = lightBase_ / 2 > 200 ? lightBase_ / 2 : 200;
-    shade_ = dark <= 40 ? 0 : (dark >= span ? 255 : (dark - 40) * 255 / (span - 40));
-    band_.setShade(uint8_t(shade_));
-    const int jump = lightBase_ / 4 > 300 ? lightBase_ / 4 : 300;
+    if (lightLo_ < 0) lightLo_ = lightHi_ = lightLast_ = b;
+    // the range seen lately: widened at once, narrowed over half a minute
+    if (b < lightLo_) lightLo_ = b;
+    else lightLo_ += (b - lightLo_) / 900;
+    if (b > lightHi_) lightHi_ = b;
+    else lightHi_ -= (lightHi_ - b) / 900;
+    const int span = lightHi_ - lightLo_ > LIGHT_SPAN_MIN ? lightHi_ - lightLo_ : LIGHT_SPAN_MIN;
+    int want = (b - lightLo_) * 255 / span;
+    want = want < 0 ? 0 : (want > 255 ? 255 : want);
+    lightPos_ += (want - lightPos_) / 3 + (want > lightPos_ ? 1 : (want < lightPos_ ? -1 : 0));
+    band_.setLight(uint8_t(lightPos_));
+    // the colours drift an eighth of a hue every third frame toward where the light says
+    const int drift = (255 - lightPos_) * DRIFT_MAX / 255, now = p_.hueDrift();
+    if (frames_ % 3 == 0 && drift != now) p_.setHueDrift(int16_t(now + (drift > now ? 1 : -1)));
+    const int jump = (lightHi_ - lightLo_) / 3 > 300 ? (lightHi_ - lightLo_) / 3 : 300;
     if (b - lightLast_ > jump && ms - lastFlash_ > 400) band_.flash(), lastFlash_ = ms;
     lightLast_ = b;
   }
-  int shade() const { return shade_; }
+  int lightLevel() const { return lightPos_; }
 
 private:
 
@@ -1590,7 +1599,7 @@ private:
   int screen_ = HOME, next_ = HOME, slot_ = 0, row_ = ROW_TEMPO, optionsFrom_ = HOME;
   int callFrom_ = HOME, caller_ = 3, picked_ = -1;
   uint32_t nextRing_ = 0, lastFlash_ = 0;
-  int lightBase_ = -1, lightLast_ = 0, shade_ = 0;
+  int lightLo_ = -1, lightHi_ = 0, lightLast_ = 0, lightPos_ = 255;
   bool callShown_ = false;
   int wipe_ = 0;
   uint32_t frames_ = 0;

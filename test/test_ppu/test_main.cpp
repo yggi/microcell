@@ -81,6 +81,14 @@ void test_fade_steps_the_master_palette() {
   ppu.setFade(-1);
   flushInto(ppu);
   TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[0x16]), px(0, 0));
+  ppu.setFade(0);
+  ppu.setHueDrift(8);  // a whole hue round the wheel
+  flushInto(ppu);
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[0x27]), px(0, 0));
+  ppu.setHueDrift(96 - 8 * 6);  // the other way round, six hues on: hue 12
+  flushInto(ppu);
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[0x2C]), px(0, 0));
+  ppu.setHueDrift(0);
 }
 
 void test_a_moved_sprite_pushes_where_it_was_and_is() {

@@ -3,7 +3,7 @@
 // the shared groove's clock, mixed into the DAC by the audio task. The hardware test is its test
 // mode (test_mode.cpp), started from Options > About. Plan: docs/cell-phone.md.
 //
-// Serial (115200): "panel N", "spi N", "turn" (upside down), "calibrate", "test", "budget".
+// Serial (115200): "panel N", "spi N", "turn" (the other way up), "calibrate", "test", "budget".
 #include <Arduino.h>
 #include <Preferences.h>
 #include <esp_heap_caps.h>
@@ -37,6 +37,10 @@ bool testMode = false;
 cyd::Display* display = nullptr;
 mc::in::Xpt2046 touch;
 mc::in::TouchCalibration calibration;  // upright (prefs "touchcalp"); the test keeps its own
+// The way up: 2 turned 180 degrees (the default since 2026-12-18, Sebastian), 0 as the board was
+// first held. The calibration keeps the way up it was taken in ("calturn"), so turning needs no
+// new one: the touch is turned with the picture.
+uint8_t turn = 2, calTurn = 0;
 // On the heap, from setup(): together (about 100 KB) they do not fit the classic ESP32's static
 // DRAM, and before setup (at static construction) the heap is not all there yet: a `new` of them
 // there aborted at boot (Sebastian's CYD, 2026-12-15).
@@ -195,6 +199,7 @@ void calibrate() {
     if (calibration.fit(SCREEN_W, SCREEN_H, INSET, raw)) break;
   }
   prefs.putBytes("touchcalp", &calibration, sizeof calibration);
+  prefs.putUChar("calturn", turn), calTurn = turn;
   Serial.printf("cellphone touch calibrated upright: swap %d, x %d..%d, y %d..%d\n", calibration.swap, calibration.xr0,
                 calibration.xr1, calibration.yr0, calibration.yr1);
 }
@@ -221,7 +226,7 @@ void serialCommands() {
     unsigned v = 0;
     if (sscanf(line, "panel %u", &v) == 1 && v < cyd::PANEL_VARIANTS) prefs.putUChar("panel", uint8_t(v)), restart("panel");
     else if (sscanf(line, "spi %u", &v) == 1 && v >= 10 && v <= 80) prefs.putUChar("spi", uint8_t(v)), restart("SPI clock");
-    else if (!strcmp(line, "turn")) prefs.putUChar("turn", prefs.getUChar("turn", 0) ? 0 : 2), prefs.remove("touchcalp"), restart("turned");
+    else if (!strcmp(line, "turn")) prefs.putUChar("turn", turn ? 0 : 2), restart("turned");
     else if (!strcmp(line, "calibrate")) prefs.remove("touchcalp"), restart("calibrating");
     else if (!strcmp(line, "test")) handset.runTest();
     else if (!strcmp(line, "budget"))
@@ -247,7 +252,10 @@ void setup() {
 
   display = new cyd::Display(prefs.getUChar("panel", 0), prefs.getUChar("spi", 80));
   display->init();
-  display->setRotation(prefs.getUChar("turn", 0) ? 2 : 0);  // upright, 240 x 320
+  // a calibration from before "calturn" was taken the way "turn" said then (none: as first held)
+  calTurn = prefs.isKey("calturn") ? prefs.getUChar("calturn", 0) : prefs.getUChar("turn", 0);
+  turn = prefs.getUChar("turn", 2) ? 2 : 0;
+  display->setRotation(turn);  // upright, 240 x 320
   display->setBrightness(255);
   display->fillScreen(TFT_BLACK);
   pinMode(cyd::BOOT_BUTTON, INPUT_PULLUP);
@@ -310,6 +318,7 @@ void loop() {
   if (t.z) {
     int x, y;
     calibration.map(t, SCREEN_W, SCREEN_H, x, y);
+    if (turn != calTurn) x = SCREEN_W - 1 - x, y = SCREEN_H - 1 - y;
     if (downReads < 2) ++downReads;
     if (downReads >= 2) shell->touch(true, x, y, ms);
   } else {

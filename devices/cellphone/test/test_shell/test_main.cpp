@@ -606,20 +606,20 @@ void test_incoming_call() {
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
-// The light sensor's quick changes play the mix; slow ones do nothing. The contrast wheel too.
+// The light is the master filter's cutoff (bright open, dark closed, within the range seen) and
+// the colours' drift; a flash rolls a step. The contrast wheel plays the mix too.
 void test_light_and_contrast_play_the_mix() {
   start();
-  const int bright = 4095 - 3000;  // the raw reading: a darker room reads higher
-  for (int i = 0; i < 60; ++i) shell->light(bright, now), frame();
-  TEST_ASSERT_EQUAL(0, shell->shade());
-  for (int i = 0; i < 3; ++i) shell->light(4095 - 900, now), frame();  // a hand over the sensor
-  TEST_ASSERT_TRUE(shell->shade() > 200);
-  for (int i = 0; i < 300; ++i) shell->light(4095 - 900, now), frame();  // held there: forgotten
-  TEST_ASSERT_TRUE(shell->shade() < 60);
-  for (int i = 0; i < 2; ++i) shell->light(bright, now), frame();  // the hand gone: open again
-  TEST_ASSERT_EQUAL(0, shell->shade());
-  for (int i = 0; i < 300; ++i) shell->light(4095 - (3000 - i * 2), now), frame();  // dusk: slow
-  TEST_ASSERT_TRUE(shell->shade() < 40);
+  const int bright = 4095 - 3000, dark = 4095 - 600;  // the raw reading: a darker room reads higher
+  for (int i = 0; i < 30; ++i) shell->light(dark, now), frame();
+  for (int i = 0; i < 30; ++i) shell->light(bright, now), frame();
+  TEST_ASSERT_TRUE(shell->lightLevel() > 240);  // the brightest seen: open
+  TEST_ASSERT_TRUE(ppu.hueDrift() < 4);
+  for (int i = 0; i < 60; ++i) shell->light(dark, now), frame();
+  TEST_ASSERT_TRUE(shell->lightLevel() < 20);  // the darkest seen: closed
+  TEST_ASSERT_TRUE(ppu.hueDrift() >= 16);       // and the colours drifted round
+  for (int i = 0; i < 30; ++i) shell->light((bright + dark) / 2, now), frame();
+  TEST_ASSERT_TRUE(shell->lightLevel() > 100 && shell->lightLevel() < 160);
   shell->light(4095 - 4000, now), frame();  // a torch: a roll
   frames(4);
   TEST_ASSERT_TRUE(band.rolling());
