@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # yggi/cells' native vectors at the pinned tag (pin.txt) against microcell's cells interpreter (yggi/microcell#61):
 # the bytecode read and written back as its core, and the core parser's tree against cells' own, for every example
-# (those it reads) and seed instrument (all of them). Also checks that
+# (those it reads) and seed instrument (all of them), and their renders of a key; then the same for r2.json's cases,
+# rendered by cells at the tag here. Also checks that
 # dictionary.h is the one the tag writes.
 #   tools/cells_vectors/run.sh
 set -euo pipefail
@@ -20,3 +21,6 @@ if ! diff -q "$work/dictionary.h" "$header" > /dev/null; then
 fi
 g++ -std=c++17 -O2 -Wall -Wextra -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/runner"
 "$work/runner" "$cells/fixtures/native"
+# microcell's own cases (r2.json): the forms no seed instrument uses, rendered by cells at the tag and checked the same way
+node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/r2.ts" "$cells" "$work/r2" > /dev/null
+"$work/runner" "$work/r2"

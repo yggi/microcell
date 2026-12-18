@@ -51,6 +51,7 @@ struct Pressed {
   bool held = true;  // a key's note, held until let go; a oneshot= voice's is a hit, its attack and decay
   double freq = 0;
   double gains[2] = {1, 1};
+  double level = 1;  // its velocity, squared
   bool hasEnv = false;
   Adsr env;
   std::vector<std::pair<std::string, Track>> params;
@@ -64,6 +65,13 @@ struct Pressed {
 // What a voice is, for the renderer: its source, its parameters as written (numbers), which it moves, its seed.
 struct VoiceSpec {
   enum Source : uint8_t { Sine, Triangle, Sawtooth, Square, White, Pink, Brown };
+  enum Model : uint8_t { Biquad12, Ladder, Biquad24 };  // ftype=: 12db, ladder, 24db
+  // A modulator of its frequency (fm=), and that one's own, five deep at most: its wave, its ratio to the carrier's
+  // note, and the index= of the cell that names it.
+  struct Modulator {
+    Source source = Sine;
+    double ratio = 1, index = 1;
+  };
   std::string name;
   Source source = Sine;
   bool blend = false;  // s=a..b * &x: from `source` to `to` by the note's share
@@ -72,6 +80,8 @@ struct VoiceSpec {
   std::vector<std::pair<std::string, double>> moving;   // its parameters moved by cells, each its range's bottom (NaN: no range)
   long seed = 0;
   bool seeded = false;  // seed= written
+  Model model = Biquad12;
+  std::vector<Modulator> fm;
   bool noise() const { return source >= White; }
   const double* number(const std::string& key) const {
     for (const auto& [k, v] : numbers)
@@ -91,11 +101,12 @@ class Press {
   // 0), and the voice. `byHand`: as a host plays an instrument by hand, the voice at its own level (cells' native vectors
   // press it so, on a card of their own); else as the core alone hears it, in the first mix that plays it. False and
   // `error()` where it can't.
-  bool press(const std::vector<Cell>& cells, const std::string& voice, double at, Pressed* note, VoiceSpec* spec, bool byHand = true) {
+  bool press(const std::vector<Cell>& cells, const std::string& voice, double at, Pressed* note, VoiceSpec* spec, bool byHand = true, double velocity = 1) {
     cells_ = &cells;
     error_.clear();
     const Cell* c = find(voice);
     if (!c || !isVoice(*c)) return fail("&" + voice + " is no voice of this piece");
+    if (!(velocity >= 0 && velocity <= 1)) return fail("a velocity is 0 to 1");
     *note = Pressed{};
     note->voice = voice;
     note->at = at;
@@ -112,7 +123,16 @@ class Press {
     if (const Value* g = c->param("gain"); g && g->isNumber) k = g->number;
     double heard = byHand ? 1 : mixWeight(voice, 0);
     if (!ok()) return false;
-    note->gains[0] = note->gains[1] = heard * k;
+    // (its pan=, as program.ts balance lays it: full on the near side, the far side down to 0)
+    double bl = 1, br = 1;
+    if (const Value* pan = c->param("pan"); pan && pan->isNumber) {
+      const double p = std::min(1.0, std::max(0.0, pan->number));
+      bl = std::min(1.0, 2 * (1 - p));
+      br = std::min(1.0, 2 * p);
+    }
+    note->gains[0] = heard * bl * k;
+    note->gains[1] = heard * br * k;
+    note->level = velocity * velocity;
     // its envelope
     if (c->hasEnv) {
       if (!adsrOf(c->env, at, &note->env)) return false;
@@ -350,13 +370,41 @@ class Press {
     spec->seeded = c.hasSeed;
     const Value* s = c.param("s");
     if (!s || s->isNumber || !sourceOf(s->text, &spec->source)) return fail("&" + c.name + " s=" + (s ? s->text : std::string()) + " is not profile 0");
+    if (spec->noise() && !spec->seeded)
+      return fail("&" + c.name + " s=" + s->text + " with no seed=: where its noise starts comes from the cell's identity (noise.ts noisePlaces), not read yet: write seed=");
     if (const ParamCell* blend = c.paramCell("s")) {
       if (!sourceOf(blend->to, &spec->to) || spec->to >= VoiceSpec::White || spec->noise()) return fail("&" + c.name + ": a blend of noises");
       spec->blend = true;
     }
     for (const auto& [k, v] : c.params) {
       if (v.isNumber) spec->numbers.emplace_back(k, v.number);
-      else if (k != "s" && k != "range") return fail("&" + c.name + " " + k + "=" + v.text + ": a word the renderer doesn't read");
+      else if (k == "ftype") {
+        if (v.text == "12db") spec->model = VoiceSpec::Biquad12;
+        else if (v.text == "ladder") spec->model = VoiceSpec::Ladder;
+        else if (v.text == "24db") spec->model = VoiceSpec::Biquad24;
+        else return fail("&" + c.name + " ftype=" + v.text + " is no filter model (12db, ladder, 24db)");
+      } else if (k != "s" && k != "range" && k != "fm") return fail("&" + c.name + " " + k + "=" + v.text + ": a word the renderer doesn't read");
+    }
+    if (const Value* n = c.param("ftype"); n && n->isNumber) {
+      const double m = n->number;
+      if (m != 0 && m != 1 && m != 2) return fail("&" + c.name + " ftype=" + std::to_string(m) + " is no filter model");
+      spec->model = static_cast<VoiceSpec::Model>(static_cast<int>(m));
+    }
+    // its modulators (render.ts fmOf): each a voice, five deep at most
+    const Cell* carrier = &c;
+    for (int depth = 0; depth <= 5; depth++) {
+      const Value* name = carrier->param("fm");
+      if (!name || name->isNumber) break;
+      const Cell* m = find(name->text);
+      if (!m || !isVoice(*m)) break;
+      VoiceSpec::Modulator mod;
+      const Value* ms = m->param("s");
+      if (ms && !ms->isNumber && !sourceOf(ms->text, &mod.source)) return fail("&" + m->name + " s=" + ms->text + " as a modulator");
+      if (mod.source >= VoiceSpec::White) mod.source = VoiceSpec::Sine;  // (a noise modulates as an oscillator given no wave: a sine)
+      if (const Value* r = m->param("ratio"); r && r->isNumber) mod.ratio = r->number;
+      if (const Value* i = carrier->param("index"); i && i->isNumber) mod.index = i->number;
+      spec->fm.push_back(mod);
+      carrier = m;
     }
     for (const auto& [k, clock] : c.paramClocks) {
       // a time driven by a cell on a steady clock: a step of it (delaytime=&time, ratio 1)
@@ -367,7 +415,7 @@ class Press {
     }
     for (const auto& [k, pc] : c.paramCells)
       if (k != "s") spec->moving.emplace_back(k, pc.hasRange ? pc.lo : NAN);
-    for (const char* k : {"ftype", "fm", "body", "compressor"})
+    for (const char* k : {"body"})
       if (c.param(k)) return fail(std::string("&") + c.name + " " + k + "= is not profile 0 yet");
     return true;
   }

@@ -1,0 +1,15 @@
+[
+  { "id": "fm", "voice": "car", "core": "&car s=sine loop=220 fm=&mod index=2 env=&a\n&mod s=sine ratio=3\n&a map=adsr .01 .2 .6 .2" },
+  { "id": "fm-moving", "voice": "bell", "core": "&bell s=sine loop=C5 fm=&bm index=.3..2 * &(map=adsr .001 .1 .1 .1) env=&(map=adsr .002 .9 0 .6)\n&bm s=sine ratio=3.5" },
+  { "id": "fm-deep", "voice": "car", "core": "&car s=tri loop=110 fm=&m1 index=1.5 env=&a\n&m1 s=sine ratio=2 fm=&m2 index=.8\n&m2 s=saw ratio=.5\n&a map=adsr .005 .3 .5 .1" },
+  { "id": "ladder", "voice": "acid", "core": "&acid s=saw loop=55 lpf=150..2400 * &f lpq=12 ftype=ladder env=&a\n&f map=adsr .003 .2 .1 .06\n&a map=adsr .005 .15 .5 .05" },
+  { "id": "ladder-drive", "voice": "v", "core": "&v s=square loop=82.5 lpf=900 lpq=4 ftype=ladder drive=2 env=&(map=adsr .01 .2 .7 .1)" },
+  { "id": "lowpass-24db", "voice": "v", "core": "&v s=saw loop=110 lpf=300..3000 * &f lpq=6 ftype=24db env=&(map=adsr .005 .3 .5 .1)\n&f map=adsr .01 .25 .2 .1" },
+  { "id": "band-24db", "voice": "v", "core": "&v s=saw loop=C3 bpf=300..3000 * &s bpq=4 ftype=24db hpf=120 env=&(map=adsr .01 .3 .6 .3)\n&s .4" },
+  { "id": "highpass-q", "voice": "v", "core": "&v s=saw loop=220 hpf=800 hpq=9 env=&(map=adsr .01 .2 .8 .2)" },
+  { "id": "compressor", "voice": "v", "core": "&v s=saw loop=110 lpf=2000 compressor=-24 compressorRatio=6 compressorAttack=.01 compressorRelease=.1 env=&(map=adsr .002 .1 .8 .1)" },
+  { "id": "pink", "voice": "n", "core": "&n seed=4 s=pink lpf=4000 env=&(map=adsr .01 .2 .5 .1)" },
+  { "id": "brown", "voice": "n", "core": "&n s=brown seed=9 env=&(map=adsr .01 .2 .5 .1)" },
+  { "id": "pan", "voice": "v", "core": "&v s=tri loop=330 pan=.2 env=&(map=adsr .01 .2 .7 .1)" },
+  { "id": "soft", "voice": "v", "velocity": 0.5, "core": "&v s=saw loop=110 lpf=1200 env=&(map=adsr .01 .2 .7 .1)" }
+]
