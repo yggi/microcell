@@ -1,6 +1,10 @@
 #include <unity.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+
+#include "pitch_colour_vectors.h"
 
 #include <microcell/ui/curves.h>
 #include <microcell/ui/face.h>
@@ -306,36 +310,49 @@ void test_the_wheel_places_points_and_pitches() {
   TEST_ASSERT_EQUAL_FLOAT(330, c::pitchAngle(-1));
   TEST_ASSERT_EQUAL_INT(4, c::octaveOf(60));
   TEST_ASSERT_EQUAL_INT(-1, c::octaveOf(0));
-  // the naturals in the painter's order: C red, D orange, E yellow, F green, G blue, A violet, B pink
-  TEST_ASSERT_EQUAL_HEX32(c::RING[0], c::ring(c::pitchAngle(0)));
-  TEST_ASSERT_EQUAL_STRING("orange", c::RING_NAMES[static_cast<int>(c::pitchAngle(2)) / 30]);
-  TEST_ASSERT_EQUAL_STRING("yellow", c::RING_NAMES[static_cast<int>(c::pitchAngle(4)) / 30]);
-  TEST_ASSERT_EQUAL_STRING("green", c::RING_NAMES[static_cast<int>(c::pitchAngle(5)) / 30]);
-  TEST_ASSERT_EQUAL_STRING("blue", c::RING_NAMES[static_cast<int>(c::pitchAngle(7)) / 30]);
-  TEST_ASSERT_EQUAL_STRING("violet", c::RING_NAMES[static_cast<int>(c::pitchAngle(9)) / 30]);
-  TEST_ASSERT_EQUAL_STRING("pink", c::RING_NAMES[static_cast<int>(c::pitchAngle(11)) / 30]);
-  // between anchors, between their colours; all the way round, back to the start
-  TEST_ASSERT_EQUAL_HEX32(c::mix(c::RING[0], c::RING[1], 0.5f), c::ring(15));
-  TEST_ASSERT_EQUAL_HEX32(c::RING[0], c::ring(360));
+  // the ring is OKLCH's hue circle at the fourth octave's lightness, as vivid as sRGB shows
+  TEST_ASSERT_EQUAL_HEX32(c::note(60), c::ring(c::pitchAngle(0)));
+  TEST_ASSERT_EQUAL_HEX32(c::note(67), c::ring(c::pitchAngle(7)));
+  TEST_ASSERT_EQUAL_HEX32(c::ring(0), c::ring(360));
 }
 
 void test_the_wheel_washes_and_shades() {
   namespace c = mc::color;
   TEST_ASSERT_EQUAL_HEX32(0x808080, c::grey(0.5f) & 0xFEFEFE);
   // no saturation: the grey as light as the colour; full: the colour
-  const int l = c::luma(c::RING[7]);
-  TEST_ASSERT_EQUAL_HEX32(c::rgb(l, l, l), c::wash(c::RING[7], 0));
-  TEST_ASSERT_EQUAL_HEX32(c::RING[7], c::wash(c::RING[7], 1));
+  const uint32_t blue = c::ring(210);
+  const int l = c::luma(blue);
+  TEST_ASSERT_EQUAL_HEX32(c::rgb(l, l, l), c::wash(blue, 0));
+  TEST_ASSERT_EQUAL_HEX32(blue, c::wash(blue, 1));
   // height: 0 black, 0.5 itself, 1 white
-  TEST_ASSERT_EQUAL_HEX32(0x000000, c::shade(c::RING[3], 0));
-  TEST_ASSERT_EQUAL_HEX32(c::RING[3], c::shade(c::RING[3], 0.5f));
-  TEST_ASSERT_EQUAL_HEX32(0xFFFFFF, c::shade(c::RING[3], 1));
-  // a note: its pitch's colour, darker low and brighter high, kept readable at the ends
-  TEST_ASSERT_EQUAL_HEX32(c::RING[0], c::note(60));
+  TEST_ASSERT_EQUAL_HEX32(0x000000, c::shade(blue, 0));
+  TEST_ASSERT_EQUAL_HEX32(blue, c::shade(blue, 0.5f));
+  TEST_ASSERT_EQUAL_HEX32(0xFFFFFF, c::shade(blue, 1));
+  // a tone: lightness alone says how light, whatever the hue; no saturation is a grey
+  TEST_ASSERT_INT_WITHIN(1, c::red(c::tone(90, 0, 0.6f)), c::green(c::tone(90, 0, 0.6f)));
+  TEST_ASSERT_EQUAL_HEX32(0x000000, c::tone(30, 1, 0));
+  TEST_ASSERT_EQUAL_HEX32(0xFFFFFF, c::tone(30, 1, 1));
+  // a note: darker low and brighter high, kept readable at the ends
   TEST_ASSERT_TRUE(c::luma(c::note(36)) < c::luma(c::note(60)));
   TEST_ASSERT_TRUE(c::luma(c::note(84)) > c::luma(c::note(60)));
-  TEST_ASSERT_EQUAL_HEX32(c::note(0), c::note(-12 + 12));
   TEST_ASSERT_TRUE(c::luma(c::note(0)) > 20 && c::luma(c::note(127)) < 250);
+}
+
+// The family's pitch-colour contract, version 2: every note's colour within 1 a channel.
+void test_the_wheel_meets_pitch_colour_v2() {
+  namespace c = mc::color;
+  int missed = 0;
+  for (const auto& v : PITCH_COLOUR_V2) {
+    const uint32_t got = c::note(v.midi);
+    const bool ok = std::abs(c::red(got) - c::red(v.hex)) <= 1 && std::abs(c::green(got) - c::green(v.hex)) <= 1 &&
+                    std::abs(c::blue(got) - c::blue(v.hex)) <= 1;
+    if (!ok) {
+      ++missed;
+      std::printf("midi %d: %06X, the contract %06X\n", v.midi, static_cast<unsigned>(got), static_cast<unsigned>(v.hex));
+    }
+  }
+  TEST_ASSERT_EQUAL_INT(128, static_cast<int>(sizeof(PITCH_COLOUR_V2) / sizeof(PITCH_COLOUR_V2[0])));
+  TEST_ASSERT_EQUAL_INT(0, missed);
 }
 
 void test_the_theme_says_how_specific() {
@@ -358,8 +375,8 @@ void test_the_theme_says_how_specific() {
   TEST_ASSERT_FLOAT_WITHIN(0.01f, 360.0f * 4 / 11, theme::pageAngle(4, 11));
   // a face names a point on the wheel: "@angle/saturation/lightness"
   TEST_ASSERT_EQUAL_HEX32(theme::page(210), hue::parse("@210/42/66", 0));
-  TEST_ASSERT_EQUAL_HEX32(c::RING[7], hue::parse("@210", 0));
-  TEST_ASSERT_EQUAL_HEX32(c::tone(90, 0.3f, 0.5f), hue::parse("@90/30", 0));
+  TEST_ASSERT_EQUAL_HEX32(c::ring(210), hue::parse("@210", 0));
+  TEST_ASSERT_EQUAL_HEX32(c::tone(90, 0.3f, c::RING_LIGHT), hue::parse("@90/30", 0));
   TEST_ASSERT_EQUAL_HEX32(7, hue::parse("@", 7));
   TEST_ASSERT_EQUAL_HEX32(7, hue::parse("@90/x", 7));
   TEST_ASSERT_EQUAL_HEX32(7, hue::parse("@1/2/3/4", 7));
@@ -381,6 +398,7 @@ int main() {
   RUN_TEST(test_text_is_cut_to_fit);
   RUN_TEST(test_the_wheel_places_points_and_pitches);
   RUN_TEST(test_the_wheel_washes_and_shades);
+  RUN_TEST(test_the_wheel_meets_pitch_colour_v2);
   RUN_TEST(test_the_theme_says_how_specific);
   return UNITY_END();
 }
