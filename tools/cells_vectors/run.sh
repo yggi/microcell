@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# yggi/cells' native vectors at the pinned tag (pin.txt) against microcell's cells interpreter (yggi/microcell#61):
+# the bytecode read and written back as its core, for every example and seed instrument. Also checks that
+# dictionary.h is the one the tag writes.
+#   tools/cells_vectors/run.sh
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
+cells="$("$here/fetch.sh")"
+tag="$(tr -d '[:space:]' < "$here/pin.txt")"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+header="$root/lib/microcell_core/src/microcell/cells/dictionary.h"
+cp "$header" "$work/dictionary.h"
+(cd "$root" && node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/dictionary.ts" "$cells" "$tag" > /dev/null)
+if ! diff -q "$work/dictionary.h" "$header" > /dev/null; then
+  cp "$work/dictionary.h" "$header"
+  echo "dictionary.h is not the one cells $tag writes: run tools/cells_vectors/dictionary.ts (see run.sh)"; exit 1
+fi
+g++ -std=c++17 -O2 -Wall -Wextra -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/runner"
+"$work/runner" "$cells/fixtures/native"
