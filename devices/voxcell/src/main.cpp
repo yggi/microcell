@@ -27,6 +27,10 @@ Preferences prefs;
 board::Display display;
 mc::in::Gt911 touch;
 Suite* suite = nullptr;
+// The open check's panel, drawn off screen and copied onto the frame in one go: drawn straight onto the
+// frame the panel shows, it flickered as each area was cleared and drawn again (the first run)
+lgfx::LGFX_Sprite* panel = nullptr;
+static void pushPanel(const mc::hwtest::Rect& at) { panel->pushSprite(at.x, at.y); }
 char headline[96];
 
 void printLine(const char* line) {
@@ -87,13 +91,21 @@ void setup() {
 
   std::snprintf(headline, sizeof(headline), "voxcell hardware test %s, board 4848S040, pixel clock %lu MHz",
                 VOXCELL_VERSION, static_cast<unsigned long>(display.panel.pclkHz / 1000000));
+  // 16 bits a pixel in PSRAM (about 300 KB at 480 x 480); without the room, straight onto the frame
+  const mc::hwtest::Layout layout(board::W, board::H);
+  panel = new lgfx::LGFX_Sprite(&display);
+  panel->setPsram(true);
+  panel->setColorDepth(16);
+  if (!panel->createSprite(layout.panel.w, layout.panel.h)) delete panel, panel = nullptr;
+
   mc::hwtest::Host<Gfx> host;
   host.device = "voxcell";
   host.title = "vox-cell test";
   host.headline = headline;
   host.print = printLine;
   host.font = font;
-  suite = new Suite(host, CHECKS, CHECK_COUNT, states, display, nullptr, board::W, board::H);
+  host.pushPanel = panel ? pushPanel : nullptr;
+  suite = new Suite(host, CHECKS, CHECK_COUNT, states, display, panel, board::W, board::H);
   suite->begin(millis());
 }
 
