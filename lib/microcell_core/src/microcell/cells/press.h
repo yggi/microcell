@@ -1,0 +1,392 @@
+// A key pressed into a parsed core (yggi/microcell#62, step 3): what the note it starts is, as cells' `pressedNote` lays it
+// (realize.ts), and what the voice it sounds on is, as cells' renderer builds one (render.ts `voiceOf`). Profile 0: a voice
+// of a built-in wave or a noise, its frequency from `loop=` (a rate or a note's name), its gain and the mix it is heard in,
+// its envelope (an adsr cell, a slot of it moved by cells read at the note's start), and its moving parameters, each a
+// track over the note: its range times its factors (a cell of one number, a style's slot, a ramp on a clock), or an
+// envelope from the range's bottom where a factor is an adsr cell. What it doesn't read it refuses, naming it.
+//
+// Written from yggi/cells src/engine/realize.ts (pressedNote, voiceGain), series.ts (paramTracks, levelSeries,
+// rampedSeries, valueThen) and program.ts (noteFrequency) @ v0.37.2; cells is MIT.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "parser.h"
+
+namespace mc::cells {
+
+// A note held by a key lasts this long until it is let go (realize.ts HELD, seconds).
+constexpr double HELD = 600;
+// A voice that gives no pitch sounds this (program.ts DEFAULT_FREQ, Hz).
+constexpr double DEFAULT_FREQ = 261.63;
+// C4, a key's 0 when the key is a number of semitones (realize.ts C4).
+constexpr double C4 = 261.6255653005986;
+
+struct Adsr {
+  double attack = 0.005, decay = 0.1, sustain = 1, release = 0.05;  // render.ts DEFAULT_ENV
+};
+
+// A parameter over one note: points (held, or a ramp to the next), or an envelope from `from` to `peak` and down to its
+// sustain's share, released after the note (series.ts ParamTrack).
+struct Track {
+  struct Point {
+    double at, value;
+    bool ramp;
+  };
+  enum Kind : uint8_t { Points, Env };
+  Kind kind = Points;
+  std::vector<Point> points;
+  double from = 0, peak = 0;
+  Adsr env;
+};
+
+// The note a key starts (realize.ts Played, what a key's note uses of it).
+struct Pressed {
+  std::string voice;
+  double at = 0, dur = HELD;
+  bool held = true;  // a key's note, held until let go; a oneshot= voice's is a hit, its attack and decay
+  double freq = 0;
+  double gains[2] = {1, 1};
+  bool hasEnv = false;
+  Adsr env;
+  std::vector<std::pair<std::string, Track>> params;
+  const Track* param(const std::string& key) const {
+    for (const auto& [k, t] : params)
+      if (k == key) return &t;
+    return nullptr;
+  }
+};
+
+// What a voice is, for the renderer: its source, its parameters as written (numbers), which it moves, its seed.
+struct VoiceSpec {
+  enum Source : uint8_t { Sine, Triangle, Sawtooth, Square, White, Pink, Brown };
+  std::string name;
+  Source source = Sine;
+  bool blend = false;  // s=a..b * &x: from `source` to `to` by the note's share
+  Source to = Sine;
+  std::vector<std::pair<std::string, double>> numbers;  // its parameters written as numbers
+  std::vector<std::pair<std::string, double>> moving;   // its parameters moved by cells, each its range's bottom (NaN: no range)
+  long seed = 0;
+  bool seeded = false;  // seed= written
+  bool noise() const { return source >= White; }
+  const double* number(const std::string& key) const {
+    for (const auto& [k, v] : numbers)
+      if (k == key) return &v;
+    return nullptr;
+  }
+  const double* moves(const std::string& key) const {
+    for (const auto& [k, lo] : moving)
+      if (k == key) return &lo;
+    return nullptr;
+  }
+};
+
+class Press {
+ public:
+  // The note `voice` starts when its key is pressed at `at` (seconds), its own pitch (a key of no number, the voice's
+  // 0), and the voice. `byHand`: as a host plays an instrument by hand, the voice at its own level (cells' native vectors
+  // press it so, on a card of their own); else as the core alone hears it, in the first mix that plays it. False and
+  // `error()` where it can't.
+  bool press(const std::vector<Cell>& cells, const std::string& voice, double at, Pressed* note, VoiceSpec* spec, bool byHand = true) {
+    cells_ = &cells;
+    error_.clear();
+    const Cell* c = find(voice);
+    if (!c || !isVoice(*c)) return fail("&" + voice + " is no voice of this piece");
+    *note = Pressed{};
+    note->voice = voice;
+    note->at = at;
+    // its pitch: loop= a rate (a lap a second at its 0) or a note's name
+    note->freq = DEFAULT_FREQ;
+    if (c->hasStep && c->step.whole && c->step.kind == Step::Rate) note->freq = c->step.perSecond;
+    else if (c->hasStep && c->step.whole && c->step.kind == Step::Env) {
+      double hz;
+      if (!noteFrequency(c->step.name, &hz)) return fail("loop=" + c->step.name + " is no note's name");
+      note->freq = hz;
+    }
+    // its gain: gain= times the mix it is heard in (the first that plays it)
+    double k = 1;
+    if (const Value* g = c->param("gain"); g && g->isNumber) k = g->number;
+    double heard = byHand ? 1 : mixWeight(voice, 0);
+    if (!ok()) return false;
+    note->gains[0] = note->gains[1] = heard * k;
+    // its envelope
+    if (c->hasEnv) {
+      if (!adsrOf(c->env, at, &note->env)) return false;
+      note->hasEnv = true;
+    }
+    // a oneshot voice's key strikes a hit: its attack and decay, not held
+    if (c->oneshot) {
+      note->held = false;
+      note->dur = note->hasEnv ? note->env.attack + note->env.decay : Adsr{}.attack + Adsr{}.decay;
+    }
+    // its moving parameters
+    for (const auto& [key, pc] : c->paramCells) {
+      Track t;
+      if (!track(pc, at, at + note->dur, &t)) return false;
+      note->params.emplace_back(key, t);
+    }
+    return specOf(*c, spec);
+  }
+
+  const std::string& error() const { return error_; }
+
+  // A note's name in concert pitch, A4 440 (program.ts noteFrequency): C4, F#2, Bb-1.
+  static bool noteFrequency(const std::string& name, double* hz) {
+    static const int LETTERS[7] = {0, 2, -9, -7, -5, -4, -2};  // A B C D E F G, from A
+    if (name.empty() || name[0] < 'A' || name[0] > 'G') return false;
+    size_t i = 1;
+    int semis = LETTERS[name[0] - 'A'];
+    if (i < name.size() && (name[i] == '#' || name[i] == 'b')) semis += name[i++] == '#' ? 1 : -1;
+    if (i >= name.size()) return false;
+    bool negative = name[i] == '-';
+    if (negative) i++;
+    if (i >= name.size()) return false;
+    int octave = 0;
+    for (; i < name.size(); i++) {
+      if (name[i] < '0' || name[i] > '9') return false;
+      octave = octave * 10 + (name[i] - '0');
+    }
+    if (negative) octave = -octave;
+    *hz = 440 * std::pow(2.0, (semis + 12 * (octave - 4)) / 12.0);
+    return true;
+  }
+
+ private:
+  // ---- the cells
+
+  const Cell* find(const std::string& name) const {
+    for (const Cell& c : *cells_)
+      if (c.name == name) return &c;
+    return nullptr;
+  }
+  static bool isVoice(const Cell& c) { return c.param("s") || c.paramCell("s"); }
+  bool ok() const { return error_.empty(); }
+  bool fail(const std::string& why) {
+    if (error_.empty()) error_ = why;
+    return false;
+  }
+
+  // The weight of the first mix that plays `voice` (`&keys [&a * .5, &b * .2]`), times the mixes that play that one; 1
+  // where none does.
+  double mixWeight(const std::string& voice, int depth) {
+    if (depth > 8) return 1;
+    for (const Cell& c : *cells_)
+      for (const Atom& a : c.braid) {
+        if (a.kind != Atom::Mix) continue;
+        for (const auto& expr : a.exprs) {
+          bool plays = false;
+          for (const Factor& f : expr) plays = plays || (f.isRef && f.ref.name == voice);
+          if (!plays) continue;
+          double w = 1;
+          for (const Factor& f : expr) {
+            if (!f.isRef) w *= f.value;
+            else if (f.ref.name != voice) {
+              fail("a mix's product of two cells, &" + voice + " * &" + f.ref.name + ", is not profile 0");
+              return 1;
+            }
+          }
+          return w * mixWeight(c.name, depth + 1);
+        }
+      }
+    return 1;
+  }
+
+  // ---- a factor of a moving parameter: a level over the note
+
+  struct Level {
+    double at, level;
+    bool ramp;
+  };
+
+  // A factor's levels over [from, to), or an adsr cell's envelope (`env`).
+  bool levels(const Ref& r, double from, double to, std::vector<Level>* out, const Cell** adsr) {
+    *adsr = nullptr;
+    out->clear();
+    const Cell* c = find(r.name);
+    if (!c) return fail("&" + r.name + " is no cell of this piece");
+    if (c->map == "adsr" && r.slot.empty()) {
+      *adsr = c;
+      return true;
+    }
+    if (c->map == "style") {
+      static const char* AXES[4] = {"sync", "harm", "bite", "mood"};
+      for (int i = 0; i < 4; i++)
+        if (r.slot == AXES[i]) {
+          if (static_cast<int>(c->braid.size()) <= i) return fail("&" + r.name + " has no " + r.slot);
+          out->push_back({from, std::max(0.0, c->braid[i].value), false});
+          return true;
+        }
+      return fail("&" + r.name + "[" + r.slot + "] is no axis of a style");
+    }
+    if (!r.slot.empty()) return fail("&" + r.name + "[" + r.slot + "]: a slot of a cell that isn't a style");
+    if (!c->map.empty() && c->map != "lin") return fail("&" + r.name + " map=" + c->map + " as a factor is not profile 0");
+    std::vector<double> values;
+    for (const Atom& a : c->braid) {
+      if (a.kind != Atom::Note) return fail("&" + r.name + ": a factor of rests or mixes is not profile 0");
+      values.push_back(a.value);
+    }
+    if (values.empty()) {
+      out->push_back({from, 0, false});
+      return true;
+    }
+    if (!c->hasStep) {
+      out->push_back({from, std::max(0.0, values[0]), false});
+      return true;
+    }
+    if (c->step.kind != Step::Rate || !(c->step.perSecond > 0)) return fail("&" + r.name + ": a clock other than a rate is not profile 0");
+    if (c->map != "lin") return fail("&" + r.name + ": a stepped factor on a clock is not profile 0 yet");
+    ramped(values, c->step.whole ? c->step.perSecond * values.size() : c->step.perSecond, c->edge, from, to, out);
+    return true;
+  }
+
+  // series.ts rampedSeries for a ramp of `v` on a steady clock of `rate` steps a second: its value where the note starts,
+  // each step's start inside it, and its value just before the note's end.
+  static void ramped(const std::vector<double>& v, double rate, bool edge, double from, double to, std::vector<Level>* out) {
+    const double EPS = 1e-9;
+    const size_t n = v.size();
+    const double period = static_cast<double>(n);
+    auto val = [&](size_t i) { return std::max(0.0, v[i]); };
+    auto valueAt = [&](double c) {
+      const double lap = std::floor(c / period);
+      const double local = c - lap * period;
+      size_t i = static_cast<size_t>(std::min(period - 1, std::floor(local + EPS)));
+      const double va = val(i);
+      const bool last = i == n - 1;
+      if (last && edge) return va;
+      const double vb = val(last ? 0 : i + 1);
+      return va + (vb - va) * (local - static_cast<double>(i));
+    };
+    const double c0 = std::max(0.0, from) * rate, c1 = std::max(0.0, to) * rate;
+    out->push_back({from, valueAt(c0), false});
+    for (double lap = std::floor(c0 / period); lap * period < c1; lap++)
+      for (size_t k = 0; k < n; k++) {
+        const double c = lap * period + static_cast<double>(k);
+        if (c > c0 + EPS && c < c1 - EPS) out->push_back({c / rate, val(k), !edge || k != 0});
+      }
+    out->push_back({to, valueAt(c1 - 1e-6), true});
+  }
+
+  // series.ts valueThen
+  static double valueThen(const std::vector<Level>& s, double time) {
+    const double EPS = 1e-9;
+    size_t i = 0;
+    for (size_t k = 0; k < s.size(); k++)
+      if (s[k].at <= time + EPS) i = k;
+    if (i + 1 >= s.size() || !s[i + 1].ramp || std::fabs(s[i].at - time) < EPS) return s[i].level;
+    return s[i].level + (s[i + 1].level - s[i].level) * (time - s[i].at) / std::max(EPS, s[i + 1].at - s[i].at);
+  }
+
+  // series.ts paramTracks: a moving parameter over [from, to).
+  bool track(const ParamCell& pc, double from, double to, Track* t) {
+    std::vector<std::vector<Level>> series;
+    const Cell* env = nullptr;
+    for (const Ref& r : pc.factors) {
+      std::vector<Level> s;
+      const Cell* adsr;
+      if (!levels(r, from, to, &s, &adsr)) return false;
+      if (adsr) {
+        if (env) return fail("two envelopes in one parameter's product");
+        env = adsr;
+      } else series.push_back(std::move(s));
+    }
+    auto scaled = [&](double x) { return pc.hasRange ? pc.lo + (pc.hi - pc.lo) * x : x; };
+    auto product = [&](double time) {
+      double p = 1;
+      for (const auto& s : series) p *= valueThen(s, time);
+      return p;
+    };
+    if (env) {
+      if (!pc.hasRange) return fail("an envelope moving a parameter with no range");
+      t->kind = Track::Env;
+      t->from = pc.lo;
+      t->peak = scaled(product(from));
+      return adsrOf(Ref{env->name, ""}, from, &t->env);
+    }
+    std::vector<double> times;
+    for (const auto& s : series)
+      for (const Level& l : s) times.push_back(l.at);
+    std::sort(times.begin(), times.end());
+    times.erase(std::unique(times.begin(), times.end()), times.end());
+    if (times.empty()) times.push_back(from);
+    t->kind = Track::Points;
+    for (double time : times) {
+      bool ramp = false;
+      for (const auto& s : series)
+        for (const Level& l : s) ramp = ramp || (l.ramp && std::fabs(l.at - time) < 1e-9);
+      t->points.push_back({time, scaled(product(time)), ramp});
+    }
+    return true;
+  }
+
+  // An adsr cell's slots at `at`: each as written, or a moving one read there (series.ts paramAt).
+  bool adsrOf(const Ref& r, double at, Adsr* e) {
+    const Cell* c = find(r.name);
+    if (!c) return fail("&" + r.name + " is no cell of this piece");
+    if (c->map != "adsr") return fail("env=&" + r.name + " is no map=adsr cell");
+    double slots[4] = {0, 0, 1, 0.05};
+    static const char* NAMES[4] = {"attack", "decay", "sustain", "release"};
+    for (size_t i = 0; i < 4 && i < c->braid.size(); i++) slots[i] = c->braid[i].value;
+    for (int i = 0; i < 4; i++)
+      if (const ParamCell* pc = c->paramCell(NAMES[i])) {
+        Track t;
+        if (!track(*pc, at, at + 1, &t)) return false;
+        if (t.kind != Track::Points) return fail("an envelope's slot moved by an envelope");
+        slots[i] = t.points[0].value;
+      }
+    *e = Adsr{slots[0], slots[1], slots[2], slots[3]};
+    return true;
+  }
+
+  // ---- the voice
+
+  bool specOf(const Cell& c, VoiceSpec* spec) {
+    *spec = VoiceSpec{};
+    spec->name = c.name;
+    spec->seed = c.hasSeed ? c.seed : 0;
+    spec->seeded = c.hasSeed;
+    const Value* s = c.param("s");
+    if (!s || s->isNumber || !sourceOf(s->text, &spec->source)) return fail("&" + c.name + " s=" + (s ? s->text : std::string()) + " is not profile 0");
+    if (const ParamCell* blend = c.paramCell("s")) {
+      if (!sourceOf(blend->to, &spec->to) || spec->to >= VoiceSpec::White || spec->noise()) return fail("&" + c.name + ": a blend of noises");
+      spec->blend = true;
+    }
+    for (const auto& [k, v] : c.params) {
+      if (v.isNumber) spec->numbers.emplace_back(k, v.number);
+      else if (k != "s" && k != "range") return fail("&" + c.name + " " + k + "=" + v.text + ": a word the renderer doesn't read");
+    }
+    for (const auto& [k, clock] : c.paramClocks) {
+      // a time driven by a cell on a steady clock: a step of it (delaytime=&time, ratio 1)
+      const Cell* d = find(clock.driver.name);
+      if (!d || !d->hasStep || d->step.kind != Step::Rate || !(d->step.perSecond > 0)) return fail("&" + c.name + " " + k + "=&" + clock.driver.name + ": a clock that isn't a steady rate");
+      const double perStep = d->step.whole ? d->step.perSecond * std::max<size_t>(1, d->braid.size()) : d->step.perSecond;
+      spec->numbers.emplace_back(k, clock.ratio / perStep);
+    }
+    for (const auto& [k, pc] : c.paramCells)
+      if (k != "s") spec->moving.emplace_back(k, pc.hasRange ? pc.lo : NAN);
+    for (const char* k : {"ftype", "fm", "body", "compressor"})
+      if (c.param(k)) return fail(std::string("&") + c.name + " " + k + "= is not profile 0 yet");
+    return true;
+  }
+
+  static bool sourceOf(const std::string& s, VoiceSpec::Source* out) {
+    static const std::pair<const char*, VoiceSpec::Source> SOURCES[] = {
+        {"sine", VoiceSpec::Sine},       {"tri", VoiceSpec::Triangle}, {"triangle", VoiceSpec::Triangle}, {"saw", VoiceSpec::Sawtooth},
+        {"sawtooth", VoiceSpec::Sawtooth}, {"square", VoiceSpec::Square}, {"pulse", VoiceSpec::Square},     {"white", VoiceSpec::White},
+        {"pink", VoiceSpec::Pink},       {"brown", VoiceSpec::Brown}};
+    for (const auto& [name, src] : SOURCES)
+      if (s == name) {
+        *out = src;
+        return true;
+      }
+    return false;
+  }
+
+  const std::vector<Cell>* cells_ = nullptr;
+  std::string error_;
+};
+
+}  // namespace mc::cells

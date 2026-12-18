@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
+#include <algorithm>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -15,6 +17,7 @@
 
 #include <microcell/cells/bytecode.h>
 #include <microcell/cells/parser.h>
+#include <microcell/cells/render.h>
 
 namespace {
 
@@ -245,6 +248,77 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
   return out + "]";
 }
 
+// ---- renders: one key pressed at 0 and let go at the vector's release, the left channel against cells' own
+
+constexpr double WITHIN = -80;  // dB: the difference's RMS under the reference's
+
+struct Renders {
+  int tried = 0, within = 0, refused = 0, off = 0, unchecked = 0;
+};
+
+void sound(const std::string& dir, const std::string& id, const std::string& voice, const std::vector<mc::cells::Cell>& cells, bool carded, Renders& r, bool verbose) {
+  const char* renders = std::getenv("CELLS_RENDERS");  // another folder of references (one key alone, while working)
+  const std::string raw = slurp((renders ? std::string(renders) : dir) + "/" + id + ".f32");
+  const size_t frames = raw.size() / 4;
+  std::vector<float> want(frames);
+  std::memcpy(want.data(), raw.data(), frames * 4);
+  r.tried++;
+  mc::cells::Press press;
+  mc::cells::Pressed note;
+  mc::cells::VoiceSpec spec;
+  if (!press.press(cells, voice, 0, &note, &spec, carded)) {
+    r.refused++;
+    if (verbose) std::printf("  render refused %s (&%s): %s\n", id.c_str(), voice.c_str(), press.error().c_str());
+    return;
+  }
+  const double RATE = 48000, RELEASE = 0.25;
+  const long CHUNK = 2048;
+  mc::cells::render::Synth synth;
+  // (pressed into a piece with a card of its own, which writes no postgain=, the card's master is 1; into the core alone,
+  // the built-in card's)
+  synth.begin(spec, RATE, carded ? 1 : mc::cells::render::BUILTIN_POSTGAIN);
+  synth.press(note);
+  std::vector<float> got(frames);
+  bool released = false;
+  // (in chunks of the live player's window; the key let go on its frame, as the player lays a hand: a chunk split there)
+  const long gate = static_cast<long>(std::ceil(RELEASE * RATE));
+  for (long at = 0; at < static_cast<long>(frames);) {
+    long n = std::min(CHUNK - at % CHUNK, static_cast<long>(frames) - at);
+    if (carded && !released && at < gate && at + n > gate) n = gate - at;
+    if (!released && (carded ? at >= gate : (at + n) / RATE > RELEASE)) {
+      synth.release(RELEASE);
+      released = true;
+    }
+    synth.render(got.data() + at, n);
+    at += n;
+  }
+  if (const char* dump = std::getenv("CELLS_DUMP"); dump && id == dump) {
+    std::FILE* f = std::fopen("/tmp/got.f32", "wb");
+    std::fwrite(got.data(), 4, frames, f);
+    std::fclose(f);
+  }
+  double diff = 0, ref = 0, worst = 0;
+  size_t worstAt = 0;
+  for (size_t i = 0; i < frames; i++) {
+    const double d = static_cast<double>(got[i]) - want[i];
+    diff += d * d;
+    ref += static_cast<double>(want[i]) * want[i];
+    if (std::fabs(d) > worst) worst = std::fabs(d), worstAt = i;
+  }
+  const double db = 10 * std::log10((diff + 1e-30) / (ref + 1e-30));
+  // (vectors that pressed the key into the core alone, before cells' PR #1198, hold every voice's drone under it, which
+  // no key plays: rendered, not checked)
+  if (!carded && !std::getenv("CELLS_RENDERS")) {
+    r.unchecked++;
+    if (verbose) std::printf("  render %s (&%s): %.1f dB (not checked: the vector holds the core's drones too)\n", id.c_str(), voice.c_str(), db);
+    return;
+  }
+  if (db <= WITHIN) r.within++;
+  else r.off++;
+  if (verbose || db > WITHIN)
+    std::printf("  %s %s (&%s): %.1f dB, worst %.3g at frame %zu\n", db <= WITHIN ? "render" : "RENDER OFF", id.c_str(), voice.c_str(), db, worst, worstAt);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -252,15 +326,19 @@ int main(int argc, char** argv) {
   const std::string dir = argv[1];
   const std::string index = slurp(dir + "/index.json");
   std::vector<std::pair<std::string, std::string>> vectors;
+  std::map<std::string, std::string> voices;
   for (size_t at = 0; (at = index.find("\"id\": \"", at)) != std::string::npos;) {
     at += 7;
     std::string id = index.substr(at, index.find('"', at) - at);
     size_t kind = index.find("\"kind\": \"", at) + 9;
     vectors.emplace_back(id, index.substr(kind, index.find('"', kind) - kind));
+    size_t close = index.find('}', at), voice = index.find("\"voice\": \"", at);
+    if (voice < close) voices[id] = index.substr(voice + 10, index.find('"', voice + 10) - voice - 10);
   }
   int failed = 0;
   const bool verbose = argc > 2 && std::string(argv[2]) == "-v";
   int trees[2] = {0, 0}, refused[2] = {0, 0};
+  Renders renders;
   std::map<int, int> profiles[2];
   std::map<int, int> ops;
   size_t tokens = 0, bytes = 0;
@@ -297,6 +375,7 @@ int main(int argc, char** argv) {
         std::printf("FAIL %s: its tree differs from byte %zu:\n  got  ...%s\n  want ...%s\n", id.c_str(), i, got.substr(from, 160).c_str(), want.substr(from, 160).c_str());
         failed++;
       } else trees[instrument]++;
+      if (instrument) sound(dir, id, voices[id], parser.cells, !value(json, "load").empty(), renders, verbose);
     }
     profiles[kind == "instrument"][b.profile]++;
     for (const auto& t : b.tokens) ops[t.op]++;
@@ -309,6 +388,7 @@ int main(int argc, char** argv) {
     std::printf("\n");
   }
   std::printf("trees as cells parses them: %d instruments, %d examples; refused (a form past profile 0): %d instruments, %d examples\n", trees[1], trees[0], refused[1], refused[0]);
+  std::printf("renders within %.0f dB of cells': %d of %d instruments; %d refused (a form the renderer doesn't play yet), %d further off, %d not checked (vectors from before cells' PR #1198)\n", WITHIN, renders.within, renders.tried, renders.refused, renders.off, renders.unchecked);
   std::printf("%zu vectors, %d failed; %zu tokens from %zu bytes, %zu opcodes in use\n", vectors.size(), failed, tokens, bytes, ops.size());
-  return failed ? 1 : 0;
+  return failed || renders.off ? 1 : 0;
 }
