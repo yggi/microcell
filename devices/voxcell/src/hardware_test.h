@@ -173,6 +173,13 @@ inline Audio audio;
 // ---------------------------------------------------------------------------------------------------
 // The checks
 
+// A check that needs the sound, when I2S didn't start: which call failed, and its error.
+inline void failI2s(Suite& s, const Check<Gfx>& c) {
+  char d[80];
+  std::snprintf(d, sizeof(d), "I2S didn't start (%s)", audio.out.error());
+  s.set(c, Status::Fail, d);
+}
+
 struct ChipCheck : Check<Gfx> {
   ChipCheck() : Check({"chip", "Chip", "the S3, its 16 MB flash, 8 MB PSRAM and internal RAM", Verdict::Auto}) {}
   void start(Suite& s) override {
@@ -312,7 +319,7 @@ struct SoundCheck : Check<Gfx> {
   SoundCheck() : Check({"sound", "Sound out", "a pad over I2S: speaker (R21-R23) or a DAC on H1 (R25-R27)", Verdict::Yours}) {}
   void open(Suite& s) override {
     if (!audio.begin()) {
-      s.set(*this, Status::Fail, "I2S didn't start");
+      failI2s(s, *this);
       return;
     }
     audio.play(8);
@@ -367,7 +374,7 @@ struct BudgetCheck : Check<Gfx> {
   void action(Suite& s, uint8_t) override { measure(s); }
   void measure(Suite& s) {
     if (!audio.begin()) {
-      s.set(*this, Status::Fail, "I2S didn't start");
+      failI2s(s, *this);
       return;
     }
     audio.playing = false;
@@ -410,7 +417,7 @@ struct CellsCheck : Check<Gfx> {
   void action(Suite& s, uint8_t) override { measure(s); }
   void measure(Suite& s) {
     if (!audio.begin()) {
-      s.set(*this, Status::Fail, "I2S didn't start");
+      failI2s(s, *this);
       return;
     }
     if (!wave.tables) {
@@ -553,7 +560,7 @@ struct SteadyCheck : Check<Gfx> {
   }
   void begin(Suite& s) {
     if (!audio.begin()) {
-      s.set(*this, Status::Fail, "I2S didn't start");
+      failI2s(s, *this);
       return;
     }
     audio.play(12);
