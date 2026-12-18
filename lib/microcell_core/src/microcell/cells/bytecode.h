@@ -109,28 +109,35 @@ class Bytecode {
   // The core text the tokens spell, byte for byte (cells' `decode`).
   std::string text() const {
     std::string out;
-    char buf[40];
     for (const Token& t : tokens) {
-      switch (t.kind) {
-        case Token::Layout:
-          if (t.op == Op::Line) out += '\n';
-          else out.append(t.index, ' ');
-          break;
-        case Token::Mark: out += MARK[t.op - Op::ShiftGrid]; break;
-        case Token::Name: out += '&'; out.append(names[t.index].data, names[t.index].size); break;
-        case Token::Word: out += WORD[t.index]; break;
-        case Token::Key: out += WORD[t.index]; out += '='; break;
-        case Token::PoolWord: out.append(words[t.index].data, words[t.index].size); break;
-        case Token::Text: out += '"'; out.append(texts[t.index].data, texts[t.index].size); out += '"'; break;
-        case Token::Char: appendUtf8(out, t.index); break;
-        case Token::Number:
-          if (t.spelling == 7) out.append(numbers[t.index].data, numbers[t.index].size);
-          else if (t.spelling == 0) { std::snprintf(buf, sizeof buf, "%.0f", t.value); out += buf; }
-          else if (t.spelling <= 5) out += decimalText(t.digits, t.spelling);
-          else out += jsNumber(t.value);
-          break;
-      }
+      out += spell(t);
       if (t.spaced) out += ' ';
+    }
+    return out;
+  }
+
+  // One token as the core text spells it, without the space after it.
+  std::string spell(const Token& t) const {
+    std::string out;
+    char buf[40];
+    switch (t.kind) {
+      case Token::Layout:
+        if (t.op == Op::Line) out += '\n';
+        else out.append(t.index, ' ');
+        break;
+      case Token::Mark: out += MARK[t.op - Op::ShiftGrid]; break;
+      case Token::Name: out += '&'; out.append(names[t.index].data, names[t.index].size); break;
+      case Token::Word: out += WORD[t.index]; break;
+      case Token::Key: out += WORD[t.index]; out += '='; break;
+      case Token::PoolWord: out.append(words[t.index].data, words[t.index].size); break;
+      case Token::Text: out += '"'; out.append(texts[t.index].data, texts[t.index].size); out += '"'; break;
+      case Token::Char: appendUtf8(out, t.index); break;
+      case Token::Number:
+        if (t.spelling == 7) out.append(numbers[t.index].data, numbers[t.index].size);
+        else if (t.spelling == 0) { std::snprintf(buf, sizeof buf, "%.0f", t.value); out += buf; }
+        else if (t.spelling <= 5) out += decimalText(t.digits, t.spelling);
+        else out += jsNumber(t.value);
+        break;
     }
     return out;
   }
