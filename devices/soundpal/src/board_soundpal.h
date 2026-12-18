@@ -2,7 +2,7 @@
 #include <Arduino.h>
 #include <microcell/net_shell.h>
 
-// SoundPal Color on an ESP32-S3 Super Mini: its headers bring out GPIO 1-13, 43 and 44, and
+// SoundPal on an ESP32-S3 Super Mini: its headers bring out GPIO 1-13, 43 and 44, and
 // SoundPal uses all fifteen (README.md has the wiring). The pins are fixed by the build
 // (platformio.ini), not settable from the web page: every one is spoken for.
 #ifndef JOY_X_PIN
@@ -45,12 +45,12 @@ constexpr int MATRIX_W = 8, MATRIX_H = 8;
 
 constexpr const char* NVS_APP_NS       = "soundpal";
 constexpr const char* NVS_WIFI_NS      = "wifi";
-constexpr const char* USB_PRODUCT_NAME = "SoundPal Color";
+constexpr const char* USB_PRODUCT_NAME = "SoundPal";
 constexpr const char* USB_MANUFACTURER = "microcell";
 // Two USB-MIDI cables: the main port (the hands out as a controller; notes in play the synth) and
 // the configuration port (the control protocol on every channel).
 constexpr uint8_t     CONFIG_CABLE     = 1;
-inline const char* const USB_CABLE_NAMES[] = {"SoundPal Color", "SoundPal Color Config"};
+inline const char* const USB_CABLE_NAMES[] = {"SoundPal", "SoundPal Config"};
 
 inline const mc::NetShellConfig NET_CONFIG = {
   "SoundPal-Setup", // apSsid

@@ -68,8 +68,8 @@
       "version_macro": "CHROMAFIELD_VERSION"
     },
     {
-      "device": "soundpal_color",
-      "name": "SoundPal Color",
+      "device": "soundpal",
+      "name": "SoundPal",
       "model": 3,
       "env": "esp32-s3",
       "board": "s3-supermini",

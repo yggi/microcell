@@ -1,5 +1,5 @@
 #pragma once
-// SoundPal Color's play model: what the hands mean. The pads play five notes of a pentatonic scale
+// SoundPal's play model: what the hands mean. The pads play five notes of a pentatonic scale
 // (or five drums), the joystick bends and moves Motion, the encoder picks the patch; held, the
 // encoder turns the joystick into octave and transpose and its turn into the root. Everything it
 // plays goes on the route bus (route/bus.h): the routes decide where it goes (MIDI out, the

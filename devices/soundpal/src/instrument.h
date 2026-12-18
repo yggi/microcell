@@ -1,5 +1,5 @@
 #pragma once
-// The synth side of SoundPal Color: MIDI to the chip. Two ways in:
+// The synth side of SoundPal: MIDI to the chip. Two ways in:
 //   handle()       MIDI from USB, by channel: the melody channel plays chip_melody, the rhythm
 //                  channel chip_rhythm (as on ChipCell).
 //   handleLocal()  what the routes send while local play is on, by kind: notes and poly pressure

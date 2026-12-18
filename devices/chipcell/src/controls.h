@@ -3,7 +3,7 @@
 // control answers to, /api/params, the web page and what a snapshot holds all come from this table.
 // NRPN numbers are pinned: never renumber or reuse one; add new ones at the end of their block
 // (device 0x000-0x0FF here; chip_melody 0x100-0x1FF and chip_rhythm 0x200-0x2FF, with the factory
-// presets, in the library's microcell/chip/controls.h and presets.h, shared with SoundPal Color).
+// presets, in the library's microcell/chip/controls.h and presets.h, shared with SoundPal).
 // Pure: the native tests and the demo renderer include it.
 #include <microcell/chip/controls.h>
 #include <microcell/controls.h>

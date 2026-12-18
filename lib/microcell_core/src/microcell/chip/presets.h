@@ -1,7 +1,7 @@
 #pragma once
 // The chip engines' factory programs: chip_melody's twelve patches and chip_rhythm's six kits. Each is
 // the engine's defaults with a few parameters changed, so a patch reads as what makes it itself.
-// Shared by every device that carries the chip (ChipCell, SoundPal Color); moved here from
+// Shared by every device that carries the chip (ChipCell, SoundPal); moved here from
 // devices/chipcell/src/presets.h unchanged. Pure.
 #include "chip.h"
 

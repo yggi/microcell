@@ -1,4 +1,4 @@
-// SoundPal Color: a handheld microcell built from the library's components on an ESP32-S3 Super
+// SoundPal: a handheld microcell built from the library's components on an ESP32-S3 Super
 // Mini. Five touch pads, a joystick and a push encoder play the chip synth (chip_melody,
 // chip_rhythm) through a piezo or line out, and the chroma field lights an 8x8 matrix.
 //
@@ -56,7 +56,7 @@ static mc::NetShell net(wifiStore, nullptr, bsp::NET_CONFIG);
 // A new firmware proves itself before it is kept, else the previous one boots (ota/health.h);
 // updates over SysEx on the configuration port (ota/receiver_esp.h).
 MC_OTA_HEALTH();
-MC_OTA_UPDATES("soundpal_color", 3);
+MC_OTA_UPDATES("soundpal", 3);
 static mc::NetShellSetup setupPort(net);
 static mc::SetupSysEx setupSysEx(setupPort);
 static mc::NetHttpSync http(80);
@@ -777,7 +777,7 @@ void setup() {
   xTaskCreatePinnedToCore(audioTask, "PalAudio", 6144, nullptr, 5, nullptr, 1);
   xTaskCreatePinnedToCore(controlTask, "PalControl", 8192, nullptr, 3, nullptr, 0);
 
-  mc::logPrintf("SoundPal Color %s: audio %s on GPIO %d/%d, matrix on %d, USB %s", SOUNDPAL_VERSION,
+  mc::logPrintf("SoundPal %s: audio %s on GPIO %d/%d, matrix on %d, USB %s", SOUNDPAL_VERSION,
                 audioOk ? "PDM" : "FAILED", AUDIO_PIN_A, AUDIO_PIN_B, MATRIX_PIN, midiUsb.isSupported() ? "on" : "off");
   health.pass(mc::ota::CHECK_SETUP);
 }

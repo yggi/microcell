@@ -1,5 +1,5 @@
 #pragma once
-// SoundPal Color's controls, inputs and default routes, declared once (microcell control protocol
+// SoundPal's controls, inputs and default routes, declared once (microcell control protocol
 // v1). The manifest, the NRPN each control answers to, the web page, what NVS keeps and what a
 // snapshot holds come from these tables. NRPN numbers are pinned: never renumber or reuse one; add
 // new ones at the end of their block. The device block (0x000-0x0FF) shares ChipCell's numbers
@@ -123,7 +123,7 @@ static constexpr uint8_t SNAPSHOTS = 8;
 // Identity model 3 in the microcell family (ChromaField 1, ChipCell 2). Bank 0: eight snapshots
 // of both engines' preset controls; banks 1 and 2 the chip's factory patches and kits.
 static const mc::DeviceDecl SOUNDPAL = {
-  "soundpal_color", "SoundPal Color", SOUNDPAL_VERSION, 0x03,
+  "soundpal", "SoundPal", SOUNDPAL_VERSION, 0x03,
   CONTROLS, CONTROL_COUNT, ENGINES, 2, {0, SNAPSHOTS, true},
   INPUTS, INPUT_DECL_COUNT, ROUTES, ROUTE_COUNT,
 };
