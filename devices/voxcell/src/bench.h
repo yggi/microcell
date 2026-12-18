@@ -10,13 +10,19 @@
 // all-pass diffusers a side). The hardware test times them on the S3 to say how many voices and how
 // much reverb fit a core at 48 kHz; tools/render_bench.cpp renders them to a WAV on the computer. Pure,
 // float, no heap.
+// The audio path's functions, placed in internal RAM on the board (-DVOX_HOT=... in platformio.ini):
+// run from flash they share the cache with the panel's PSRAM traffic and stall on each flash write.
+#ifndef VOX_HOT
+#define VOX_HOT
+#endif
+
 namespace voxcell::bench {
 
 static constexpr float RATE = 48000.0f;
 static constexpr float PI_F = 3.14159265358979f;
 
 // PolyBLEP: the step of a saw's reset smoothed over a sample either side
-inline float polyBlep(float t, float dt) {
+VOX_HOT inline float polyBlep(float t, float dt) {
   if (t < dt) {
     t /= dt;
     return t + t - t * t - 1.0f;
@@ -54,7 +60,7 @@ public:
   }
 
   // Adds n frames into interleaved stereo `out`.
-  void render(float* out, size_t n) {
+  VOX_HOT void render(float* out, size_t n) {
     const float att = 1.0f / (2.0f * RATE), rel = 1.0f / (4.0f * RATE);  // 2 s in, 4 s out
     const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
     for (size_t i = 0; i < n; ++i) {
@@ -114,7 +120,7 @@ public:
   float decay = 0.86f, damp = 0.35f, mix = 0.45f;
 
   // In place on interleaved stereo frames.
-  void process(float* io, size_t n) {
+  VOX_HOT void process(float* io, size_t n) {
     for (size_t i = 0; i < n; ++i) {
       const float inL = io[2 * i], inR = io[2 * i + 1];
       const float dl = apL2.process(apL1.process(inL, 0.6f), 0.6f);
@@ -153,7 +159,7 @@ private:
 };
 
 // Interleaved float frames to 16-bit, soft-clipped
-inline void toPcm(const float* in, int16_t* out, size_t frames, float gain) {
+VOX_HOT inline void toPcm(const float* in, int16_t* out, size_t frames, float gain) {
   for (size_t i = 0; i < 2 * frames; ++i) {
     float v = in[i] * gain;
     v = v / (1.0f + std::fabs(v));  // soft clip
@@ -177,7 +183,7 @@ public:
     for (int v = 0; v < count; ++v) voice[v].release();
   }
   // n frames of interleaved stereo, the reverb on when `wet`
-  void render(float* out, size_t n, bool wet = true) {
+  VOX_HOT void render(float* out, size_t n, bool wet = true) {
     std::memset(out, 0, n * 2 * sizeof(float));
     for (int v = 0; v < count; ++v) voice[v].render(out, n);
     if (wet) reverb.process(out, n);

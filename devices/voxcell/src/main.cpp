@@ -72,7 +72,7 @@ void setup() {
   Serial.begin(115200);
   delay(100);
   prefs.begin("voxcell");
-  board::backlightBegin();
+  board::backlightBegin(prefs.getUInt("blhz", 20000));
   board::backlight(0);
   display.panel.pclkHz = prefs.getUChar("pclk", 12) * 1000000u;
   if (!display.init()) {

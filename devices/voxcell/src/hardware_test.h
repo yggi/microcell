@@ -22,6 +22,8 @@
 #include <microcell/in/gt911.h>
 #include <microcell/out/audio_i2s.h>
 
+// the audio path in internal RAM, not run from flash (bench.h, cells_note.h)
+#define VOX_HOT IRAM_ATTR
 #include "bench.h"
 #include "board_4848.h"
 #include "cells_note.h"
@@ -257,30 +259,58 @@ struct DisplayCheck : Check<Gfx> {
   }
 };
 
+// The backlight's PWM frequency and its dimming range, found by hand: a frequency from the button,
+// then a finger held on the panel dims it to where it lies (left dark, right full); letting go sets
+// it full again, so the screen is never left dark. The frequency chosen is kept (prefs "blhz").
 struct BacklightCheck : Check<Gfx> {
-  BacklightCheck() : Check({"backlight", "Backlight", "a drag across dims it evenly, from 20% to full", Verdict::Yours}) {}
-  // Never darker than this: a dark screen can't be found again (the first run went dark and stayed so)
-  static constexpr uint16_t FLOOR = 205;  // of 1023, 20%
-  uint16_t level = 1023;
+  BacklightCheck() : Check({"backlight", "Backlight", "a frequency whose drag dims it evenly, with no whine or flicker", Verdict::Yours}) {}
+  static constexpr uint32_t HZ[] = {20000, 10000, 5000, 2000, 1000, 500, 250};
+  static constexpr uint8_t COUNT = sizeof(HZ) / sizeof(HZ[0]);
+  uint8_t at = 0;
+  uint16_t level = 1023, lastHeld = 1023;
   bool dragging = false;  // a touch that began on the panel: the tap that opened the check never moves it
-  void open(Suite&) override { board::backlight(level = 1023), dragging = false; }
-  void close(Suite&) override { board::backlight(level = 1023), dragging = false; }
+  void start(Suite&) override {
+    const uint32_t hz = hw.prefs->getUInt("blhz", HZ[0]);
+    for (uint8_t i = 0; i < COUNT; ++i)
+      if (HZ[i] == hz) at = i;
+  }
+  void open(Suite& s) override { full(), say(s); }
+  void close(Suite&) override { full(); }
+  void full() { board::backlight(level = 1023), dragging = false; }
+  void say(Suite& s) {
+    s.detail(*this, "%lu Hz: let go at duty %u of 1023", static_cast<unsigned long>(HZ[at]), lastHeld);
+  }
+  uint8_t actions() const override { return 1; }
+  const char* actionLabel(uint8_t) const override { return "Frequency"; }
+  void action(Suite& s, uint8_t) override {
+    at = static_cast<uint8_t>((at + 1) % COUNT);
+    board::backlightFrequency(HZ[at]);
+    hw.prefs->putUInt("blhz", HZ[at]);
+    full();
+    say(s);
+  }
   void touch(Suite& s, int x, int, bool pressed) override {
     if (pressed) dragging = true;
     if (!dragging) return;
     const int w = s.layout().panel.w;
-    level = static_cast<uint16_t>(x <= 0 ? FLOOR : x >= w ? 1023 : FLOOR + static_cast<long>(x) * (1023 - FLOOR) / w);
+    level = static_cast<uint16_t>(x <= 0 ? 0 : x >= w ? 1023 : static_cast<long>(x) * 1023 / w);
+    lastHeld = level;
     board::backlight(level);
-    s.detail(*this, "duty %u of 1023 at 20 kHz", level);
+  }
+  void poll(Suite& s, uint32_t) override {
+    if (!dragging || hw.fingerCount > 0) return;
+    full();  // let go: full again, and the duty it was let go at said
+    say(s);
   }
   uint16_t frameMs() const override { return 100; }
   void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {
     g.setTextColor(pal::MUTED, pal::SURFACE);
-    g.drawString("drag left and right; it stops at 20%;", v.x, v.y);
-    g.drawString("leaving the check sets it full again", v.x, v.y + LINE);
-    const int y = v.y + 3 * LINE, h = 40;
+    g.drawString("hold a finger here and drag: left dark, right full;", v.x, v.y);
+    g.drawString("let go where it just goes dark, read the duty;", v.x, v.y + LINE);
+    g.drawString("Frequency tries the next (kept); listen for whine", v.x, v.y + 2 * LINE);
+    const int y = v.y + 4 * LINE, h = 40;
     g.drawRect(v.x, y, v.w, h, pal::BORDER);
-    g.fillRect(v.x + 1, y + 1, (v.w - 2) * level / 1023, h - 2, pal::AMBER);
+    g.fillRect(v.x + 1, y + 1, (v.w - 2) * lastHeld / 1023, h - 2, pal::AMBER);
   }
 };
 
@@ -416,7 +446,7 @@ struct BudgetCheck : Check<Gfx> {
 struct CellsCheck : Check<Gfx> {
   CellsCheck() : Check({"cells", "Cells note", "notes of cells' saw bass that fit half a core at 48 kHz", Verdict::Auto}) {}
   cellsport::Wave wave;
-  bool waiting = false;
+  bool waiting = false, tablesInternal = false;
   uint32_t buildMs = 0;
   void open(Suite& s) override { measure(s); }
   uint8_t actions() const override { return 1; }
@@ -428,7 +458,10 @@ struct CellsCheck : Check<Gfx> {
       return;
     }
     if (!wave.tables) {
-      auto* mem = static_cast<float*>(heap_caps_malloc(cellsport::Wave::BYTES, MALLOC_CAP_SPIRAM));
+      // internal RAM if it has the room (the panel's PSRAM traffic slows each read from PSRAM)
+      auto* mem = static_cast<float*>(heap_caps_malloc(cellsport::Wave::BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+      tablesInternal = mem != nullptr;
+      if (!mem) mem = static_cast<float*>(heap_caps_malloc(cellsport::Wave::BYTES, MALLOC_CAP_SPIRAM));
       auto* scratch = static_cast<double*>(heap_caps_malloc(2 * cellsport::TABLE * sizeof(double), MALLOC_CAP_SPIRAM));
       if (!mem || !scratch) {
         free(mem), free(scratch);
@@ -454,9 +487,9 @@ struct CellsCheck : Check<Gfx> {
     const float note = (eight - one) / 7, voice = one - note;                        // a note; a voice's filter and block
     // notes that fit half a core, as eight-note voices: each voice its filter, each note its own
     const int fit = note > 0 ? static_cast<int>(0.5f / (note + voice / 8)) : 0;
-    char d[112];
-    std::snprintf(d, sizeof(d), "a note %.2f%% of a core, a voice's filter %.2f%%: %d notes in 50%% (tables %u ms)", note * 100,
-                  voice * 100, fit, static_cast<unsigned>(buildMs));
+    char d[128];
+    std::snprintf(d, sizeof(d), "a note %.2f%% of a core, a voice's filter %.2f%%: %d notes in 50%% (tables %u ms, %s)",
+                  note * 100, voice * 100, fit, static_cast<unsigned>(buildMs), tablesInternal ? "internal" : "PSRAM");
     s.set(*this, fit >= 24 ? Status::Pass : Status::Fail, d);  // a pad's 12 voices, twice over
   }
   void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {

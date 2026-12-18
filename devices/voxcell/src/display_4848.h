@@ -177,9 +177,12 @@ public:
   Panel4848 panel;
 };
 
-// The backlight's LED driver dimmed through its EN pin: 20 kHz (above hearing; the lab found its
-// 100 kHz default compresses the dim end), 10 bits.
-inline void backlightBegin() { ledcAttach(LCD_BACKLIGHT, 20000, 10); }
+// The backlight's LED driver (U5) dimmed through its EN pin, 10 bits. Its boost needs time to start
+// on each EN pulse, so a fast PWM leaves only the top of the duty range lit: at 20 kHz Sebastian's
+// unit cut out below 838 of 1023 (2026-12-18). The frequency is the Backlight check's to choose
+// (prefs "blhz"), until a sweep on hardware settles it.
+inline void backlightBegin(uint32_t hz) { ledcAttach(LCD_BACKLIGHT, hz, 10); }
+inline void backlightFrequency(uint32_t hz) { ledcChangeFrequency(LCD_BACKLIGHT, hz, 10); }
 inline void backlight(uint16_t level1023) { ledcWrite(LCD_BACKLIGHT, level1023); }
 
 }  // namespace board
