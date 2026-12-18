@@ -34,11 +34,15 @@ static constexpr uint16_t BATTERY = 0xA5;     // two, redrawn with the load (CHR
 static constexpr uint16_t NOTE = 0xA8, ARROW_L = 0xA9, ARROW_R = 0xAA, HOME = 0xAB, SPEAKER = 0xAC, DOT = 0xAD;
 static constexpr uint16_t SLIDER = 0xB0;      // track, knob, track lit
 static constexpr uint16_t DIRT = 0xD0, DIRT2 = 0xD1, GRASS = 0xD2;  // the arcade's ground: earth (two), the grass edge
-// the button bar's icons, dark on the button: back, home, fix, sleep, call, redial, save
+// the button bar's icons, dark on the button: back, home, fix, power, call, redial, save
 static constexpr uint16_t BAR_ICON = 0xD3, BAR_ICONS = 7;
 // the office's trays, 2 x 2 tiles a slot (top left, top right, bottom left, bottom right): an
 // empty slot, a sheet in it
 static constexpr uint16_t TRAY = 0xDA, SHEET = 0xDE;
+// the button bar's keys, nine each (a nine-slice): up, pushed
+static constexpr uint16_t KEY = 0xE2, KEY_DOWN = 0xEB;
+// the modem's front panel: a lamp off, a lamp lit (round, on the case's colour 0), a vent grille
+static constexpr uint16_t LAMP_OFF = 0xF4, LAMP_ON = 0xF5, GRILLE = 0xF6;
 // bank 1: icon i at its 3 x 3 block; a dark font (ink 1, shadow 2) for text on neon faces
 static constexpr uint16_t ICONS = 0x100;
 static constexpr uint16_t DARK_FONT = 0x1A0;  // its first glyph (a space)
@@ -71,7 +75,7 @@ struct Chr {
 
 // A 24 x 24 frame as text, cut into its nine tiles. Colours: 0 the face, 1 outside (and inner
 // shade), 2 light, 3 the outline.
-enum class FrameStyle { Raised, Pressed, Inset, Card };
+enum class FrameStyle { Raised, Pressed, Inset, Card, Key, KeyDown };
 inline void inkFrame(uint16_t* dst, FrameStyle st) {
   char g[24][25];
   for (int y = 0; y < 24; ++y) {
@@ -89,6 +93,17 @@ inline void inkFrame(uint16_t* dst, FrameStyle st) {
           else if (y == 1 || x == 1) c = '1';
           else if (y == 22 || x == 22) c = '2';
           break;
+        case FrameStyle::Key:  // a phone's hardware key: rounded, outlined, lit on top, its bevel deep below
+        case FrameStyle::KeyDown: {
+          const bool down = st == FrameStyle::KeyDown;
+          const bool corner = (x == 0 || x == 23) && (y == 0 || y == 23);
+          if (corner) c = '.';
+          else if (x == 0 || x == 23 || y == 0 || y == 23) c = '1';
+          else if (!down && (y >= 20 || x >= 21)) c = '2';
+          else if (!down && (y == 1 || x == 1)) c = '3';
+          else if (down && (y <= 2 || x <= 1)) c = '2';
+          break;
+        }
         case FrameStyle::Card:  // an empty slot: a dashed outline in colour 2
           if ((x == 1 || x == 22 || y == 1 || y == 22) && ((x + y) / 3) % 2 == 0 && x >= 1 && x <= 22 && y >= 1 && y <= 22) c = '2';
           break;
@@ -198,6 +213,8 @@ inline void ink(Chr& c) {
   memset(&c, 0, sizeof c);
   inkFrame(c.tile(RAISED), FrameStyle::Raised);
   inkFrame(c.tile(PRESSED), FrameStyle::Pressed);
+  inkFrame(c.tile(KEY), FrameStyle::Key);
+  inkFrame(c.tile(KEY_DOWN), FrameStyle::KeyDown);
   inkFrame(c.tile(INSET), FrameStyle::Inset);
   inkFrame(c.tile(CARD), FrameStyle::Card);
   inkFont(c.tile(FONT), 3, 1);
@@ -270,15 +287,15 @@ inline void ink(Chr& c) {
   };
   const char* const* rows = glyphs;
   inkTiles(c.tile(NOTE), rows, 6, 1);
-  // the button bar's icons: BACK HOME FIX SLEEP CALL REDIAL SAVE
+  // the button bar's icons: BACK HOME FIX POWER CALL REDIAL SAVE
   static const char* const barIcons[8] = {
-      "...........11........11...1111..11........111.1.1111111.",
-      "...1......1111......1..1.111....111......1...11.11...1.1",
-      "..11.....111111.....1.11111......11.....1...111.11...111",
-      ".111111111111111...111..111......11.....1.......11111111",
-      ".1111111.11..11...111...111.......11....1......11......1",
-      "..11.....11..11..111....111........11.111......11.1111.1",
-      "...1.....11..11.111......111........1111.1....1.1......1",
+      "...........11........11....11...11........111.1.1111111.",
+      "...1......1111......1..1.1.11.1.111......1...11.11...1.1",
+      "..11.....111111.....1.111..11..1.11.....1...111.11...111",
+      ".111111111111111...111..1..11..1.11.....1.......11111111",
+      ".1111111.11..11...111...1......1..11....1......11......1",
+      "..11.....11..11..111....1......1...11.111......11.1111.1",
+      "...1.....11..11.111......1....1.....1111.1....1.1......1",
       ".........111111.11........1111.......11...1111..11111111",
   };
   inkTiles(c.tile(BAR_ICON), barIcons, BAR_ICONS, 1);
@@ -292,6 +309,14 @@ inline void ink(Chr& c) {
         plot(c.tile(uint16_t(SHEET + q)), x, y, edge(x, y) ? 1 : ((Y % 4 == 3 && X > 2 && X < 13 && Y < 13) ? 2 : 3));
       }
   }
+  {  // lamps: a black rim, the body dark (off) or lit with a glint of the case (on)
+    fillTile(c.tile(LAMP_OFF), [](int x, int y) -> uint8_t { const int dx = 2 * x - 7, dy = 2 * y - 7, d = dx * dx + dy * dy; return d > 36 ? 0 : (d > 20 ? 1 : 2); });
+    fillTile(c.tile(LAMP_ON), [](int x, int y) -> uint8_t {
+      const int dx = 2 * x - 7, dy = 2 * y - 7, d = dx * dx + dy * dy;
+      return d > 36 ? 0 : (d > 20 ? 1 : (x >= 2 && x <= 3 && y >= 2 && y <= 3 ? 0 : 3));
+    });
+  }
+  fillTile(c.tile(GRILLE), [](int, int y) -> uint8_t { return y == 2 || y == 5 ? 1 : (y == 3 || y == 6 ? 2 : 0); });
   fillTile(c.tile(SLIDER), [](int, int y) -> uint8_t { return y == 3 ? 1 : (y == 4 ? 2 : 0); });
   fillTile(c.tile(SLIDER + 1), [](int x, int y) -> uint8_t { return (x >= 1 && x <= 6 && y >= 0 && y <= 7) ? ((x == 1 || y == 0) ? 3 : (x == 6 || y == 7 ? 1 : 2)) : 0; });
   fillTile(c.tile(SLIDER + 2), [](int, int y) -> uint8_t { return (y == 3 || y == 4) ? 3 : 0; });

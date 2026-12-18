@@ -172,6 +172,7 @@ public:
       key_[l] = KEY_CELL;
     }
     fade_ = 0, drift_ = 0;
+    splitRow_ = 0;
     swap_ = false;
     memset(palUse_, 0, sizeof palUse_);
     memset(shownTile_, 0, sizeof shownTile_);
@@ -217,6 +218,22 @@ public:
     setPal(p & 7, q[0], q[3], q[1], q[2], sprite);
   }
   const uint8_t* bgPalette(uint8_t p) const { return bgPal_[p & 7]; }
+  // A raster split, as the old consoles changed a palette partway down the screen: background
+  // palette `p` shows these colours above screen cell row `row`, and its own from there down. One
+  // split at a time; row 0 ends it. (The cell-phone's home: its LCD's four colours over the cards.)
+  void setBgPaletteAbove(uint8_t row, uint8_t p, uint8_t c0, uint8_t c1, uint8_t c2, uint8_t c3) {
+    p &= 7;
+    if (row == splitRow_ && p == splitPal_ && splitPal4_[0] == c0 && splitPal4_[1] == c1 && splitPal4_[2] == c2 && splitPal4_[3] == c3)
+      return;
+    const uint8_t rows = row > splitRow_ ? row : splitRow_, bits = uint8_t((1u << p) | (splitRow_ ? 1u << splitPal_ : 0));
+    splitRow_ = row > ROWS ? uint8_t(ROWS) : row, splitPal_ = p;
+    splitPal4_[0] = c0, splitPal4_[1] = c1, splitPal4_[2] = c2, splitPal4_[3] = c3;
+    rebuildColours();
+    for (int r = 0; r < rows && r < ROWS; ++r)
+      for (int c = 0; c < COLS; ++c)
+        if (palUse_[r][c] & bits) dirty_[r][c] = 1;
+  }
+  uint8_t splitRow() const { return splitRow_; }
   const uint8_t* spritePalette(uint8_t p) const { return sprPal_[p & 7]; }
   // Every colour `steps` rows of the master palette darker (< 0) or lighter (> 0); -4 is black.
   // It repaints the whole screen: for the rare moment (power on, a dropped call).
@@ -320,7 +337,7 @@ public:
         int run = TILE - (mx & 7);
         if (x + run > x1) run = x1 - x;
         if (!keyed || cellTile(c)) {
-          drawRun(c, mx & 7, my & 7, run, out + x, opaque + x, front + x, keyed && key_[l] == KEY_COLOUR);
+          drawRun(c, mx & 7, my & 7, run, out + x, opaque + x, front + x, keyed && key_[l] == KEY_COLOUR, y / TILE < splitRow_);
           usePal(y, x, x + run, uint16_t(1u << cellPal(c)));
         }
         x += run;
@@ -390,6 +407,8 @@ private:
   const uint16_t* bank_[BANKS];
   uint8_t bgPal_[PALETTES][4], sprPal_[PALETTES][4];
   uint16_t bgColour_[PALETTES][4], sprColour_[PALETTES][4];
+  uint8_t splitRow_ = 0, splitPal_ = 0, splitPal4_[4] = {};
+  uint16_t splitColour_[4] = {};
   Sprite oam_[SPRITES], shown_[SPRITES];
   Band bands_[LAYERS][BANDS];
   uint8_t bandCount_[LAYERS];
@@ -408,9 +427,9 @@ private:
     return (b[(tile & 0xFF) * TILE_WORDS + y] >> (14 - 2 * x)) & 3;
   }
 
-  void drawRun(uint16_t c, int fx, int fy, int run, uint16_t* out, uint8_t* opaque, uint8_t* front, bool clear0) {
+  void drawRun(uint16_t c, int fx, int fy, int run, uint16_t* out, uint8_t* opaque, uint8_t* front, bool clear0, bool above = false) {
     const uint16_t t = cellTile(c);
-    const uint16_t* pal = bgColour_[cellPal(c)];
+    const uint16_t* pal = above && cellPal(c) == splitPal_ ? splitColour_ : bgColour_[cellPal(c)];
     const int ty = (c & VFLIP) ? 7 - fy : fy;
     const uint16_t* b = bank_[(t >> 8) & 3];
     const uint16_t row = b ? b[(t & 0xFF) * TILE_WORDS + ty] : 0;
@@ -447,6 +466,7 @@ private:
         bgColour_[p][i] = out565(faded(bgPal_[p][i] & 63, fade_));
         sprColour_[p][i] = out565(faded(sprPal_[p][i] & 63, fade_));
       }
+    for (int i = 0; i < 4; ++i) splitColour_[i] = out565(faded(splitPal4_[i] & 63, fade_));
   }
   uint32_t driftedRgb(uint8_t m) const {
     const int hue = m & 15, row = m & 48;

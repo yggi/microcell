@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <microcell/chip/chip.h>
+#include <microcell/chip/macro.h>
 
 using namespace mc::chip;
 
@@ -264,6 +265,49 @@ void test_play_mode_change_silences_held_notes() {
   TEST_ASSERT_FALSE(c.voiceAt(0).m.active);
 }
 
+// Macros turn several parameters from the preset's values, add up on one parameter, stay in range
+// and round stepped parameters.
+void test_macros_turn_a_patch() {
+  using namespace mc::chip;
+  static const Preset base = {"Base", {{MP_CUTOFF, 0.5f}, {MP_DECAY, 20}}};
+  static const Macro knob = {"KNOB", true, {{MP_CUTOFF, 0.4f}, {MP_DECAY, 20}}};
+  static const Macro hand = {"HAND", false, {{MP_CUTOFF, 0.4f}, {MP_PLAY_MODE, 1.4f}, {T_BEND, 12}, {T_MOTION, 1}}};
+  Patch p;
+  Chip c;
+  p.setPreset(&base, false);
+  p.setMacro(0, &knob);
+  p.setMacro(1, &hand);
+  TEST_ASSERT_TRUE(p.apply(c));
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.5f, c.melodyParam(MP_CUTOFF));  // as built: the knob centred, no hand
+  TEST_ASSERT_FALSE(p.apply(c));                                    // nothing changed: nothing written
+  p.setAmount(0, 1.0f);
+  p.apply(c);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.9f, c.melodyParam(MP_CUTOFF));
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 40.0f, c.melodyParam(MP_DECAY));
+  p.setAmount(1, 1.0f);  // both on the cutoff: added, then held in range
+  p.apply(c);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 1.0f, c.melodyParam(MP_CUTOFF));
+  TEST_ASSERT_EQUAL_FLOAT(1.0f, c.melodyParam(MP_PLAY_MODE));  // 1.4 rounded: mono
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 1.0f, c.motionMacro());
+  TEST_ASSERT_EQUAL_FLOAT(12.0f, c.melodyParam(MP_BEND_RANGE));
+  p.setAmount(0, 0.0f), p.setAmount(1, 0.0f);
+  p.apply(c);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.1f, c.melodyParam(MP_CUTOFF));
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.0f, c.melodyParam(MP_DECAY));
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, c.melodyParam(MP_PLAY_MODE));
+  // a rhythm patch: its parameters, the melody's left alone
+  static const Preset kit = {"Kit", {{RP_KIT, 2}}};
+  static const Macro coil = {"COIL", true, {{RHYTHM_TARGET + RP_PITCH, 12}, {T_PUNCH, 1}}};
+  Patch r;
+  r.setPreset(&kit, true);
+  r.setMacro(0, &coil);
+  r.setAmount(0, 0.75f);
+  r.apply(c);
+  TEST_ASSERT_EQUAL_FLOAT(2.0f, c.rhythmParam(RP_KIT));
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 6.0f, c.rhythmParam(RP_PITCH));
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.5f, c.punchMacro());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_silence_is_exact_zero);
@@ -285,5 +329,6 @@ int main(int, char**) {
   RUN_TEST(test_piezo_is_driven_harder_than_the_line_out);
   RUN_TEST(test_one_bit_crush_has_three_states);
   RUN_TEST(test_play_mode_change_silences_held_notes);
+  RUN_TEST(test_macros_turn_a_patch);
   return UNITY_END();
 }
