@@ -18,6 +18,7 @@ devices/
   soundpal_color/         ESP32-S3 Super Mini handheld: touch pads, joystick, encoder; the chip synth and an 8x8 chroma field
   fifth/                  M5Stack Tab5 (ESP32-P4): the DAW-less brain; today its hardware test
   cellphone/              classic Cheap Yellow Display (ESP32): cell-phone, the groove phone; its shell, with the hardware test as test mode (plan: docs/cell-phone.md)
+  voxcell/                Guition ESP32-4848S040 (S3, 4" 480x480 touch): vox-cell, the ambient synth; for now the board's hardware test
 examples/
   input_monitor/          the input modules on real pins, printed over USB serial (bring-up of a device's controls)
   light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)

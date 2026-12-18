@@ -332,19 +332,19 @@ private:
     } else {
       if (inCheck_) {
         std::snprintf(s, sizeof(s), "< %s", showReport_ ? "Report" : checks_[selected_]->decl.label);
-        d.drawString(s, 6, L.head / 2);
+        d.drawString(s, 6 * L.s, L.head / 2);
       } else {
-        d.drawString(host_.title, 6, L.head / 2);
+        d.drawString(host_.title, 6 * L.s, L.head / 2);
       }
       std::snprintf(s, sizeof(s), "%u/%u", t.pass, static_cast<unsigned>(count_));
       font(d, Role::Small);
       d.setTextColor(t.fail ? pal.red : pal.muted, pal.surface);
       d.setTextDatum(detail::MIDDLE_RIGHT);
-      d.drawString(s, L.reportButton().x - 6, L.head / 2);
+      d.drawString(s, L.reportButton().x - 6 * L.s, L.head / 2);
     }
     const Rect rb = L.reportButton();
     const uint16_t bg = showReport_ ? pal.border : pal.bg;
-    d.fillRoundRect(rb.x, rb.y, rb.w, rb.h, L.wide ? 8 : 4, bg);
+    d.fillRoundRect(rb.x, rb.y, rb.w, rb.h, L.wide ? 8 : 4 * L.s, bg);
     font(d, L.wide ? Role::Body : Role::Small);
     d.setTextDatum(detail::MIDDLE_CENTER);
     d.setTextColor(pal.text, bg);
@@ -356,17 +356,17 @@ private:
     Gfx& d = display_;
     const Layout& L = layout_;
     font(d, Role::Body);
-    const int dot = L.wide ? 16 : 10;
+    const int dot = L.wide ? 16 : 10 * L.s;
     for (uint8_t i = 0; i < count_ && i < L.capacity(); ++i) {
       const Rect r = L.row(i);
       const bool sel = L.wide && i == selected_;
       const uint16_t bg = sel ? pal.border : pal.bg;
       const uint16_t c = detail::statusColour(host_.pal, states_[i].status);
       d.fillRect(r.x, r.y, r.w, r.h, bg);
-      d.fillRoundRect(r.x + (L.wide ? 12 : 6), r.y + (r.h - dot) / 2, dot, dot, L.wide ? 4 : 2, c);
+      d.fillRoundRect(r.x + (L.wide ? 12 : 6 * L.s), r.y + (r.h - dot) / 2, dot, dot, L.wide ? 4 : 2 * L.s, c);
       d.setTextColor(pal.text, bg);
       d.setTextDatum(detail::MIDDLE_LEFT);
-      d.drawString(checks_[i]->decl.label, r.x + (L.wide ? 40 : 22), r.y + r.h / 2);
+      d.drawString(checks_[i]->decl.label, r.x + (L.wide ? 40 : 22 * L.s), r.y + r.h / 2);
       if (L.wide) {
         d.setTextColor(c, bg);
         d.setTextDatum(detail::MIDDLE_RIGHT);
@@ -395,7 +395,7 @@ private:
         case Button::Skip: label = "Skip", fill = pal.dim; break;
         case Button::Action: label = checks_[selected_]->actionLabel(act[b]); break;
       }
-      d.fillRoundRect(r.x, r.y, r.w, r.h, L.wide ? 10 : 4, fill);
+      d.fillRoundRect(r.x, r.y, r.w, r.h, L.wide ? 10 : 4 * L.s, fill);
       d.setTextColor(pal.bg, fill);
       d.drawString(label ? label : "", r.x + r.w / 2, r.y + r.h / 2);
     }
@@ -414,8 +414,9 @@ private:
       drawReport(g, box);
     } else {
       const CheckState& st = states_[selected_];
-      const int m = L.wide ? 24 : 6;
-      int y = box.y + (L.wide ? 20 : 4);
+      const int k = L.s;  // compact's size
+      const int m = L.wide ? 24 : 6 * k;
+      int y = box.y + (L.wide ? 20 : 4 * k);
       if (L.wide) {
         font(g, Role::Title);
         g.setTextColor(pal.text, pal.surface);
@@ -425,15 +426,15 @@ private:
       font(g, Role::Small);
       g.setTextColor(pal.muted, pal.surface);
       g.drawString(c.decl.what, box.x + m, y);
-      y += L.wide ? 40 : 14;
+      y += L.wide ? 40 : 14 * k;
       font(g, L.wide ? Role::Title : Role::Small);
       g.setTextColor(detail::statusColour(host_.pal, st.status), pal.surface);
       g.drawString(statusWord(st.status), box.x + m, y);
       y += L.wide ? 36 : 0;
       g.setTextColor(pal.text, pal.surface);
-      g.drawString(st.detail, box.x + m + (L.wide ? 0 : 52), y);
-      y += L.wide ? 48 : 16;
-      const Rect view{box.x + m, y, box.w - 2 * m, box.y + box.h - y - (L.wide ? 16 : 4)};
+      g.drawString(st.detail, box.x + m + (L.wide ? 0 : 52 * k), y);
+      y += L.wide ? 48 : 16 * k;
+      const Rect view{box.x + m, y, box.w - 2 * m, box.y + box.h - y - (L.wide ? 16 : 4 * k)};
       checks_[selected_]->draw(*this, g, view, now);
     }
     if (!direct && host_.pushPanel) host_.pushPanel(L.panel);
@@ -443,8 +444,9 @@ private:
   void drawReport(Gfx& g, const Rect& box) {
     const Palette& pal = host_.pal;
     const bool wide = layout_.wide;
-    const int m = wide ? 24 : 4;
-    int y = box.y + (wide ? 16 : 2);
+    const int k = layout_.s;
+    const int m = wide ? 24 : 4 * k;
+    int y = box.y + (wide ? 16 : 2 * k);
     if (wide) {
       font(g, Role::Title);
       g.setTextColor(pal.text, pal.surface);
@@ -457,7 +459,7 @@ private:
     }
     font(g, Role::Small);
     char line[200];
-    const int step = wide ? 24 : 12;
+    const int step = wide ? 24 : 12 * k;
     for (uint8_t i = 0; i < count_; ++i, y += step) {
       // compact: the device's name left off, the line is long enough
       if (wide) reportLine(line, sizeof(line), host_.device, checks_[i]->decl, states_[i]);
@@ -468,7 +470,7 @@ private:
     }
     summaryLine(line, sizeof(line), host_.device, totals());
     g.setTextColor(pal.text, pal.surface);
-    g.drawString(line, box.x + m, y + (wide ? 8 : 2));
+    g.drawString(line, box.x + m, y + (wide ? 8 : 2 * k));
   }
 
   Host<Gfx> host_;

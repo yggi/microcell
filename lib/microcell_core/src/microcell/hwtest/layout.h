@@ -5,7 +5,7 @@
 //  - wide (640 px and more across; fifth's 1280 x 720): the header, the list of checks on the left,
 //    the open check's panel on the right and its buttons below it, all at once. At 720 px high it
 //    is fifth's spike layout to the pixel.
-//  - compact (a 320 x 240 Cheap Yellow Display): two views. The list (two columns of checks under
+//  - compact (a 320 x 240 Cheap Yellow Display; vox-cell's 480 x 480 at twice the size, `s` = 2): two views. The list (two columns of checks under
 //    the header) and a check (the header turns into Back, the panel fills the screen, its buttons
 //    along the bottom).
 // Taps are resolved here too, so the navigation is tested on the computer (test/test_hwtest).
@@ -31,7 +31,8 @@ struct Tap {
 
 class Layout {
 public:
-  Layout(int width, int height) : w(width), h(height), wide(width >= 640) {
+  Layout(int width, int height)
+      : w(width), h(height), wide(width >= 640), s(width >= 640 ? 1 : scaleOf(width, height)) {
     if (wide) {
       const int s720 = height;  // fifth's numbers at 720 px high, scaled for any other height
       head = sc(56, s720);
@@ -44,25 +45,29 @@ public:
       buttonW = sc(190, s720);
       gap = sc(12, s720);
     } else {
-      head = 24;
-      rowH = 30;
-      listY = head + 4;
+      head = 24 * s;
+      rowH = 30 * s;
+      listY = head + 4 * s;
       listW = width;
-      reportW = 64;
-      buttonRow = {0, height - 36, width, 36};
+      reportW = 64 * s;
+      buttonRow = {0, height - 36 * s, width, 36 * s};
       panel = {0, head, width, buttonRow.y - head};
       buttonW = 0;  // shared out across the row
-      gap = 4;
+      gap = 4 * s;
     }
   }
 
   const int w, h;
   const bool wide;
+  // compact's size: 1 on a 320 x 240 screen, 2 from 480 x 480 (fingers on a 4-inch panel); wide: 1
+  const int s;
   int head, rowH, listY, listW, reportW, buttonW, gap;
   Rect panel, buttonRow;
 
   Rect header() const { return {0, 0, w, head}; }
-  Rect reportButton() const { return wide ? Rect{w - reportW - 8, 8, reportW, head - 16} : Rect{w - reportW - 4, 3, reportW, head - 6}; }
+  Rect reportButton() const {
+    return wide ? Rect{w - reportW - 8, 8, reportW, head - 16} : Rect{w - reportW - 4 * s, 3 * s, reportW, head - 6 * s};
+  }
   // wide: the left third of the header leaves the test; compact: it goes back to the list (in a
   // check) or leaves (in the list).
   Rect leaveArea() const { return {0, 0, w / 3, head}; }
@@ -124,6 +129,10 @@ public:
 
 private:
   static int sc(int v720, int height) { return v720 * height / 720; }
+  static int scaleOf(int width, int height) {
+    const int k = (width < height ? width : height) / 240;
+    return k < 1 ? 1 : k;
+  }
 };
 
 }  // namespace mc::hwtest

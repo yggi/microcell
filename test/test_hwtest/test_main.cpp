@@ -105,6 +105,26 @@ void test_compact_layout_has_two_columns_and_fits_the_screen() {
   TEST_ASSERT_TRUE(b.x + b.w <= 320);
 }
 
+void test_compact_layout_doubles_on_a_square_480() {
+  Layout small(320, 240);
+  TEST_ASSERT_EQUAL_INT(1, small.s);
+  Layout L(480, 480);  // vox-cell's 4-inch panel: compact, every size twice the CYD's
+  TEST_ASSERT_FALSE(L.wide);
+  TEST_ASSERT_EQUAL_INT(2, L.s);
+  TEST_ASSERT_EQUAL_INT(48, L.head);
+  TEST_ASSERT_EQUAL_INT(60, L.rowH);
+  TEST_ASSERT_EQUAL_INT(72, L.buttonRow.h);
+  TEST_ASSERT_EQUAL_INT(480, L.buttonRow.y + L.buttonRow.h);
+  TEST_ASSERT_TRUE(L.capacity() >= 12);
+  const Rect last = L.row(L.capacity() - 1);
+  TEST_ASSERT_EQUAL_INT(240, last.x);
+  TEST_ASSERT_TRUE(last.y + last.h <= 480);
+  const Rect rb = L.reportButton();
+  TEST_ASSERT_TRUE(rb.x + rb.w <= 480 && rb.y + rb.h <= L.head);
+  TEST_ASSERT_EQUAL(Hit::Report, L.tap(470, 20, false, 12, 0).what);
+  TEST_ASSERT_EQUAL(Hit::Row, L.tap(L.row(11).x + 5, L.row(11).y + 5, false, 12, 0).what);
+}
+
 void test_compact_taps() {
   Layout L(320, 240);
   // in the list: rows, the header's left leaves, its right half is Report
@@ -297,6 +317,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_wide_layout_is_fifths_spike_at_720);
   RUN_TEST(test_compact_layout_has_two_columns_and_fits_the_screen);
+  RUN_TEST(test_compact_layout_doubles_on_a_square_480);
   RUN_TEST(test_compact_taps);
   RUN_TEST(test_wide_taps_reach_list_and_panel_at_once);
   RUN_TEST(test_begin_starts_every_check_and_prints_the_report);
