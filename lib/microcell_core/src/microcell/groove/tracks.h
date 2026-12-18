@@ -41,7 +41,7 @@ static constexpr int KNOBS = 4;
 struct Track {
   uint8_t level = 32;  // 0..64 (half to start)
   uint8_t mute = 0;
-  uint8_t sound = 0;   // the role's sound (a chip preset, see soundPreset)
+  uint8_t sound = 0;   // the role's sound: one of the app's three (the device says what each is)
   uint8_t pattern[16] = {};
   // the app's own macros, 128 the sound as its preset has it (the phone: cutoff, resonance,
   // filter envelope, decay)
@@ -102,21 +102,6 @@ inline void demoPattern(Role r, uint8_t out[16]) {
       {1 | 8, 0, 4, 2, 1, 2, 4 | 8, 0, 1, 1, 1, 1, 0, 0, 0, 0},  // bin, stamp, stapler, shredder; paces 1/8
   };
   for (int i = 0; i < 16; ++i) out[i] = P[r][i];
-}
-
-// The chip preset a role's sound number picks: melody presets (chip/presets.h order) for the
-// pitched roles, rhythm kits for DRUMS.
-inline uint8_t soundPreset(Role r, uint8_t sound) {
-  static const uint8_t M[ROLE_COUNT][3] = {
-      {6, 6, 2},     // BASS: (the phone's own DTMF line, not a chip), SID Filter Bass, Triangle Bass
-      {7, 4, 10},    // CHORDS: PWM Strings, C64 Chord Arp, Power Fifths
-      {0, 1, 5},     // DRUMS: NES, C64, Amiga crunch kits
-      {0, 8, 5},     // MELODY: NES Lead, Game Boy Wave, SID Sync Lead
-      {1, 9, 11},    // ARPS: Square Echo, Ring Bell, 1-bit Beeper (the jets' PROP, JET, ROCKET)
-      {3, 11, 9},    // NOISE: Periodic Bass, 1-bit Beeper, Ring Bell
-      {0, 1, 2},     // OFFICE: its own rooms (the office sounds' variants), not a chip preset
-  };
-  return M[r][sound % 3];
 }
 
 // A chord voiced close: each tone moved by octaves into middle C's octave (60..71) and sorted, so

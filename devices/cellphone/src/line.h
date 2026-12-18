@@ -55,8 +55,9 @@ private:
 namespace cellphone {
 
 // The phone's own line sound (its first LINE, the default): each step of the number dialed sounds
-// as the DTMF pair of its digit, as a keypad sends it, tuned so its row tone sits three octaves
-// over the note, with a soft sine an octave over the note under it for body. Played like a
+// as the DTMF pair of its digit, as a keypad sends it, tuned so its row tone sits two octaves
+// over the note, with a soft sine on the note under it for body (Sebastian, 2026-12-18: an octave
+// lower than first built, which was too shrill). Played like a
 // bassline: an accent louder and brighter, a slide glides into the note without a new attack.
 // Its four knobs are the DIALTONE pads': TONE (cutoff, resonance of a resonant low-pass over the
 // pair, driven a little so there is something to filter) and RING (the filter's envelope, the
@@ -102,7 +103,7 @@ public:
         continue;
       }
       freq_ += (target_ - freq_) * glide;
-      const float f0 = freq_ * bend_, row = f0 * 8.0f, col = row * ratio_, body = f0 * 2.0f;
+      const float f0 = freq_ * bend_, row = f0 * 4.0f, col = row * ratio_, body = f0;
       phRow_ += row / rate_, phCol_ += col / rate_, phBody_ += body / rate_;
       phRow_ -= phRow_ >= 1 ? 1 : 0, phCol_ -= phCol_ >= 1 ? 1 : 0, phBody_ -= phBody_ >= 1 ? 1 : 0;
       float s = 0.42f * (sine(phRow_) + sine(phCol_)) + 0.5f * sine(phBody_);

@@ -12,7 +12,7 @@
 // stops the machine: the track's mute), KICK anything is percussive maintenance (every wheel
 // knocked round at random, the room shakes). The two Tesla coils are sliders: dragged up or down,
 // the left one's charge is the kit's pitch, the right one's its decay. The pockets hold three
-// cartridges, the drum kits:
+// cartridges, the machine's moods (a kit tuned its own way and the cellar painted its own way):
 // tapping one loads it. The wheels are the drum track's knobs (groove::wheel), so the machine
 // is saved on the SIM with the groove.
 //
@@ -62,13 +62,29 @@ public:
   void leave() { p_.hideSprites(SPRITE, 64); }
 
   // The lab's palettes: 1 the wall, 2 iron, 3 copper, 4 the liquids, 5 belt and flywheel, 6 the
-  // wheels (7 is the bar's: the verbs and the pockets).
+  // wheels (7 is the bar's: the verbs and the pockets). Each cartridge paints the cellar its own
+  // way, as it tunes the machine its own way (sounds.h): HOT a boiler room glowing red, ION the
+  // night of the Tesla coils, GOO a toxic green.
   void palettes() {
     using namespace look;
-    p_.setBgPalette(1, m(0, INDIGO), BLACK, m(0, VIOLET), m(1, INDIGO));
+    switch (band_.sim.tracks[groove::DRUMS].sound % 3) {
+      case 0:
+        p_.setBgPalette(1, m(0, RED), BLACK, m(0, ORANGE), m(1, RED));
+        p_.setBgPalette(3, m(0, ORANGE), BLACK, m(1, AMBER), m(2, AMBER));
+        p_.setBgPalette(4, m(0, RED), m(2, ORANGE), m(2, AMBER), m(2, LIME));
+        break;
+      case 1:
+        p_.setBgPalette(1, m(0, INDIGO), BLACK, m(0, VIOLET), m(1, INDIGO));
+        p_.setBgPalette(3, m(0, ORANGE), BLACK, m(1, ORANGE), m(2, AMBER));
+        p_.setBgPalette(4, m(0, BLUE), m(2, MAGENTA), m(2, GREEN), m(2, CYAN));
+        break;
+      default:
+        p_.setBgPalette(1, m(0, TEAL), BLACK, m(0, GREEN), m(1, TEAL));
+        p_.setBgPalette(3, m(0, LIME), BLACK, m(1, LIME), m(2, GREEN));
+        p_.setBgPalette(4, m(0, GREEN), m(2, LIME), m(2, MAGENTA), m(2, GREEN));
+        break;
+    }
     p_.setBgPalette(2, m(0, GREY), BLACK, m(1, GREY), m(2, GREY));
-    p_.setBgPalette(3, m(0, ORANGE), BLACK, m(1, ORANGE), m(2, AMBER));
-    p_.setBgPalette(4, m(0, BLUE), m(2, MAGENTA), m(2, GREEN), m(2, CYAN));
     p_.setBgPalette(5, BLACK, m(0, GREY), m(1, GREY), m(2, AMBER));
     p_.setBgPalette(6, m(0, GREY), BLACK, m(1, GREY), m(2, AMBER));
   }
@@ -113,8 +129,9 @@ public:
     if (id >= ITEM_ID && id < ITEM_ID + 3) {
       tr.sound = uint8_t(id - ITEM_ID);
       char b[32];
-      snprintf(b, sizeof b, "IN GOES THE %s CARTRIDGE", ITEMS[tr.sound]);  // the kits: NES, C64, Amiga
-      say(b, "THE MACHINE SOUNDS DIFFERENT");
+      snprintf(b, sizeof b, "IN GOES THE %s CARTRIDGE", ITEMS[tr.sound]);
+      say(b, MOODS[tr.sound]);
+      palettes();  // the cellar changes with it
       band_.preview(groove::DRUMS, groove::KICK | groove::HAT);
       return true;
     }
@@ -311,7 +328,8 @@ private:
                                                "",                           "",                         "THE FLYWHEEL. IT STARTS IT.",
                                                ""};
   static constexpr const char* USES[4] = {"THUMP!", "PSSSHHT!", "BZZZT!", "ZAP!"};
-  static constexpr const char* ITEMS[3] = {"NES", "C64", "A500"};
+  static constexpr const char* ITEMS[3] = {"HOT", "ION", "GOO"};
+  static constexpr const char* MOODS[3] = {"THE BOILER ROARS", "THE COILS CRACKLE", "SOMETHING BUBBLES"};
   static constexpr int ITEM_ICON[3] = {1, 5, 4};  // the arcade's, the modem's, the jet's
   // where the scientist stands to work each part (screen x of his left edge)
   static constexpr int16_t STAND[SPOTS] = {88, 136, 20, 44, 72, 136, 72, 136, 196, -1};

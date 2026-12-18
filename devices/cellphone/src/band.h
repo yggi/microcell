@@ -16,6 +16,7 @@
 #include <cstring>
 
 #include <microcell/chip/chip.h>
+#include <microcell/chip/macro.h>
 #include <microcell/chip/presets.h>
 #include <microcell/groove/sim.h>
 #include <microcell/groove/tracks.h>
@@ -25,6 +26,7 @@
 #include "foley.h"
 #include "glitch.h"
 #include "line.h"
+#include "sounds.h"
 
 namespace cellphone {
 
@@ -88,6 +90,8 @@ public:
   // Not picked up, the ringtone rings out as its own two bars. All of it pattern-level (steps
   // replayed, levels, one filter on the mix): no audio is recorded.
   enum Call : uint8_t { NO_CALL = 0, RINGING, ANSWER, DROP, SPEAKER, MAILBOX };
+  // Ringing, the phone is heard over everything: the band ducks to a quarter, the ring loud.
+  static constexpr int32_t RING_DUCK = LIFE / 4, RING_GAIN = 40, TALK_GAIN = 14;
   void ring() { ringAsked_ = true; }
   void pickUp(Call how) {
     if (how >= ANSWER && how <= MAILBOX) pickAsked_ = how;
@@ -108,28 +112,29 @@ public:
   void flash() { flashAsked_ = true; }
   void setContrast(uint8_t c) { contrast_ = c > 4 ? 4 : c; }
   bool rolling() const { return step_ < rollEnd_; }
-  // The antenna (a wire on GPIO27, read as captouch): a hand near it bends the pitch up like a
-  // theremin's, 0 (no hand) .. 255 (touching) = 0 .. BEND_SEMIS semitones, gliding. It bends the
-  // open app's track if that one plays notes (BASS CHORDS MELODY ARPS), else, and at home, all four.
-  static constexpr float BEND_SEMIS = 12.0f;
-  void setBend(uint8_t v) { bend_ = v; }
-  float bendSemis() const { return bendNow_ * BEND_SEMIS / 255.0f; }
-  static bool pitched(int t) { return t == groove::BASS || t == groove::CHORDS || t == groove::MELODY || t == groove::ARPS; }
-  bool bends(int t) const {
+  // The antenna (a wire on GPIO27, read as captouch): how near a hand is, 0 (none) .. 255
+  // (touching), gliding. Each app has its own effect (sounds.h: its track's antenna macro, or its
+  // own synth's knobs pushed); at home the whole band bends, a theremin's octave at most.
+  void setAntenna(uint8_t v) { antenna_ = v; }
+  float antennaNow() const { return antennaNow_ / 255.0f; }
+  // A track's antenna macro, or nullptr: the open app's own; at home, every pitched track's bend.
+  const mc::chip::Macro* antennaMacro(int t) const {
     const int f = solo_;
-    return pitched(t) && (f < 0 || !pitched(f) || f == t);
+    if (f < 0) return sounds::pitched(t) ? &sounds::HOME_ANTENNA : nullptr;
+    if (t != f) return nullptr;
+    const sounds::Sound& snd = sounds::soundOf(t, sim.tracks[t].sound);
+    return snd.antenna.name ? &snd.antenna : nullptr;
   }
+  // The open app's screen broken, how far its cracks are open (0..255): its own voice breaks up too.
+  void setCrackVoice(uint8_t v) { crackVoice_ = v; }
+  // How far the shell's macro `slot` (sounds::Slot) of track t is turned now, 0..1 (tests).
+  float macroAmount(int t, int slot) const { return patch_[t].amount(slot); }
+  float macroOffset(int t, uint8_t target) const { return patch_[t].offset(target); }
 
   // Every app closed, at once (the start screen).
   void silence() {
     for (int t = 0; t < TRACKS; ++t) open_[t] = false, life_[t] = 0;
   }
-  // The tune ended gracefully: from the next bar, a bar on the dominant (V7), then the tonic (I) on
-  // the one, struck once by bass, chords and drums; then every app fades out and closes. Opening
-  // any app on the way calls it off.
-  void sleep() { sleepAsked_ = true; }
-  bool sleeping() const { return sleepAsked_ || (sleepPhase_ != AWAKE && sleepPhase_ != ASLEEP); }
-
   Band() {
     for (int t = 0; t < TRACKS; ++t) open_[t] = true, life_[t] = LIFE, soloGain_[t] = LIFE, callGain_[t] = LIFE;
   }
@@ -141,6 +146,8 @@ public:
       chip_[t].setVolume(0.6f);
       applied_[t] = 0xFF;
       mutedSeen_[t] = false;
+      patch_[t].touch();
+      for (int& v : ownApplied_[t]) v = -1;
     }
     ui_.reset();
     mc::chip::applyRhythmPreset(ui_, 0);  // the NES kit's hat, short and bright: a click
@@ -175,6 +182,7 @@ public:
       sim = pending_;
       hasPending_.store(false, std::memory_order_relaxed);
       for (auto& c : chip_) c.allNotesOff();
+      for (auto& pt : patch_) pt.touch();
       dialup_.restart();
       clock_.restart();
       applySounds();
@@ -182,24 +190,18 @@ public:
       playStep(0);
     }
     applySounds();
-    theremin();
+    macros();
     clock_.set(sim.settings);
     dialup_.setStepLength((clock_.length(0) + clock_.length(1)) / 2);
     touchSounds();
-    bool anyOpen = false;
-    for (int t = 0; t < TRACKS; ++t) anyOpen |= open_[t];
-    if (sleepAsked_) sleepPhase_ = ASKED, sleepAsked_ = false;
-    if (sleepPhase_ != AWAKE && anyOpen) sleepPhase_ = AWAKE;  // woken, or the cadence called off
-    const bool holding = sleepPhase_ == ASKED || sleepPhase_ == CADENCE || sleepPhase_ == FINAL;
     for (int t = 0; t < TRACKS; ++t) {
-      if (holding) continue;  // the cadence plays the apps out as they are
       if (open_[t]) life_[t] = life_[t] + FADE_IN > LIFE ? LIFE : life_[t] + FADE_IN;
       else life_[t] = life_[t] > fadeOut() ? life_[t] - fadeOut() : 0;
     }
     const int solo = solo_;
     if (ringTail_ && call_ == NO_CALL) --ringTail_;
-    for (int t = 0; t < TRACKS; ++t) {  // a dropped call: all but the drums out, in 16 ms
-      const int32_t want = call_ == DROP && t != groove::DRUMS ? 0 : LIFE;
+    for (int t = 0; t < TRACKS; ++t) {  // a dropped call: all but the drums out, in 16 ms; ringing, all ducked
+      const int32_t want = call_ == DROP && t != groove::DRUMS ? 0 : (call_ == RINGING ? RING_DUCK : LIFE);
       int32_t& g = callGain_[t];
       g = g < want ? (g + LIFE / 8 > want ? want : g + LIFE / 8) : (g - LIFE / 8 < want ? want : g - LIFE / 8);
     }
@@ -231,7 +233,7 @@ public:
       }
       if (call_ != NO_CALL || ringTail_) {  // the ringtone, the caller, the beep
         ring_.render(scratch_, k);
-        mc::mix::add(bus + done, scratch_, k, 14);
+        mc::mix::add(bus + done, scratch_, k, call_ == RINGING ? RING_GAIN : TALK_GAIN);
       }
       ui_.render(scratch_, k);
       dtmf_.add(scratch_, k, 0.22f);
@@ -291,35 +293,13 @@ private:
     void allNotesOff() { i.allNotesOff(); }
   };
 
-  enum SleepPhase : uint8_t { AWAKE = 0, ASKED, CADENCE, FINAL, ASLEEP };
-  int32_t fadeOut() const { return sleepPhase_ == ASLEEP ? FADE_OUT * 4 : FADE_OUT; }  // after the cadence: 2 s
+  int32_t fadeOut() const { return FADE_OUT; }
 
   void playStep(uint32_t step) {
     step_ = step;
-    groove::Settings s = sim.settings;
-    const int bar = int((step / 16) % groove::LOOP_BARS);
-    if (step % 16 == 0) {  // the cadence moves on bar lines
-      if (sleepPhase_ == ASKED) sleepPhase_ = CADENCE;
-      else if (sleepPhase_ == CADENCE) sleepPhase_ = FINAL;
-      else if (sleepPhase_ == FINAL) sleepPhase_ = ASLEEP, silenceAll();
-    }
-    if (sleepPhase_ == ASLEEP) return;
+    const groove::Settings& s = sim.settings;
     callStep(step);
     if (flashAsked_.exchange(false)) rollBase_ = step, rollEnd_ = step + 4;
-    if (sleepPhase_ == CADENCE) s.loop.bar[bar] = {4, groove::SEVENTH};
-    if (sleepPhase_ == FINAL) {
-      s.loop.bar[bar] = {0, groove::TRIAD};
-      if (step % 16 != 0) return;  // the last chord rings out
-      for (int t = 0; t < TRACKS; ++t) {
-        const groove::Track& tr = sim.tracks[t];
-        if (tr.mute || tr.level == 0 || closed(t)) continue;
-        groove::Track last = tr;
-        memset(last.pattern, 0, sizeof last.pattern);
-        last.pattern[0] = t == groove::DRUMS ? uint8_t(groove::KICK | groove::ZAP) : (t == groove::NOISE ? 0 : 1);
-        if (playOn(t, last, s, step)) ++hits_[t];
-      }
-      return;
-    }
     for (int t = 0; t < TRACKS; ++t) {
       const groove::Track& tr = sim.tracks[t];
       if (tr.mute || tr.level == 0 || closed(t)) {
@@ -355,7 +335,7 @@ private:
     const int n = groove::chordNotes(s, chord, 5, ns);
     if (ringAsked_ && call_ == NO_CALL && step % 16 == 0) {
       ringAsked_ = false;
-      if (sleepPhase_ == AWAKE) call_ = RINGING, callStart_ = step, callEnd_ = step + 32, ringPreset(RING_PRESET);
+      call_ = RINGING, callStart_ = step, callEnd_ = step + 32, ringPreset(RING_PRESET);
     }
     const uint8_t how = pickAsked_.exchange(NO_CALL);
     if (how != NO_CALL && call_ == RINGING) {
@@ -422,21 +402,6 @@ private:
       out[i] = int16_t(y);
     }
   }
-  // The antenna's bend onto the instruments that play notes, each block (after applySounds, which
-  // may have put a preset's bend range back).
-  void theremin() {
-    bendNow_ += (float(bend_) - bendNow_) * 0.25f;  // ~7 ms: the antenna's reading is smoothed already
-    if (bendNow_ < 0.05f) bendNow_ = 0;
-    const float semis = bendSemis();
-    for (int t = 0; t < TRACKS; ++t) {
-      if (!pitched(t)) continue;
-      const float b = bends(t) ? semis : 0.0f;
-      if (t == groove::BASS) keytone_.setBend(b);
-      chip_[t].setMelodyParam(mc::chip::MP_BEND_RANGE, BEND_SEMIS);
-      chip_[t].setMelodyParam(mc::chip::MP_BEND_STEPS, 0);
-      chip_[t].bend(int16_t(b / BEND_SEMIS * 8191.0f));
-    }
-  }
   // Speakerphone: a narrow band round 1 kHz, opening up and up to the full mix over the call.
   void speaker(int16_t* out, size_t n) {
     const float open = callProgress() / 255.0f, wet = 1.0f - open * open;
@@ -487,120 +452,88 @@ private:
     return out.any;
   }
 
-  // Asleep: every app told closed (the shell's own minute is cleared by the shell), fading out.
-  void silenceAll() {
-    for (int t = 0; t < TRACKS; ++t) open_[t] = false;
-  }
-
-  // A track's sound, when it changed: its chip preset; then its knobs over it (the pitched roles:
-  // cutoff, resonance, filter envelope, decay, each 128 as the preset has it, 0 and 255 half the
-  // parameter's range below and above).
+  // The phone's own DTMF line: the DIALTONE pads' knobs, when they changed. (The chips' sounds and
+  // the other own synths follow their tracks in macros(), every block.)
   void applySounds() {
-    using namespace mc::chip;
-    static const uint8_t KNOB_PARAM[groove::KNOBS] = {MP_CUTOFF, MP_RESONANCE, MP_FILTER_ENV, MP_DECAY};
-    for (int t = 0; t < TRACKS; ++t) {
-      const groove::Track& tr = sim.tracks[t];
-      const uint8_t s = tr.sound % 3;
-      if (t == groove::OFFICE) {  // the machines: PAPER, INK, the room
-        if (s != applied_[t] || appliedKnob_[t][0] != tr.knob[0] || appliedKnob_[t][1] != tr.knob[1])
-          applied_[t] = s, appliedKnob_[t][0] = tr.knob[0], appliedKnob_[t][1] = tr.knob[1], foley_.setMacros(tr.knob[0], tr.knob[1], s);
-        continue;
-      }
-      if (t == groove::BASS && s == 0) {  // the phone's own DTMF line: the DIALTONE pads' knobs
-        bool k = s != applied_[t];
-        for (int i = 0; i < groove::KNOBS; ++i) k |= appliedKnob_[t][i] != tr.knob[i];
-        if (k) {
-          applied_[t] = s;
-          for (int i = 0; i < groove::KNOBS; ++i) appliedKnob_[t][i] = tr.knob[i];
-          keytone_.setKnobs(tr.knob[0], tr.knob[1], tr.knob[2], tr.knob[3]);
-          chip_[t].allNotesOff();
-        }
-        continue;
-      }
-      if (t == groove::NOISE) {  // the modem: BAUD, ENCODING, the line
-        if (s != applied_[t] || appliedKnob_[t][0] != tr.knob[0] || appliedKnob_[t][1] != tr.knob[1])
-          applied_[t] = s, appliedKnob_[t][0] = tr.knob[0], appliedKnob_[t][1] = tr.knob[1], dialup_.setMacros(tr.knob[0], tr.knob[1], s);
-        continue;
-      }
-      const uint8_t preset = groove::soundPreset(groove::Role(t), s);
-      bool knobs = s != applied_[t];
-      if (s != applied_[t]) {
-        applied_[t] = s;
-        if (t == groove::DRUMS) applyRhythmPreset(chip_[t], preset);
-        else applyMelodyPreset(chip_[t], preset);
-        if (t == groove::BASS) chip_[t].setMelodyParam(MP_GLIDE, 0.05f);  // what a slide glides by
-      }
-      if (t == groove::DRUMS) {  // the lab's coils: the kit's pitch (+-12 semitones) and decay (+-1)
-        if (!knobs && appliedSlide_[0] == tr.slide[0] && appliedSlide_[1] == tr.slide[1]) continue;
-        appliedSlide_[0] = tr.slide[0], appliedSlide_[1] = tr.slide[1];
-        chip_[t].setRhythmParam(RP_PITCH, rhythmPresetValue(preset, RP_PITCH) + (tr.slide[0] - 128) * 12 / 128.0f);
-        chip_[t].setRhythmParam(RP_DECAY, rhythmPresetValue(preset, RP_DECAY) + (tr.slide[1] - 128) / 128.0f);
-        continue;
-      }
-      if (t == groove::ARPS) {  // the plane's THROTTLE and FLAPS (knobs 2 and 3 are the arp's, in the groove)
-        if (knobs || appliedKnob_[t][0] != tr.knob[0] || appliedKnob_[t][1] != tr.knob[1]) {
-          appliedKnob_[t][0] = tr.knob[0], appliedKnob_[t][1] = tr.knob[1];
-          planeMacros(chip_[t], preset, s, tr.knob[0] / 255.0f, tr.knob[1] / 255.0f);
-        }
-        continue;
-      }
-      for (int k = 0; k < groove::KNOBS; ++k) knobs |= appliedKnob_[t][k] != tr.knob[k];
-      if (t == groove::MELODY) knobs |= appliedLush_ != lush_ || (lush_ >= LUSH_MAX && appliedBpm_ != sim.settings.bpm);
-      if (!knobs) continue;
-      for (int k = 0; k < groove::KNOBS; ++k) {
-        appliedKnob_[t][k] = tr.knob[k];
-        const uint8_t param = KNOB_PARAM[k];
-        const ParamRange& r = MELODY_RANGES[param];
-        float v = melodyPresetValue(preset, param) + (tr.knob[k] - 128) / 128.0f * (r.hi - r.lo) * 0.5f;
-        chip_[t].setMelodyParam(param, v);
-      }
-      if (t == groove::MELODY) lushOver(chip_[t], preset);
-      if (t == groove::BASS && melodyPresetValue(preset, MP_FILTER) == FILTER_OFF) chip_[t].setMelodyParam(MP_FILTER, FILTER_LP);
-    }
+    const groove::Track& tr = sim.tracks[groove::BASS];
+    const uint8_t s = tr.sound % 3;
+    bool k = s != applied_[groove::BASS];
+    for (int i = 0; i < groove::KNOBS; ++i) k |= appliedKnob_[groove::BASS][i] != tr.knob[i];
+    if (!k) return;
+    if (s == 0 && applied_[groove::BASS] != 0) chip_[groove::BASS].allNotesOff();  // over to the line
+    applied_[groove::BASS] = s;
+    for (int i = 0; i < groove::KNOBS; ++i) appliedKnob_[groove::BASS][i] = tr.knob[i];
+    keytone_.setKnobs(tr.knob[0], tr.knob[1], tr.knob[2], tr.knob[3]);
   }
 
-  // The jets' planes (the ARPS track's sound) and their two macros, 0..1 each (0.5 as built):
-  //   PROP    THROTTLE revs the engine (pulse width wobbling faster, deeper; longer notes),
-  //           FLAPS down darken it (the cutoff falls)
-  //   JET     THROTTLE spools up (each note sweeps up to an octave, faster), FLAPS whistle
-  //           (resonance up, the cutoff down)
-  //   ROCKET  THROTTLE burns (crushed, rougher), FLAPS swoop (glide between notes, vibrato)
-  void planeMacros(mc::chip::Chip& c, uint8_t preset, uint8_t plane, float throttle, float flaps) {
+  // Track t's patch: its sound's preset and macros on their slots, their amounts from the track's
+  // knobs, the coils, the antenna and the cracks. Written to the chip when something changed.
+  void patchFor(int t) {
     using namespace mc::chip;
-    auto base = [&](uint8_t p) { return melodyPresetValue(preset, p); };
-    switch (plane % 3) {
-      case 0:
-        c.setMelodyParam(MP_PWM_DEPTH, 0.05f + throttle * 0.3f);
-        c.setMelodyParam(MP_PWM_RATE, 0.5f + throttle * 7.5f);
-        c.setMelodyParam(MP_DECAY, base(MP_DECAY) + (throttle - 0.5f) * 20.0f);
-        if (base(MP_FILTER) == FILTER_OFF) c.setMelodyParam(MP_FILTER, FILTER_LP);
-        c.setMelodyParam(MP_CUTOFF, 0.95f - flaps * 0.7f);
-        break;
-      case 1:
-        c.setMelodyParam(MP_SWEEP, throttle * 12.0f);
-        c.setMelodyParam(MP_SWEEP_TIME, 24.0f - throttle * 18.0f);
-        if (base(MP_FILTER) == FILTER_OFF) c.setMelodyParam(MP_FILTER, FILTER_LP);
-        c.setMelodyParam(MP_RESONANCE, 0.1f + flaps * 0.75f);
-        c.setMelodyParam(MP_CUTOFF, 0.9f - flaps * 0.5f);
-        break;
-      default:
-        c.setMelodyParam(MP_CRUSH, throttle * 0.7f);
-        c.setMelodyParam(MP_GLIDE, flaps * 0.25f);
-        c.setMelodyParam(MP_VIB_DEPTH, base(MP_VIB_DEPTH) + flaps * 0.8f);
-        break;
+    const groove::Track& tr = sim.tracks[t];
+    const sounds::Sound& snd = sounds::soundOf(t, tr.sound);
+    Patch& p = patch_[t];
+    p.setPreset(&snd.preset, t == groove::DRUMS);
+    for (int k = 0; k < groove::KNOBS; ++k) {
+      p.setMacro(sounds::KNOB0 + k, snd.knob[k].name ? &snd.knob[k] : nullptr);
+      p.setAmount(sounds::KNOB0 + k, tr.knob[k] / 255.0f);
     }
+    for (int k = 0; k < groove::Track::SLIDES; ++k) {
+      p.setMacro(sounds::SLIDE0 + k, snd.slide[k].name ? &snd.slide[k] : nullptr);
+      p.setAmount(sounds::SLIDE0 + k, tr.slide[k] / 255.0f);
+    }
+    p.setMacro(sounds::ANTENNA, antennaMacro(t));
+    p.setAmount(sounds::ANTENNA, antennaNow_ / 255.0f);
+    const bool cracked = solo_ == t && crackNow_ > 0;
+    p.setMacro(sounds::CRACK, cracked && snd.crack.name ? &snd.crack : nullptr);
+    p.setAmount(sounds::CRACK, crackNow_ / 255.0f);
+    const bool lush = t == groove::MELODY && (appliedLush_ != lush_ || (lush_ >= LUSH_MAX && appliedBpm_ != sim.settings.bpm));
+    if (lush) p.touch();
+    if (p.apply(chip_[t]) && t == groove::MELODY) lushOver(chip_[t]);
+  }
+
+  // The performance macros, each block: the antenna and the cracks glide, then every chip's patch
+  // follows them; the own synths take theirs as knobs (the phone's line its bend).
+  void macros() {
+    antennaNow_ += (float(antenna_) - antennaNow_) * 0.25f;  // ~7 ms: the antenna's reading is smoothed already
+    if (antennaNow_ < 0.05f) antennaNow_ = 0;
+    crackNow_ += (float(crackVoice_) - crackNow_) * 0.1f;
+    if (crackNow_ < 0.5f) crackNow_ = 0;
+    for (int t = 0; t < TRACKS; ++t)
+      if (t != groove::NOISE && t != groove::OFFICE) patchFor(t);
+    keytone_.setBend(patch_[groove::BASS].offset(mc::chip::T_BEND));
+    ownSynth(groove::NOISE), ownSynth(groove::OFFICE);
+  }
+  // The modem's line and the office's machines: their knobs, pushed by the antenna and the cracks
+  // while their screen is open.
+  void ownSynth(int t) {
+    const groove::Track& tr = sim.tracks[t];
+    const sounds::App& app = sounds::APPS[t];
+    const bool open = solo_ == t;
+    int k[2];
+    for (int i = 0; i < 2; ++i) {
+      int v = tr.knob[i];
+      if (open) v += int(app.antennaKnob[i] * antennaNow_ / 255.0f + app.crackKnob[i] * crackNow_ / 255.0f);
+      k[i] = v < 0 ? 0 : (v > 255 ? 255 : v);
+    }
+    const uint8_t s = tr.sound % 3;
+    if (s == ownApplied_[t][2] && k[0] == ownApplied_[t][0] && k[1] == ownApplied_[t][1]) return;
+    ownApplied_[t][0] = k[0], ownApplied_[t][1] = k[1], ownApplied_[t][2] = s;
+    if (t == groove::NOISE) dialup_.setMacros(uint8_t(k[0]), uint8_t(k[1]), s);
+    else foley_.setMacros(uint8_t(k[0]), uint8_t(k[1]), s);
   }
 
   // The lush form over the melody's preset (see setLush).
-  void lushOver(mc::chip::Chip& c, uint8_t preset) {
+  // Over the patch, after every write of it.
+  void lushOver(mc::chip::Chip& c) {
     using namespace mc::chip;
     const uint8_t l = lush_;
     appliedLush_ = l, appliedBpm_ = sim.settings.bpm;
-    c.setMelodyParam(MP_VIB_DEPTH, melodyPresetValue(preset, MP_VIB_DEPTH) + (l >= 1 ? 0.25f : 0.0f));
-    c.setMelodyParam(MP_RELEASE, melodyPresetValue(preset, MP_RELEASE) + l * 6.0f);
-    c.setMelodyParam(MP_PLAY_MODE, l >= 3 ? float(PLAY_ECHO) : (l >= 2 ? float(PLAY_UNISON) : melodyPresetValue(preset, MP_PLAY_MODE)));
-    c.setMelodyParam(MP_DETUNE, l >= 2 ? 16.0f : melodyPresetValue(preset, MP_DETUNE));
-    c.setMelodyParam(MP_PWM_DEPTH, l >= 3 ? 0.18f : melodyPresetValue(preset, MP_PWM_DEPTH));
+    if (!l) return;
+    c.setMelodyParam(MP_VIB_DEPTH, c.melodyParam(MP_VIB_DEPTH) + 0.25f);
+    c.setMelodyParam(MP_RELEASE, c.melodyParam(MP_RELEASE) + l * 6.0f);
+    if (l >= 2) c.setMelodyParam(MP_PLAY_MODE, l >= 3 ? float(PLAY_ECHO) : float(PLAY_UNISON)), c.setMelodyParam(MP_DETUNE, 16.0f);
+    if (l >= 3) c.setMelodyParam(MP_PWM_DEPTH, 0.18f);
     const int echo = int(60.0f * 60.0f / float(sim.settings.bpm ? sim.settings.bpm : 100) * 0.75f);  // a dotted eighth, in 60 Hz frames
     c.setMelodyParam(MP_ECHO_DELAY, float(echo < 1 ? 1 : (echo > 30 ? 30 : echo)));
   }
@@ -689,13 +622,12 @@ private:
   volatile uint8_t light_ = 255, contrast_ = 2;
   std::atomic<bool> flashAsked_{false};
   volatile uint32_t rollBase_ = 0, rollEnd_ = 0;
-  float lightNow_ = 255, perfLow_ = 0, perfBand_ = 0, bendNow_ = 0;
-  volatile uint8_t bend_ = 0;
+  float lightNow_ = 255, perfLow_ = 0, perfBand_ = 0, antennaNow_ = 0, crackNow_ = 0;
+  volatile uint8_t antenna_ = 0, crackVoice_ = 0;
+  mc::chip::Patch patch_[TRACKS];
+  int ownApplied_[TRACKS][3] = {};
   uint16_t uiQueue_[UI_QUEUE] = {};
-  std::atomic<bool> sleepAsked_{false};
-  volatile uint8_t sleepPhase_ = AWAKE;
   uint16_t appliedKnob_[TRACKS][groove::KNOBS];
-  uint16_t appliedSlide_[groove::Track::SLIDES] = {0xFFFF, 0xFFFF};
   int32_t soloGain_[TRACKS];
   volatile int8_t solo_ = -1;
   volatile uint8_t lush_ = 0, broken_ = 0;

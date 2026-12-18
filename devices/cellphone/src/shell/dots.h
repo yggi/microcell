@@ -43,6 +43,8 @@ static const Small SMALL[] = {
     {')', "010001001001010"},
 };
 inline const char* small(char c) {
+  if (c == 'm') return "000000111111101";  // a chord's minor and flat stay lower case
+  if (c == 'b') return "100100110101110";
   if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
   for (const Small& g : SMALL)
     if (g.c == c) return g.rows;
@@ -106,10 +108,10 @@ public:
   // --- showing it ---
   // Turns what was drawn into the tiles, writing only those that changed and marking their cells
   // at screen pixel (sx, sy). LCD (`lcd`): any colour is "on"; dots come on in two frames and go out
-  // over GHOST frames; the grid's gap in each dot's corner. Otherwise a dot shows its colour.
-  // Returns the tiles rewritten.
+  // over GHOST frames; the grid's gap in each dot's corner. Otherwise a dot shows its colour (with
+  // `grid`, the gap too: a colour LCD, its colour 0 the glass). Returns the tiles rewritten.
   static constexpr uint8_t GHOST = 6;
-  int commit(Ppu& p, tiles::Chr& chr, int sx, int sy, bool lcd) {
+  int commit(Ppu& p, tiles::Chr& chr, int sx, int sy, bool lcd, bool grid = false) {
     for (int i = 0; i < DW * DH; ++i) {
       if (!lcd) {
         shown_[i] = want_[i];
@@ -129,7 +131,7 @@ public:
           uint16_t w = 0;
           for (int px = 0; px < TILE; ++px) {
             uint8_t c = row[px / 2];
-            if (lcd && (r & 1) && (px & 1)) c = 0;  // the grid
+            if ((lcd || grid) && (r & 1) && (px & 1)) c = 0;  // the grid
             w = uint16_t(w | (c << (14 - 2 * px)));
           }
           words[r] = w;

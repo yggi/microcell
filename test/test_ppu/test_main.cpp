@@ -168,6 +168,24 @@ void test_colour_keyed_front_shows_the_back_through_colour_0() {
   assertPushedIsFull(ppu);
 }
 
+// A raster split: one palette, two sets of colours, the line between them a cell row; only the
+// cells it changes are pushed again.
+void test_a_palette_split_changes_colours_above_a_row() {
+  ppu.fill(Ppu::BACK, 0, 0, COLS, ROWS, cell(1, 1));  // colour 3 everywhere, palette 1
+  flushInto(ppu);
+  const uint16_t own = px(4, 100);
+  ppu.setBgPaletteAbove(5, 1, BLACK, 0x06, 0x16, WHITE);
+  TEST_ASSERT_EQUAL(5 * COLS, flushInto(ppu));
+  TEST_ASSERT_EQUAL_HEX16(rgb565(MASTER_RGB[WHITE]), px(4, 4));  // row 0: the split's colours
+  TEST_ASSERT_EQUAL_HEX16(own, px(4, 100));                       // row 12: its own
+  TEST_ASSERT_EQUAL_HEX16(own, px(4, 40));                        // row 5, the split's row: its own
+  assertPushedIsFull(ppu);
+  ppu.setBgPaletteAbove(0, 1, 0, 0, 0, 0);  // ended
+  flushInto(ppu);
+  TEST_ASSERT_EQUAL_HEX16(own, px(4, 4));
+  assertPushedIsFull(ppu);
+}
+
 void test_cycle_rotates_colours_1_to_3() {
   ppu.setBgPalette(3, BLACK, 0x01, 0x02, 0x03);
   ppu.cycle(3);
@@ -203,6 +221,7 @@ int main() {
   RUN_TEST(test_bands_scroll_separately);
   RUN_TEST(test_the_front_layer_covers_the_back_except_tile_0);
   RUN_TEST(test_colour_keyed_front_shows_the_back_through_colour_0);
+  RUN_TEST(test_a_palette_split_changes_colours_above_a_row);
   RUN_TEST(test_cycle_rotates_colours_1_to_3);
   RUN_TEST(test_a_wipe_replaces_cells_in_steps);
   RUN_TEST(test_touch_tile_redraws_a_ram_tile);

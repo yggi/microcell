@@ -233,9 +233,9 @@ void serialCommands() {
     else if (!strcmp(line, "calibrate")) prefs.remove("touchcalp"), restart("calibrating");
     else if (!strcmp(line, "test")) handset.runTest();
     else if (!strcmp(line, "antenna"))
-      Serial.printf("cellphone antenna: raw %u, baseline %.0f, a touch's rise %.0f, closeness %.2f, bend %.1f semitones\n",
+      Serial.printf("cellphone antenna: raw %u, baseline %.0f, a touch's rise %.0f, closeness %.2f, as the band has it %.2f\n",
                     unsigned(antenna.rawCount()), antenna.proximity().baseline(), antenna.proximity().touchRise(),
-                    antenna.closeness(), band->bendSemis());
+                    antenna.closeness(), band->antennaNow());
     else if (!strcmp(line, "antenna again")) antenna.recalibrate(), Serial.println("cellphone antenna: hands away, measuring");
     else if (!strcmp(line, "budget"))
       Serial.printf("cellphone budget: render %u us (at most %u) of %u us a block = %d%% of a core; voices %u now, %u at most\n",

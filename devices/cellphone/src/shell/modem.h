@@ -1,7 +1,8 @@
 #pragma once
 // The modem: a data session to a bulletin board, and the noise and ambience of the groove are
-// its line (dialup.h plays the NOISE track). A terminal on top shows the session; under it the
-// modem's front panel lights (HS AA CD OH RD SD TR MR), the BAUD and ENCODING knobs and the LINE
+// its line (dialup.h plays the NOISE track). A monitor on top shows the session, the terminal's
+// status line at its foot (state, time online, speed); under it the modem's case, its vent and
+// badge and its round front panel lamps (HS AA CD OH RD SD TR MR), the BAUD and ENCODING knobs and the LINE
 // switch, the packet being sent (two bytes, sixteen bits: the track's sixteen steps, each a
 // quiet carrier 0, a burst 1 or a long burst = held), and the AT commands as keys:
 //
@@ -23,7 +24,7 @@ using namespace mc::ppu;
 
 class Modem {
 public:
-  static constexpr int TERM_ROW = 2, TERM_H = 15, LINES = TERM_H - 2, LINE_W = 26;
+  static constexpr int TERM_ROW = 2, TERM_H = 15, LINES = TERM_H - 3, LINE_W = 26;  // the last row: the status line
   static constexpr int LED_ROW = 18, KNOB_ROW = 21, BITS_ROW = 27, KEYS_ROW = 32;
   static constexpr int BAUD_ID = 0, ENC_ID = 1, LINE_ID = 2, BIT_ID = 8, CMD_ID = 32;
 
@@ -37,9 +38,9 @@ public:
   void palettes() {
     using namespace look;
     p_.setBgPalette(1, BLACK, m(0, GREEN), m(1, GREEN), m(2, LIME));  // the terminal
-    p_.setBgPalette(2, m(1, GREY), BLACK, m(0, GREY), WHITE);         // the modem's case
-    p_.setBgPalette(3, BLACK, BLACK, m(1, RED), m(2, RED));           // a light on
-    p_.setBgPalette(4, BLACK, BLACK, m(0, RED), m(0, RED));           // a light off
+    p_.setBgPalette(2, m(1, GREY), BLACK, m(0, GREY), WHITE);         // the monitor and the modem's case
+    p_.setBgPalette(3, m(1, GREY), BLACK, m(0, RED), m(2, RED));      // the lamps on the case: off, lit
+    p_.setBgPalette(4, m(1, GREEN), BLACK, m(0, GREEN), m(2, LIME));  // the terminal's status line
     p_.setBgPalette(5, m(2, GREY), BLACK, m(1, GREY), WHITE);         // the AT keys
     p_.setBgPalette(6, BLACK, m(0, GREY), m(2, CYAN), WHITE);         // bits and knobs
   }
@@ -113,9 +114,10 @@ public:
     const Dialup& line = band_.line();
     const uint8_t st = tr.mute ? uint8_t(Dialup::HUNG_UP) : line.state();
     follow(tr, st);
-    // the terminal
-    block(p_, F, ox + 1, TERM_ROW, 28, TERM_H, 2);
+    // the monitor: a rounded bezel, the terminal, its status line
+    frame(p_, F, ox + 1, TERM_ROW, 28, TERM_H, T::KEY, 2);
     p_.fill(F, ox + 2, TERM_ROW + 1, LINE_W, LINES, cell(' ', 1));
+    statusLine(ox, tr, st, frames);
     for (int l = 0; l < LINES; ++l) text(p_, F, ox + 2, TERM_ROW + 1 + l, lines_[(head_ + l) % LINES], 1);
     const int last = lastLine();
     if ((frames / 15) % 2) p_.put(F, ox + 2 + int(strlen(lines_[(head_ + last) % LINES])), TERM_ROW + 1 + last, cell(T::SOLID3, 1));
@@ -132,10 +134,12 @@ public:
                         true,
                         true};
     p_.fill(F, ox, LED_ROW, COLS, 3, cell(' ', 2));
+    p_.fill(F, ox + 1, LED_ROW, 12, 1, cell(T::GRILLE, 2));
+    text(p_, F, ox + 14, LED_ROW, "CELL-MODEM 33.6", 2, true);
     for (int i = 0; i < 8; ++i) {
       const int x = ox + 3 + i * 3;
-      p_.put(F, x + 1, LED_ROW, cell(T::SOLID3, on[i] ? 3 : 4));
-      text(p_, F, x, LED_ROW + 1, LEDS[i], 2, true);
+      p_.put(F, x + 1, LED_ROW + 1, cell(on[i] ? T::LAMP_ON : T::LAMP_OFF, 3));
+      text(p_, F, x, LED_ROW + 2, LEDS[i], 2, true);
     }
     // the knobs and the line
     char b[24];
@@ -171,7 +175,7 @@ public:
     // the AT keys
     for (int c = 0; c < Dialup::COMMANDS; ++c) {
       const bool pressed = c == pressedKey_ && keyAge_ < 6;
-      block(p_, F, ox + 1 + c * 6, KEYS_ROW, 5, 4, 5, pressed);
+      frame(p_, F, ox + 1 + c * 6, KEYS_ROW, 5, 4, pressed ? T::KEY_DOWN : T::KEY, 5);
       p_.fill(F, ox + 2 + c * 6, KEYS_ROW + 1, 3, 2, cell(' ', 5));
       textCentered(p_, F, ox + 1 + c * 6, 5, KEYS_ROW + 1 + (pressed ? 1 : 0), Dialup::commandName(c), 5, true);
     }
@@ -192,6 +196,11 @@ private:
   void clear() {
     memset(lines_, 0, sizeof lines_);
     head_ = 0;
+    say("+------------------------+");
+    say("|  C E L L   B B S   (C) |");
+    say("|  NODE 1   24H   ANSI   |");
+    say("+------------------------+");
+    say("");
     say("CELL-MODEM 33600 READY");
     say("OK");
   }
@@ -246,20 +255,42 @@ private:
     say(b);
   }
 
+  // The terminal's status line, dark on green: the state, the time online, the speed.
+  void statusLine(int ox, const groove::Track& tr, uint8_t st, uint32_t frames) {
+    using namespace look;
+    if (st == Dialup::ONLINE && shown_ != Dialup::ONLINE) onlineAt_ = frames;
+    shown_ = st;
+    const int y = TERM_ROW + 1 + LINES;
+    p_.fill(F, ox + 2, y, LINE_W, 1, cell(' ', 4));
+    char b[LINE_W + 1];
+    const uint32_t secs = (frames - onlineAt_) / 30;
+    switch (st) {
+      case Dialup::DIALING: snprintf(b, sizeof b, "DIALING %s", Dialup::NUMBER); break;
+      case Dialup::HANDSHAKE: snprintf(b, sizeof b, "TRAINING  %s", Dialup::encodingName(Dialup::encodingOf(tr.knob[1]))); break;
+      case Dialup::ONLINE:
+        snprintf(b, sizeof b, "ONLINE %02u:%02u  %u %s", unsigned(secs / 60 % 100), unsigned(secs % 60), unsigned(Dialup::baudOf(tr.knob[0])),
+                 Dialup::encodingName(Dialup::encodingOf(tr.knob[1])));
+        break;
+      case Dialup::ESCAPED: snprintf(b, sizeof b, "COMMAND MODE   +++ ATO"); break;
+      default: snprintf(b, sizeof b, "OFFLINE    ATDT TO DIAL"); break;
+    }
+    text(p_, F, ox + 2, y, b, 4, true);
+  }
+
   void knob(int ox, int y, const char* name, uint8_t v) {
     using namespace look;
     p_.fill(F, ox, y, 20, 3, cell(' ', 6));
     text(p_, F, ox + 1, y, name, 6);
-    p_.fill(F, ox + 2, y + 1, 17, 1, cell(T::RULE, 6));
-    p_.put(F, ox + 2 + v * 16 / 255, y + 1, cell(T::SOLID3, 6));
+    const int pos = v * 16 / 255;
+    for (int k = 0; k < 17; ++k) p_.put(F, ox + 2 + k, y + 1, cell(uint16_t(k == pos ? T::SLIDER + 1 : (k < pos ? T::SLIDER + 2 : T::SLIDER)), 6));
   }
 
   Ppu& p_;
   Band& band_;
   char lines_[LINES][LINE_W + 1];
   int head_ = 0, pressedKey_ = -1, keyAge_ = 99, pending_ = 0;
-  uint8_t lastState_ = 0xFF;
-  uint32_t lastStep_ = 0, seq_ = 0;
+  uint8_t lastState_ = 0xFF, shown_ = 0xFF;
+  uint32_t lastStep_ = 0, seq_ = 0, onlineAt_ = 0;
 };
 
 }  // namespace cellphone

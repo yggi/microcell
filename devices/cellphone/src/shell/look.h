@@ -36,7 +36,7 @@ static const App APPS[APP_COUNT] = {
     {"DANCE", m(2, CYAN), m(2, MAGENTA)}, {"JETS", m(2, AMBER), m(1, BLUE)},      {"MODEM", m(1, GREY), m(0, GREY)},
     {"OFFICE", m(3, WOOD), m(1, WOOD)},
 };
-static const App OPTIONS_LOOK = {"OPTIONS", m(2, VIOLET), m(2, AMBER)};  // the bar, Options and About
+static const App OPTIONS_LOOK = {"OPTIONS", m(2, VIOLET), m(0, VIOLET)};  // the bar (its keys' bevel the accent), Options and About
 
 // A Memphis palette.
 inline void memphis(Ppu& p, uint8_t pal, uint8_t face, uint8_t accent) { p.setBgPalette(pal, face, BLACK, accent, WHITE); }
@@ -135,9 +135,9 @@ static constexpr int BAR_ROW = 37, BAR_X[3] = {0, 9, 21}, BAR_W[3] = {9, 12, 9};
 inline int barButton(int x) { return x < BAR_X[1] * TILE ? 0 : (x < BAR_X[2] * TILE ? 1 : 2); }
 // A bar label's icon (an index of T::BAR_ICON), or -1.
 inline int barIcon(const char* label) {
-  static const char* const LABELS[] = {"BACK", "HOME", "FIX", "SLEEP", "CALL", "REDIAL", "SAVE", "ZZZ"};
-  static const int ICONS[] = {0, 1, 2, 3, 4, 5, 6, 3};
-  for (int i = 0; i < 8; ++i)
+  static const char* const LABELS[] = {"BACK", "HOME", "FIX", "POWER", "CALL", "REDIAL", "SAVE"};
+  static const int ICONS[] = {0, 1, 2, 3, 4, 5, 6};
+  for (int i = 0; i < 7; ++i)
     if (strcmp(label, LABELS[i]) == 0) return ICONS[i];
   return -1;
 }
@@ -149,7 +149,7 @@ inline void buttonBar(Ppu& p, int ox, const char* left, const char* middle, cons
       p.fill(F, x, BAR_ROW, BAR_W[i], 3, 0);
       continue;
     }
-    block(p, F, x, BAR_ROW, BAR_W[i], 3, BAR_PAL, pressed == i);
+    frame(p, F, x, BAR_ROW, BAR_W[i], 3, pressed == i ? T::KEY_DOWN : T::KEY, BAR_PAL);
     p.fill(F, x + 1, BAR_ROW + 1, BAR_W[i] - 2, 1, cell(' ', BAR_PAL));
     // the icon, a space when there is room, the label: centred together
     const int icon = barIcon(labels[i]), len = int(strlen(labels[i])), room = BAR_W[i] - 2;

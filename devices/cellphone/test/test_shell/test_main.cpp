@@ -1,9 +1,10 @@
 // The shell driven by a finger and the band it plays, on the computer: what is pushed always
 // equals a full render, the start screen gives way to a push, a tap opens an app through its wipe,
 // the mixer sets levels, a hold breaks the screen into an effect and FIX mends it, untouched
-// apps close, the phone dials a bassline, SLEEP plays a cadence out, the arcade digs for chords, Options changes the shared groove and keeps SIMs through the host.
+// apps close, the phone dials a bassline, POWER switches it off, the arcade digs for chords, Options changes the shared groove and keeps SIMs through the host.
 #include <unity.h>
 
+#include <cmath>
 #include <cstring>
 #include <initializer_list>
 
@@ -471,18 +472,21 @@ void test_phone_dials_a_bassline() {
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
-void test_sleep_plays_a_cadence_and_closes_all() {
+void test_power_switches_the_phone_off() {
   start();
-  tap(BAR_RIGHT, BAR_Y);  // SLEEP
-  frames(2);
-  TEST_ASSERT_TRUE(band.sleeping());
-  for (int t = 0; t < cellphone::Band::TRACKS; ++t) TEST_ASSERT_FALSE(band.closed(t));  // still playing out
-  frames(30 * 12);  // at most three bars at 120, then the tail
-  TEST_ASSERT_FALSE(band.sleeping());
-  for (int t = 0; t < cellphone::Band::TRACKS; ++t) TEST_ASSERT_TRUE(band.closed(t));
-  tap(cardX(0), cardY(0));  // a touch wakes the phone again
+  const uint8_t sound = band.sim.tracks[groove::BASS].pattern[0];
+  hold(40, 28, 25);  // a crack first: switching off mends it
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  tap(BAR_RIGHT, BAR_Y);  // POWER
   frames(10);
+  TEST_ASSERT_EQUAL(Shell::START, shell->screen());
+  TEST_ASSERT_EQUAL(0, shell->cracks());
+  for (int t = 0; t < cellphone::Band::TRACKS; ++t) TEST_ASSERT_TRUE(band.closed(t));  // silent at once
+  tap(120, 200);  // pushed: on again, the groove as it was
+  frames(10);
+  TEST_ASSERT_EQUAL(Shell::HOME, shell->screen());
   TEST_ASSERT_FALSE(band.closed(groove::BASS));
+  TEST_ASSERT_EQUAL(sound, band.sim.tracks[groove::BASS].pattern[0]);
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
@@ -644,28 +648,41 @@ void test_light_and_contrast_play_the_mix() {
 
 void test_antenna_bends_like_a_theremin() {
   start();
+  using mc::chip::T_BEND;
   int16_t buf[cellphone::Band::BLOCK];
+  auto blocks = [&](int n) {
+    for (int i = 0; i < n; ++i) band.render(buf, cellphone::Band::BLOCK);
+  };
   shell->antenna(0.0f);
-  for (int i = 0; i < 20; ++i) band.render(buf, cellphone::Band::BLOCK);
-  TEST_ASSERT_EQUAL_FLOAT(0.0f, band.bendSemis());
-  shell->antenna(1.0f);  // touching: an octave up, gliding there
-  band.render(buf, cellphone::Band::BLOCK);
-  TEST_ASSERT_TRUE(band.bendSemis() > 0.5f && band.bendSemis() < 11.0f);
-  for (int i = 0; i < 40; ++i) band.render(buf, cellphone::Band::BLOCK);
-  TEST_ASSERT_FLOAT_WITHIN(0.1f, cellphone::Band::BEND_SEMIS, band.bendSemis());
-  TEST_ASSERT_EQUAL(255, shell->antennaLevel());
-  shell->antenna(0.0f);
-  for (int i = 0; i < 60; ++i) band.render(buf, cellphone::Band::BLOCK);
-  TEST_ASSERT_EQUAL_FLOAT(0.0f, band.bendSemis());
-  // which tracks bend: the open app's if it plays notes, else (and at home) all four that do
-  band.focus(groove::CHORDS);
-  TEST_ASSERT_TRUE(band.bends(groove::CHORDS));
-  TEST_ASSERT_FALSE(band.bends(groove::MELODY));
-  band.focus(groove::DRUMS);
-  TEST_ASSERT_TRUE(band.bends(groove::MELODY) && band.bends(groove::BASS) && band.bends(groove::ARPS));
-  TEST_ASSERT_FALSE(band.bends(groove::DRUMS));
+  blocks(20);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, band.macroOffset(groove::CHORDS, T_BEND));
+  // at home: a hand at the wire bends the whole band up an octave, gliding there
   band.focus(-1);
-  TEST_ASSERT_TRUE(band.bends(groove::CHORDS) && !band.bends(groove::OFFICE) && !band.bends(groove::NOISE));
+  shell->antenna(1.0f);
+  blocks(1);
+  const float early = band.macroOffset(groove::MELODY, T_BEND);
+  TEST_ASSERT_TRUE(early > 0.5f && early < 11.0f);
+  blocks(40);
+  for (int t : {groove::BASS, groove::CHORDS, groove::MELODY, groove::ARPS}) TEST_ASSERT_FLOAT_WITHIN(0.1f, 12.0f, band.macroOffset(t, T_BEND));
+  TEST_ASSERT_EQUAL(255, shell->antennaLevel());
+  // in an app, its own effect, on its track alone: the arcade's torch shimmers, nothing bends
+  band.focus(groove::CHORDS);
+  blocks(2);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, band.macroOffset(groove::CHORDS, T_BEND));
+  TEST_ASSERT_TRUE(band.macroOffset(groove::CHORDS, mc::chip::T_MOTION) > 0.5f);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, band.macroOffset(groove::MELODY, T_BEND));
+  // the lab's machine charges up: the kit's pitch rises
+  band.focus(groove::DRUMS);
+  blocks(2);
+  TEST_ASSERT_TRUE(band.macroOffset(groove::DRUMS, mc::chip::RHYTHM_TARGET + mc::chip::RP_PITCH) > 5.0f);
+  // the jets' afterburner bends their arps a fifth
+  band.focus(groove::ARPS);
+  blocks(2);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 7.0f, band.macroOffset(groove::ARPS, T_BEND));
+  shell->antenna(0.0f);
+  blocks(60);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, band.macroOffset(groove::ARPS, T_BEND));
+  band.focus(-1);
   // the phone's DTMF line follows: an octave up halves the period (autocorrelation), at any TONE
   auto period = [](uint8_t tone, float semis) {
     cellphone::Keytone k(32000.0f);
@@ -689,7 +706,7 @@ void test_antenna_bends_like_a_theremin() {
   };
   for (uint8_t tone : {uint8_t(128), uint8_t(255)}) {
     const int flat = period(tone, 0), up = period(tone, 12);
-    TEST_ASSERT_INT_WITHIN(2, 146, flat);  // A2's 110 Hz: the body at 220 Hz
+    TEST_ASSERT_INT_WITHIN(3, 291, flat);  // A2's 110 Hz: the body on the note
     TEST_ASSERT_INT_WITHIN(2, flat / 2, up);
   }
 }
@@ -707,6 +724,28 @@ void test_band_plays_in_time() {
   TEST_ASSERT_TRUE(band.hits(groove::DRUMS) > 0);
   TEST_ASSERT_TRUE(band.mixPeak() > 0 || band.peak(groove::BASS) > 0);
   TEST_ASSERT_EQUAL(modemHits, band.hits(groove::NOISE));  // the modem starts muted
+}
+
+// Each app's glass breaks its own way: the lab's into a stutter tuned to repeat hard, and its
+// machine melts down with it (its crack macro on its own voice).
+void test_each_app_breaks_its_own_way() {
+  start();
+  tap(cardX(2), cardY(2));
+  frames(10);
+  TEST_ASSERT_EQUAL(groove::DRUMS, shell->screen());
+  hold(70, 28, 25);  // the flasks' shelf, left
+  TEST_ASSERT_EQUAL(1, shell->cracks());
+  TEST_ASSERT_EQUAL(1, band.glitch.slot[Glitch::STUTTER].on);
+  TEST_ASSERT_EQUAL(160, band.glitch.slot[Glitch::STUTTER].x);
+  int16_t buf[cellphone::Band::BLOCK];
+  for (int i = 0; i < 40; ++i) band.render(buf, cellphone::Band::BLOCK);
+  TEST_ASSERT_TRUE(band.macroOffset(groove::DRUMS, mc::chip::RHYTHM_TARGET + mc::chip::RP_CRUSH) > 0.1f);
+  hold(130, 28, 25);  // the right: the lab's ring modulator, not the home screen's low-pass
+  TEST_ASSERT_EQUAL(1, band.glitch.slot[Glitch::RING].on);
+  TEST_ASSERT_EQUAL(0, band.glitch.slot[Glitch::FILTER].on);
+  tap(120, 39 * 8 + 4);  // FIX
+  for (int i = 0; i < 80; ++i) band.render(buf, cellphone::Band::BLOCK);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, band.macroOffset(groove::DRUMS, mc::chip::RHYTHM_TARGET + mc::chip::RP_CRUSH));
 }
 
 void test_glitch_effects() {
@@ -734,6 +773,23 @@ void test_glitch_effects() {
   int peak = 0;
   for (int i = 2000; i < 4000; ++i) peak = buf[i] > peak ? buf[i] : peak;
   TEST_ASSERT_TRUE(peak < 1000);
+  // ring: a slow carrier all wet takes a steady signal through zero and back
+  g.clear();
+  g.slot[Glitch::RING].on = 1, g.slot[Glitch::RING].x = 0, g.slot[Glitch::RING].y = 255;  // 30 Hz
+  for (int i = 0; i < 4000; ++i) buf[i] = 10000;
+  g.process(buf, 4000, 1000, 32000);
+  int lo = 32767, hi = -32768;
+  for (int i = 0; i < 4000; ++i) lo = buf[i] < lo ? buf[i] : lo, hi = buf[i] > hi ? buf[i] : hi;
+  TEST_ASSERT_TRUE(lo < -9000 && hi > 9000);
+  // warble: a steady tone comes out late and wavering, never louder
+  g.clear();
+  g.slot[Glitch::WARBLE].on = 1, g.slot[Glitch::WARBLE].x = 255, g.slot[Glitch::WARBLE].y = 255;
+  for (int i = 0; i < 4000; ++i) buf[i] = int16_t(8000 * std::sin(i * 0.05));
+  g.process(buf, 4000, 1000, 32000);
+  TEST_ASSERT_EQUAL(0, buf[0]);  // delayed: the tape had nothing on it yet
+  peak = 0;
+  for (int i = 1000; i < 4000; ++i) peak = std::abs(buf[i]) > peak ? std::abs(buf[i]) : peak;
+  TEST_ASSERT_TRUE(peak > 6000 && peak <= 8100);
 }
 
 }  // namespace
@@ -752,7 +808,7 @@ int main() {
   RUN_TEST(test_lab_machine_plays_the_drums);
   RUN_TEST(test_options_change_the_groove_and_keep_sims);
   RUN_TEST(test_phone_dials_a_bassline);
-  RUN_TEST(test_sleep_plays_a_cadence_and_closes_all);
+  RUN_TEST(test_power_switches_the_phone_off);
   RUN_TEST(test_arcade_digs_for_chords);
   RUN_TEST(test_office_processes_paper);
   RUN_TEST(test_dance_rewards_skill);
@@ -762,6 +818,7 @@ int main() {
   RUN_TEST(test_light_and_contrast_play_the_mix);
   RUN_TEST(test_antenna_bends_like_a_theremin);
   RUN_TEST(test_band_plays_in_time);
+  RUN_TEST(test_each_app_breaks_its_own_way);
   RUN_TEST(test_glitch_effects);
   return UNITY_END();
 }
