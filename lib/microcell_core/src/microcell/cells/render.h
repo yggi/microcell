@@ -1,0 +1,834 @@
+// A voice of a parsed core played by keys (yggi/microcell#62, step 3): its notes as cells' renderer sounds them
+// (render.ts createRenderer), so a key pressed here sounds as cells' live player sounds it. Profile 0: a built-in wave as
+// band-limited tables (or a blend of two), a noise, a note's envelope and pitch shape, the voice's grit (crush=,
+// distort=), its filters (lpf=, hpf=, bpf= and their Qs, fixed or moved by a note's tracks), its sends to an echo
+// (delay=, delaytime=) and the reverb (room=), and the mix's left channel, a centred note's.
+//
+// The numbers are `real`, double by default as cells' are (MC_CELLS_REAL=float for a board with a single-precision FPU).
+// The tables are built once, the first time a wave is asked for, about 88 KB of floats each.
+//
+// Lifted from yggi/cells src/engine/render.ts (Auto, waveOf, builtinTerms, blendWave, peakOf, tableFor, Echo, Reverb,
+// Network, Shaper, distortion, crusher, gritOf, filtersOf, sendsOf, envelopeAt, schedule, pitchShape, the renderer's
+// add, sound, filter and render), biquad.ts (Biquad), noise.ts (noise, grainOffset, grainKeyOf), seeded.ts (seeded) and
+// realize.ts (chanceOf) @ v0.37.2; cells is MIT. microcell's devices/voxcell/src/cells_note.h was the first spike of it.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "press.h"
+
+#ifndef MC_CELLS_REAL
+#define MC_CELLS_REAL double
+#endif
+
+namespace mc::cells::render {
+
+using real = MC_CELLS_REAL;
+
+constexpr int BLOCK = 32;           // frames between a filter's coefficients
+constexpr double NOTE_PEAK = 0.35;  // a note's peak per unit of level
+constexpr double NOISE_PEAK = 2.8;
+constexpr double VOICE_GAIN = 0.4;  // a voice's own gain after its filters
+constexpr double ARTICULATION = 0.9;
+constexpr int TABLE = 2048;
+constexpr int MOST_HARMONICS = TABLE / 2 - 1;
+constexpr double NOTE_SLACK = 1e-6;
+constexpr double NOISE_SECONDS = 4;
+constexpr int QUANTUM = 128;  // the shortest echo, in frames
+constexpr double SHARED_ECHO_TIME = 0.375, SHARED_ECHO_FEEDBACK = 0.35, OWN_ECHO_SEND = 0.3;
+constexpr double PI = 3.14159265358979323846;
+// The sound card's master (postgain=) where a piece writes no card: Strudel's default gain (compiler/builtin.ts).
+constexpr double BUILTIN_POSTGAIN = 0.8;
+
+// ---- automation: a parameter's value over time, set, ramped or approaching a target (render.ts Auto)
+
+class Auto {
+ public:
+  enum Kind : uint8_t { Set, Lin, Exp, Target };
+  struct Event {
+    double at, value;
+    Kind kind;
+    double tau = 0;
+  };
+  explicit Auto(double initial = 0) : initial_(initial), start_(initial) {}
+
+  // How far past a frame a point may fall and still be on it (seconds): NOTE_SLACK frames at the render's rate.
+  static double& slack() {
+    static double s = NOTE_SLACK / 48000;
+    return s;
+  }
+  // The note being laid now (a key's), if any: each cut says whose it was.
+  static int& by() {
+    static int b = 0;
+    return b;
+  }
+
+  void cancel(double at) {
+    cuts_.push_back({at, by()});
+    size_t k = 0;
+    while (k < events_.size() && events_[k].at < at) k++;
+    if (k < events_.size()) {
+      const Event n = events_[k];
+      if ((n.kind == Lin || n.kind == Exp) && n.at >= at) {
+        const double t0 = k ? events_[k - 1].at : 0;
+        const double v0 = k ? events_[k - 1].value : initial_;
+        const double x = n.at > t0 ? std::min(1.0, std::max(0.0, (at - t0) / (n.at - t0))) : 1;
+        const double v = n.kind == Exp && v0 > 0 && n.value > 0 ? v0 * std::pow(n.value / v0, x) : v0 + (n.value - v0) * x;
+        events_.resize(k);
+        events_.push_back({at, v, n.kind});
+      } else events_.resize(k);
+    }
+    if (j_ >= static_cast<long>(events_.size())) j_ = static_cast<long>(events_.size()) - 1;
+  }
+  void push(const Event& e) {
+    size_t i = events_.size();
+    while (i > 0 && events_[i - 1].at > e.at) i--;
+    events_.insert(events_.begin() + static_cast<long>(i), e);
+  }
+  size_t cuts() const { return cuts_.size(); }
+
+  // A key let go: what its note `me`, laid from `from` held, laid there, laid where its length `d` puts it (render.ts
+  // Auto.close). `min` the shortest its envelope holds; < 0, a points track, which loses what it laid past its end.
+  void close(int me, size_t since, double from, double d, double min) {
+    double cut = std::numeric_limits<double>::infinity();
+    for (size_t k = since; k < cuts_.size(); k++)
+      if (cuts_[k].by != me && cuts_[k].at > from) cut = std::min(cut, cuts_[k].at);
+    const double end = from + d;
+    if (min < 0) {
+      std::vector<Event> kept;
+      for (const Event& e : events_)
+        if (!(e.at > end && e.at < cut)) kept.push_back(e);
+      events_ = kept;
+    } else {
+      const double open = from + HELD;
+      long i = -1;
+      for (size_t k = 0; k < events_.size(); k++)
+        if (events_[k].kind == Set && std::fabs(events_[k].at - open) < 1e-6) i = static_cast<long>(k);
+      if (i < 0) return;
+      std::vector<Event> far{events_[i]};
+      if (i + 1 < static_cast<long>(events_.size())) {
+        const Event& next = events_[i + 1];
+        if ((next.kind == Lin || next.kind == Exp) && next.at > open) far.push_back(next);
+      }
+      const double shift = open - (from + std::max(d, min));
+      events_.erase(events_.begin() + i, events_.begin() + i + static_cast<long>(far.size()));
+      const Event* prev = nullptr;
+      Event prevE{};
+      for (const Event& f : far) {
+        Event e = f;
+        e.at = f.at - shift;
+        if (e.at < cut) push(e);
+        else {
+          if (prev && prevE.at < cut && f.kind != Set && e.at > prevE.at) {
+            const double x = (cut - prevE.at) / (e.at - prevE.at);
+            const double v = e.kind == Exp && prevE.value > 0 && e.value > 0 ? prevE.value * std::pow(e.value / prevE.value, x) : prevE.value + (e.value - prevE.value) * x;
+            size_t k = 0;
+            while (k < events_.size() && events_[k].at < cut) k++;
+            events_.insert(events_.begin() + static_cast<long>(k), Event{cut, v, e.kind});
+          }
+          break;
+        }
+        prevE = e;
+        prev = &prevE;
+      }
+    }
+    if (j_ >= static_cast<long>(events_.size())) j_ = static_cast<long>(events_.size()) - 1;
+  }
+
+  double at(double t) {
+    while (j_ + 1 < static_cast<long>(events_.size()) && events_[j_ + 1].at <= t + slack()) {
+      const Event& next = events_[j_ + 1];
+      const double before = j_ < 0 && next.kind != Set ? initial_ : segment(next.at);
+      j_++;
+      start_ = next.kind == Target ? before : next.value;
+    }
+    return segment(t);
+  }
+
+ private:
+  double segment(double t) const {
+    const Event* e = j_ >= 0 && j_ < static_cast<long>(events_.size()) ? &events_[j_] : nullptr;
+    const Event* n = j_ + 1 < static_cast<long>(events_.size()) ? &events_[j_ + 1] : nullptr;
+    const double t0 = e ? e->at : 0;
+    if (n && (n->kind == Lin || n->kind == Exp) && n->at > t0) {
+      const double x = std::min(1.0, std::max(0.0, (t - t0) / (n->at - t0)));
+      if (n->kind == Exp && start_ > 0 && n->value > 0) return start_ * std::pow(n->value / start_, x);
+      return start_ + (n->value - start_) * x;
+    }
+    if (e && e->kind == Target) return e->value + (start_ - e->value) * std::exp(-(t - e->at) / std::max(1e-6, e->tau));
+    return start_;
+  }
+
+  struct Cut {
+    double at;
+    int by;
+  };
+  std::vector<Event> events_;
+  std::vector<Cut> cuts_;
+  long j_ = -1;
+  double initial_, start_;
+};
+
+// ---- wavetables (render.ts waveOf): a wave's harmonics up to 2^l in `tables[l]`, all scaled so the fullest peaks at 1
+
+struct Wave {
+  std::vector<std::vector<float>> tables;
+};
+
+inline const std::vector<double>& sines() {
+  static std::vector<double> s = [] {
+    std::vector<double> v(TABLE);
+    for (int i = 0; i < TABLE; i++) v[i] = std::sin(2 * PI * i / TABLE);
+    return v;
+  }();
+  return s;
+}
+
+// From sine terms alone (`imag`, by harmonic; the cosine terms are all 0 for these waves).
+inline Wave waveOf(const std::vector<double>& imag) {
+  const auto& S = sines();
+  const int top = std::max(1, std::min(MOST_HARMONICS, static_cast<int>(imag.size()) - 1));
+  const int levels = static_cast<int>(std::ceil(std::log2(static_cast<double>(top)))) + 1;
+  std::vector<std::vector<double>> raw;
+  for (int l = 0; l < levels; l++) {
+    const int most = std::min(top, 1 << l);
+    std::vector<double> t(TABLE, 0.0);
+    for (int k = 1; k <= most; k++) {
+      const double b = k < static_cast<int>(imag.size()) ? imag[k] : 0;
+      if (!b) continue;
+      for (int i = 0; i < TABLE; i++) {
+        const int p = static_cast<int>((static_cast<long>(k) * i) % TABLE);
+        // (a's cos term is 0: a + 0 * cos, as cells sums it)
+        t[i] += 0 * S[(p + TABLE / 4) % TABLE] + b * S[p];
+      }
+    }
+    raw.push_back(std::move(t));
+  }
+  double peak = 0;
+  for (double v : raw.back()) peak = std::max(peak, std::fabs(v));
+  const double scale = peak > 0 ? 1 / peak : 0;
+  Wave w;
+  for (const auto& t : raw) {
+    std::vector<float> f(TABLE);
+    for (int i = 0; i < TABLE; i++) f[i] = static_cast<float>(t[i] * scale);
+    w.tables.push_back(std::move(f));
+  }
+  return w;
+}
+
+enum class Builtin : uint8_t { Sine, Triangle, Sawtooth, Square };
+
+// A built-in wave's sine terms, as Web Audio's oscillators define them.
+inline std::vector<double> builtinTerms(Builtin type) {
+  const int n = type == Builtin::Sine ? 1 : MOST_HARMONICS;
+  std::vector<double> imag(n + 1, 0.0);
+  for (int k = 1; k <= n; k++)
+    imag[k] = type == Builtin::Sine       ? 1
+              : type == Builtin::Sawtooth ? (2 / (PI * k)) * (k % 2 ? 1 : -1)
+              : type == Builtin::Square   ? (2 / (PI * k)) * (1 - (k % 2 ? -1 : 1))
+                                          : (8 * std::sin(PI * k / 2)) / ((PI * k) * (PI * k));
+  return imag;
+}
+
+inline const Wave& builtinWave(Builtin type) {
+  static std::map<int, Wave> made;
+  auto it = made.find(static_cast<int>(type));
+  if (it == made.end()) it = made.emplace(static_cast<int>(type), waveOf(builtinTerms(type))).first;
+  return it->second;
+}
+
+// A wave's peak over one cycle, its sine terms summed.
+inline double peakOf(Builtin type) {
+  static std::map<int, double> made;
+  auto it = made.find(static_cast<int>(type));
+  if (it != made.end()) return it->second;
+  const auto& S = sines();
+  const auto imag = builtinTerms(type);
+  double peak = 0;
+  for (int i = 0; i < TABLE; i++) {
+    double v = 0;
+    for (size_t k = 1; k < imag.size(); k++)
+      if (imag[k]) v += imag[k] * S[(static_cast<long>(k) * i) % TABLE];
+    peak = std::max(peak, std::fabs(v));
+  }
+  if (!peak) peak = 1;
+  made[static_cast<int>(type)] = peak;
+  return peak;
+}
+
+constexpr int BLEND_STEPS = 100;
+
+// Two built-in waves crossfaded, the second's share `w`, each at its own peak (render.ts blendWave).
+inline const Wave& blendWave(Builtin a, Builtin b, double w) {
+  static std::map<std::tuple<int, int, int>, Wave> made;
+  const int share = static_cast<int>(std::round(std::min(1.0, std::max(0.0, w)) * BLEND_STEPS));
+  const auto key = std::make_tuple(static_cast<int>(a), static_cast<int>(b), share);
+  auto it = made.find(key);
+  if (it != made.end()) return it->second;
+  const auto x = builtinTerms(a), y = builtinTerms(b);
+  const double px = peakOf(a), py = peakOf(b);
+  const size_t n = std::max(x.size(), y.size());
+  std::vector<double> imag(n, 0.0);
+  const double s = static_cast<double>(share) / BLEND_STEPS;
+  for (size_t k = 0; k < n; k++) imag[k] = ((1 - s) * (k < x.size() ? x[k] : 0)) / px + (s * (k < y.size() ? y[k] : 0)) / py;
+  return made.emplace(key, waveOf(imag)).first->second;
+}
+
+// The fullest table whose harmonics all stay under the Nyquist frequency; null where none does.
+inline const float* tableFor(const Wave& w, double freq, double rate) {
+  const double allowed = std::floor(rate / 2 / std::fabs(freq));
+  if (!(allowed >= 1)) return nullptr;
+  const int l = std::min(static_cast<int>(w.tables.size()) - 1, static_cast<int>(std::floor(std::log2(allowed))));
+  return w.tables[l].data();
+}
+
+// ---- noise (noise.ts, seeded.ts, realize.ts chanceOf)
+
+// mulberry32: numbers in [0, 1), the same for the same seed.
+struct Seeded {
+  uint32_t a;
+  explicit Seeded(uint32_t seed) : a(seed) {}
+  double next() {
+    a += 0x6d2b79f5u;
+    uint32_t t = (a ^ (a >> 15)) * (1u | a);
+    t = (t + ((t ^ (t >> 7)) * (61u | t))) ^ t;
+    return static_cast<double>(t ^ (t >> 14)) / 4294967296.0;
+  }
+};
+
+// cyrb53: a number in [0, 1) from a text (ASCII: each byte a UTF-16 code unit).
+inline double chanceOf(const std::string& text) {
+  uint32_t h1 = 0xdeadbeefu, h2 = 0x41c6ce57u;
+  for (unsigned char ch : text) {
+    h1 = (h1 ^ ch) * 2654435761u;
+    h2 = (h2 ^ ch) * 1597334677u;
+  }
+  h1 = ((h1 ^ (h1 >> 16)) * 2246822507u) ^ ((h2 ^ (h2 >> 13)) * 3266489909u);
+  h2 = ((h2 ^ (h2 >> 16)) * 2246822507u) ^ ((h1 ^ (h1 >> 13)) * 3266489909u);
+  return (static_cast<double>(h2) * 2097152.0 + static_cast<double>(h1 >> 11)) / 9007199254740992.0;
+}
+
+// NOISE_SECONDS of a colour (0 white, 1 pink, 2 brown) at a rate, made once.
+inline const std::vector<float>& noise(int colour, double rate) {
+  static std::map<std::pair<int, double>, std::vector<float>> made;
+  auto it = made.find({colour, rate});
+  if (it != made.end()) return it->second;
+  const size_t length = static_cast<size_t>(std::floor(rate * NOISE_SECONDS));
+  std::vector<float> d(length);
+  Seeded random(static_cast<uint32_t>(colour + 1));
+  double b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, last = 0;
+  for (size_t i = 0; i < length; i++) {
+    const double w = random.next() * 2 - 1;
+    if (colour == 0) d[i] = static_cast<float>(w);
+    else if (colour == 1) {
+      b0 = 0.99886 * b0 + w * 0.0555179;
+      b1 = 0.99332 * b1 + w * 0.0750759;
+      b2 = 0.969 * b2 + w * 0.153852;
+      b3 = 0.8665 * b3 + w * 0.3104856;
+      b4 = 0.55 * b4 + w * 0.5329522;
+      b5 = -0.7616 * b5 - w * 0.016898;
+      d[i] = static_cast<float>((b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11);
+      b6 = w * 0.115926;
+    } else {
+      last = (last + 0.02 * w) / 1.02;
+      d[i] = static_cast<float>(last * 3.5);
+    }
+  }
+  return made.emplace(std::make_pair(colour, rate), std::move(d)).first->second;
+}
+
+// Where in the noise a note starts (seconds): from its seed, its place and its start.
+inline double grainOffset(long seed, const std::string& place, double at) {
+  char t[32];
+  std::snprintf(t, sizeof t, "%.6f", at);
+  return chanceOf(std::to_string(seed) + "|" + place + "|" + t + "|grain") * NOISE_SECONDS;
+}
+
+// ---- filters and grit
+
+// Web Audio's BiquadFilterNode (biquad.ts): a low- or high-pass reads its Q in dB, a band-pass linearly.
+class Biquad {
+ public:
+  enum Type : uint8_t { Lowpass, Highpass, Bandpass };
+  explicit Biquad(Type type) : type_(type) {}
+  void set(double freq, double q, double rate) {
+    const double f = std::min(std::max(freq, 1.0), rate / 2 - 1);
+    const double w0 = 2 * PI * f / rate;
+    const double c = std::cos(w0);
+    const double alpha = type_ == Bandpass ? std::sin(w0) / (2 * std::max(q, 1e-4)) : std::sin(w0) / (2 * std::pow(10.0, q / 20));
+    const double a0 = 1 + alpha;
+    a1_ = static_cast<real>(-2 * c / a0);
+    a2_ = static_cast<real>((1 - alpha) / a0);
+    const double b0 = (type_ == Bandpass ? alpha : type_ == Lowpass ? (1 - c) / 2 : (1 + c) / 2) / a0;
+    b0_ = static_cast<real>(b0);
+    b1_ = static_cast<real>((type_ == Bandpass ? 0 : type_ == Lowpass ? 1 - c : -(1 + c)) / a0);
+    b2_ = type_ == Bandpass ? -b0_ : b0_;
+  }
+  real run(real x) {
+    const real y = b0_ * x + z1_;
+    z1_ = b1_ * x - a1_ * y + z2_;
+    z2_ = b2_ * x - a2_ * y;
+    return y;
+  }
+
+ private:
+  Type type_;
+  real b0_ = 1, b1_ = 0, b2_ = 0, a1_ = 0, a2_ = 0, z1_ = 0, z2_ = 0;
+};
+
+// A wave shaper's curve, as Web Audio's WaveShaperNode reads one.
+class Shaper {
+ public:
+  explicit Shaper(std::vector<float> curve) : c_(std::move(curve)) {}
+  real run(real x) const {
+    const real v = (static_cast<real>(c_.size() - 1) / 2) * (x + 1);
+    if (!(v > 0)) return c_.front();
+    if (v >= static_cast<real>(c_.size() - 1)) return c_.back();
+    const size_t k = static_cast<size_t>(std::floor(v));
+    const real f = v - static_cast<real>(k);
+    return (1 - f) * c_[k] + f * c_[k + 1];
+  }
+  // distort=: Tone's Distortion curve, k = 100 x amount, 1024 points.
+  static Shaper distortion(double amount) {
+    const double k = amount * 100, deg = PI / 180;
+    std::vector<float> c(1024);
+    for (size_t i = 0; i < c.size(); i++) {
+      const double x = static_cast<double>(i) / (c.size() - 1) * 2 - 1;
+      c[i] = static_cast<float>(std::fabs(x) < 0.001 ? 0 : ((3 + k) * x * 20 * deg) / (PI + k * std::fabs(x)));
+    }
+    return Shaper(std::move(c));
+  }
+  // crush=: each sample rounded to 2^(bits - 1) levels a side, 4096 points.
+  static Shaper crusher(double bits) {
+    const double levels = std::pow(2.0, std::round(bits) - 1);
+    std::vector<float> c(4096);
+    for (size_t i = 0; i < c.size(); i++) c[i] = static_cast<float>(std::round((static_cast<double>(i) / (c.size() - 1) * 2 - 1) * levels) / levels);
+    return Shaper(std::move(c));
+  }
+
+ private:
+  std::vector<float> c_;
+};
+
+// ---- returns: an echo, the reverb (one channel: the left's)
+
+class Return {
+ public:
+  virtual ~Return() = default;
+  real input[BLOCK] = {};
+  // frames [from, to) of the block at `blockStart` into `out`, its input cleared
+  virtual void run(long from, long to, long blockStart, real* out) = 0;
+};
+
+// A feedback delay heard wet: y[n] = z[n - D], z[n] = x[n] + feedback y[n], read between two frames.
+class Echo : public Return {
+ public:
+  Echo(double time, double feedback, double rate) : feedback_(static_cast<real>(feedback)) {
+    const double d = std::max(static_cast<double>(QUANTUM), time * rate);
+    whole_ = static_cast<long>(std::floor(d));
+    frac_ = static_cast<real>(d - static_cast<double>(whole_));
+    line_.assign(static_cast<size_t>(whole_ + 2), 0);
+  }
+  void run(long from, long to, long blockStart, real* out) override {
+    const long size = whole_ + 2;
+    for (long f = from; f < to; f++) {
+      const long i = f - blockStart;
+      const long a = (n_ - whole_ + size * 2) % size;
+      const long b = (a - 1 + size) % size;
+      const real y = line_[a] * (1 - frac_) + line_[b] * frac_;
+      line_[n_] = input[i] + feedback_ * y;
+      out[i] = y;
+      input[i] = 0;
+      n_ = (n_ + 1) % size;
+    }
+  }
+
+ private:
+  real feedback_;
+  long whole_ = 0, n_ = 0;
+  real frac_ = 0;
+  std::vector<real> line_;
+};
+
+// A feedback delay network of eight lines mixed by a Hadamard matrix, scaled to the convolver's wet energy.
+class Network {
+ public:
+  Network(const double* ms, double tau, double rate, double wet) {
+    for (int k = 0; k < 8; k++) {
+      const long l = std::max(1L, std::lround(ms[k] / 1000 * rate));
+      lines_[k].assign(static_cast<size_t>(l), 0);
+      gains_[k] = static_cast<real>(std::exp(-static_cast<double>(l) / (tau * rate)));
+    }
+    double energy = 0;
+    const long frames = static_cast<long>(std::ceil(30 * tau * rate));
+    for (long f = 0; f < frames; f++) {
+      const double y = static_cast<double>(step(f == 0 ? 1 : 0));
+      energy += y * y;
+    }
+    for (auto& l : lines_) std::fill(l.begin(), l.end(), 0);
+    for (auto& a : at_) a = 0;
+    scale_ = static_cast<real>(std::sqrt(wet / energy));
+  }
+  real step(real x) {
+    real o[8];
+    for (int k = 0; k < 8; k++) o[k] = lines_[k][at_[k]] * gains_[k];
+    for (int h = 1; h < 8; h *= 2)
+      for (int i = 0; i < 8; i += 2 * h)
+        for (int j = i; j < i + h; j++) {
+          const real a = o[j], b = o[j + h];
+          o[j] = a + b;
+          o[j + h] = a - b;
+        }
+    real y = 0;
+    for (int k = 0; k < 8; k++) {
+      auto& line = lines_[k];
+      const real out = line[at_[k]] * gains_[k];
+      y += k % 2 ? -out : out;
+      line[at_[k]] = x + o[k] / static_cast<real>(std::sqrt(2.0)) / 2;
+      at_[k] = (at_[k] + 1) % line.size();
+    }
+    return y * scale_;
+  }
+
+ private:
+  std::vector<real> lines_[8];
+  size_t at_[8] = {};
+  real gains_[8] = {};
+  real scale_ = 1;
+};
+
+// Tone's Reverb as Cell studio plays it: decay 2.8 s, pre-delay 10 ms, wet; the left side's network.
+class Reverb : public Return {
+ public:
+  explicit Reverb(double rate) : net_(LINES, std::log(2.8 + 1) / std::log(200.0), rate, 2.81 * rate * std::pow(10.0, -5.8) * std::pow(44100 / rate, 2)) {
+    pre_.assign(static_cast<size_t>(std::max(1L, std::lround(0.01 * rate))), 0);
+  }
+  void run(long from, long to, long blockStart, real* out) override {
+    for (long f = from; f < to; f++) {
+      const long i = f - blockStart;
+      const real x = pre_[n_];
+      pre_[n_] = input[i];
+      input[i] = 0;
+      out[i] = net_.step(x);
+      n_ = (n_ + 1) % pre_.size();
+    }
+  }
+
+ private:
+  static constexpr double LINES[8] = {29.7, 37.1, 41.1, 43.7, 53.3, 59.3, 61.7, 71.9};
+  Network net_;
+  std::vector<real> pre_;
+  size_t n_ = 0;
+};
+
+// ---- a voice played by keys
+
+class Synth {
+ public:
+  // The voice its notes sound on, at `rate` frames a second. False where it can't (a parameter it doesn't read).
+  bool begin(const VoiceSpec& spec, double rate = 48000, double master = BUILTIN_POSTGAIN) {
+    spec_ = spec;
+    master_ = master;
+    rate_ = rate;
+    Auto::slack() = NOTE_SLACK / rate;
+    notes_.clear();
+    returns_.clear();
+    sends_.clear();
+    grit_.clear();
+    filters_.clear();
+    position_ = 0;
+    started_ = false;
+    if (spec.noise()) noise_ = &noise(spec.source - VoiceSpec::White, rate);
+    else wave_ = &builtinWave(builtin(spec.source));
+    // its grit: fewer bits, then distortion
+    if (const double* c = spec.number("crush"); c && *c >= 1 && *c < 16) grit_.push_back(Shaper::crusher(*c));
+    if (const double* d = spec.number("distort"); d && *d > 0) grit_.push_back(Shaper::distortion(*d));
+    // its filters, each a cutoff and a Q from where it is written or starts moving
+    struct F {
+      const char *key, *q;
+      Biquad::Type type;
+      double from;
+    };
+    static const F FILTERS[3] = {{"lpf", "lpq", Biquad::Lowpass, 2000}, {"hpf", "hpq", Biquad::Highpass, 200}, {"bpf", "bpq", Biquad::Bandpass, 1000}};
+    for (const F& f : FILTERS) {
+      if (!spec.number(f.key) && !spec.moves(f.key)) continue;
+      filters_.push_back({f.key, f.q, Biquad(f.type), Auto(start(f.key, f.from)), Auto(start(f.q, 1))});
+    }
+    // its sends: to its own echo (delaytime=) or the shared one (delay=), and to the reverb (room=)
+    const double* time = spec.number("delaytime");
+    if (time || spec.number("delay") || spec.moves("delay")) {
+      const double* fb = spec.number("delayfeedback");
+      const double feedback = fb ? *fb : SHARED_ECHO_FEEDBACK;
+      returns_.push_back(time ? std::make_unique<Echo>(*time, feedback, rate) : std::make_unique<Echo>(SHARED_ECHO_TIME, SHARED_ECHO_FEEDBACK, rate));
+      sends_.push_back({"delay", returns_.back().get(), Auto(start("delay", time ? OWN_ECHO_SEND : 0))});
+    }
+    if (spec.number("room") || spec.moves("room")) {
+      returns_.push_back(std::make_unique<Reverb>(rate));
+      sends_.push_back({"room", returns_.back().get(), Auto(start("room", 0))});
+    }
+    return true;
+  }
+
+  // A key's note (render.ts press, add): its gate held until `release`.
+  void press(const Pressed& e) {
+    const int me = ++keys_;
+    Auto::by() = me;
+    closers_.clear();
+    const double size = std::max(std::fabs(e.gains[0]), std::fabs(e.gains[1]));
+    if (!(size > 0)) return;
+    const double level = e.gains[0] + e.gains[1] < 0 ? -size : size;
+    const double x = ((4 / PI) * std::atan2(std::fabs(e.gains[1]), std::fabs(e.gains[0])) - 1 + 1) / 2 * (PI / 2);
+    const Adsr env = e.hasEnv ? e.env : Adsr{};
+    const double dur = std::max(0.02, e.held ? e.dur : e.dur * ARTICULATION);
+    Note n;
+    n.at = e.at;
+    n.start = std::max(0L, static_cast<long>(std::ceil(e.at * rate_ - NOTE_SLACK)));
+    n.gateEnd = e.at + dur;
+    n.end = n.gateEnd + env.release * 4 + 0.05;
+    n.env = env;
+    n.peak = NOTE_PEAK * level * (noise_ ? NOISE_PEAK : 1);
+    n.left = std::cos(x);
+    n.freq = e.freq;
+    if (const Track* p = e.param("pitch")) {
+      n.semis = std::make_unique<Auto>(0);
+      opened(e.held, e.at, *n.semis, *p, [&] { pitchShape(*n.semis, *p, e.at, dur); });
+    }
+    if (spec_.blend)
+      if (const Track* s = e.param("s"); s && s->kind == Track::Points && !s->points.empty())
+        n.wave = &blendWave(builtin(spec_.source), builtin(spec_.to), s->points[0].value);
+    for (auto& f : filters_) {
+      if (const Track* t = e.param(f.key)) opened(e.held, e.at, f.cutoff, *t, [&] { schedule(f.cutoff, true, *t, e.at, dur); });
+      if (const Track* t = e.param(f.q)) opened(e.held, e.at, f.q_, *t, [&] { schedule(f.q_, false, *t, e.at, dur); });
+    }
+    for (auto& sd : sends_)
+      if (const Track* t = e.param(sd.key)) opened(e.held, e.at, sd.level, *t, [&] { schedule(sd.level, false, *t, e.at, dur); });
+    if (noise_) {
+      const std::string place = spec_.seeded ? "noise#" + std::to_string(spec_.seed) : spec_.name;
+      n.grain = static_cast<long>(std::floor(grainOffset(spec_.seeded ? 0 : spec_.seed, place, e.at) * rate_));
+    }
+    Auto::by() = 0;
+    size_t i = notes_.size();
+    while (i > 0 && notes_[i - 1].at > n.at) i--;
+    notes_.insert(notes_.begin() + static_cast<long>(i), std::move(n));
+    if (e.held) {
+      held_ = {e.at, me, env.release};
+      holding_ = true;
+    }
+    started_ = true;
+  }
+
+  // The key let go at `at` (render.ts release): its gate closes there, it rings out its release, its tracks are laid
+  // with the length it was held.
+  void release(double at) {
+    if (!holding_) return;
+    holding_ = false;
+    const double d = std::max(0.0, std::max(at, static_cast<double>(position_) / rate_) - held_.at);
+    for (auto& c : closers_) c(d);
+    closers_.clear();
+    for (auto& n : notes_)
+      if (n.at == held_.at) {
+        n.gateEnd = held_.at + std::max(0.02, d);
+        n.end = n.gateEnd + n.env.release * 4 + 0.05;
+      }
+  }
+
+  // The next `frames` frames of the mix's left channel, written to `out`.
+  void render(float* out, long frames) {
+    const long end = position_ + frames;
+    for (long f = 0; f < frames; f++) out[f] = 0;
+    real wet[BLOCK];
+    for (long from = position_; from < end;) {
+      const long blockStart = (from / BLOCK) * BLOCK;
+      const long to = std::min(end, blockStart + BLOCK);
+      if (started_) voiceBlock(out, from, to, blockStart);
+      for (auto& r : returns_) {
+        r->run(from, to, blockStart, wet);
+        for (long f = from; f < to; f++) out[f - position_] += static_cast<float>(wet[f - blockStart]);
+      }
+      from = to;
+    }
+    position_ = end;
+  }
+
+ private:
+  struct Note {
+    long start = 0;
+    double at = 0, end = 0, gateEnd = 0, peak = 0, left = 1, freq = 0;
+    Adsr env;
+    const Wave* wave = nullptr;
+    std::unique_ptr<Auto> semis;
+    double phase = 0;
+    long grain = 0;
+  };
+  struct Filter {
+    const char *key, *q;
+    Biquad bq;
+    Auto cutoff, q_;
+  };
+  struct Send {
+    const char* key;
+    Return* to;
+    Auto level;
+  };
+  struct Held {
+    double at;
+    int id;
+    double release;
+  };
+
+  static Builtin builtin(VoiceSpec::Source s) {
+    return s == VoiceSpec::Sine ? Builtin::Sine : s == VoiceSpec::Triangle ? Builtin::Triangle : s == VoiceSpec::Sawtooth ? Builtin::Sawtooth : Builtin::Square;
+  }
+  double start(const char* key, double d) const {
+    if (const double* v = spec_.number(key)) return *v;
+    if (const double* lo = spec_.moves(key); lo && !std::isnan(*lo)) return *lo;
+    return d;
+  }
+
+  // render.ts opened: a key's track laid, and closed again with the length it was held.
+  template <typename Lay>
+  void opened(bool held, double at, Auto& auto_, const Track& track, Lay lay) {
+    if (!held) return lay();
+    const size_t since = auto_.cuts();
+    lay();
+    const double min = track.kind == Track::Env ? track.env.attack + track.env.decay + 0.003 : -1;
+    Auto* a = &auto_;
+    const int me = keys_;
+    closers_.push_back([a, me, since, min, at](double d) { a->close(me, since, at, d, min); });
+  }
+
+  // render.ts schedule: a track laid on a parameter for one note, exponential for a frequency.
+  static void schedule(Auto& a, bool freq, const Track& t, double time, double dur) {
+    auto v = [freq](double x) { return freq ? std::max(1.0, x) : x; };
+    const Auto::Kind ramp = freq ? Auto::Exp : Auto::Lin;
+    a.cancel(time);
+    if (t.kind == Track::Points) {
+      for (size_t i = 0; i < t.points.size(); i++) {
+        const auto& x = t.points[i];
+        if (!std::isfinite(x.at) || !std::isfinite(x.value)) continue;
+        a.push({std::max(time, x.at), v(x.value), i > 0 && x.ramp ? ramp : Auto::Set});
+      }
+      return;
+    }
+    const auto& e = t.env;
+    const double hold = t.from + (t.peak - t.from) * e.sustain;
+    const double held = time + std::max(dur, e.attack + e.decay + 0.003);
+    a.push({time, v(t.from), Auto::Set});
+    a.push({time + std::max(0.001, e.attack), v(t.peak), ramp});
+    a.push({time + std::max(0.002, e.attack + e.decay), v(hold), ramp});
+    a.push({held, v(hold), Auto::Set});
+    a.push({held + std::max(0.005, e.release), v(t.from), ramp});
+  }
+
+  // render.ts pitchShape: semitones over one note; with no attack it starts at its peak.
+  static void pitchShape(Auto& a, const Track& t, double time, double dur) {
+    if (t.kind == Track::Points) {
+      for (size_t i = 0; i < t.points.size(); i++) {
+        const auto& x = t.points[i];
+        if (std::isfinite(x.at) && std::isfinite(x.value)) a.push({std::max(time, x.at), x.value, i > 0 && x.ramp ? Auto::Lin : Auto::Set});
+      }
+      return;
+    }
+    const auto& e = t.env;
+    const double hold = t.from + (t.peak - t.from) * e.sustain;
+    if (e.attack > 0) {
+      a.push({time, t.from, Auto::Set});
+      a.push({time + e.attack, t.peak, Auto::Lin});
+    } else a.push({time, t.peak, Auto::Set});
+    a.push({time + std::max(0.002, e.attack + e.decay), hold, Auto::Lin});
+    const double end = time + std::max(dur, e.attack + e.decay + 0.003);
+    a.push({end, hold, Auto::Set});
+    if (hold != t.from) a.push({end + std::max(0.005, e.release), t.from, Auto::Lin});
+  }
+
+  // render.ts envelopeAt
+  static double envelopeAt(const Note& n, double t) {
+    auto open = [&](double w) {
+      if (w < -Auto::slack()) return 0.0;
+      const double u = std::max(0.0, w);
+      if (u < n.env.attack) return n.peak * u / n.env.attack;
+      const double s = n.peak * n.env.sustain;
+      return n.env.decay > 0 ? s + (n.peak - s) * std::exp(-(u - n.env.attack) / (n.env.decay / 3)) : s;
+    };
+    if (t < n.gateEnd) return open(t - n.at);
+    return open(n.gateEnd - n.at) * std::exp(-(t - n.gateEnd) / (std::max(n.env.release, 0.005) / 3));
+  }
+
+  void voiceBlock(float* out, long from, long to, long blockStart) {
+    real sendLevel[2][BLOCK];
+    for (size_t s = 0; s < sends_.size() && s < 2; s++)
+      for (long f = from; f < to; f++) sendLevel[s][f - blockStart] = static_cast<real>(sends_[s].level.at(static_cast<double>(f) / rate_));
+    // its notes' sum
+    real dry[BLOCK];
+    for (long f = from; f < to; f++) dry[f - blockStart] = 0;
+    for (auto& n : notes_) {
+      if (n.start >= to) break;
+      const long last = static_cast<long>(std::ceil(n.end * rate_));
+      for (long f = std::max(from, n.start); f < std::min(to, last); f++) {
+        const double t = static_cast<double>(f) / rate_;
+        if (f == n.start) n.phase = 0;
+        double s;
+        if (noise_) s = (*noise_)[static_cast<size_t>(n.grain + (f - n.start)) % noise_->size()];
+        else {
+          double hz = n.freq;
+          if (n.semis) hz *= std::pow(2.0, n.semis->at(t) / 12);
+          const float* table = tableFor(n.wave ? *n.wave : *wave_, hz, rate_);
+          if (table) {
+            const double p = n.phase * TABLE;
+            const long i = static_cast<long>(std::floor(p));
+            const double frac = p - static_cast<double>(i);
+            const double s0 = table[i % TABLE], s1 = table[(i + 1) % TABLE];
+            s = s0 + (s1 - s0) * frac;
+          } else s = 0;
+          n.phase += hz / rate_;
+          n.phase -= std::floor(n.phase);
+        }
+        dry[f - blockStart] += static_cast<real>(s * envelopeAt(n, t) * n.left);
+      }
+    }
+    notes_.erase(std::remove_if(notes_.begin(), notes_.end(), [&](const Note& n) { return std::ceil(n.end * rate_) <= static_cast<double>(to); }), notes_.end());
+    // its grit, then its filters, their coefficients from the block's first frame
+    for (const auto& g : grit_)
+      for (long f = from; f < to; f++) dry[f - blockStart] = g.run(dry[f - blockStart]);
+    const double t = static_cast<double>(blockStart) / rate_;
+    for (auto& fl : filters_) {
+      fl.bq.set(fl.cutoff.at(t), fl.q_.at(t), rate_);
+      for (long f = from; f < to; f++) dry[f - blockStart] = fl.bq.run(dry[f - blockStart]);
+    }
+    // into the mix, and its sends
+    for (long f = from; f < to; f++) {
+      const long i = f - blockStart;
+      const real l = dry[i] * static_cast<real>(VOICE_GAIN) * static_cast<real>(master_);
+      for (size_t s = 0; s < sends_.size() && s < 2; s++) sends_[s].to->input[i] += l * sendLevel[s][i];
+      out[f - position_] += static_cast<float>(l);
+    }
+  }
+
+  VoiceSpec spec_;
+  double rate_ = 48000, master_ = BUILTIN_POSTGAIN;
+  const Wave* wave_ = nullptr;
+  const std::vector<float>* noise_ = nullptr;
+  std::vector<Shaper> grit_;
+  std::vector<Filter> filters_;
+  std::vector<std::unique_ptr<Return>> returns_;
+  std::vector<Send> sends_;
+  std::vector<Note> notes_;
+  std::vector<std::function<void(double)>> closers_;
+  Held held_{};
+  bool holding_ = false, started_ = false;
+  int keys_ = 0;
+  long position_ = 0;
+};
+
+}  // namespace mc::cells::render
