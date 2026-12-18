@@ -15,6 +15,12 @@
 #include <cstddef>
 #include <cstdint>
 
+// The audio path's functions, placed in internal RAM on the board (-DVOX_HOT=... in platformio.ini):
+// run from flash they share the cache with the panel's PSRAM traffic and stall on each flash write.
+#ifndef VOX_HOT
+#define VOX_HOT
+#endif
+
 namespace voxcell {
 namespace cellsport {
 
@@ -74,7 +80,7 @@ struct Wave {
   }
 
   // render.ts tableFor: the fullest table whose harmonics all stay under Nyquist; null above it.
-  const float* tableFor(float hz, float rate) const {
+  VOX_HOT const float* tableFor(float hz, float rate) const {
     const int allowed = static_cast<int>(std::floor(rate / 2 / std::fabs(hz)));
     if (allowed < 1) return nullptr;
     int l = 0;
@@ -149,7 +155,7 @@ struct LowPass {
     a1 = -2 * c / a0, a2 = (1 - alpha) / a0;
     b0 = (1 - c) / 2 / a0, b1 = (1 - c) / a0, b2 = b0;
   }
-  float run(float x) {
+  VOX_HOT float run(float x) {
     const float y = b0 * x + z1;
     z1 = b1 * x - a1 * y + z2;
     z2 = b2 * x - a2 * y;
@@ -186,7 +192,7 @@ struct Note {
   }
   // envelopeAt for the next frame of a run of frames `inv` seconds apart: the same curve, its falls
   // carried rather than taken again.
-  float next(float w, float inv) {
+  VOX_HOT float next(float w, float inv) {
     if (w < gate) {
       if (w < 0) return 0;
       if (w < attack) return peak * w / attack;
@@ -244,7 +250,7 @@ struct Voice {
 
   // `frames` frames (a multiple of BLOCK, from a block's start) added into `out`, at VOICE_GAIN and
   // the centre's pan share.
-  void render(float* out, int frames) {
+  VOX_HOT void render(float* out, int frames) {
     static constexpr float CENTRE = 0.70710678f;  // cos(pi / 4)
     float dry[BLOCK];
     const float inv = 1 / rate;
