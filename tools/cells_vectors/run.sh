@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # yggi/cells' native vectors at the pinned tag (pin.txt) against microcell's cells interpreter (yggi/microcell#61):
-# the bytecode read and written back as its core, for every example and seed instrument. Also checks that
+# the bytecode read and written back as its core, and the core parser's tree against cells' own, for every example
+# (those it reads) and seed instrument (all of them). Also checks that
 # dictionary.h is the one the tag writes.
 #   tools/cells_vectors/run.sh
 set -euo pipefail
