@@ -258,20 +258,27 @@ struct DisplayCheck : Check<Gfx> {
 };
 
 struct BacklightCheck : Check<Gfx> {
-  BacklightCheck() : Check({"backlight", "Backlight", "a drag across dims it evenly, from barely lit to full", Verdict::Yours}) {}
+  BacklightCheck() : Check({"backlight", "Backlight", "a drag across dims it evenly, from 20% to full", Verdict::Yours}) {}
+  // Never darker than this: a dark screen can't be found again (the first run went dark and stayed so)
+  static constexpr uint16_t FLOOR = 205;  // of 1023, 20%
   uint16_t level = 1023;
-  void close(Suite&) override { board::backlight(level = 1023); }
-  void touch(Suite& s, int x, int, bool) override {
+  bool dragging = false;  // a touch that began on the panel: the tap that opened the check never moves it
+  void open(Suite&) override { board::backlight(level = 1023), dragging = false; }
+  void close(Suite&) override { board::backlight(level = 1023), dragging = false; }
+  void touch(Suite& s, int x, int, bool pressed) override {
+    if (pressed) dragging = true;
+    if (!dragging) return;
     const int w = s.layout().panel.w;
-    level = static_cast<uint16_t>(x <= 0 ? 0 : x >= w ? 1023 : x * 1023 / w);
+    level = static_cast<uint16_t>(x <= 0 ? FLOOR : x >= w ? 1023 : FLOOR + static_cast<long>(x) * (1023 - FLOOR) / w);
     board::backlight(level);
     s.detail(*this, "duty %u of 1023 at 20 kHz", level);
   }
   uint16_t frameMs() const override { return 100; }
   void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {
     g.setTextColor(pal::MUTED, pal::SURFACE);
-    g.drawString("drag left and right; leaving the check sets it full again", v.x, v.y);
-    const int y = v.y + 2 * LINE, h = 40;
+    g.drawString("drag left and right; it stops at 20%;", v.x, v.y);
+    g.drawString("leaving the check sets it full again", v.x, v.y + LINE);
+    const int y = v.y + 3 * LINE, h = 40;
     g.drawRect(v.x, y, v.w, h, pal::BORDER);
     g.fillRect(v.x + 1, y + 1, (v.w - 2) * level / 1023, h - 2, pal::AMBER);
   }
@@ -465,6 +472,7 @@ struct CellsCheck : Check<Gfx> {
 // that changed drawn again) and a full frame filled, both timed.
 struct FramesCheck : Check<Gfx> {
   FramesCheck() : Check({"frames", "Frames", "the Game of Life at 30 frames a second or more", Verdict::Auto}) {}
+  bool direct() const override { return true; }  // draws on the frame itself, timed as vox-cell will
   static constexpr int CELL = 15, COLS = 32, ROWS = 20;
   Life<COLS, ROWS> life;
   uint32_t rng = 0x9E3779B9u;
@@ -551,6 +559,7 @@ struct FramesCheck : Check<Gfx> {
 // buffers sent as silence because the audio task was late.
 struct SteadyCheck : Check<Gfx> {
   SteadyCheck() : Check({"steady", "Steady sound", "no dropout in 10 s of full redraws, flash writes and Wi-Fi", Verdict::Auto}) {}
+  bool direct() const override { return true; }  // draws on the frame itself, timed as vox-cell will
   uint32_t since = 0, startUnder = 0, frames = 0, flashWrites = 0;
   bool running = false, flash = false, radio = false;
   void open(Suite& s) override { begin(s); }
