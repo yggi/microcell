@@ -1248,6 +1248,14 @@ public:
     lightLast_ = b;
   }
   int lightLevel() const { return lightPos_; }
+  // The antenna (main.cpp, every pass): how near a hand is, 0..1. It bends the pitch (Band::setBend)
+  // and, while a hand is near, the signal bars show it: reception.
+  void antenna(float closeness) {
+    const float c = closeness < 0 ? 0 : (closeness > 1 ? 1 : closeness);
+    antenna_ = uint8_t(c * 255.0f + 0.5f);
+    band_.setBend(antenna_);
+  }
+  int antennaLevel() const { return antenna_; }
 
 private:
 
@@ -1544,6 +1552,7 @@ private:
     const int pk = band_.mixPeak();
     const int lv = pk > 20000 ? 4 : pk > 8000 ? 3 : pk > 2000 ? 2 : pk > 200 ? 1 : 0;
     level_ = lv > level_ ? lv : (frames_ % 4 == 0 && level_ > lv ? level_ - 1 : level_);
+    if (antenna_ > 0) level_ = 1 + antenna_ * 3 / 255;  // a hand at the antenna: its reception
     return StatusLine{key_, s.bpm, int((step / 16) % 4) + 1, int((step / 4) % 4) + 1, level_, host_.load()};
   }
 
@@ -1600,6 +1609,7 @@ private:
   int callFrom_ = HOME, caller_ = 3, picked_ = -1;
   uint32_t nextRing_ = 0, lastFlash_ = 0;
   int lightLo_ = -1, lightHi_ = 0, lightLast_ = 0, lightPos_ = 255;
+  uint8_t antenna_ = 0;
   bool callShown_ = false;
   int wipe_ = 0;
   uint32_t frames_ = 0;

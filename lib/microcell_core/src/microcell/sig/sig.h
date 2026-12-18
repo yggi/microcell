@@ -8,4 +8,5 @@
 #include "gesture.h"
 #include "quantize.h"
 #include "smooth.h"
+#include "proximity.h"
 #include "touch.h"

@@ -15,6 +15,7 @@
 
 #include <microcell/chip/chip.h>
 #include <microcell/hwtest/suite.h>
+#include <microcell/in/touch.h>
 #include <microcell/in/resistive_touch.h>
 #include <microcell/out/audio_dac.h>
 
@@ -578,31 +579,35 @@ struct SerialCheck : Check<Gfx> {
   void start(Suite& s) override { s.detail(*this, "type a line in a terminal at 115200, then Enter"); }
 };
 
-// CN1's two free pins, tested against each other with a jumper from 22 to 27.
-struct PinsCheck : Check<Gfx> {
-  PinsCheck() : Check({"pins", "CN1 pins", "GPIO 22 and 27 drive and read each other (a jumper)", Verdict::Auto}) {}
-  void open(Suite& s) override { test(s); }
+// The antenna: a wire on GPIO 27 (touch channel T7) read as how near a hand is (in place of the
+// CN1 jumper check of before: the compact list holds 14, and the antenna is what CN1 is for now). Passes once a
+// hand came close (more than half way) and went away again.
+struct AntennaCheck : Check<Gfx> {
+  AntennaCheck() : Check({"antenna", "Antenna", "a wire on GPIO 27 feels a hand coming near (captouch)", Verdict::Auto}) {}
+  mc::in::TouchAntenna antenna;
+  bool ok = false, seenNear = false;
+  void open(Suite& s) override { begin(s); }
   uint8_t actions() const override { return 1; }
   const char* actionLabel(uint8_t) const override { return "Again"; }
-  void action(Suite& s, uint8_t) override { test(s); }
-  static bool drives(int out, int in) {
-    pinMode(in, INPUT_PULLDOWN);
-    pinMode(out, OUTPUT);
-    digitalWrite(out, HIGH);
-    delayMicroseconds(50);
-    const bool hi = digitalRead(in) == HIGH;
-    digitalWrite(out, LOW);
-    delayMicroseconds(50);
-    const bool lo = digitalRead(in) == LOW;
-    pinMode(out, INPUT);
-    return hi && lo;
+  void action(Suite& s, uint8_t) override { begin(s); }
+  void begin(Suite& s) {
+    ok = antenna.begin(cyd::ANTENNA), seenNear = false;
+    if (!ok) s.set(*this, Status::Fail, "GPIO 27 is no touch pin on this chip");
+    else s.set(*this, Status::Running, "hands away: measuring");
   }
-  void test(Suite& s) {
-    const bool ab = drives(cyd::CN1_A, cyd::CN1_B), ba = drives(cyd::CN1_B, cyd::CN1_A);
-    char d[96];
-    std::snprintf(d, sizeof(d), "22 to 27 %s, 27 to 22 %s", ab ? "ok" : "no", ba ? "ok" : "no");
-    if (ab && ba) s.set(*this, Status::Pass, d);
-    else s.set(*this, Status::Running, d);  // no jumper yet: Skip it, or put one on
+  void poll(Suite& s, uint32_t ms) override {
+    if (!ok || !s.isOpen(*this)) return;
+    const float c = antenna.scan(ms);
+    if (!antenna.proximity().ready()) return;
+    if (c > 0.5f) seenNear = true;
+    if (seenNear && c < 0.05f && s.status(*this) != Status::Pass) s.set(*this, Status::Pass, nullptr);
+    s.detail(*this, "raw %u, baseline %.0f, near %d%%", unsigned(antenna.rawCount()), antenna.proximity().baseline(), int(c * 100));
+  }
+  void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {
+    g.fillRect(v.x, v.y, v.w, 16, pal::BG);
+    g.fillRect(v.x, v.y, int(v.w * antenna.closeness()), 16, pal::AMBER);
+    g.setTextColor(pal::MUTED, pal::SURFACE);
+    g.drawString("a wire on CN1's GPIO 27: bring a hand near, touch it, go", v.x, v.y + 24);
   }
 };
 
@@ -633,12 +638,12 @@ inline LightCheck lightCheck;
 inline SdCheck sdCheck;
 inline WifiCheck wifiCheck;
 inline SerialCheck serialCheck;
-inline PinsCheck pinsCheck;
+inline AntennaCheck antennaCheck;
 inline BootButtonCheck bootCheck;
 
 inline Check<Gfx>* const CHECKS[] = {&chipCheck,  &displayCheck, &touchCheck, &speakerCheck, &budgetCheck,
                                      &frameCheck, &timingCheck,  &ledCheck,   &lightCheck,   &sdCheck,
-                                     &wifiCheck,  &serialCheck,  &pinsCheck,  &bootCheck};
+                                     &wifiCheck,  &serialCheck,  &antennaCheck, &bootCheck};
 inline constexpr uint8_t CHECK_COUNT = sizeof(CHECKS) / sizeof(CHECKS[0]);
 inline mc::hwtest::CheckState states[CHECK_COUNT];
 

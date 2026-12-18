@@ -5,6 +5,7 @@
 #include <unity.h>
 
 #include <cstring>
+#include <initializer_list>
 
 #include "../../src/shell/shell.h"
 
@@ -641,6 +642,58 @@ void test_light_and_contrast_play_the_mix() {
   TEST_ASSERT_EQUAL(0, wrongFrames);
 }
 
+void test_antenna_bends_like_a_theremin() {
+  start();
+  int16_t buf[cellphone::Band::BLOCK];
+  shell->antenna(0.0f);
+  for (int i = 0; i < 20; ++i) band.render(buf, cellphone::Band::BLOCK);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, band.bendSemis());
+  shell->antenna(1.0f);  // touching: an octave up, gliding there
+  band.render(buf, cellphone::Band::BLOCK);
+  TEST_ASSERT_TRUE(band.bendSemis() > 0.5f && band.bendSemis() < 11.0f);
+  for (int i = 0; i < 40; ++i) band.render(buf, cellphone::Band::BLOCK);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, cellphone::Band::BEND_SEMIS, band.bendSemis());
+  TEST_ASSERT_EQUAL(255, shell->antennaLevel());
+  shell->antenna(0.0f);
+  for (int i = 0; i < 60; ++i) band.render(buf, cellphone::Band::BLOCK);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, band.bendSemis());
+  // which tracks bend: the open app's if it plays notes, else (and at home) all four that do
+  band.focus(groove::CHORDS);
+  TEST_ASSERT_TRUE(band.bends(groove::CHORDS));
+  TEST_ASSERT_FALSE(band.bends(groove::MELODY));
+  band.focus(groove::DRUMS);
+  TEST_ASSERT_TRUE(band.bends(groove::MELODY) && band.bends(groove::BASS) && band.bends(groove::ARPS));
+  TEST_ASSERT_FALSE(band.bends(groove::DRUMS));
+  band.focus(-1);
+  TEST_ASSERT_TRUE(band.bends(groove::CHORDS) && !band.bends(groove::OFFICE) && !band.bends(groove::NOISE));
+  // the phone's DTMF line follows: an octave up halves the period (autocorrelation), at any TONE
+  auto period = [](uint8_t tone, float semis) {
+    cellphone::Keytone k(32000.0f);
+    k.setKnobs(tone, 0, 0, 255);
+    k.setBend(semis);
+    k.noteOn(45, 100);
+    static float x[8192];
+    int16_t b[64];
+    for (int i = 0; i < 128; ++i) {
+      k.render(b, 64);
+      for (int j = 0; j < 64; ++j) x[i * 64 + j] = b[j];
+    }
+    int best = 0;
+    double most = -1e30;
+    for (int lag = 16; lag < 800; ++lag) {
+      double a = 0;
+      for (int i = 2000; i < 6000; ++i) a += double(x[i]) * x[i + lag];
+      if (a > most) most = a, best = lag;
+    }
+    return best;
+  };
+  for (uint8_t tone : {uint8_t(128), uint8_t(255)}) {
+    const int flat = period(tone, 0), up = period(tone, 12);
+    TEST_ASSERT_INT_WITHIN(2, 146, flat);  // A2's 110 Hz: the body at 220 Hz
+    TEST_ASSERT_INT_WITHIN(2, flat / 2, up);
+  }
+}
+
 void test_band_plays_in_time() {
   band.sim = groove::freshSim();
   for (int t = 0; t < groove::ROLE_COUNT; ++t) TEST_ASSERT_EQUAL(0, band.sim.tracks[t].pattern[0]);  // a new SIM is silent
@@ -707,6 +760,7 @@ int main() {
   RUN_TEST(test_options_from_the_status_bar);
   RUN_TEST(test_incoming_call);
   RUN_TEST(test_light_and_contrast_play_the_mix);
+  RUN_TEST(test_antenna_bends_like_a_theremin);
   RUN_TEST(test_band_plays_in_time);
   RUN_TEST(test_glitch_effects);
   return UNITY_END();

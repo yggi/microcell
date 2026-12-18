@@ -25,6 +25,8 @@ static constexpr int LDR = 34;
 static constexpr int BOOT_BUTTON = 0;
 // CN1 (GND, 22, 27, 3V3): free pins, for a jumper between 22 and 27 in the test
 static constexpr int CN1_A = 22, CN1_B = 27;
+// The antenna: a wire (or foil, a metal part) on CN1's GPIO 27, the board's one free touch pin (T7)
+static constexpr int ANTENNA = CN1_B;
 
 static constexpr int W = 320, H = 240;  // landscape
 

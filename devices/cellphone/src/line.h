@@ -89,6 +89,8 @@ public:
   void noteOff(uint8_t) { holding_ = false; }
   void allNotesOff() { holding_ = false; }
   void hit(uint8_t, uint8_t) {}
+  // The antenna's bend, in semitones (0 as dialled), on the whole line.
+  void setBend(float semis) { bend_ = std::exp2(semis / 12.0f); }
 
   // `n` samples, written (not added).
   void render(int16_t* out, size_t n) {
@@ -100,14 +102,14 @@ public:
         continue;
       }
       freq_ += (target_ - freq_) * glide;
-      const float row = freq_ * 8.0f, col = row * ratio_, body = freq_ * 2.0f;
+      const float f0 = freq_ * bend_, row = f0 * 8.0f, col = row * ratio_, body = f0 * 2.0f;
       phRow_ += row / rate_, phCol_ += col / rate_, phBody_ += body / rate_;
       phRow_ -= phRow_ >= 1 ? 1 : 0, phCol_ -= phCol_ >= 1 ? 1 : 0, phBody_ -= phBody_ >= 1 ? 1 : 0;
       float s = 0.42f * (sine(phRow_) + sine(phCol_)) + 0.5f * sine(phBody_);
       s = s * 1.6f / (1.0f + std::fabs(s * 1.6f));  // driven a little
       // the resonant low-pass (state variable), opened by the envelope
       float fc = cutoff_ * (1.0f + env_ * 3.0f * fenv_ * accent_);
-      fc = fc > rate_ * 0.22f ? rate_ * 0.22f : fc;
+      fc = fc > rate_ * 0.14f ? rate_ * 0.14f : fc;  // 4.5 kHz: past it the filter ran away into a fixed screech
       const float f = 6.2831853f * fc / rate_;  // 2 sin(pi fc / rate), near enough this low
       lp_ += f * bp_;
       const float hp = s - lp_ - q_ * bp_;
@@ -132,7 +134,7 @@ private:
     return t[int(ph * 1024.0f) & 1023];
   }
   float rate_, ratio_ = 1209.0f / 697.0f;
-  float freq_ = 110, target_ = 110, amp_ = 0, fenv_ = 0, click_ = 0, accent_ = 1;
+  float freq_ = 110, target_ = 110, bend_ = 1, amp_ = 0, fenv_ = 0, click_ = 0, accent_ = 1;
   float phRow_ = 0, phCol_ = 0, phBody_ = 0, lp_ = 0, bp_ = 0;
   float cutoff_ = 1800, q_ = 0.55f, env_ = 0.5f, decay_ = 0.999f;
   bool holding_ = false;

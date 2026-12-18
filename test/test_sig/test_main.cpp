@@ -243,6 +243,38 @@ void test_touch_baseline_strike_pressure_release() {
   TEST_ASSERT_EQUAL_FLOAT(0, p.pressure());
 }
 
+// ---------------------------------------------------------------- proximity (an antenna)
+
+static float feedP(Proximity& p, uint32_t& t, float raw, uint32_t ms) {
+  for (uint32_t i = 0; i < ms; ++i) p.update(raw, t++);
+  return p.closeness();
+}
+
+// The original ESP32's counts fall as a hand comes near (a baseline of 1000, a touch 200 down).
+void test_proximity_follows_a_hand() {
+  Proximity p;
+  p.cfg.falling = true;
+  uint32_t t = 0;
+  TEST_ASSERT_EQUAL_FLOAT(0, feedP(p, t, 1000, 40));
+  TEST_ASSERT_TRUE(p.ready());
+  TEST_ASSERT_EQUAL_FLOAT(0, feedP(p, t, 999, 500));  // noise: nothing near
+  const float far = feedP(p, t, 990, 200);              // a hand far off: a little
+  const float mid = feedP(p, t, 960, 200);
+  const float close = feedP(p, t, 920, 200);
+  TEST_ASSERT_TRUE(far > 0 && mid > far && close > mid);
+  TEST_ASSERT_FLOAT_WITHIN(0.02f, 1.0f, feedP(p, t, 800, 200));  // touched: the whole way
+  TEST_ASSERT_TRUE(feedP(p, t, 600, 200) > 0.99f);                // a firmer touch: the range grows
+  TEST_ASSERT_TRUE(feedP(p, t, 900, 200) < 0.75f);                // so a near hand reads less now
+  // held still near the antenna for a minute: not taken for drift
+  const float held = feedP(p, t, 950, 60000);
+  TEST_ASSERT_TRUE(held > 0.2f);
+  TEST_ASSERT_EQUAL_FLOAT(0, feedP(p, t, 1000, 300));  // gone
+  // the room drifts: followed while nothing is near
+  feedP(p, t, 1010, 120000);
+  TEST_ASSERT_FLOAT_WITHIN(2, 1010, p.baseline());
+  TEST_ASSERT_EQUAL_FLOAT(0, p.closeness());
+}
+
 void test_touch_light_touch_is_soft_and_blip_is_silent() {
   TouchSignal p;
   uint32_t t = 0;
@@ -384,6 +416,7 @@ int main(int, char**) {
   RUN_TEST(test_touch_light_touch_is_soft_and_blip_is_silent);
   RUN_TEST(test_touch_baseline_follows_drift_and_drops);
   RUN_TEST(test_touch_falling_counts);
+  RUN_TEST(test_proximity_follows_a_hand);
   RUN_TEST(test_quadrature_decoding);
   RUN_TEST(test_detents_keep_partial_counts);
   RUN_TEST(test_acceleration);
