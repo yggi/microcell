@@ -405,6 +405,16 @@ class Parser {
       i_++;
       return;
     }
+    if (key == "fm") {
+      // the modulator, by name (a word of the cell's parameters, as cells keeps it)
+      Ref r;
+      if (!ref(&r) || !r.slot.empty()) {
+        if (ok()) fail("fm= takes a cell");
+        return;
+      }
+      c.params.emplace_back("fm", Value{false, 0, r.name});
+      return;
+    }
     if (key == "seed") {
       double v;
       if (!number(&v)) { fail("seed= takes a whole number"); return; }
@@ -413,7 +423,7 @@ class Parser {
       return;
     }
     if (among(key, {"over", "shift", "stride", "base", "show", "label", "tags", "laps", "helix", "chance", "size", "style", "about",
-                    "swing", "bend", "legato", "level", "play", "read", "write", "fm", "couple", "excite", "trigger", "velocity", "gate"})) {
+                    "swing", "bend", "legato", "level", "play", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 0 yet");
       return;
     }

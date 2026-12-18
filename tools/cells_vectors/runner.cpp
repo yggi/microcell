@@ -256,7 +256,7 @@ struct Renders {
   int tried = 0, within = 0, refused = 0, off = 0, unchecked = 0;
 };
 
-void sound(const std::string& dir, const std::string& id, const std::string& voice, const std::vector<mc::cells::Cell>& cells, bool carded, Renders& r, bool verbose) {
+void sound(const std::string& dir, const std::string& id, const std::string& json, const std::string& voice, const std::vector<mc::cells::Cell>& cells, bool carded, Renders& r, bool verbose) {
   const char* renders = std::getenv("CELLS_RENDERS");  // another folder of references (one key alone, while working)
   const std::string raw = slurp((renders ? std::string(renders) : dir) + "/" + id + ".f32");
   const size_t frames = raw.size() / 4;
@@ -266,7 +266,9 @@ void sound(const std::string& dir, const std::string& id, const std::string& voi
   mc::cells::Press press;
   mc::cells::Pressed note;
   mc::cells::VoiceSpec spec;
-  if (!press.press(cells, voice, 0, &note, &spec, carded)) {
+  double velocity = 1;
+  if (const std::string v = value(value(json, "press"), "velocity"); !v.empty() && v != "null") velocity = std::strtod(v.c_str(), nullptr);
+  if (!press.press(cells, voice, 0, &note, &spec, carded, velocity)) {
     r.refused++;
     if (verbose) std::printf("  render refused %s (&%s): %s\n", id.c_str(), voice.c_str(), press.error().c_str());
     return;
@@ -375,7 +377,7 @@ int main(int argc, char** argv) {
         std::printf("FAIL %s: its tree differs from byte %zu:\n  got  ...%s\n  want ...%s\n", id.c_str(), i, got.substr(from, 160).c_str(), want.substr(from, 160).c_str());
         failed++;
       } else trees[instrument]++;
-      if (instrument) sound(dir, id, voices[id], parser.cells, !value(json, "load").empty(), renders, verbose);
+      if (instrument) sound(dir, id, json, voices[id], parser.cells, !value(json, "load").empty(), renders, verbose);
     }
     profiles[kind == "instrument"][b.profile]++;
     for (const auto& t : b.tokens) ops[t.op]++;

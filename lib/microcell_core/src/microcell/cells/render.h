@@ -2,14 +2,15 @@
 // (render.ts createRenderer), so a key pressed here sounds as cells' live player sounds it. Profile 0: a built-in wave as
 // band-limited tables (or a blend of two), a noise, a note's envelope and pitch shape, the voice's grit (crush=,
 // distort=), its filters (lpf=, hpf=, bpf= and their Qs, fixed or moved by a note's tracks), its sends to an echo
-// (delay=, delaytime=) and the reverb (room=), and the mix's left channel, a centred note's.
+// (delay=, delaytime=) and the reverb (room=), FM (fm=, ratio=, index=, five deep), the ladder and two-stage filters
+// (ftype=), a compressor (compressor=), a key's velocity and pan=, and the mix's left channel.
 //
 // The numbers are `real`, double by default as cells' are (MC_CELLS_REAL=float for a board with a single-precision FPU).
 // The tables are built once, the first time a wave is asked for, about 88 KB of floats each.
 //
 // Lifted from yggi/cells src/engine/render.ts (Auto, waveOf, builtinTerms, blendWave, peakOf, tableFor, Echo, Reverb,
-// Network, Shaper, distortion, crusher, gritOf, filtersOf, sendsOf, envelopeAt, schedule, pitchShape, the renderer's
-// add, sound, filter and render), biquad.ts (Biquad), noise.ts (noise, grainOffset, grainKeyOf), seeded.ts (seeded) and
+// Network, Shaper, Ladder, Compressor, distortion, crusher, gritOf, filtersOf, sendsOf, fmOf, swing, envelopeAt,
+// schedule, pitchShape, the renderer's add, sound, filter and render), biquad.ts (Biquad), noise.ts (noise, grainOffset, grainKeyOf), seeded.ts (seeded) and
 // realize.ts (chanceOf) @ v0.37.2; cells is MIT. microcell's devices/voxcell/src/cells_note.h was the first spike of it.
 #pragma once
 
@@ -421,6 +422,63 @@ class Shaper {
   std::vector<float> c_;
 };
 
+// A ladder low-pass (render.ts Ladder, decision 074 §5): four one-pole stages through a cheap tanh, the last fed back.
+class Ladder {
+ public:
+  explicit Ladder(double drive) : drive_(std::min(2000.0, std::max(0.1, std::exp(drive)))) {}
+  void set(double freq, double q, double rate) {
+    cutoff_ = std::min(1.0, freq * 2 * PI / rate);
+    k_ = std::min(8.0, q * 0.13);
+    makeup_ = (1 / drive_) * std::min(1.75, 1 + k_);
+  }
+  real run(real x) {
+    auto tanh = [](double v) { return (v * (27 + v * v)) / (27 + 9 * v * v); };
+    double* p = p_;
+    const double out = p[3] * 0.360891 + p[4] * 0.41729 + p[5] * 0.177896 + p[6] * 0.0439725;
+    p[6] = p[5];
+    p[5] = p[4];
+    p[4] = p[3];
+    p[0] += (tanh(static_cast<double>(x) * drive_ - k_ * out) - tanh(p[0])) * cutoff_;
+    p[1] += (tanh(p[0]) - tanh(p[1])) * cutoff_;
+    p[2] += (tanh(p[1]) - tanh(p[2])) * cutoff_;
+    p[3] += (tanh(p[2]) - tanh(p[3])) * cutoff_;
+    return static_cast<real>(out * makeup_);
+  }
+
+ private:
+  double drive_, cutoff_ = 0, k_ = 0, makeup_ = 1;
+  double p_[7] = {};
+};
+
+// A feed-forward compressor (render.ts Compressor): a decoupled peak detector, a soft knee, Web Audio's make-up gain.
+class Compressor {
+ public:
+  struct Settings {
+    double threshold, ratio = 12, knee = 30, attack = 0.003, release = 0.25;
+  };
+  Compressor(const Settings& s, double rate) : s_(s) {
+    attack_ = s.attack > 0 ? std::exp(-1 / (s.attack * rate)) : 0;
+    release_ = s.release > 0 ? std::exp(-1 / (s.release * rate)) : 0;
+    makeup_ = -0.6 * curve(0) + 0;
+  }
+  double curve(double db) const {
+    const double over = db - s_.threshold;
+    if (2 * over < -s_.knee) return 0;
+    if (s_.knee > 0 && 2 * std::fabs(over) <= s_.knee) return ((1 / s_.ratio - 1) * (over + s_.knee / 2) * (over + s_.knee / 2)) / (2 * s_.knee);
+    return s_.threshold + over / s_.ratio - db;
+  }
+  double next(double peak) {
+    held_ = std::max(peak, release_ * held_ + (1 - release_) * peak);
+    level_ = attack_ * level_ + (1 - attack_) * held_;
+    const double g = curve(level_ > 1e-9 ? 20 * std::log10(level_) : -180) + makeup_;
+    return g == 0 ? 1 : std::pow(10.0, g / 20);
+  }
+
+ private:
+  Settings s_;
+  double attack_, release_, makeup_, held_ = 0, level_ = 0;
+};
+
 // ---- returns: an echo, the reverb (one channel: the left's)
 
 class Return {
@@ -561,9 +619,28 @@ class Synth {
       double from;
     };
     static const F FILTERS[3] = {{"lpf", "lpq", Biquad::Lowpass, 2000}, {"hpf", "hpq", Biquad::Highpass, 200}, {"bpf", "bpq", Biquad::Bandpass, 1000}};
+    // (its compressor: compressor= its threshold turns it on)
+    compressor_.reset();
+    if (const double* th = spec.number("compressor")) {
+      auto n = [&](const char* k, double d, double lo, double hi) {
+        const double* v = spec.number(k);
+        return std::min(hi, std::max(lo, v ? *v : d));
+      };
+      Compressor::Settings cs{*th, n("compressorRatio", 12, 1, 20), n("compressorKnee", 30, 0, 40), n("compressorAttack", 0.003, 0, 1), n("compressorRelease", 0.25, 0, 1)};
+      compressor_ = std::make_unique<Compressor>(cs, rate);
+    }
+    const double* drive = spec.number("drive");
     for (const F& f : FILTERS) {
       if (!spec.number(f.key) && !spec.moves(f.key)) continue;
-      filters_.push_back({f.key, f.q, Biquad(f.type), Auto(start(f.key, f.from)), Auto(start(f.q, 1))});
+      Filter fl{f.key, f.q, Auto(start(f.key, f.from)), Auto(start(f.q, 1)), {}, {}, nullptr, nullptr};
+      if (spec.model == VoiceSpec::Ladder && f.type == Biquad::Lowpass) {
+        fl.ladderL = std::make_unique<Ladder>(drive ? *drive : 0.69);
+        fl.ladderR = std::make_unique<Ladder>(drive ? *drive : 0.69);
+      } else {
+        const int stages = spec.model == VoiceSpec::Biquad24 ? 2 : 1;
+        for (int k = 0; k < stages; k++) fl.left.emplace_back(f.type), fl.right.emplace_back(f.type);
+      }
+      filters_.push_back(std::move(fl));
     }
     // its sends: to its own echo (delaytime=) or the shared one (delay=), and to the reverb (room=)
     const double* time = spec.number("delaytime");
@@ -599,11 +676,19 @@ class Synth {
     n.env = env;
     n.peak = NOTE_PEAK * level * (noise_ ? NOISE_PEAK : 1);
     n.left = std::cos(x);
+    n.right = std::sin(x);
     n.freq = e.freq;
     if (const Track* p = e.param("pitch")) {
       n.semis = std::make_unique<Auto>(0);
       opened(e.held, e.at, *n.semis, *p, [&] { pitchShape(*n.semis, *p, e.at, dur); });
     }
+    if (e.level != 1) {
+      n.level = std::make_unique<Auto>(1);
+      n.level->push({e.at, e.level, Auto::Set});
+    }
+    // (as render.ts does, the index is laid over the note's whole sound, release rings included: its hold is then
+    // not where a key's let-go looks for it, so a held key's index holds through the release)
+    if (!noise_ && !spec_.fm.empty()) n.fm = fmOf(0, e.freq, e.param("index"), e.held, e.at, n.end - e.at);
     if (spec_.blend)
       if (const Track* s = e.param("s"); s && s->kind == Track::Points && !s->points.empty())
         n.wave = &blendWave(builtin(spec_.source), builtin(spec_.to), s->points[0].value);
@@ -662,19 +747,31 @@ class Synth {
   }
 
  private:
+  struct Mod;
   struct Note {
     long start = 0;
-    double at = 0, end = 0, gateEnd = 0, peak = 0, left = 1, freq = 0;
+    double at = 0, end = 0, gateEnd = 0, peak = 0, left = 1, right = 1, freq = 0;
     Adsr env;
     const Wave* wave = nullptr;
-    std::unique_ptr<Auto> semis;
+    std::unique_ptr<Auto> semis, level;
+    std::unique_ptr<Mod> fm;
     double phase = 0;
     long grain = 0;
   };
+  // A filter of the voice: its cutoff and Q, and its stages for each channel (two biquads under 24db, a ladder for a
+  // ladder low-pass); the right channel's only where a compressor reads both.
   struct Filter {
     const char *key, *q;
-    Biquad bq;
     Auto cutoff, q_;
+    std::vector<Biquad> left, right;
+    std::unique_ptr<Ladder> ladderL, ladderR;
+  };
+  struct Mod {
+    const Wave* wave;
+    double freq, index;
+    std::unique_ptr<Auto> moving;
+    std::unique_ptr<Mod> inner;
+    double phase = 0;
   };
   struct Send {
     const char* key;
@@ -752,6 +849,41 @@ class Synth {
     if (hold != t.from) a.push({end + std::max(0.005, e.release), t.from, Auto::Lin});
   }
 
+  // render.ts fmOf: the modulator `depth` deep, at `carrier` Hz times its ratio; the first one's index moved by the note.
+  std::unique_ptr<Mod> fmOf(size_t depth, double carrier, const Track* index, bool held, double at, double dur) {
+    if (depth >= spec_.fm.size()) return nullptr;
+    const auto& m = spec_.fm[depth];
+    auto mod = std::make_unique<Mod>();
+    mod->wave = &builtinWave(builtin(m.source));
+    mod->freq = carrier * m.ratio;
+    mod->index = m.index;
+    if (index) {
+      mod->moving = std::make_unique<Auto>(m.index);
+      Auto* a = mod->moving.get();
+      opened(held, at, *a, *index, [&] { schedule(*a, false, *index, at, dur); });
+    }
+    mod->inner = fmOf(depth + 1, mod->freq, nullptr, held, at, dur);
+    return mod;
+  }
+
+  // render.ts swing: how far a modulator swings its carrier now (Hz), its phase moved on a frame.
+  static double swing(Mod& m, double t, double rate) {
+    const double hz = m.freq + (m.inner ? swing(*m.inner, t, rate) : 0);
+    const float* table = tableFor(*m.wave, std::fabs(hz), rate);
+    double y = 0;
+    if (table) {
+      const double p = m.phase * TABLE;
+      const double i = std::floor(p);
+      const double frac = p - i;
+      const long k = static_cast<long>(i);
+      const double s0 = table[((k % TABLE) + TABLE) % TABLE], s1 = table[(((k + 1) % TABLE) + TABLE) % TABLE];
+      y = s0 + (s1 - s0) * frac;
+    }
+    m.phase += hz / rate;
+    m.phase -= std::floor(m.phase);
+    return y * m.freq * (m.moving ? m.moving->at(t) : m.index);
+  }
+
   // render.ts envelopeAt
   static double envelopeAt(const Note& n, double t) {
     auto open = [&](double w) {
@@ -770,8 +902,9 @@ class Synth {
     for (size_t s = 0; s < sends_.size() && s < 2; s++)
       for (long f = from; f < to; f++) sendLevel[s][f - blockStart] = static_cast<real>(sends_[s].level.at(static_cast<double>(f) / rate_));
     // its notes' sum
-    real dry[BLOCK];
-    for (long f = from; f < to; f++) dry[f - blockStart] = 0;
+    real dry[BLOCK], dryR[BLOCK];
+    for (long f = from; f < to; f++) dry[f - blockStart] = dryR[f - blockStart] = 0;
+    const bool both = compressor_ != nullptr;  // (the right channel only for the compressor, which reads the louder)
     for (auto& n : notes_) {
       if (n.start >= to) break;
       const long last = static_cast<long>(std::ceil(n.end * rate_));
@@ -783,6 +916,7 @@ class Synth {
         else {
           double hz = n.freq;
           if (n.semis) hz *= std::pow(2.0, n.semis->at(t) / 12);
+          if (n.fm) hz += swing(*n.fm, t, rate_);
           const float* table = tableFor(n.wave ? *n.wave : *wave_, hz, rate_);
           if (table) {
             const double p = n.phase * TABLE;
@@ -794,18 +928,49 @@ class Synth {
           n.phase += hz / rate_;
           n.phase -= std::floor(n.phase);
         }
-        dry[f - blockStart] += static_cast<real>(s * envelopeAt(n, t) * n.left);
+        double amp = envelopeAt(n, t);
+        if (n.level) amp *= n.level->at(t);
+        const double y = s * amp;
+        dry[f - blockStart] += static_cast<real>(y * n.left);
+        dryR[f - blockStart] += static_cast<real>(y * n.right);
       }
     }
     notes_.erase(std::remove_if(notes_.begin(), notes_.end(), [&](const Note& n) { return std::ceil(n.end * rate_) <= static_cast<double>(to); }), notes_.end());
     // its grit, then its filters, their coefficients from the block's first frame
     for (const auto& g : grit_)
-      for (long f = from; f < to; f++) dry[f - blockStart] = g.run(dry[f - blockStart]);
+      for (long f = from; f < to; f++) {
+        dry[f - blockStart] = g.run(dry[f - blockStart]);
+        if (both) dryR[f - blockStart] = g.run(dryR[f - blockStart]);
+      }
     const double t = static_cast<double>(blockStart) / rate_;
     for (auto& fl : filters_) {
-      fl.bq.set(fl.cutoff.at(t), fl.q_.at(t), rate_);
-      for (long f = from; f < to; f++) dry[f - blockStart] = fl.bq.run(dry[f - blockStart]);
+      const double cut = fl.cutoff.at(t), q = fl.q_.at(t);
+      if (fl.ladderL) {
+        fl.ladderL->set(cut, q, rate_);
+        fl.ladderR->set(cut, q, rate_);
+        for (long f = from; f < to; f++) {
+          dry[f - blockStart] = fl.ladderL->run(dry[f - blockStart]);
+          if (both) dryR[f - blockStart] = fl.ladderR->run(dryR[f - blockStart]);
+        }
+        continue;
+      }
+      for (size_t k = 0; k < fl.left.size(); k++) {
+        fl.left[k].set(cut, q, rate_);
+        fl.right[k].set(cut, q, rate_);
+        for (long f = from; f < to; f++) {
+          dry[f - blockStart] = fl.left[k].run(dry[f - blockStart]);
+          if (both) dryR[f - blockStart] = fl.right[k].run(dryR[f - blockStart]);
+        }
+      }
     }
+    // its compressor after its own filters: one gain a frame, from the louder channel at the level it leaves the voice
+    if (compressor_)
+      for (long f = from; f < to; f++) {
+        const long i = f - blockStart;
+        const double g = compressor_->next(std::max(std::fabs(static_cast<double>(dry[i])), std::fabs(static_cast<double>(dryR[i]))) * VOICE_GAIN);
+        dry[i] *= static_cast<real>(g);
+        dryR[i] *= static_cast<real>(g);
+      }
     // into the mix, and its sends
     for (long f = from; f < to; f++) {
       const long i = f - blockStart;
@@ -821,6 +986,7 @@ class Synth {
   const std::vector<float>* noise_ = nullptr;
   std::vector<Shaper> grit_;
   std::vector<Filter> filters_;
+  std::unique_ptr<Compressor> compressor_;
   std::vector<std::unique_ptr<Return>> returns_;
   std::vector<Send> sends_;
   std::vector<Note> notes_;
