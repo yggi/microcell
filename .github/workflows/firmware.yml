@@ -63,6 +63,17 @@ jobs:
       - run: pip install platformio
       - run: pio test -e native
 
+  cells-vectors:
+    # yggi/cells' native vectors at the tag in tools/cells_vectors/pin.txt against the cells interpreter
+    # (yggi/microcell#61): every example's and seed instrument's bytecode read and written back as its core.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: tools/cells_vectors/run.sh
+
   companion-golden:
     # Companion is being split into components (tools/companion_golden): one scripted session on
     # it as it was before the split and as it is now must send the same bytes.
