@@ -1,5 +1,5 @@
 #pragma once
-// SoundPal Color's web page (http://soundpal.local): built in the browser from /api/manifest, so a
+// SoundPal's web page (http://soundpal.local): built in the browser from /api/manifest, so a
 // control added to controls.h shows up here with nothing else to change. Adapted from ChipCell's:
 // programs, snapshots, a keyboard and drum pads to audition, the battery, Wi-Fi and firmware update.
 #include <Arduino.h>
@@ -7,7 +7,7 @@
 namespace soundpal {
 
 static const char WEB_UI_HTML[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>SoundPal Color</title><style>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>SoundPal</title><style>
 body{font:14px system-ui,sans-serif;background:#111;color:#ddd;margin:0;padding:12px;max-width:980px}
 h1{font-size:18px;margin:4px 0 12px}h2{font-size:15px;margin:0 0 8px;color:#9cf}h3{font-size:12px;margin:10px 0 4px;color:#888;text-transform:uppercase}
 .card{background:#1b1b1b;border:1px solid #333;border-radius:8px;padding:10px;margin:0 0 12px}
@@ -16,7 +16,7 @@ input[type=range]{width:100%}select,input,button{background:#222;color:#ddd;bord
 button{cursor:pointer}button:hover{background:#333}.pads{display:flex;flex-wrap:wrap;gap:4px}.pads button{min-width:44px}
 .v{font-variant-numeric:tabular-nums;color:#aaa;font-size:12px}.cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 @media(max-width:760px){.cols{grid-template-columns:1fr}}</style></head><body>
-<h1>SoundPal Color <span class="v" id="bat"></span></h1>
+<h1>SoundPal <span class="v" id="bat"></span></h1>
 <div class="card"><h2>Play</h2><h3>Melody</h3><div class="pads" id="keys"></div><h3>Rhythm</h3><div class="pads" id="hits"></div></div>
 <div class="cols"><div id="melody"></div><div id="rhythm"></div></div>
 <div id="device"></div>

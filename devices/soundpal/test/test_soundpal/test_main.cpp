@@ -1,4 +1,4 @@
-// SoundPal Color's pure parts on the computer: the tables, the play model, the routes from a pad
+// SoundPal's pure parts on the computer: the tables, the play model, the routes from a pad
 // to the synth, the display overlay and the battery.
 #include <unity.h>
 
@@ -29,7 +29,7 @@ void test_table_is_sound_and_declares_inputs_and_routes() {
   TEST_ASSERT_EQUAL_INT(-1, table.firstProblem());
   std::string m;
   table.appendManifest(m);
-  TEST_ASSERT_TRUE(m.find("\"device\":\"soundpal_color\"") != std::string::npos);
+  TEST_ASSERT_TRUE(m.find("\"device\":\"soundpal\"") != std::string::npos);
   TEST_ASSERT_TRUE(m.find("\"inputs\":") != std::string::npos);
   TEST_ASSERT_TRUE(m.find("\"routes\":") != std::string::npos);
   TEST_ASSERT_TRUE(m.find("\"pad.5\"") != std::string::npos);

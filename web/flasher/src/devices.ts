@@ -35,7 +35,7 @@ export const DEVICES: readonly DeviceInfo[] = [
     blurb: 'A field of light that plays to MIDI: melody and rhythm layers on an LED matrix.' },
   { id: 'chipcell', name: 'ChipCell', model: 2, chips: ['esp32s3', 'esp32c3'], setupNetwork: 'ChipCell-Setup', host: 'chipcell', usb: 'protocol', updates: true,
     blurb: 'A four-voice retro chip synth: melody and rhythm engines, line out or piezo.' },
-  { id: 'soundpal_color', name: 'SoundPal Color', model: 3, chips: ['esp32s3'], setupNetwork: 'SoundPal-Setup', host: 'soundpal', usb: 'protocol', updates: true,
+  { id: 'soundpal', name: 'SoundPal', model: 3, chips: ['esp32s3'], setupNetwork: 'SoundPal-Setup', host: 'soundpal', usb: 'protocol', updates: true,
     blurb: 'A handheld: five touch pads, a joystick and an encoder playing ChipCell’s voices, with a field of light.' },
   // AtomS3R: its configuration port is DIN, its USB a serial port; download mode by M5Stack's AtomS3R
   // page (read, not yet done here): hold the reset button about 2 s, until the green LED lights.

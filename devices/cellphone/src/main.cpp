@@ -12,6 +12,7 @@
 #include <new>
 
 #include <microcell/in/resistive_touch.h>
+#include <microcell/in/touch.h>
 #include <microcell/ota/tag.h>
 #include <microcell/out/audio_dac.h>
 
@@ -49,6 +50,8 @@ Ppu* ppu = nullptr;
 cellphone::Band* band = nullptr;
 mc::out::AudioDac dac;
 Shell* shell = nullptr;
+mc::in::TouchAntenna antenna;  // GPIO 27: a hand near it bends the pitch (no wire: it reads nothing)
+bool antennaOn = false;
 
 // --- the audio task ------------------------------------------------------------------------------
 
@@ -229,6 +232,11 @@ void serialCommands() {
     else if (!strcmp(line, "turn")) prefs.putUChar("turn", turn ? 0 : 2), restart("turned");
     else if (!strcmp(line, "calibrate")) prefs.remove("touchcalp"), restart("calibrating");
     else if (!strcmp(line, "test")) handset.runTest();
+    else if (!strcmp(line, "antenna"))
+      Serial.printf("cellphone antenna: raw %u, baseline %.0f, a touch's rise %.0f, closeness %.2f, bend %.1f semitones\n",
+                    unsigned(antenna.rawCount()), antenna.proximity().baseline(), antenna.proximity().touchRise(),
+                    antenna.closeness(), band->bendSemis());
+    else if (!strcmp(line, "antenna again")) antenna.recalibrate(), Serial.println("cellphone antenna: hands away, measuring");
     else if (!strcmp(line, "budget"))
       Serial.printf("cellphone budget: render %u us (at most %u) of %u us a block = %d%% of a core; voices %u now, %u at most\n",
                     unsigned(renderUsAvg), unsigned(renderUsMax), unsigned(BLOCK_US), loadPct(), unsigned(band->voices()),
@@ -302,6 +310,8 @@ void setup() {
   tiles::ink(*chr);
   shell = new Shell(*ppu, *chr, *band, handset);
   shell->begin(prefs.getUChar("slot", 0) % groove::SIM_SLOTS);
+  antennaOn = antenna.begin(cyd::ANTENNA);  // its first readings, hands away, are its baseline
+  if (!antennaOn) Serial.println("cellphone: GPIO 27 is no touch pin here, no antenna");
   ppu->markAll();
   Serial.printf("cellphone: shell up, heap %u KB free\n", unsigned(ESP.getFreeHeap() >> 10));
 }
@@ -330,6 +340,8 @@ void loop() {
   const bool bootLow = digitalRead(cyd::BOOT_BUTTON) == LOW;
   if (!bootLow) bootHigh = true;
   else if (bootHigh) bootHigh = false, shell->home();
+  // the antenna, every pass (about 2 ms): the bend glides, not steps
+  if (antennaOn) shell->antenna(antenna.scan(ms));
   // about 30 frames a second
   static uint32_t nextFrame = 0;
   if (int32_t(ms - nextFrame) >= 0) {

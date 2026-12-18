@@ -45,7 +45,7 @@ describe('step 1: the browser', () => {
 describe('step 2: identifying the device', () => {
   it('reads a port’s name', () => {
     expect(deviceByPortName('ChipCell Config')?.id).toBe('chipcell');
-    expect(deviceByPortName('SoundPal Color')?.id).toBe('soundpal_color');
+    expect(deviceByPortName('SoundPal')?.id).toBe('soundpal');
     expect(deviceByPortName('Circuit Tracks')).toBeUndefined();
   });
   it('names chips as release.json does', () => {

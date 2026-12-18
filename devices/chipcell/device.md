@@ -41,7 +41,7 @@ links:
 
 The engine recreates the tricks of 8-bit and 16-bit machines rather than any one chip: stepped pulse widths and PWM, a 4-bit triangle, pitched LFSR noise, 4-bit wavetables, ring modulation and hard sync, arpeggios and sweeps stepped by a 50 or 60 Hz frame clock, the pseudo-echo, a resonant filter and bit crushing. Sound effects borrow a melody voice for their length.
 
-It is the library's `chip/` engine, so cell-phone's apps, SoundPal Color and ChipCell all sound alike, and every program can be rendered to WAV on a computer before flashing.
+It is the library's `chip/` engine, so cell-phone's apps, SoundPal and ChipCell all sound alike, and every program can be rendered to WAV on a computer before flashing.
 
 ## Playing it
 

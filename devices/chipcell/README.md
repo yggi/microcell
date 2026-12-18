@@ -19,7 +19,7 @@ Factory programs (Program Change on an engine's channel, or Bank Select + Progra
 
 Performance CCs on the melody channel: 1 Motion (delayed vibrato and PWM), 74 Tone (pulse width and filter together, bipolar), 71 resonance, 73/75/72 attack, decay, release, 70 mod pitch, 76 vibrato rate, 5 glide, 7 volume; pitch bend (stepped if `bend_steps`). On the rhythm channel: 71 Punch, 72 Length, 74 pitch. CC 120 and 123 silence.
 
-Every control is declared once in `src/controls.h` (59 of them; the chip engines' rows and factory presets are the library's `chip/controls.h` and `chip/presets.h`, shared with SoundPal Color); the web page, `/api/manifest`, `/api/values` and the MIDI control protocol ([docs/control-protocol.md](../../docs/control-protocol.md)) come from it. USB shows two ports on the S3: *ChipCell* (music) and *ChipCell Config* (control on every channel). The management channel is off by default.
+Every control is declared once in `src/controls.h` (59 of them; the chip engines' rows and factory presets are the library's `chip/controls.h` and `chip/presets.h`, shared with SoundPal); the web page, `/api/manifest`, `/api/values` and the MIDI control protocol ([docs/control-protocol.md](../../docs/control-protocol.md)) come from it. USB shows two ports on the S3: *ChipCell* (music) and *ChipCell Config* (control on every channel). The management channel is off by default.
 
 The frame clock (`chip.frame_clock`) is 60 Hz, 50 Hz or MIDI clock, one frame a pulse: at 125 BPM that is exactly 50 Hz, which is why trackers default to 125 BPM. With no clock for a quarter second it falls back to 60 Hz.
 

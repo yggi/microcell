@@ -1,6 +1,6 @@
 ---
-device: soundpal_color
-name: SoundPal Color
+device: soundpal
+name: SoundPal
 tagline: "A handheld: a joystick under the left thumb, five touch pads under the right, the chip synth inside and an 8 x 8 matrix as its screen."
 role: handheld
 status: built

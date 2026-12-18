@@ -30,7 +30,7 @@ CC 0 picks the bank, Program Change the slot.
 Bank 0 is the device's snapshots (every `preset` control of every engine); each engine has a bank of its own (`bank` in the manifest) for its presets.
 ChromaField: bank 0 six snapshots (storable), bank 1 `chroma_melody`'s eight factory presets, bank 2 `chroma_rhythm`'s eight; factory presets are read-only.
 ChipCell: bank 0 eight snapshots (storable), bank 1 `chip_melody`'s twelve patches, bank 2 `chip_rhythm`'s six kits; on its main port a Program Change on the melody or rhythm channel picks that engine's preset without Bank Select.
-SoundPal Color: the same banks as ChipCell (the chip's rows and presets are the library's, `chip/controls.h`); its encoder picks a patch and sends that Program Change on its main port.
+SoundPal: the same banks as ChipCell (the chip's rows and presets are the library's, `chip/controls.h`); its encoder picks a patch and sends that Program Change on its main port.
 Companion: no banks; its controls are its clock, keys, gear (SAM2695 effects, Circuit Tracks filter, L6max strips) and eight tracks, and a set sends what the surface's encoder for it sends.
 
 ## SysEx
@@ -54,7 +54,7 @@ Numbers are 7-bit groups, most significant first: u14 two bytes, u21 three, u32 
 | `50` frame | `51` width (u14), height (u14), first row (u14), rows, last (0/1), the rows' RGB packed 8-to-7, in parts of whole rows of up to 168 bytes |
 
 The route commands answer `7E` nak 1 on a device without inputs.
-The frame is what a device with light shows, for a preview: its LEDs in logical order (rows top-down, left to right), RGB before gamma, read as it stands (a frame drawn meanwhile may show in part). Only on the configuration port (elsewhere `7E` nak 13), at most 15 a second (sooner, `7E` nak 5); a device without light answers nak 1. ChromaField and SoundPal Color answer it.
+The frame is what a device with light shows, for a preview: its LEDs in logical order (rows top-down, left to right), RGB before gamma, read as it stands (a frame drawn meanwhile may show in part). Only on the configuration port (elsewhere `7E` nak 13), at most 15 a second (sooner, `7E` nak 5); a device without light answers nak 1. ChromaField and SoundPal answer it.
 A route is 12 bytes: source (the input's index), target, number (u14), channel (1..16), lo (u14), hi (u14), curve, curve amount (0..127 for 0..1), flags (bit 0 on).
 lo and hi are -1..1 as 8192 ± 8191 (so 0 is exact).
 Targets: 1 control (number: its NRPN; set to lo..hi of its range, stepped by a relative input), 2 mod (lo..hi of the control's range added to its value, summed over routes), 3 CC, 4 relative CC (64 ± steps), 5 NRPN (14-bit), 6 pitch bend, 7 note (by the input's gate; number 16383: the note the device gave the input), 8 poly pressure, 9 channel pressure.
@@ -62,7 +62,7 @@ Curves: 0 lin, 1 exp, 2 log, 3 s.
 
 A request longer than 128 bytes is dropped. Replies leave by the port the request came on.
 
-The Universal Device Inquiry (`F0 7E <ch> 06 01 F7`) is answered: manufacturer 7D, family `01 00` (microcell), model (ChromaField `01 00`, ChipCell `02 00`, SoundPal Color `03 00`, Companion `05 00`), version as four bytes (major, minor, patch, 0).
+The Universal Device Inquiry (`F0 7E <ch> 06 01 F7`) is answered: manufacturer 7D, family `01 00` (microcell), model (ChromaField `01 00`, ChipCell `02 00`, SoundPal `03 00`, Companion `05 00`), version as four bytes (major, minor, patch, 0).
 
 ## Updates
 
@@ -83,7 +83,7 @@ After `43`, the device reboots into the new app pending verify (see [releases.md
 
 ## Setup
 
-What a device is made of and its network, so a host on its USB cable can set it up before the device is on any network (the flasher's last steps: a page on https can't reach `http://<host>.local`, but it reaches the configuration port). `setup_sysex.h`; ChipCell, ChromaField and SoundPal Color answer it. Strings are packed 8-to-7 as above, each ended by 00, so a network's name or password may hold any byte.
+What a device is made of and its network, so a host on its USB cable can set it up before the device is on any network (the flasher's last steps: a page on https can't reach `http://<host>.local`, but it reaches the configuration port). `setup_sysex.h`; ChipCell, ChromaField and SoundPal answer it. Strings are packed 8-to-7 as above, each ended by 00, so a network's name or password may hold any byte.
 
 | Command | Payload | Answer |
 |---|---|---|

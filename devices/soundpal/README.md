@@ -1,4 +1,4 @@
-# SoundPal Color
+# SoundPal
 
 A handheld microcell: left thumb on a joystick, right thumb on five touch pads, a push encoder in the middle and an 8×8 LED matrix as its screen. It plays the chip synth (`chip_melody`, `chip_rhythm`, the same engine and patches as ChipCell) through a piezo or a line out, and the chroma field (`chroma_melody`, `chroma_rhythm`) lights the matrix from what is played. On USB it is a MIDI controller (the hands go out as notes, pressure, bend and CCs) and an instrument (notes in play the synth and the light).
 
@@ -23,7 +23,7 @@ The matrix shows what changed for a moment: the patch number (cyan for melody, a
 
 ## MIDI
 
-USB shows two ports: *SoundPal Color* (music) and *SoundPal Color Config* (the control protocol on every channel, [docs/control-protocol.md](../../docs/control-protocol.md)). Identity: family microcell, model 3.
+USB shows two ports: *SoundPal* (music) and *SoundPal Config* (the control protocol on every channel, [docs/control-protocol.md](../../docs/control-protocol.md)). Identity: family microcell, model 3.
 
 - **Out:** the routes in `src/controls.h` decide what the hands send: each pad a note with poly pressure on channel 1 (on the rhythm channel while the pads play rhythm), the joystick pitch bend and CC 1, the encoder relative CC 16 (64 ± steps), and a Program Change when the encoder picks a patch. A host edits the routes with SysEx 30 to 35; the device keeps them.
 - **Local play** (`play.local`, CC 122): the routes also play the synth and the light. Off, SoundPal is a controller only.
@@ -34,7 +34,7 @@ A route to a control (`T_CONTROL`) sets it; a modulation route (`T_MOD`) is kept
 ## Build and flash
 
 ```bash
-cd devices/soundpal_color
+cd devices/soundpal
 pio run -e esp32-s3 -t upload     # the Super Mini over USB (hold BOOT while plugging in the first time)
 pio test -e native                # the play model, the routes, the overlay, the battery
 pio run -e ota -t upload          # later, over Wi-Fi (soundpal.local)

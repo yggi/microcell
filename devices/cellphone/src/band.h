@@ -108,6 +108,17 @@ public:
   void flash() { flashAsked_ = true; }
   void setContrast(uint8_t c) { contrast_ = c > 4 ? 4 : c; }
   bool rolling() const { return step_ < rollEnd_; }
+  // The antenna (a wire on GPIO27, read as captouch): a hand near it bends the pitch up like a
+  // theremin's, 0 (no hand) .. 255 (touching) = 0 .. BEND_SEMIS semitones, gliding. It bends the
+  // open app's track if that one plays notes (BASS CHORDS MELODY ARPS), else, and at home, all four.
+  static constexpr float BEND_SEMIS = 12.0f;
+  void setBend(uint8_t v) { bend_ = v; }
+  float bendSemis() const { return bendNow_ * BEND_SEMIS / 255.0f; }
+  static bool pitched(int t) { return t == groove::BASS || t == groove::CHORDS || t == groove::MELODY || t == groove::ARPS; }
+  bool bends(int t) const {
+    const int f = solo_;
+    return pitched(t) && (f < 0 || !pitched(f) || f == t);
+  }
 
   // Every app closed, at once (the start screen).
   void silence() {
@@ -171,6 +182,7 @@ public:
       playStep(0);
     }
     applySounds();
+    theremin();
     clock_.set(sim.settings);
     dialup_.setStepLength((clock_.length(0) + clock_.length(1)) / 2);
     touchSounds();
@@ -408,6 +420,21 @@ private:
       if (drive > 1.0f) y = y * drive / (1.0f + std::fabs(y * drive) / 32768.0f);
       y = y > 32767.0f ? 32767.0f : (y < -32768.0f ? -32768.0f : y);
       out[i] = int16_t(y);
+    }
+  }
+  // The antenna's bend onto the instruments that play notes, each block (after applySounds, which
+  // may have put a preset's bend range back).
+  void theremin() {
+    bendNow_ += (float(bend_) - bendNow_) * 0.25f;  // ~7 ms: the antenna's reading is smoothed already
+    if (bendNow_ < 0.05f) bendNow_ = 0;
+    const float semis = bendSemis();
+    for (int t = 0; t < TRACKS; ++t) {
+      if (!pitched(t)) continue;
+      const float b = bends(t) ? semis : 0.0f;
+      if (t == groove::BASS) keytone_.setBend(b);
+      chip_[t].setMelodyParam(mc::chip::MP_BEND_RANGE, BEND_SEMIS);
+      chip_[t].setMelodyParam(mc::chip::MP_BEND_STEPS, 0);
+      chip_[t].bend(int16_t(b / BEND_SEMIS * 8191.0f));
     }
   }
   // Speakerphone: a narrow band round 1 kHz, opening up and up to the full mix over the call.
@@ -662,7 +689,8 @@ private:
   volatile uint8_t light_ = 255, contrast_ = 2;
   std::atomic<bool> flashAsked_{false};
   volatile uint32_t rollBase_ = 0, rollEnd_ = 0;
-  float lightNow_ = 255, perfLow_ = 0, perfBand_ = 0;
+  float lightNow_ = 255, perfLow_ = 0, perfBand_ = 0, bendNow_ = 0;
+  volatile uint8_t bend_ = 0;
   uint16_t uiQueue_[UI_QUEUE] = {};
   std::atomic<bool> sleepAsked_{false};
   volatile uint8_t sleepPhase_ = AWAKE;

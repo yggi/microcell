@@ -15,7 +15,7 @@ devices/
   companion/              AtomS3R + Launchkey Mini MK4 + SAM2695 suitcase companion
   chromafield/            ESP32-S3/C3 LED matrix / strip MIDI visualizer (any WxH, down to 1D)
   chipcell/               ESP32-S3/C3 four-voice retro chip synth: MIDI in, 1-bit PDM line out or piezo
-  soundpal_color/         ESP32-S3 Super Mini handheld: touch pads, joystick, encoder; the chip synth and an 8x8 chroma field
+  soundpal/         ESP32-S3 Super Mini handheld: touch pads, joystick, encoder; the chip synth and an 8x8 chroma field
   fifth/                  M5Stack Tab5 (ESP32-P4): the DAW-less brain; today its hardware test
   cellphone/              classic Cheap Yellow Display (ESP32): cell-phone, the groove phone; its shell, with the hardware test as test mode (plan: docs/cell-phone.md)
   voxcell/                Guition ESP32-4848S040 (S3, 4" 480x480 touch): vox-cell, the ambient synth; for now the board's hardware test
@@ -100,8 +100,8 @@ cd ../chipcell
 pio run -e esp32-s3                # or -e esp32-c3; see devices/chipcell/README.md for wiring
 pio test -e native
 
-cd ../soundpal_color
-pio run -e esp32-s3                # see devices/soundpal_color/README.md for wiring
+cd ../soundpal
+pio run -e esp32-s3                # see devices/soundpal/README.md for wiring
 pio test -e native
 ```
 

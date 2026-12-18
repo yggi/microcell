@@ -4,7 +4,7 @@ The groove phone on a classic **Cheap Yellow Display** (ESP32-2432S028R): a retr
 
 Its look: an NES as the operating system of a 90s feature phone, in neon blocks on black. The whole screen is drawn by the **picture chip** (`lib/microcell_core/src/microcell/ppu/`), an NES-like engine: 8 × 8 tiles of 2 bits, a 64-colour master palette, eight background and eight sprite palettes of four colours, two background layers and 64 sprites, rendered line by line into only the cells that changed, so there is no frame buffer and the panel gets little to redraw. Changes of screen are tile wipes; flashes are palette effects.
 
-The board: an ESP32 (4 MB flash, no PSRAM), a 2.8" 320 × 240 SPI panel held upright, an XPT2046 resistive touch panel, a CH340 USB serial bridge (so no USB MIDI, ever), a speaker plug behind an SC8002B amplifier on the DAC's GPIO26, a microSD slot, an RGB LED, a light sensor. Pins in `src/board_cyd.h`.
+The board: an ESP32 (4 MB flash, no PSRAM), a 2.8" 320 × 240 SPI panel held upright, an XPT2046 resistive touch panel, a CH340 USB serial bridge (so no USB MIDI, ever), a speaker plug behind an SC8002B amplifier on the DAC's GPIO26, a microSD slot, an RGB LED, a light sensor; an antenna (a wire) on GPIO27 if you add one. Pins in `src/board_cyd.h`.
 
 ## Build and flash
 
@@ -44,6 +44,7 @@ The first start (and the first after the rename) asks for the touch calibration 
 - **Options** opens from the status bar on top (tap it, or pull it down); *BACK* returns to where you were. It holds what every app shares: tempo, swing, the root (the key), the network (the scale), the chord loop, the volume (1/16 to start), how often a call rings (step 7), the SIM slot, and *About + Test*. Tap a row to pick it; then its left half lowers the value and its right half raises it (hold to repeat). *SAVE* keeps the groove in the SIM slot shown; choosing a slot loads it, and an empty slot keeps the groove playing for *SAVE* to put there.
 - **About** shows the version, the panel, the audio task's budget and the voices sounding, and the button into the hardware test.
 - **BOOT** and *HOME* are home; *BACK* goes back.
+- **The antenna bends the pitch like a theremin**: a wire (or a strip of foil, a metal part of a case) on CN1's **GPIO27**, the board's one free captouch pin (T7). A hand coming near bends the notes up, smoothly, up to an octave when it touches the wire; taking it away glides back. In an app that plays notes (phone, arcade, dance, jets) it bends that app alone, the phone's DTMF line too; at home and in the other apps (lab, office, modem) it bends all four that do. While a hand is near, the status bar's signal bars show it: reception. No wire, nothing happens. The first readings after start are taken as "nothing near", so keep hands away for a moment (or type **`antenna again`**). About 10 to 30 cm of insulated wire is a good start; a longer one reaches further and picks up more hum.
 - The picture is **turned 180°** from how the board was first held (since 2026-12-18); the serial command **`turn`** turns it back (kept in prefs "turn"). The touch calibration remembers the way up it was taken in, so turning needs no new one.
 - Every press answers at once on screen too: a ring at the finger, the block it hit sunk into its shadow.
 - Every start is a **new SIM**: every voice empty (the drum machine's wheels without pegs, no number dialled, no chords played), the default chord loop, and the four contacts a new phone knows (MOM, PIZZA, TAXI, MATE). *SAVE* in Options keeps the groove in a SIM slot; choosing a slot there loads it. Five SIM slots live in NVS, each holding a groove until saved over (NIGHT DRIVE, ARCADE, BOSS FIGHT, SUNDAY, DIAL-UP); the tempo starts at 100; the SIM format is version 4 (each track's two sliders added); a version 3 save is still read, older ones are not. The slot last chosen is remembered.
@@ -62,7 +63,9 @@ cellphone budget: render <avg> us (at most <max>) of 2000 us = <n>% of a core; v
 | --- | --- |
 | `panel N` | the panel type (below), kept, with a restart |
 | `spi N` | the panel's SPI clock in MHz (10..80), kept, with a restart |
-| `turn` | the picture upside down (and a new calibration) |
+| `turn` | the picture upside down (the calibration is turned with it) |
+| `antenna` | the antenna's raw count, its baseline, a touch's rise, how near a hand is and the bend now |
+| `antenna again` | the antenna measures "nothing near" again (hands away) |
 | `calibrate` | the touch calibration again |
 | `test` | the hardware test, once |
 | `budget` | the audio task's budget now |
@@ -89,7 +92,7 @@ The panel's SPI write clock is 80 MHz (Sebastian's unit ran it in the hardware t
 
 ## Test mode: the hardware test
 
-*Options > About + Test > Hardware test* (or **`test`** on the serial port) restarts into the hardware and capabilities test, landscape, with its own touch calibration; the next restart is the phone again. The list of checks fills the screen in two columns; tap one to open it. **< label** at the top left goes back to the list, **Report** at the top right shows the whole report (and prints it). Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply (no card, no jumper).
+*Options > About + Test > Hardware test* (or **`test`** on the serial port) restarts into the hardware and capabilities test, landscape, with its own touch calibration; the next restart is the phone again. The list of checks fills the screen in two columns; tap one to open it. **< label** at the top left goes back to the list, **Report** at the top right shows the whole report (and prints it). Checks marked *yours* wait for your **Pass** or **Fail**; the rest decide by themselves. **Skip** marks a check that doesn't apply (no card, no antenna).
 
 | Check | What it proves | How it decides |
 | --- | --- | --- |
@@ -105,7 +108,7 @@ The panel's SPI write clock is 80 MHz (Sebastian's unit ran it in the hardware t
 | microSD | a card mounts on VSPI, 32 KB written and read back | auto, at start; *Again* |
 | Wi-Fi | a scan sees networks | auto; *Scan* |
 | USB serial | a line typed in a terminal at 115200 comes back: the way a browser would talk to it (Web Serial) | auto |
-| CN1 pins | with a jumper from GPIO22 to GPIO27, each drives the other high and low | auto; *Again*; Skip without a jumper |
+| Antenna | a wire on GPIO27 (captouch T7): a hand comes near (past half way), then goes | auto; *Again* measures anew; Skip without a wire |
 | BOOT button | the BOOT button reads pressed and released | auto |
 
 The test itself is `mc::hwtest` (`lib/microcell_core/src/microcell/hwtest/`), the mechanism fifth's spike introduced, made general: a device declares its checks and hands over its screen.
