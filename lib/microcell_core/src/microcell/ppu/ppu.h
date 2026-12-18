@@ -171,7 +171,7 @@ public:
       on_[l] = true;
       key_[l] = KEY_CELL;
     }
-    fade_ = 0;
+    fade_ = 0, drift_ = 0;
     swap_ = false;
     memset(palUse_, 0, sizeof palUse_);
     memset(shownTile_, 0, sizeof shownTile_);
@@ -227,6 +227,17 @@ public:
     markAll();
   }
   int8_t fade() const { return fade_; }
+  // Every colour of the wheel (hues 1-12; not grey, wood, black or the LCD's green) drifted round
+  // it by `eighths` of a hue (96 the whole way): a colour blended between its two neighbours. It
+  // repaints the whole screen, so a slow drift changes it a step at a time.
+  void setHueDrift(int16_t eighths) {
+    eighths = int16_t(((eighths % 96) + 96) % 96);
+    if (eighths == drift_) return;
+    drift_ = eighths;
+    rebuildColours();
+    markAll();
+  }
+  int16_t hueDrift() const { return drift_; }
   // Output RGB565 with its bytes swapped, as an SPI panel takes it from memory.
   void setSwapBytes(bool on) {
     swap_ = on;
@@ -385,6 +396,7 @@ private:
   bool on_[LAYERS];
   Key key_[LAYERS];
   int8_t fade_;
+  int16_t drift_ = 0;
   bool swap_;
   uint8_t dirty_[ROWS][COLS];
   uint16_t palUse_[ROWS][COLS];             // bits 0-7 background palettes, 8-15 sprite palettes drawn there
@@ -436,8 +448,20 @@ private:
         sprColour_[p][i] = out565(faded(sprPal_[p][i] & 63, fade_));
       }
   }
+  uint32_t driftedRgb(uint8_t m) const {
+    const int hue = m & 15, row = m & 48;
+    if (!drift_ || hue < 1 || hue > 12) return MASTER_RGB[m & 63];
+    const int at = (hue - 1) * 8 + drift_, a = (at / 8) % 12, f = at % 8;
+    const uint32_t c0 = MASTER_RGB[row | (1 + a)], c1 = MASTER_RGB[row | (1 + (a + 1) % 12)];
+    uint32_t out = 0;
+    for (int sh = 0; sh < 24; sh += 8) {
+      const int v0 = (c0 >> sh) & 255, v1 = (c1 >> sh) & 255;
+      out |= uint32_t(v0 + (v1 - v0) * f / 8) << sh;
+    }
+    return out;
+  }
   uint16_t out565(uint8_t m) const {
-    uint16_t v = rgb565(MASTER_RGB[m & 63]);
+    uint16_t v = rgb565(driftedRgb(m));
     return swap_ ? uint16_t((v >> 8) | (v << 8)) : v;
   }
 

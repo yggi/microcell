@@ -100,11 +100,11 @@ public:
     return uint8_t(at >= len ? 255 : at * 255 / len);
   }
 
-  // Performance effects on the whole mix, from the shell: the light sensor's quick shadow (0..255:
-  // a low-pass closing as a hand covers the phone), its quick flash (a roll: the step playing now
-  // repeated for a beat), and the LCD's contrast wheel (0 washed out .. 2 as built .. 4 hard: a
+  // Performance effects on the whole mix, from the shell: the light (0 dark .. 255 bright: the
+  // master filter's cutoff, a resonant low-pass from 200 Hz up, open when bright), a flash (a roll:
+  // the step playing now repeated for a beat), and the LCD's contrast wheel (0 washed out .. 2 as built .. 4 hard: a
   // low-pass for the low ones, drive into a soft clip for the high ones).
-  void setShade(uint8_t v) { shade_ = v; }
+  void setLight(uint8_t v) { light_ = v; }
   void flash() { flashAsked_ = true; }
   void setContrast(uint8_t c) { contrast_ = c > 4 ? 4 : c; }
   bool rolling() const { return step_ < rollEnd_; }
@@ -384,13 +384,12 @@ private:
     const uint32_t r = step - callStart_, base = callStart_ - callStart_ % 4 - (callStart_ >= 4 ? 4 : 0);
     return r < 8 ? base + r % 4 : (r < 12 ? base + r % 2 : base);
   }
-  // The light's shadow and the contrast wheel on the mix: one low-pass at the lower of their
+  // The light's master filter and the contrast wheel on the mix: one low-pass at the lower of their
   // cutoffs, then the wheel's drive.
   void perform(int16_t* out, size_t n) {
-    shadeNow_ += (float(shade_) - shadeNow_) * 0.15f;
+    lightNow_ += (float(light_) - lightNow_) * 0.15f;
     static const float CONTRAST_HZ[5] = {1100.0f, 2800.0f, 0, 0, 0}, DRIVE[5] = {1.0f, 1.0f, 1.0f, 1.7f, 3.0f};
-    const float dark = 1.0f - shadeNow_ / 255.0f;
-    float fc = shadeNow_ > 1.0f ? 250.0f + 9000.0f * dark * dark : 0.0f;
+    float fc = lightNow_ < 250.0f ? 200.0f * std::exp2(lightNow_ * 4.9f / 255.0f) : 0.0f;  // 200 Hz .. 6 kHz (the filter stays stable), open past it
     const float c = CONTRAST_HZ[contrast_];
     if (c > 0 && (fc <= 0 || c < fc)) fc = c;
     const float drive = DRIVE[contrast_];
@@ -398,7 +397,7 @@ private:
       perfLow_ = perfBand_ = 0;
       return;
     }
-    const float f = fc > 0 ? 2.0f * std::sin(3.14159265f * fc / float(RATE)) : 0, q = 0.9f;
+    const float f = fc > 0 ? 2.0f * std::sin(3.14159265f * fc / float(RATE)) : 0, q = 0.55f;  // a little resonance: it sings as it sweeps
     for (size_t i = 0; i < n; ++i) {
       float y = out[i];
       if (fc > 0) {
@@ -660,10 +659,10 @@ private:
   int ringTail_ = 0;
   int32_t callGain_[TRACKS];
   float speakerLow_ = 0, speakerBand_ = 0;
-  volatile uint8_t shade_ = 0, contrast_ = 2;
+  volatile uint8_t light_ = 255, contrast_ = 2;
   std::atomic<bool> flashAsked_{false};
   volatile uint32_t rollBase_ = 0, rollEnd_ = 0;
-  float shadeNow_ = 0, perfLow_ = 0, perfBand_ = 0;
+  float lightNow_ = 255, perfLow_ = 0, perfBand_ = 0;
   uint16_t uiQueue_[UI_QUEUE] = {};
   std::atomic<bool> sleepAsked_{false};
   volatile uint8_t sleepPhase_ = AWAKE;
