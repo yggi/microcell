@@ -47,6 +47,10 @@ struct Play {
   volatile bool eventsFresh = false;
   // the audio task's time a block, for "load"
   volatile uint32_t loadSumUs = 0, loadWorstUs = 0, loadBlocks = 0;
+  enum Doing : uint8_t { IDLE, DRAWING, SAVING };
+  volatile uint8_t doing = IDLE, worstDoing = IDLE;  // what the loop does now; did in the worst block
+  volatile bool worstPressed = false;
+  volatile int voiceNotesWanted = -1;  // a new count for the voice, taken by the audio task
   bool midi = false;  // MIDI on UART0 at 31250 (prefs "midi"); the console at 115200 when off
   volatile uint8_t volumePct = 40;
   instrument::Finger fingers[5];
@@ -56,12 +60,18 @@ struct Play {
   void (*enterTest)() = nullptr;
   uint8_t light = 100;  // the backlight, percent above BL_FLOOR
   bool soundDirty = false;  // a fader moved: kept in Preferences once the ring closes
+  bool voiceDirty = false;  // a macro's ray moved: the same
+  living::Macros macros;    // the voice's: yours, and the field's pull on them
+  uint32_t fieldSeen = 0;
+  float macrosSent[living::MACROS] = {-1, -1, -1, -1, -1};
+  Engine::Macros macroShared;
+  volatile bool macroFresh = false;
   bool drawnOnce = false;
   bool ringDrawn = false;  // the open ring's overlay is on the screen
   uint8_t under[instrument::CELLS] = {};  // cells an overlay covers (the field doesn't draw them)
   uint8_t drawnSize[instrument::CELLS] = {};  // each cell's square as drawn, pixels (0: none)
   uint16_t drawnColour[instrument::CELLS] = {};
-  int faderDrawn[rings::FADERS] = {-1, -1, -1};
+  int faderDrawn[rings::MAX_ITEMS] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
   uint32_t lastLoop = 0;
   // the hint line over the field's top: a gesture's word as it happens, an item's name under the
   // finger in a corner, a demo's word while nothing touches
@@ -100,13 +110,21 @@ struct Play {
       in.setMood(prefs->getUChar("mood", 0));
       in.setScale(prefs->getUChar("scale", 0));
       if (prefs->getBool("midi", false)) setMidi(true);
+      in.percussion = prefs->getBool("perc", true);
+      uint8_t m[living::MACROS + 1];
+      if (prefs->getBytesLength("macros") == sizeof(m) && prefs->getBytes("macros", m, sizeof(m))) {
+        for (int i = 0; i < living::MACROS; ++i) macros.set[i] = macros.now[i] = (m[i] > 100 ? 100 : m[i]) / 100.0f;
+        macros.life = (m[living::MACROS] > 100 ? 100 : m[living::MACROS]) / 100.0f;
+      }
     }
     board::backlight(duty());
     colours();
     // internal RAM, as its comment says: a plain new of its size would land in PSRAM, too slow for the sound
     void* mem = heap_caps_malloc(sizeof(Engine), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     engine = mem ? new (mem) Engine() : new Engine();
-    engine->begin();
+    engine->clock = [] { return static_cast<uint64_t>(esp_timer_get_time()); };
+    if (!engine->begin(&voiceWhy)) voiceWhy = voiceWhy ? voiceWhy : "the voice didn't start";
+    if (prefs) engine->setVoiceNotes(prefs->getUChar("voice", 4));
     publish();
     if (!out.begin(48000, board::I2S_BCK, board::I2S_WS, board::I2S_DOUT, BLOCK, 8)) return false;
     xTaskCreatePinnedToCore(task, "sound", 8192, this, configMAX_PRIORITIES - 2, nullptr, 1);
@@ -122,12 +140,21 @@ struct Play {
     instrument::Finger field[5];
     rings::Pick pick;
     const int k = rings.update(fingers, fingerCount, now, field, pick);
-    if (pick.fader >= 0) fade(static_cast<rings::Sound>(pick.fader), pick.value);
+    if (pick.fader >= 0) {
+      if (rings.open() == rings::Corner::Voice) voiceFade(pick.fader, pick.value);
+      else fade(static_cast<rings::Sound>(pick.fader), pick.value);
+    }
+    doing = SAVING;
     if (pick.corner != rings::Corner::None && pick.index >= 0) act(pick);
     if (soundDirty && rings.open() == rings::Corner::None) {
       soundDirty = false;
       if (prefs) prefs->putUChar("vol", volumePct), prefs->putUChar("bright", light);
     }
+    if (voiceDirty && rings.open() == rings::Corner::None) {
+      voiceDirty = false;
+      saveMacros();
+    }
+    doing = IDLE;
     if (midi) midiIn();
     if (in.update(field, k, now)) publish();
     ring(in.takeEvents(), now);
@@ -135,10 +162,16 @@ struct Play {
     // the cells' glow (their size and light) eased over about half a generation, whatever the frame rate
     const uint32_t dt = lastLoop ? now - lastLoop : 20;
     lastLoop = now;
+    // the living macros: the field's last count, followed over a breath, to the voice
+    if (in.fieldVersion != fieldSeen) fieldSeen = in.fieldVersion, macros.field(in.field, instrument::CELLS);
+    macros.update(static_cast<float>(dt), static_cast<float>(in.generationMs) * Inst::BREATH, in.breath(now));
+    publishMacros();
     const uint32_t rate = 256u * dt / (in.generationMs * 45 / 100 + 1);
     in.life.fade(static_cast<uint8_t>(rate < 6 ? 6 : rate > 160 ? 160 : rate));
     hints(now, fingerCount > 0);
+    doing = DRAWING;
     draw(d, now);
+    doing = IDLE;
   }
 
   // MIDI on H1 (UART0 at 31250), or the console back (115200)
@@ -151,7 +184,7 @@ struct Play {
       parser.reset();
     } else {
       for (auto& d : due)
-        if (d.on == 0 && d.at) sendNote(0x80, d.note, 0), d.at = 0;  // what is still sounding, ended
+        if (d.on == 0 && d.at) sendNote(static_cast<uint8_t>(0x80 | d.ch), d.note, 0), d.at = 0;  // what is still sounding, ended
       Serial.flush();
       Serial.updateBaudRate(115200);
       Serial.println("voxcell: MIDI off, the console is back");
@@ -160,12 +193,36 @@ struct Play {
     if (prefs) prefs->putBool("midi", on);
   }
 
-  // The audio task's load since the last call: its mean and worst block, in microseconds of BLOCK_US
-  void load(uint32_t& meanUs, uint32_t& worstUs) {
+  // The audio task's load since the last call: its mean and worst block, in microseconds of BLOCK_US; the voice's
+  // mean share of a block; what the loop was doing when the worst block came, and whether the voice pressed in it
+  struct Load {
+    uint32_t meanUs, worstUs, voiceUs, percUs;
+    const char* worstWhile;
+    bool worstPressed;
+    int voiceNotes, voiceSounding;
+  };
+  Load load() {
     const uint32_t n = loadBlocks;
-    meanUs = n ? loadSumUs / n : 0, worstUs = loadWorstUs;
+    static const char* const DOING[] = {"idle", "drawing", "saving"};
+    Load l{n ? loadSumUs / n : 0, loadWorstUs, n && engine ? engine->voiceUsSum / n : 0, n && engine ? engine->percUsSum / n : 0,
+           DOING[worstDoing % 3], worstPressed,
+           engine ? engine->notesOfVoice() : 0, engine ? engine->voiceSounding() : 0};
     loadSumUs = 0, loadWorstUs = 0, loadBlocks = 0;
+    if (engine) engine->voiceUsSum = 0, engine->percUsSum = 0;
+    return l;
   }
+  // The scan line's percussion on or off, kept in prefs "perc"
+  void setPercussion(bool on) {
+    in.percussion = on;
+    if (prefs) prefs->putBool("perc", on);
+  }
+  // The voice's notes (0: the pads alone), kept in prefs "voice"
+  void setVoiceNotes(int k) {
+    if (!engine) return;
+    voiceNotesWanted = k;
+    if (prefs) prefs->putUChar("voice", static_cast<uint8_t>(k));
+  }
+  const char* voiceWhy = nullptr;  // why the voice didn't start (null: it did)
   static constexpr uint32_t BLOCK_US = 1333;
 
   uint16_t duty() const { return static_cast<uint16_t>(board::BL_FLOOR + (1023 - board::BL_FLOOR) * light / 100); }
@@ -177,6 +234,14 @@ private:
   void colours() {
     pal.build(in);
     ground = lgfx::color565(look::GROUND >> 16, (look::GROUND >> 8) & 0xFF, look::GROUND & 0xFF);
+    for (int k = 0; k < DOT_LEVELS; ++k) {  // the ground's dots: from the ground toward a cool grey, never far
+      const float t = 0.5f * k / (DOT_LEVELS - 1);
+      const auto mix = [&](int shift, int to) {
+        const int g = (look::GROUND >> shift) & 0xFF;
+        return static_cast<uint8_t>(g + (to - g) * t);
+      };
+      dotColour[k] = lgfx::color565(mix(16, 0x70), mix(8, 0x88), mix(0, 0xA8));
+    }
     for (int d = 0; d < instrument::MAX_DEGREES; ++d)
       for (int b = 0; b < instrument::BANDS; ++b)
         for (int k = 0; k < look::LEVELS; ++k) {
@@ -193,9 +258,10 @@ private:
   // what a ring's lift picked
   void act(const rings::Pick& p) {
     switch (p.corner) {
-      case rings::Corner::Mood:
-        in.setMood(p.index);
-        if (prefs) prefs->putUChar("mood", static_cast<uint8_t>(p.index));
+      case rings::Corner::Voice:
+        if (p.index < rings::VOICE_RAYS) break;  // the rays: set as they moved
+        in.setMood(p.index - rings::VOICE_RAYS);
+        if (prefs) prefs->putUChar("mood", static_cast<uint8_t>(p.index - rings::VOICE_RAYS));
         break;
       case rings::Corner::Scale:
         in.setScale(p.index);
@@ -231,10 +297,13 @@ private:
 
   // A generation's grains and thump to the audio task; with MIDI on, its births out as notes
   void ring(const instrument::Events& e, uint32_t now) {
-    if (e.grains == 0 && e.pulse <= 0) return;
+    if (e.grains == 0 && e.pulse <= 0 && e.hits == 0) return;
+    for (int h = 0; h < e.hits; ++h)  // each struck cell flashes
+      if (e.hit[h].cell >= 0) flash[flashNext++ % FLASHES] = {e.hit[h].cell, now};
     portENTER_CRITICAL(&lock);
     if (!eventsFresh) eventsShared = instrument::Events{};
     for (int g = 0; g < e.grains && eventsShared.grains < instrument::MAX_GRAINS; ++g) eventsShared.grain[eventsShared.grains++] = e.grain[g];
+    for (int h = 0; h < e.hits && eventsShared.hits < instrument::MAX_HITS; ++h) eventsShared.hit[eventsShared.hits++] = e.hit[h];
     if (e.pulse > 0) eventsShared.pulse = e.pulse, eventsShared.pulsePitch = e.pulsePitch;
     eventsFresh = true;
     portEXIT_CRITICAL(&lock);
@@ -245,6 +314,12 @@ private:
       const int vel = 20 + static_cast<int>(100.0f * (gr.level > 1 ? 1 : gr.level));
       schedule(now + gr.delayMs, note, vel);
       schedule(now + gr.delayMs + NOTE_MS, note, 0);
+    }
+    for (int h = 0; h < e.hits; ++h) {  // the percussion on channel 2
+      const int note = static_cast<int>(e.hit[h].pitch + 0.5f);
+      const int vel = 20 + static_cast<int>(100.0f * (e.hit[h].level > 1 ? 1 : e.hit[h].level));
+      schedule(now, note, vel, 1);
+      schedule(now + NOTE_MS / 2, note, 0, 1);
     }
   }
 
@@ -260,33 +335,34 @@ private:
 
   // births out as notes on channel 1, NOTE_MS long, each when its grain rings
   static constexpr uint32_t NOTE_MS = 180;
-  static constexpr int DUE = 2 * 2 * instrument::MAX_GRAINS;  // two generations' ons and offs
+  static constexpr int DUE = 2 * 2 * instrument::MAX_GRAINS + 4 * instrument::MAX_HITS;  // two generations' ons and offs, the strikes'
   struct Due {
     uint32_t at;  // 0: free
     uint8_t note, on;  // on: velocity, 0 an off
+    uint8_t ch;        // its channel, 0 to 15
   };
   Due due[DUE] = {};
   mc::MidiStreamParser parser;
 
-  void schedule(uint32_t at, int note, int vel) {
+  void schedule(uint32_t at, int note, int vel, uint8_t ch = 0) {
     if (!at) at = 1;
     for (auto& d : due)
       if (!d.at) {
-        d = {at, static_cast<uint8_t>(note & 0x7F), static_cast<uint8_t>(vel & 0x7F)};
+        d = {at, static_cast<uint8_t>(note & 0x7F), static_cast<uint8_t>(vel & 0x7F), static_cast<uint8_t>(ch & 0x0F)};
         return;
       }
     // full: the note is dropped, but never its off (an off takes the oldest on's place)
     if (vel) return;
     for (auto& d : due)
       if (d.on) {
-        d = {at, static_cast<uint8_t>(note & 0x7F), 0};
+        d = {at, static_cast<uint8_t>(note & 0x7F), 0, static_cast<uint8_t>(ch & 0x0F)};
         return;
       }
   }
   void midiDue(uint32_t now) {
     for (auto& d : due)
       if (d.at && static_cast<int32_t>(now - d.at) >= 0) {
-        sendNote(d.on ? 0x90 : 0x80, d.note, d.on);
+        sendNote(static_cast<uint8_t>((d.on ? 0x90 : 0x80) | d.ch), d.note, d.on);
         d.at = 0;
       }
   }
@@ -301,6 +377,34 @@ private:
     moodShared = in.moodIndex;
     fresh = true;
     portEXIT_CRITICAL(&lock);
+  }
+
+  // The macros, kept in prefs "macros" (six percents: the five, then life)
+  void saveMacros() {
+    if (!prefs) return;
+    uint8_t m[living::MACROS + 1];
+    for (int i = 0; i < living::MACROS; ++i) m[i] = static_cast<uint8_t>(macros.set[i] * 100.0f + 0.5f);
+    m[living::MACROS] = static_cast<uint8_t>(macros.life * 100.0f + 0.5f);
+    prefs->putBytes("macros", m, sizeof(m));
+  }
+  // What the macros play now, to the audio task where it moved
+  void publishMacros() {
+    bool moved = false;
+    for (int i = 0; i < living::MACROS; ++i) moved |= std::fabs(macros.now[i] - macrosSent[i]) >= 0.004f;
+    if (!moved) return;
+    for (int i = 0; i < living::MACROS; ++i) macrosSent[i] = macros.now[i];
+    Engine::Macros m;
+    m.bloom = macros.now[0], m.air = macros.now[1], m.glow = macros.now[2], m.weight = macros.now[3], m.grit = macros.now[4];
+    portENTER_CRITICAL(&lock);
+    macroShared = m;
+    macroFresh = true;
+    portEXIT_CRITICAL(&lock);
+  }
+  // A voice ray moved: a macro's setting, or life
+  void voiceFade(int ray, float v) {
+    if (ray < living::MACROS) macros.set[ray] = v;
+    else if (ray == static_cast<int>(rings::Macro::Life)) macros.life = v;
+    voiceDirty = true;
   }
 
   // A fader's value set: the volume, the light or the speed, at once
@@ -399,6 +503,13 @@ private:
       marks[markCount++] = {static_cast<int16_t>(in.tapX), static_cast<int16_t>(in.tapY), static_cast<int16_t>(12 + k / 8),
                             colour565[in.tapColour % instrument::MAX_DEGREES][band][15 - k / 30]};
     }
+    for (const Flash& f : flash)  // a struck cell: a white ring, widening and fading
+      if (f.at && now - f.at < FLASH_MS && markCount < MARKS) {
+        const int k = static_cast<int>(now - f.at), C = Inst::CELL;
+        const uint8_t v = static_cast<uint8_t>(255 - 200 * k / FLASH_MS);
+        marks[markCount++] = {static_cast<int16_t>((f.cell % instrument::COLS) * C + C / 2), static_cast<int16_t>((f.cell / instrument::COLS) * C + C / 2),
+                              static_cast<int16_t>(10 + k / 24), lgfx::color565(v, v, v)};
+      }
     if (n || !demoAt) return;
     const uint32_t t = now - demoAt;
     if (t >= DEMO_MS) return;
@@ -429,6 +540,40 @@ private:
     }
   }
 
+  // The ground between the cells: a faint dot in each empty cell, its light drifting in a slow wave
+  // across the field (DRIFT_MS a lap), lit where the scan line passes and a little behind it; a struck
+  // cell's flash a ring, widening and fading (FLASH_MS). Drawn where a dot's light changed.
+  static constexpr uint32_t DRIFT_MS = 24000, FLASH_MS = 240;
+  static constexpr int DOT_LEVELS = 8;
+  void drawGround(lgfx::LGFX_Device& d, uint32_t now, bool dim) {
+    const int C = Inst::CELL, line = in.scanColumn();
+    const bool scanning = perc::KITS[in.moodIndex % 5].level > 0 && in.percussion && !dim;
+    const float drift = static_cast<float>(now % DRIFT_MS) / DRIFT_MS;
+    for (int i = 0; i < instrument::CELLS; ++i) {
+      if (drawnSize[i] || under[i] || (hintShown && inHint(i))) continue;
+      const int c = i % instrument::COLS, r = i / instrument::COLS;
+      const float w = 0.5f + 0.5f * std::sin(6.2831853f * (drift - static_cast<float>(c + r) / (2 * instrument::COLS)));
+      int level = 1 + static_cast<int>(w * 1.99f);  // 1 or 2: barely there
+      if (scanning && line >= 0) {
+        const int behind = (line - c + instrument::COLS) % instrument::COLS;
+        if (behind < 3) level += 3 - behind;
+      }
+      if (dim) level = 1;
+      if (level == dotDrawn[i]) continue;
+      dotDrawn[i] = static_cast<uint8_t>(level);
+      d.fillRect(c * C + C / 2 - 1, r * C + C / 2 - 1, 2, 2, dotColour[level]);
+    }
+  }
+  uint8_t dotDrawn[instrument::CELLS] = {};  // the light its dot was drawn in (0: none)
+  uint16_t dotColour[DOT_LEVELS] = {};
+  struct Flash {
+    int16_t cell;
+    uint32_t at;
+  };
+  static constexpr int FLASHES = 8;
+  Flash flash[FLASHES] = {};
+  uint32_t flashNext = 0;
+
   // One cell: a square as large as its glow, breathing with the breath (a slow swell, a quick lift
   // at its start, the edge of the field a little behind its middle), drawn by what changed (a shrink
   // by the frame it leaves, so nothing flashes)
@@ -455,6 +600,7 @@ private:
       d.fillRect(x + C - n, y + n, n - o, size, ground);
     }
     if (size > 0) d.fillRect(x + (C - size) / 2, y + (C - size) / 2, size, size, col);
+    if (size != was) dotDrawn[i] = 0;  // its square moved: the ground's dot is gone, or covered
     drawnSize[i] = static_cast<uint8_t>(size), drawnColour[i] = col;
   }
 
@@ -468,7 +614,7 @@ private:
         const int i = r * instrument::COLS + c;
         if (under[i] || (hintShown && inHint(i))) continue;
         d.fillRect(c * C, r * C, C, C, ground);
-        drawnSize[i] = 0;
+        drawnSize[i] = 0, dotDrawn[i] = 0;
       }
   }
 
@@ -483,11 +629,12 @@ private:
     if (!drawnOnce) {
       d.fillScreen(ground), drawnOnce = true;
       std::memset(drawnSize, 0, sizeof(drawnSize));
+      std::memset(dotDrawn, 0, sizeof(dotDrawn));
     }
     const int C = Inst::CELL;
     if (open != ringDrawn) {  // opened or closed: its plates given back to the ground, the field again, dimmed or whole
       for (int i = 0; i < instrument::CELLS; ++i)
-        if (under[i]) d.fillRect((i % instrument::COLS) * C, (i / instrument::COLS) * C, C, C, ground), drawnSize[i] = 0;
+        if (under[i]) d.fillRect((i % instrument::COLS) * C, (i / instrument::COLS) * C, C, C, ground), drawnSize[i] = 0, dotDrawn[i] = 0;
       std::memset(under, 0, sizeof(under));
       if (open) cover();
       ringDrawn = open, all = true;
@@ -497,7 +644,7 @@ private:
       hintChanged = false;
       d.fillRect(HINT_C0 * C, 0, (HINT_C1 - HINT_C0 + 1) * C, (HINT_R1 + 1) * C, ground);
       for (int i = 0; i < instrument::CELLS; ++i)
-        if (inHint(i)) drawnSize[i] = 0;
+        if (inHint(i)) drawnSize[i] = 0, dotDrawn[i] = 0;
       if (hintShown) {
         d.setFont(&fonts::Roboto_Thin_24);
         d.setTextDatum(lgfx::middle_center);
@@ -522,6 +669,10 @@ private:
         char why[96];
         std::snprintf(why, sizeof(why), "no sound: %s", out.error());
         d.drawString(why, board::W / 2, board::H - 2);
+      } else if (voiceWhy) {
+        char why[96];
+        std::snprintf(why, sizeof(why), "no voice: %s", voiceWhy);
+        d.drawString(why, board::W / 2, board::H - 2);
       }
     }
     const float breath = in.breath(now);
@@ -530,6 +681,7 @@ private:
       if (all) drawnSize[i] = drawnSize[i] ? C : 0;  // drawn whole again
       if (in.life.glow[i] || drawnSize[i]) cell(d, i, open, breath);
     }
+    drawGround(d, now, open);
     // this frame's rings over the cells: two pixels wide
     for (int m = 0; m < markCount; ++m) {
       d.drawCircle(marks[m].x, marks[m].y, marks[m].r, marks[m].colour);
@@ -561,7 +713,7 @@ private:
   bool onPlate(const rings::Item& it, int i) const {
     const int C = Inst::CELL, cx = (i % instrument::COLS) * C, cy = (i / instrument::COLS) * C;
     if (!it.fader()) {
-      const int x0 = (it.x - 58) / C, x1 = (it.x + 58) / C, y0 = (it.y - 58) / C, y1 = (it.y + 58) / C;
+      const int m = it.r + 22, x0 = (it.x - m) / C, x1 = (it.x + m) / C, y0 = (it.y - m) / C, y1 = (it.y + m) / C;
       return cx / C >= x0 && cx / C <= x1 && cy / C >= y0 && cy / C <= y1;
     }
     // a ray (and its icon beyond): any corner or the middle of the cell within reach of it
@@ -570,7 +722,7 @@ private:
       float along, across;
       rings::Rings<board::W>::onRay(it, cx + p[0], cy + p[1], along, across);
       const float reach = it.w / 2 + 8.0f;
-      if (along > rings::RAY_FROM - reach && along < it.h + reach && std::fabs(across) <= reach) return true;
+      if (along > it.from - reach && along < it.h + reach && std::fabs(across) <= reach) return true;
       if (std::fabs(along - (it.h + ICON_OUT)) <= 28 && std::fabs(across) <= 28) return true;
     }
     return false;
@@ -584,8 +736,16 @@ private:
   // An item's icon: the corner's own for its index
   void icon(lgfx::LGFX_Device& d, rings::Corner c, int i, int x, int y, int r, uint16_t col) {
     switch (c) {
-      case rings::Corner::Mood:
-        switch (i) {
+      case rings::Corner::Voice:
+        switch (static_cast<rings::Macro>(i)) {
+          case rings::Macro::Bloom: return icons::bloom(d, x, y, r, col);
+          case rings::Macro::Air: return icons::air(d, x, y, r, col);
+          case rings::Macro::Glow: return icons::glow(d, x, y, r, col);
+          case rings::Macro::Weight: return icons::weight(d, x, y, r, col);
+          case rings::Macro::Grit: return icons::grit(d, x, y, r, col);
+          case rings::Macro::Life: return icons::life(d, x, y, r, col);
+        }
+        switch (i - rings::VOICE_RAYS) {
           case 0: icons::garden(d, x, y, r, col, scaleColour[0]); break;
           case 1: icons::tide(d, x, y, r, col); break;
           case 2: icons::moss(d, x, y, r, col); break;
@@ -627,7 +787,7 @@ private:
     const rings::Item* it = rings.items();
     const rings::Corner c = rings.open();
     int current = -1;
-    if (c == rings::Corner::Mood) current = in.moodIndex;
+    if (c == rings::Corner::Voice) current = in.moodIndex + rings::VOICE_RAYS;
     if (c == rings::Corner::Scale) current = in.scaleIndex;
     if (c == rings::Corner::Sound && midi) current = static_cast<int>(rings::Sound::Midi);
     for (int i = 0; i < instrument::CELLS; ++i)
@@ -635,7 +795,7 @@ private:
     for (int i = 0; i < rings.count(); ++i) {
       if (it[i].fader()) continue;
       const bool hot = i == rings.hotItem();
-      const int r = hot ? 44 : 36;
+      const int r = hot ? it[i].r + 8 : it[i].r;
       const uint16_t col = colour565[i % in.scale.count][2][hot ? 13 : 8];
       if (c == rings::Corner::Scenes) {
         static instrument::Scene sc;
@@ -649,25 +809,38 @@ private:
         continue;
       }
       d.fillCircle(it[i].x, it[i].y, r, c == rings::Corner::Scale ? 0x18E3 : col);
-      if (i == current) d.drawCircle(it[i].x, it[i].y, r + 5, TFT_WHITE), d.drawCircle(it[i].x, it[i].y, r + 6, TFT_WHITE);
+      if (i == current) d.drawCircle(it[i].x, it[i].y, r + 4, TFT_WHITE), d.drawCircle(it[i].x, it[i].y, r + 5, TFT_WHITE);
       icon(d, c, i, it[i].x, it[i].y, r, TFT_WHITE);
     }
     drawFaders(d, true);
   }
 
-  // The sound ring's faders: rays from the corner, bright from their foot to their value, an icon
-  // beyond each tip; drawn when it moved
+  // The open ring's rays: dark their whole length, bright from their foot to their value, an icon beyond
+  // each tip; on the voice's, a white tick where your setting is (the bright part is what plays, the
+  // field's pull included); drawn where it moved
   void drawFaders(lgfx::LGFX_Device& d, bool force) {
-    if (rings.open() != rings::Corner::Sound) return;
-    const int values[rings::FADERS] = {volumePct, light, static_cast<int>(in.rate() * 100.0f + 0.5f)};
-    for (int f = 0; f < rings::FADERS; ++f) {
-      if (!force && faderDrawn[f] == values[f]) continue;
-      faderDrawn[f] = values[f];
+    const rings::Corner c = rings.open();
+    int values[rings::VOICE_RAYS], ticks[rings::VOICE_RAYS], n = 0;
+    if (c == rings::Corner::Sound) {
+      n = rings::FADERS;
+      values[0] = volumePct, values[1] = light, values[2] = static_cast<int>(in.rate() * 100.0f + 0.5f);
+      for (int f = 0; f < n; ++f) ticks[f] = -1;
+    } else if (c == rings::Corner::Voice) {
+      n = rings::VOICE_RAYS;
+      for (int f = 0; f < living::MACROS; ++f)
+        values[f] = static_cast<int>(macros.now[f] * 100.0f + 0.5f), ticks[f] = static_cast<int>(macros.set[f] * 100.0f + 0.5f);
+      values[living::MACROS] = static_cast<int>(macros.life * 100.0f + 0.5f), ticks[living::MACROS] = -1;
+    }
+    for (int f = 0; f < n; ++f) {
+      const int key = values[f] * 101 + ticks[f] + 1;
+      if (!force && faderDrawn[f] == key) continue;
+      faderDrawn[f] = key;
       const rings::Item& it = rings.items()[f];
       const bool hot = rings.hotItem() == f;
-      const uint16_t col = colour565[f * 2 % in.scale.count][2][hot ? 15 : 12];
-      const uint16_t dark = colour565[f * 2 % in.scale.count][2][3];
-      const float r = it.w / 2.0f, from = rings::RAY_FROM, to = it.h;
+      const int hue = c == rings::Corner::Voice ? f : f * 2;
+      const uint16_t col = colour565[hue % in.scale.count][2][hot ? 15 : 12];
+      const uint16_t dark = colour565[hue % in.scale.count][2][3];
+      const float r = it.w / 2.0f, from = it.from, to = it.h;
       const float split = from + (to - from) * values[f] / 100.0f;
       int x0, y0, x1, y1;
       rayEnds(it, from, to, x0, y0, x1, y1);
@@ -676,11 +849,18 @@ private:
         rayEnds(it, from, split, x0, y0, x1, y1);
         d.drawWideLine(x0, y0, x1, y1, r, col);
       }
+      if (ticks[f] >= 0) {  // your setting: a short white bar across the ray
+        const float at = from + (to - from) * ticks[f] / 100.0f, a = it.a / 57.2957795f;
+        const float px = std::sin(a) * (r + 3), py = std::cos(a) * (r + 3);  // across the ray, on screen
+        int tx, ty, u0, u1;
+        rayEnds(it, at, at, tx, ty, u0, u1);
+        d.drawWideLine(static_cast<int>(tx - px), static_cast<int>(ty - py), static_cast<int>(tx + px), static_cast<int>(ty + py), 1.5f, TFT_WHITE);
+      }
       if (force) {
         int ix, iy, unused0, unused1;
         rayEnds(it, to + ICON_OUT, to + ICON_OUT, ix, iy, unused0, unused1);
         d.fillCircle(ix, iy, 22, ground);
-        icon(d, rings::Corner::Sound, f, ix, iy, 40, hot ? TFT_WHITE : 0xB596);
+        icon(d, c, f, ix, iy, 40, hot ? TFT_WHITE : 0xB596);
       }
     }
   }
@@ -709,12 +889,21 @@ private:
         p.engine->set(t);
         if (m != mood) p.engine->mood(instrument::MOODS[m]), mood = m;
       }
+      if (p.macroFresh) {
+        portENTER_CRITICAL(&p.lock);
+        const Engine::Macros m = p.macroShared;
+        p.macroFresh = false;
+        portEXIT_CRITICAL(&p.lock);
+        p.engine->macros(m);
+      }
+      if (p.voiceNotesWanted >= 0) p.engine->setVoiceNotes(p.voiceNotesWanted), p.voiceNotesWanted = -1;
+      const uint32_t presses = p.engine->presses;
       const int64_t t0 = esp_timer_get_time();
       p.engine->render(mix, BLOCK);
       bench::toPcm(mix, pcm, BLOCK, p.volumePct / 100.0f);
       const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - t0);
       p.loadSumUs = p.loadSumUs + us, p.loadBlocks = p.loadBlocks + 1;
-      if (us > p.loadWorstUs) p.loadWorstUs = us;
+      if (us > p.loadWorstUs) p.loadWorstUs = us, p.worstDoing = p.doing, p.worstPressed = p.engine->presses != presses;
       p.out.write(pcm, BLOCK);
     }
   }

@@ -7,7 +7,8 @@
 
 // vox-cell's settings, behind its corners (the touch scheme's corner rings): a finger held 1 s in a
 // corner opens that corner's ring, an arc of items around it; lifting on an item picks it, lifting
-// elsewhere picks nothing. Top left: the mood; top right: the scale; bottom left: the sound (volume
+// elsewhere picks nothing. Top left: the voice (its five macros and how far the field moves them, as
+// rays from the corner, the moods as small buttons inside them); top right: the scale; bottom left: the sound (volume
 // light and speed as rays from the corner (sunrays), the hardware test, MIDI on H1); bottom right:
 // the scenes (lift on a slot to load it, rest on it 1.5 s to keep the field there). A fader follows
 // the finger once it has rested
@@ -16,19 +17,24 @@
 // Pure: the device draws what `open()` and `items()` say and acts on what `update()` returns.
 namespace voxcell::rings {
 
-enum class Corner : uint8_t { None, Mood, Scale, Sound, Scenes };
+enum class Corner : uint8_t { None, Voice, Scale, Sound, Scenes };
 enum class Sound : uint8_t { Volume, Light, Speed, Test, Midi };
 static constexpr int FADERS = 3;  // the sound ring's first three items
+// The voice corner's rays (its first six items: the macros as the engine has them, then life), the five
+// moods after them
+enum class Macro : uint8_t { Bloom, Air, Glow, Weight, Grit, Life };
+static constexpr int MACROS = 5, VOICE_RAYS = 6, MOODS = 5;
 
-// A button (a circle round x, y), or a fader (w > 0): a ray from the corner x, y at `a` degrees up off
-// the bottom edge, from RAY_FROM to h pixels out, w wide; 0 at its inner end, 1 at its outer
+static constexpr int RAY_FROM = 150;  // the sound rays' feet, far enough out that they never touch
+// A button (a circle round x, y, r its size), or a fader (w > 0): a ray from the corner x, y at `a`
+// degrees up off the bottom edge (below 0: down off the top), from `from` to h pixels out, w wide; 0 at
+// its inner end, 1 at its outer
 struct Item {
   const char* label;
   int16_t x, y;
-  int16_t w = 0, h = 0, a = 0;
+  int16_t w = 0, h = 0, a = 0, from = RAY_FROM, r = 36;
   bool fader() const { return w > 0; }
 };
-static constexpr int RAY_FROM = 150;  // the rays' feet, far enough out that they never touch
 
 // What a lift did
 struct Pick {
@@ -39,7 +45,7 @@ struct Pick {
   float value = 0;
 };
 
-static constexpr int MAX_ITEMS = 8;
+static constexpr int MAX_ITEMS = 12;
 
 template <int SCREEN = 480> class Rings {
 public:
@@ -126,7 +132,7 @@ public:
 private:
   static Corner cornerOf(int x, int y) {
     const bool l = x < ZONE, r = x >= SCREEN - ZONE, t = y < ZONE, b = y >= SCREEN - ZONE;
-    if (t && l) return Corner::Mood;
+    if (t && l) return Corner::Voice;
     if (t && r) return Corner::Scale;
     if (b && l) return Corner::Sound;
     if (b && r) return Corner::Scenes;
@@ -136,14 +142,29 @@ private:
   void open(Corner c) {
     corner_ = c;
     hot = -1, kept = false, keptIndex = -1, keepProgress = 0, changed = true, engaged = false;
-    static const char* const MOOD[] = {"garden", "tide", "moss", "rain", "coral"};
+    static const char* const VOICE[] = {"bloom", "air", "glow", "weight", "grit", "life", "garden", "tide", "moss", "rain", "coral"};
     static const char* const SCALE[] = {"pent min", "pent maj", "dorian", "lydian", "whole"};
     static const char* const SOUND[] = {"vol", "light", "speed", "test", "midi"};
     static const char* const SCENE[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
-    const char* const* labels = c == Corner::Mood ? MOOD : c == Corner::Scale ? SCALE : c == Corner::Sound ? SOUND : SCENE;
-    count_ = c == Corner::Scenes ? 8 : 5;
+    const char* const* labels = c == Corner::Voice ? VOICE : c == Corner::Scale ? SCALE : c == Corner::Sound ? SOUND : SCENE;
+    count_ = c == Corner::Scenes ? 8 : c == Corner::Voice ? VOICE_RAYS + MOODS : 5;
     int cx, cy;
     cornerPoint(cx, cy);
+    if (c == Corner::Voice) {
+      // six rays down from the top-left corner, fanned from 8 to 82 degrees off the top edge, their feet
+      // far enough out that they never touch; the moods small on an arc inside their feet
+      for (int i = 0; i < VOICE_RAYS; ++i) {
+        const int16_t a = static_cast<int16_t>(-8 - 74 * i / (VOICE_RAYS - 1));
+        items_[i] = {labels[i], static_cast<int16_t>(cx), static_cast<int16_t>(cy), VOICE_W, RAY_TO, a, VOICE_FROM};
+      }
+      for (int i = 0; i < MOODS; ++i) {
+        const float a = (14.0f + 62.0f * static_cast<float>(i) / (MOODS - 1)) / 57.2957795f;
+        Item b{labels[VOICE_RAYS + i], static_cast<int16_t>(cx + MOOD_R * std::cos(a)), static_cast<int16_t>(cy + MOOD_R * std::sin(a))};
+        b.r = 20;
+        items_[VOICE_RAYS + i] = b;
+      }
+      return;
+    }
     if (c == Corner::Sound) {
       // three rays from the corner, the buttons up the side
       static constexpr int16_t ANGLES[FADERS] = {10, 33, 56};
@@ -167,6 +188,7 @@ private:
     }
   }
   static constexpr int16_t FADER_W = 44, RAY_TO = 400;
+  static constexpr int16_t VOICE_W = 32, VOICE_FROM = 200, MOOD_R = 112;
 
   void close() {
     corner_ = Corner::None;
@@ -181,12 +203,13 @@ private:
       if (!it.fader()) continue;
       float along, across;
       onRay(it, x, y, along, across);
-      if (std::fabs(across) <= it.w / 2 + FADER_SLOP && along > RAY_FROM - FADER_SLOP && along < it.h + FADER_SLOP) return i;
+      if (std::fabs(across) <= it.w / 2 + FADER_SLOP && along > it.from - FADER_SLOP && along < it.h + FADER_SLOP) return i;
     }
     int best = -1, bestD = HIT * HIT;
     for (int i = 0; i < count_; ++i) {
       if (items_[i].fader()) continue;
-      const int dx = x - items_[i].x, dy = y - items_[i].y, d = dx * dx + dy * dy;
+      const int reach = items_[i].r + 8, dx = x - items_[i].x, dy = y - items_[i].y, d = dx * dx + dy * dy;
+      if (d > reach * reach) continue;
       if (d < bestD) best = i, bestD = d;
     }
     return best;
@@ -203,7 +226,7 @@ public:
   static float rayValue(const Item& it, int x, int y) {
     float along, across;
     onRay(it, x, y, along, across);
-    return (along - RAY_FROM) / (it.h - RAY_FROM);
+    return (along - it.from) / (it.h - it.from);
   }
 
 private:

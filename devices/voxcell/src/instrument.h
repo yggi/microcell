@@ -6,6 +6,8 @@
 
 #include "grains.h"
 #include "life.h"
+#include "living.h"
+#include "perc.h"
 
 // vox-cell, the instrument: a 24 x 24 field of the coloured Game of Life that is its score. A cell's
 // colour is a degree of the scale (its pitch class), its row band a register, its column a place
@@ -96,10 +98,13 @@ struct Grain {
 static constexpr int MAX_GRAINS = 8;  // a generation's: the rest of its births are dropped
 
 // What a generation rang: its grains and the breath's thump (pulse 0: none)
+static constexpr int MAX_HITS = 6;  // the scan line's strikes a loop at most
 struct Events {
   Grain grain[MAX_GRAINS];
   int grains = 0;
   float pulse = 0, pulsePitch = 0;
+  perc::Strike hit[MAX_HITS];  // the scan line's, struck now
+  int hits = 0;
 };
 
 // What a gesture just did, for the device to say on screen
@@ -128,6 +133,7 @@ public:
   static constexpr uint32_t GENERATION_MS = 900;  // the default: six to a breath of 5.4 s
   static constexpr uint32_t MIN_GENERATION_MS = 250, MAX_GENERATION_MS = 4000;  // a pinch's range
   static constexpr int BREATH = 6;                 // generations a breath
+  static constexpr int SWEEP = BREATH / 2;         // generations the scan line takes across the field
   static constexpr uint32_t TAP_MS = 300;          // a touch shorter than this that hardly moved is a tap
   static constexpr uint32_t DOUBLE_TAP_MS = 400;   // a second tap this soon, this near, launches a glider
   static constexpr int DOUBLE_TAP_SLOP = 40;
@@ -172,6 +178,7 @@ public:
       if (now - lastGen > 4 * generationMs) lastGen = now;  // a long stall: no catching up
       if (!frozen) generation(), changed = true;
     }
+    if (!frozen) scan(now);
     sparkle *= 0.97f;  // a stroke's brightness fades over about a second at 50 loops a second
     if (changed) score(now, touched);
     return changed;
@@ -269,6 +276,11 @@ public:
     return (static_cast<float>(steps % BREATH) + within) / BREATH;
   }
   uint32_t steps = 0;  // generations' times passed, frozen or not
+  living::Field field;        // the last generation's, counted
+  uint8_t bornMask[CELLS] = {};  // its births
+  int scanCol = -1;              // the scan line's column
+  bool percussion = true;        // the scan line strikes (prefs "perc")
+  uint32_t fieldVersion = 0;  // grows with each count
   // The rate as 0 (the slowest) to 1 (the fastest), as a fader shows it, and set from one
   float rate() const {
     return std::log(static_cast<float>(MAX_GENERATION_MS) / generationMs) / std::log(static_cast<float>(MAX_GENERATION_MS) / MIN_GENERATION_MS);
@@ -328,6 +340,7 @@ private:
       }
     for (int i = 0; i < CELLS; ++i)
       age[i] = !life.state[i] ? 0 : (before[i] == life.state[i] && age[i] < 255) ? age[i] + 1 : 0;
+    counted(before);
     births();
     // the breath's first generation: a thump, as loud as the field is busy, silent while it is sparse
     if (generations % BREATH == 0) {
@@ -339,6 +352,69 @@ private:
     }
     ++generations;
   }
+
+  // The generation's field for the living macros (living.h): the living, the born, the dead, the lowest
+  // band's living and the living's mean age
+  void counted(const uint8_t* before) {
+    living::Field f;
+    int ages = 0;
+    for (int i = 0; i < CELLS; ++i) {
+      const bool now = life.state[i] != 0, was = before[i] != 0;
+      f.alive += now, f.born += now && !was, f.died += was && !now;
+      if (now) ages += age[i], f.low += i / COLS >= ROWS - BAND_ROWS;
+    }
+    f.meanAge = f.alive ? static_cast<float>(ages) / static_cast<float>(f.alive) : 0;
+    field = f;
+    ++fieldVersion;
+    for (int i = 0; i < CELLS; ++i) bornMask[i] |= life.state[i] && !before[i];  // until the line reaches it
+  }
+
+public:
+  // The percussion's scan line (perc.h): through the columns once in SWEEP generations (twice a breath),
+  // each column it reaches struck where a cell was born since it last passed (above the lowest band: the
+  // topmost living one, in the mood's kit for its band) and, four times a sweep, the lowest band
+  // thumping while it lives
+  int scanColumn() const { return scanCol; }
+  void scan(uint32_t now) {
+    float within = generationMs ? static_cast<float>(now - lastGen) / static_cast<float>(generationMs) : 0;
+    within = within < 0 ? 0 : within > 0.999f ? 0.999f : within;
+    const int col = static_cast<int>((static_cast<float>(steps % SWEEP) + within) / SWEEP * COLS);
+    if (scanCol < 0) scanCol = col;
+    for (int guard = 0; scanCol != col && guard < COLS; ++guard) {
+      scanCol = (scanCol + 1) % COLS;
+      strike(scanCol);
+    }
+  }
+  void strike(int c) {
+    const perc::Kit& kit = perc::KITS[moodIndex % 5];
+    if (kit.level <= 0 || !percussion) return std::memset(bornMask, 0, sizeof(bornMask)), void();
+    const float pan = 0.9f * (static_cast<float>(c) / (COLS - 1) * 2.0f - 1.0f);
+    bool struck = false;
+    for (int r = 0; r < ROWS - BAND_ROWS; ++r) {
+      const int i = r * COLS + c;
+      const bool born = bornMask[i];
+      bornMask[i] = 0;
+      if (struck || !born || !life.state[i]) continue;
+      struck = true;
+      const int band = bandOf(r);
+      const perc::Body body = band == BANDS - 1 ? kit.top : kit.mid;
+      const int note = ((life.state[i] - 1) % scale.count) * BANDS + band;
+      addHit({static_cast<int16_t>(i), body, pitchOf(note) + 12.0f * perc::SHAPES[static_cast<int>(body)].octave, kit.level, pan});
+    }
+    if (kit.thump <= 0 || c % (COLS / 4)) return;
+    int low = -1;
+    for (int r = ROWS - BAND_ROWS; r < ROWS && low < 0; ++r)
+      if (life.state[r * COLS + c]) low = r * COLS + c;
+    if (low < 0 && field.low <= THUMP_LOW) return;
+    const float pitch = low >= 0 ? pitchOf(((life.state[low] - 1) % scale.count) * BANDS + bandOf(low / COLS)) - 12.0f
+                                 : static_cast<float>(root - 12 + key % 12);
+    addHit({static_cast<int16_t>(low), perc::Body::Thump, pitch < 28 ? pitch + 12 : pitch, kit.level * kit.thump, pan * 0.3f});
+  }
+  void addHit(const perc::Strike& s) {
+    if (events.hits < MAX_HITS) events.hit[events.hits++] = s;
+  }
+
+private:
 
   // The rule's newborn as grains: at most MAX_GRAINS of them (chosen evenly at random), each its note
   // an octave over the pad's, spread over the first two thirds of the generation
@@ -360,7 +436,7 @@ private:
     // a few births ring out, a crowd of them each softer
     const float each = md.grain / std::sqrt(static_cast<float>(k > 2 ? k : 2) / 2.0f);
     const uint32_t spread = generationMs * 2 / 3;
-    for (int g = 0; g < k; ++g) {
+    for (int g = 0; g < k && events.grains < MAX_GRAINS; ++g) {  // (events not yet taken: never past the end)
       const int i = pick[g];
       const int band = bandOf(i / COLS);
       const int note = ((life.state[i] - 1) % scale.count) * BANDS + band;
@@ -678,6 +754,7 @@ private:
     return p;
   }
 
+  static constexpr int THUMP_LOW = 12;      // the lowest band's living over which every quarter sweep thumps
   static constexpr int PULSE_FROM = 24;     // cells alive below which the breath is silent
   static constexpr float PULSE_SPAN = 140;  // and above which more cells are no louder
   Events events;

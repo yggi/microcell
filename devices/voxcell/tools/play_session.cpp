@@ -2,8 +2,9 @@
 // the engine, written as a WAV, with the field as PPM frames at a few moments, to hear and see the
 // mapping before it is flashed.
 //   g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/play_session.cpp -o /tmp/play_session
-//   /tmp/play_session out/ [mood]   (session.wav or session-<mood>.wav, field-<s>.ppm; mood a name of
+//   /tmp/play_session out/ [mood] [voice notes, 0-8]   (session.wav or session-<mood>.wav, field-<s>.ppm; mood a name of
 //   instrument::MOODS, garden by default)
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -80,10 +81,16 @@ int main(int argc, char** argv) {
   for (int m = 0; m < instrument::MOOD_COUNT; ++m)
     if (mood == instrument::MOODS[m].name) in.setMood(m);
   pal.build(in);
-  engine.begin();
+  const char* why = nullptr;
+  if (!engine.begin(&why)) std::fprintf(stderr, "no voice: %s\n", why);
+  if (argc > 3) engine.setVoiceNotes(std::atoi(argv[3]));
+  engine.clock = [] { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
+  const uint64_t began = engine.clock();
   engine.mood(in.mood());
+  static living::Macros macros;  // the voice's, moved by the field as on the board
+  uint32_t fieldSeen = 0;
   size_t nextMidi = 0;
-  int grains = 0, pulses = 0;
+  int grains = 0, pulses = 0, hits = 0;
   const float seconds = 60;
   const size_t total = static_cast<size_t>(48000 * seconds), block = 64;
   std::vector<int16_t> pcm(total * 2);
@@ -117,10 +124,15 @@ int main(int argc, char** argv) {
         else in.rateIn(MIDI[nextMidi].cc1);
       if (in.update(fingers, n, ms)) engine.set(in.voices());
       const instrument::Events e = in.takeEvents();
-      grains += e.grains, pulses += e.pulse > 0 ? 1 : 0;
+      grains += e.grains, pulses += e.pulse > 0 ? 1 : 0, hits += e.hits;
       engine.ring(e);
       if (in.keyVersion != key) pal.build(in);
       in.life.fade(36);
+      if (in.fieldVersion != fieldSeen) fieldSeen = in.fieldVersion, macros.field(in.field, instrument::CELLS);
+      macros.update(20, static_cast<float>(in.generationMs) * Inst::BREATH, in.breath(ms));
+      Engine::Macros em;
+      em.bloom = macros.now[0], em.air = macros.now[1], em.glow = macros.now[2], em.weight = macros.now[3], em.grit = macros.now[4];
+      engine.macros(em);
       if (nextShot < sizeof(shots) / sizeof(shots[0]) && t >= shots[nextShot]) {
         ppm(dir + "/field-" + std::to_string(shots[nextShot]) + ".ppm", in, pal);
         ++nextShot;
@@ -129,6 +141,9 @@ int main(int argc, char** argv) {
     engine.render(buf, block);
     bench::toPcm(buf, pcm.data() + f * 2, block, 0.9f);
   }
+  const double took = static_cast<double>(engine.clock() - began);
+  std::printf("%s: %u voice notes pressed (%d at most), the voice %.1f%% of the sound's time on this computer (%.1f ms a second of sound)\n", mood.c_str(),
+              static_cast<unsigned>(engine.presses), engine.notesOfVoice(), 100.0 * engine.voiceUsSum / took, took / 1000.0 / seconds);
   const std::string wav = dir + (argc > 2 ? "/session-" + mood + ".wav" : "/session.wav");
   FILE* out = std::fopen(wav.c_str(), "wb");
   if (!out) return 1;
@@ -140,7 +155,7 @@ int main(int argc, char** argv) {
   std::fwrite("data", 1, 4, out), u32(dataBytes);
   std::fwrite(pcm.data(), 2, pcm.size(), out);
   std::fclose(out);
-  std::printf("%s: %s, %.0f s, %d generations, %d grains, %d pulses, %u ms a generation, key %d\n", wav.c_str(), mood.c_str(), seconds,
-              in.generations, grains, pulses, static_cast<unsigned>(in.generationMs), in.key);
+  std::printf("%s: %s, %.0f s, %d generations, %d grains, %d pulses, %d strikes, %u ms a generation, key %d\n", wav.c_str(), mood.c_str(), seconds,
+              in.generations, grains, pulses, hits, static_cast<unsigned>(in.generationMs), in.key);
   return 0;
 }

@@ -750,18 +750,20 @@ class Synth {
     return true;
   }
 
-  // A key's note (render.ts press, add): its gate held until `release`.
-  void press(const Pressed& e) {
+  // A key's note (render.ts press, add): its gate held until `release`. Returns the key's number, for `release(key, at)`
+  // (0: nothing sounds).
+  int press(const Pressed& e) {
     const int me = ++keys_;
     Auto::by() = me;
     closers_.clear();
     const double size = std::max(std::fabs(e.gains[0]), std::fabs(e.gains[1]));
-    if (!(size > 0)) return;
+    if (!(size > 0)) return 0;
     const double level = e.gains[0] + e.gains[1] < 0 ? -size : size;
     const double x = ((4 / PI_RAD) * std::atan2(std::fabs(e.gains[1]), std::fabs(e.gains[0])) - 1 + 1) / 2 * (PI_RAD / 2);
     const Adsr env = e.hasEnv ? e.env : Adsr{};
     const double dur = std::max(0.02, e.held ? e.dur : e.dur * ARTICULATION);
     Note n;
+    n.key = me;
     n.at = e.at;
     n.start = std::max(0L, static_cast<long>(std::ceil(e.at * rate_ - NOTE_SLACK)));
     n.gateEnd = e.at + dur;
@@ -808,6 +810,7 @@ class Synth {
       holding_ = true;
     }
     started_ = true;
+    return me;
   }
 
   // The key let go at `at` (render.ts release): its gate closes there, it rings out its release, its tracks are laid
@@ -826,6 +829,21 @@ class Synth {
 #if MC_CELLS_FAST
     for (auto& n : notes_) fastCorners(n);  // (its tracks closed: their corners where they now are)
 #endif
+  }
+
+  // One of several keys held at once let go at `at` (cells' player holds up to KEYS a voice): the last key pressed as
+  // `release(at)` lets it go; an earlier one's gate closes there and it rings out its release, its tracks as laid.
+  void release(int key, double at) {
+    if (holding_ && held_.id == key) return release(at);
+    const double now = std::max(at, static_cast<double>(position_) / rate_);
+    for (auto& n : notes_)
+      if (n.key == key && n.gateEnd > now) {
+        n.gateEnd = std::max(n.at + 0.02, now);
+        n.end = n.gateEnd + n.env.release * 4 + 0.05;
+#if MC_CELLS_FAST
+        fastCorners(n);
+#endif
+      }
   }
 
   // The voice's knobs (decision 123), each its cell and the number written for it.
@@ -874,6 +892,7 @@ class Synth {
     float value, slope;
   };
   struct Note {
+    int key = 0;  // the key that pressed it
     long start = 0;
     double at = 0, end = 0, gateEnd = 0, peak = 0, left = 1, right = 1, freq = 0;
     Adsr env;

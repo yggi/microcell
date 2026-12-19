@@ -107,4 +107,54 @@ template <class G> void scale(G& g, int x, int y, int r, const uint8_t* steps, i
   }
 }
 
+// The voice's macros
+
+// bloom: a flower opening, five petals round a disc
+template <class G> void bloom(G& g, int x, int y, int r, uint16_t c) {
+  g.fillCircle(x, y, r / 8 + 1, c);
+  for (int k = 0; k < 5; ++k) {
+    const float a = (k * 72 - 90) * DEG;
+    g.drawCircle(x + static_cast<int>(r * 0.36f * std::cos(a)), y + static_cast<int>(r * 0.36f * std::sin(a)), r / 5, c);
+  }
+}
+
+// air: three strokes of wind, the middle one longest
+template <class G> void air(G& g, int x, int y, int r, uint16_t c) {
+  const int s = r / 3;
+  for (int k = -1; k <= 1; ++k) {
+    const int len = k ? s : s + s / 2, yy = y + k * s * 2 / 3;
+    g.drawWideLine(x - len, yy, x + len - s / 2, yy, 1.5f, c);
+    g.drawArc(x + len - s / 2, yy - s / 4, s / 4 + 1, s / 4, -90, 90, c);
+  }
+}
+
+// glow: a four-pointed sparkle
+template <class G> void glow(G& g, int x, int y, int r, uint16_t c) {
+  const int l = r / 2, w = r / 9 + 1;
+  g.fillTriangle(x - w, y, x + w, y, x, y - l, c), g.fillTriangle(x - w, y, x + w, y, x, y + l, c);
+  g.fillTriangle(x, y - w, x, y + w, x - l, y, c), g.fillTriangle(x, y - w, x, y + w, x + l, y, c);
+  g.fillCircle(x + l * 2 / 3, y - l * 2 / 3, w, c);
+}
+
+// weight: a heavy half-disc resting on a line
+template <class G> void weight(G& g, int x, int y, int r, uint16_t c) {
+  const int s = r / 3;
+  g.fillArc(x, y + s, s + s / 2, 0, 180, 360, c);
+  g.drawWideLine(x - 2 * s, y + s + 2, x + 2 * s, y + s + 2, 1.5f, c);
+}
+
+// grit: grains scattered, uneven
+template <class G> void grit(G& g, int x, int y, int r, uint16_t c) {
+  static constexpr int8_t P[7][3] = {{-5, -4, 2}, {2, -6, 1}, {6, -1, 2}, {-2, 1, 1}, {-6, 4, 1}, {3, 5, 2}, {0, -1, 1}};
+  const float k = r / 16.0f;
+  for (const auto& p : P) g.fillRect(x + static_cast<int>(p[0] * k), y + static_cast<int>(p[1] * k), p[2] * 2 + 1, p[2] * 2 + 1, c);
+}
+
+// life: a glider, five cells
+template <class G> void life(G& g, int x, int y, int r, uint16_t c) {
+  static constexpr int8_t P[5][2] = {{0, -1}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}};
+  const int s = r / 5 + 1;
+  for (const auto& p : P) g.fillRect(x + p[0] * (s + 2) - s / 2, y + p[1] * (s + 2) - s / 2 - s / 2, s, s, c);
+}
+
 }  // namespace voxcell::icons

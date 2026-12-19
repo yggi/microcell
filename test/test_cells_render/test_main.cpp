@@ -74,9 +74,37 @@ void test_held_then_let_go() {
   for (float x : out) TEST_ASSERT_TRUE(std::fabs(x) < 1);
 }
 
+// Two keys held at once, the first let go by its number: it rings out, and the second sounds on as it would alone.
+void test_two_keys_one_let_go() {
+  Pressed note;
+  VoiceSpec spec;
+  TEST_ASSERT_TRUE(pressed(&note, &spec));
+  auto run = [&](bool both) {
+    render::Synth synth;
+    synth.begin(spec, 48000, 1);
+    std::vector<float> out(14400);
+    Pressed a = note, b = note;
+    b.at = 0.01, b.freq = note.freq * 1.5;
+    const int keyA = both ? synth.press(a) : 0;
+    TEST_ASSERT_TRUE(!both || keyA > 0);
+    const int keyB = synth.press(b);
+    TEST_ASSERT_TRUE(keyB > keyA);
+    synth.render(out.data(), 1440);
+    if (both) synth.release(keyA, 0.03);
+    synth.render(out.data() + 1440, 12960);
+    return out;
+  };
+  const auto x = run(true), y = run(false);
+  const double rx = rms(x, 12000, 14400), ry = rms(y, 12000, 14400);  // .25 to .3 s: the first key rung out
+  TEST_ASSERT_TRUE(ry > 0.001);
+  TEST_ASSERT_TRUE(std::fabs(rx - ry) < ry * 0.05);
+  TEST_ASSERT_TRUE(rms(x, 480, 1440) > rms(y, 480, 1440));  // both sounding before the let-go
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_the_note_a_key_starts);
   RUN_TEST(test_held_then_let_go);
+  RUN_TEST(test_two_keys_one_let_go);
   return UNITY_END();
 }
