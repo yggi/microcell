@@ -66,30 +66,19 @@ struct Play {
   float macrosSent[living::MACROS] = {-1, -1, -1, -1, -1};
   Engine::Macros macroShared;
   volatile bool macroFresh = false;
-  bool drawnOnce = false;
-  bool ringDrawn = false;  // the open ring's overlay is on the screen
-  uint8_t under[instrument::CELLS] = {};  // cells an overlay covers (the field doesn't draw them)
-  uint8_t drawnSize[instrument::CELLS] = {};  // each cell's square as drawn, pixels (0: none)
-  uint16_t drawnColour[instrument::CELLS] = {};
-  int faderDrawn[rings::MAX_ITEMS] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
   uint32_t lastLoop = 0;
-  // the hint line over the field's top: a gesture's word as it happens, an item's name under the
-  // finger in a corner, a demo's word while nothing touches
-  char hint[32] = "";
-  bool hintShown = false;
-  uint32_t hintUntil = 0, idleSince = 0;
-  int didSeen = 0, hotSeen = -2;
+  uint32_t idleSince = 0;  // the last touch: hints and demos wait for a quiet field after it
   uint16_t scaleColour[12] = {};  // the wheel's colour of each semitone over the key
   float wave[instrument::CELLS] = {};  // each cell's lag behind the breath, from the field's middle
-  // the rings drawn over the field this frame and the last: fingers, a tap's ripple, a demo's ghosts
+  // the rings over the field this frame: fingers, a tap's ripple, a demo's ghosts
   struct Mark {
     int16_t x, y, r;
     uint16_t colour;
     bool operator==(const Mark& o) const { return x == o.x && y == o.y && r == o.r && colour == o.colour; }
   };
   static constexpr int MARKS = 12;
-  Mark marks[MARKS], drawn[MARKS];
-  int markCount = 0, drawnCount = 0;
+  Mark marks[MARKS];
+  int markCount = 0;
   int tapSeen = 0;
   uint32_t tapAt = 0;
   int demo = 0;
@@ -172,7 +161,7 @@ struct Play {
     in.life.fade(static_cast<uint8_t>(rate < 6 ? 6 : rate > 160 ? 160 : rate));
     hints(now, fingerCount > 0);
     doing = DRAWING;
-    draw(d, now);
+    draw(d, now, dt);
     doing = IDLE;
   }
 
@@ -418,53 +407,28 @@ private:
     if (f == rings::Sound::Speed) in.setRate(v);
   }
 
-  // The hint line: a gesture's word as it happens (SAID_MS); in an open corner, the name of the item
-  // under the finger; while nothing touches for IDLE_MS (and at the start), a ghost hand shows the
-  // gestures one by one, each with its word
-  static constexpr uint32_t IDLE_MS = 12000, SAID_MS = 1600, DEMO_MS = 2600, DEMO_GAP_MS = 1000;
-  void say(const char* text, uint32_t until) {
-    if (!hintShown || std::strcmp(text, hint)) std::snprintf(hint, sizeof(hint), "%s", text), hintChanged = true;
-    hintShown = true, hintUntil = until;
-  }
+  // The hint line over the field's top, shown only while nobody plays and the field is quiet (or, in an
+  // open corner, the name of the item under the finger): while nothing touches for IDLE_MS (and at the
+  // start) and fewer than QUIET cells live, a ghost hand shows the gestures one by one, each with its word
+  static constexpr uint32_t IDLE_MS = 12000, DEMO_MS = 2600, DEMO_GAP_MS = 1000;
+  static constexpr int QUIET = 40;
+  const char* hint = nullptr;
   void hints(uint32_t now, bool touching) {
     if (touching) idleSince = now;  // 0 until the first touch: the start is idle
     if (rings.open() != rings::Corner::None) {
       const int h = rings.hotItem();
-      if (h != hotSeen) {
-        hotSeen = h;
-        if (h >= 0) say(rings.items()[h].label, now + 60000);
-        else if (hintShown) hintShown = false, hintChanged = true;
-      }
+      hint = h >= 0 ? rings.items()[h].label : nullptr;
+      demoAt = 0;
       return;
     }
-    if (hotSeen != -2) hotSeen = -2, hintShown = false, hintChanged = true;
-    if (in.didVersion != didSeen) {
-      didSeen = in.didVersion;
-      char word[24] = "";
-      static const char* const NAMES[12] = {"D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "C", "C#"};
-      switch (in.did) {
-        case instrument::Did::Glider: std::snprintf(word, sizeof(word), "glider"); break;
-        case instrument::Did::Brush: std::snprintf(word, sizeof(word), "brush"); break;
-        case instrument::Did::Rate: std::snprintf(word, sizeof(word), "%.1f s", in.generationMs / 1000.0f); break;
-        case instrument::Did::Key: std::snprintf(word, sizeof(word), "%s", NAMES[in.key % 12]); break;
-        case instrument::Did::Exhale: std::snprintf(word, sizeof(word), "exhale"); break;
-        case instrument::Did::Freeze: std::snprintf(word, sizeof(word), "frozen"); break;
-        case instrument::Did::Thaw: std::snprintf(word, sizeof(word), "alive"); break;
-        default: break;
-      }
-      if (word[0]) say(word, now + SAID_MS);
+    const bool idle = !touching && (!idleSince || now - idleSince >= IDLE_MS) && in.field.alive < QUIET;
+    if (!idle) {
+      demoAt = 0, hint = nullptr;
+      return;
     }
-    const bool idle = !touching && (!idleSince || now - idleSince >= IDLE_MS);
-    if (idle && static_cast<int32_t>(now - demoAt) >= static_cast<int32_t>(DEMO_MS + DEMO_GAP_MS)) {
-      demoAt = now, demo = (demo + 1) % DEMO_COUNT;
-      say(DEMOS[demo].word, now + DEMO_MS);
-    }
-    if (!idle) demoAt = now - DEMO_MS;  // a touch ends a demo; the next starts once idle again
-    if (hintShown && static_cast<int32_t>(now - hintUntil) >= 0) hintShown = false, hintChanged = true;
+    if (!demoAt || static_cast<int32_t>(now - demoAt) >= static_cast<int32_t>(DEMO_MS + DEMO_GAP_MS)) demoAt = now, demo = (demo + 1) % DEMO_COUNT;
+    hint = now - demoAt < DEMO_MS ? DEMOS[demo].word : nullptr;
   }
-  bool hintChanged = false;
-  static constexpr int HINT_C0 = 4, HINT_C1 = 19, HINT_R1 = 1;  // the hint's plate: cells 4-19 of rows 0-1
-  static bool inHint(int i) { return i / instrument::COLS <= HINT_R1 && i % instrument::COLS >= HINT_C0 && i % instrument::COLS <= HINT_C1; }
 
   // A demo: a ghost hand of n fingers moving from one place to another (two or more on a line `span`
   // apart, turned `turn` degrees), each finger a ring; `taps` quick touches instead of a held one
@@ -489,7 +453,7 @@ private:
   // This frame's rings: the fingers (in their colour, larger as they press), a tap's ripple, a demo
   void markUp(uint32_t now) {
     markCount = 0;
-    if (rings.open() != rings::Corner::None) return;
+    if (slide > 0) return;  // a ring out: its own feedback
     static constexpr uint16_t GHOST = 0x8C71, WHITE = 0xFFFF;
     instrument::Contact c[5];
     const int n = in.contacts(c);
@@ -521,6 +485,7 @@ private:
     if (dm.taps) {  // quick touches: 0.2 s each, 0.15 s apart, from 0.2 s in
       for (int i = 0; i < dm.taps; ++i) {
         const int from = 200 + i * 350;
+        if (markCount >= MARKS - 1) break;
         if (t >= static_cast<uint32_t>(from) && t < static_cast<uint32_t>(from + 200)) marks[markCount++] = {dm.x0, dm.y0, 22, GHOST};
         if (t >= static_cast<uint32_t>(from + 200) && t < static_cast<uint32_t>(from + 560))
           marks[markCount++] = {dm.x0, dm.y0, static_cast<int16_t>(14 + (t - from - 200) / 8), GHOST};
@@ -543,32 +508,8 @@ private:
     }
   }
 
-  // The ground between the cells: a faint dot in each empty cell, its light drifting in a slow wave
-  // across the field (DRIFT_MS a lap), lit where the scan line passes and a little behind it; a struck
-  // cell's flash a ring, widening and fading (FLASH_MS). Drawn where a dot's light changed.
-  static constexpr uint32_t DRIFT_MS = 24000, FLASH_MS = 240;
-  static constexpr int DOT_LEVELS = 8;
-  void drawGround(lgfx::LGFX_Device& d, uint32_t now, bool dim) {
-    const int C = Inst::CELL, line = in.scanColumn();
-    const bool scanning = perc::KITS[in.moodIndex % 5].level > 0 && in.percussion && !dim;
-    const float drift = static_cast<float>(now % DRIFT_MS) / DRIFT_MS;
-    for (int i = 0; i < instrument::CELLS; ++i) {
-      if (drawnSize[i] || under[i] || (hintShown && inHint(i))) continue;
-      const int c = i % instrument::COLS, r = i / instrument::COLS;
-      const float w = 0.5f + 0.5f * std::sin(6.2831853f * (drift - static_cast<float>(c + r) / (2 * instrument::COLS)));
-      int level = 1 + static_cast<int>(w * 1.99f);  // 1 or 2: barely there
-      if (scanning && line >= 0) {
-        const int behind = (line - c + instrument::COLS) % instrument::COLS;
-        if (behind < 3) level += 3 - behind;
-      }
-      if (dim) level = 1;
-      if (level == dotDrawn[i]) continue;
-      dotDrawn[i] = static_cast<uint8_t>(level);
-      d.fillRect(c * C + C / 2 - 1, r * C + C / 2 - 1, 2, 2, dotColour[level]);
-    }
-  }
-  uint8_t dotDrawn[instrument::CELLS] = {};  // the light its dot was drawn in (0: none)
-  uint16_t dotColour[DOT_LEVELS] = {};
+  // A struck cell's flash (ring() records them): a white ring, widening and fading
+  static constexpr uint32_t FLASH_MS = 240;
   struct Flash {
     int16_t cell;
     uint32_t at;
@@ -577,167 +518,343 @@ private:
   Flash flash[FLASHES] = {};
   uint32_t flashNext = 0;
 
-  // One cell: a square as large as its glow, breathing with the breath (a slow swell, a quick lift
-  // at its start, the edge of the field a little behind its middle), drawn by what changed (a shrink
-  // by the frame it leaves, so nothing flashes)
-  void cell(lgfx::LGFX_Device& d, int i, bool dim, float breath) {
-    const int C = Inst::CELL, x = (i % instrument::COLS) * C, y = (i / instrument::COLS) * C;
-    const int g = in.life.glow[i];
-    float q = breath - wave[i];
-    q -= std::floor(q);
-    const float swell = 0.5f - 0.5f * std::cos(6.2831853f * q), lift = std::exp(-q * 10.0f);
-    const float grow = 0.86f + 0.1f * swell + 0.06f * lift;
-    int size = g ? static_cast<int>((2.0f + (C - 2) * g / 255.0f) * grow + 0.5f) : 0;
-    size = std::min(C - 2, size) & ~1;  // even: centred on the cell
-    int k = (g * (in.age[i] >= 8 ? 13 : 16)) >> 8;
-    k = 6 + (k > 15 ? 15 : k) * 9 / 15 + static_cast<int>(2.0f * lift + swell);  // light with the glow and the breath
-    if (dim) k >>= 1;
-    const uint16_t col = colour565[in.life.hue[i] % instrument::MAX_DEGREES][Inst::bandOf(i / instrument::COLS)][k > 15 ? 15 : k];
-    const int was = drawnSize[i];
-    if (size == was && (size == 0 || col == drawnColour[i])) return;
-    if (size < was) {  // the frame between the old square and the new one, back to the ground
-      const int o = (C - was) / 2, n = (C - size) / 2;
-      d.fillRect(x + o, y + o, was, n - o, ground);
-      d.fillRect(x + o, y + C - n, was, n - o, ground);
-      d.fillRect(x + o, y + n, n - o, size, ground);
-      d.fillRect(x + C - n, y + n, n - o, size, ground);
+  // ---------------------------------------------------------------------------------------------
+  // The screen: three layers, composed tile by tile.
+  //   ground   the background, and a faint dot in each empty cell, its light drifting in a slow wave
+  //            across the field (DRIFT_MS a lap), lit where the scan line passes and a little behind it
+  //   field    the living cells' squares, breathing (dimmed while a ring is out)
+  //   overlay  the corner ring sliding out of its corner (SLIDE_MS), the hint, the fingers' rings, a
+  //            tap's ripple, a struck cell's flash, a demo's ghosts, an error line
+  // Each frame every layer says what it wants: each cell its square or its dot, the overlay a list of
+  // shapes. A tile whose cells or shapes differ from what it shows is drawn whole into a sprite in
+  // internal RAM, layer over layer, and pushed in one go: nothing a layer drew is left behind when it
+  // moves, and nothing is seen half drawn.
+  static constexpr int TILE = 40, TILES = board::W / TILE, CPT = TILE / Inst::CELL;  // CPT: cells a tile's side
+  static constexpr uint32_t DRIFT_MS = 24000, SLIDE_MS = 220;
+  static constexpr int DOT_LEVELS = 8;
+  uint16_t dotColour[DOT_LEVELS] = {};
+  uint8_t wantSize[instrument::CELLS] = {}, shownSize[instrument::CELLS] = {};
+  uint16_t wantColour[instrument::CELLS] = {}, shownColour[instrument::CELLS] = {};
+  uint8_t wantDot[instrument::CELLS] = {}, shownDot[instrument::CELLS] = {};
+  bool dirty[TILES * TILES] = {};
+  bool shownOnce = false;
+  lgfx::LGFX_Sprite* tile = nullptr;  // TILE x TILE, 16 bits, internal RAM
+
+  // The overlay's shapes, this frame's and the shown ones
+  struct Shape {
+    enum Kind : uint8_t { Ring, Disc, Ray, Line, Icon, Text, Arc, Thumb };
+    uint8_t kind = Ring, corner = 0, index = 0, w = 0;  // w: a ray's width; index: an icon's, a scene's, a text's font
+    int16_t x = 0, y = 0, x2 = 0, y2 = 0, r = 0;      // r: a radius, a text's half width
+    uint16_t colour = 0;
+    const char* text = nullptr;
+    bool operator==(const Shape& o) const {
+      return kind == o.kind && corner == o.corner && index == o.index && w == o.w && x == o.x && y == o.y && x2 == o.x2 &&
+             y2 == o.y2 && r == o.r && colour == o.colour && text == o.text;
     }
-    if (size > 0) d.fillRect(x + (C - size) / 2, y + (C - size) / 2, size, size, col);
-    if (size != was) dotDrawn[i] = 0;  // its square moved: the ground's dot is gone, or covered
-    drawnSize[i] = static_cast<uint8_t>(size), drawnColour[i] = col;
+    void bounds(int& x0, int& y0, int& x1, int& y1) const {
+      switch (kind) {
+        case Ray:
+        case Line: {
+          const int m = w / 2 + 2;
+          x0 = std::min(x, x2) - m, x1 = std::max(x, x2) + m, y0 = std::min(y, y2) - m, y1 = std::max(y, y2) + m;
+          return;
+        }
+        case Text: x0 = x - r - 2, x1 = x + r + 2, y0 = y - 16, y1 = y + 16; return;
+        case Thumb: x0 = x - instrument::COLS, x1 = x + instrument::COLS, y0 = y - instrument::ROWS, y1 = y + instrument::ROWS; return;
+        default: x0 = x - r - 2, x1 = x + r + 2, y0 = y - r - 2, y1 = y + r + 2; return;
+      }
+    }
+  };
+  static constexpr int SHAPES = 72;
+  Shape shapes[SHAPES], shown[SHAPES];
+  int shapeCount = 0, shownCount = 0;
+  Shape& add(Shape::Kind k, uint16_t colour) {
+    static Shape spare;
+    if (shapeCount >= SHAPES) return spare = Shape{}, spare;
+    Shape& s = shapes[shapeCount++];
+    s = Shape{};
+    s.kind = k, s.colour = colour;
+    return s;
   }
 
-  // the cells under (x0, y0)-(x1, y1) given back to the ground whole, to be drawn again
-  void clear(lgfx::LGFX_Device& d, int x0, int y0, int x1, int y1) {
-    const int C = Inst::CELL;
-    const int c0 = std::max(0, x0 / C), c1 = std::min(instrument::COLS - 1, x1 / C);
-    const int r0 = std::max(0, y0 / C), r1 = std::min(instrument::ROWS - 1, y1 / C);
-    for (int r = r0; r <= r1; ++r)
-      for (int c = c0; c <= c1; ++c) {
-        const int i = r * instrument::COLS + c;
-        if (under[i] || (hintShown && inHint(i))) continue;
-        d.fillRect(c * C, r * C, C, C, ground);
-        drawnSize[i] = 0, dotDrawn[i] = 0;
+  // The ring as it slides: what it was opened with, kept while it slides back in after closing
+  float slide = 0;  // 0 in its corner, 1 all the way out
+  rings::Corner slid = rings::Corner::None;
+  rings::Item slidItems[rings::MAX_ITEMS];
+  int slidCount = 0, slidHot = -1;
+  instrument::Scene* scenes = nullptr;  // the kept scenes, read once as the scenes' ring opens (PSRAM)
+  bool sceneKept[8] = {};
+  void slideRing(uint32_t dt) {
+    const rings::Corner c = rings.open();
+    if (c != rings::Corner::None) {
+      if (c != slid) {
+        slid = c, slide = 0;
+        if (c == rings::Corner::Scenes) readScenes();
       }
+      slidCount = rings.count(), slidHot = rings.hotItem();
+      for (int i = 0; i < slidCount; ++i) slidItems[i] = rings.items()[i];
+      slide = std::min(1.0f, slide + static_cast<float>(dt) / SLIDE_MS);
+    } else if (slide > 0) {
+      slidHot = -1;
+      slide = std::max(0.0f, slide - static_cast<float>(dt) / SLIDE_MS);
+      if (slide == 0) slid = rings::Corner::None;
+    }
+  }
+  void readScenes() {
+    if (!scenes) scenes = static_cast<instrument::Scene*>(heap_caps_malloc(8 * sizeof(instrument::Scene), MALLOC_CAP_SPIRAM));
+    for (int i = 0; i < 8; ++i) {
+      char key[8];
+      std::snprintf(key, sizeof(key), "scene%d", i);
+      sceneKept[i] = scenes && prefs && prefs->isKey(key) && prefs->getBytesLength(key) == sizeof(instrument::Scene) &&
+                     prefs->getBytes(key, &scenes[i], sizeof(instrument::Scene));
+    }
   }
 
-  // The field, and an open ring's items over it: the field lives on beneath, dimmed, the cells under
-  // an item (or the hint) left to its plate. Only what changed is drawn (the panel shows each write).
-  void draw(lgfx::LGFX_Device& d, uint32_t now) {
-    const bool open = rings.open() != rings::Corner::None;
-    const bool ringChanged = rings.takeChanged();
-    bool all = in.keyVersion != keyDrawn || !drawnOnce;
-    if (in.keyVersion != keyDrawn) colours();
-    d.startWrite();
-    if (!drawnOnce) {
-      d.fillScreen(ground), drawnOnce = true;
-      std::memset(drawnSize, 0, sizeof(drawnSize));
-      std::memset(dotDrawn, 0, sizeof(dotDrawn));
-    }
-    const int C = Inst::CELL;
-    if (open != ringDrawn) {  // opened or closed: its plates given back to the ground, the field again, dimmed or whole
-      for (int i = 0; i < instrument::CELLS; ++i)
-        if (under[i]) d.fillRect((i % instrument::COLS) * C, (i / instrument::COLS) * C, C, C, ground), drawnSize[i] = 0, dotDrawn[i] = 0;
-      std::memset(under, 0, sizeof(under));
-      if (open) cover();
-      ringDrawn = open, all = true;
-      for (auto& f : faderDrawn) f = -1;
-    }
-    if (hintChanged) {  // the hint's plate cleared; the field takes it back if it is gone
-      hintChanged = false;
-      d.fillRect(HINT_C0 * C, 0, (HINT_C1 - HINT_C0 + 1) * C, (HINT_R1 + 1) * C, ground);
-      for (int i = 0; i < instrument::CELLS; ++i)
-        if (inHint(i)) drawnSize[i] = 0, dotDrawn[i] = 0;
-      if (hintShown) {
-        d.setFont(&fonts::Roboto_Thin_24);
-        d.setTextDatum(lgfx::middle_center);
-        d.setTextColor(0xE71C, ground);
-        d.drawString(hint, board::W / 2, (HINT_R1 + 1) * C / 2);
-      }
-    }
-    // last frame's rings that moved: their cells cleared, to be drawn again under this frame's
-    markUp(now);
-    for (int j = 0; j < drawnCount; ++j) {
-      bool kept = false;
-      for (int m = 0; m < markCount && !kept; ++m) kept = drawn[j] == marks[m];
-      if (!kept) clear(d, drawn[j].x - drawn[j].r - 2, drawn[j].y - drawn[j].r - 2, drawn[j].x + drawn[j].r + 2, drawn[j].y + drawn[j].r + 2);
-    }
-    if (!out.running()) {  // say why it is silent where it can be seen
-      static bool said = false;
-      if (!said || all) {
-        said = true;
-        d.setFont(&fonts::Font2);
-        d.setTextDatum(lgfx::bottom_center);
-        d.setTextColor(TFT_WHITE, ground);
-        char why[96];
-        std::snprintf(why, sizeof(why), "no sound: %s", out.error());
-        d.drawString(why, board::W / 2, board::H - 2);
-      } else if (voiceWhy) {
-        char why[96];
-        std::snprintf(why, sizeof(why), "no voice: %s", voiceWhy);
-        d.drawString(why, board::W / 2, board::H - 2);
-      }
-    }
-    const float breath = in.breath(now);
-    for (int i = 0; i < instrument::CELLS; ++i) {
-      if (under[i] || (hintShown && inHint(i))) continue;
-      if (all) drawnSize[i] = drawnSize[i] ? C : 0;  // drawn whole again
-      if (in.life.glow[i] || drawnSize[i]) cell(d, i, open, breath);
-    }
-    drawGround(d, now, open);
-    // this frame's rings over the cells: two pixels wide
-    for (int m = 0; m < markCount; ++m) {
-      d.drawCircle(marks[m].x, marks[m].y, marks[m].r, marks[m].colour);
-      d.drawCircle(marks[m].x, marks[m].y, marks[m].r - 1, marks[m].colour);
-      drawn[m] = marks[m];
-    }
-    drawnCount = markCount;
-    if (open) {
-      if (all || ringChanged) drawItems(d);
-      else drawFaders(d, false);
-      // the keeping arc grows on a rested scene slot
-      const int h = rings.hotItem();
-      if (h >= 0 && rings.open() == rings::Corner::Scenes && rings.keeping() > 0) {
-        const rings::Item& it = rings.items()[h];
-        d.fillArc(it.x, it.y, 54, 50, -90, -90 + static_cast<int>(360 * rings.keeping()), TFT_WHITE);
-      }
-    }
-    d.endWrite();
-  }
-
-  // A fader's ray: the segment's ends
+  // A ray's segment, `from` to `to` pixels out from its corner
   static void rayEnds(const rings::Item& it, float from, float to, int& x0, int& y0, int& x1, int& y1) {
     const float a = it.a / 57.2957795f, ux = std::cos(a), uy = -std::sin(a);
     x0 = it.x + static_cast<int>(from * ux), y0 = it.y + static_cast<int>(from * uy);
     x1 = it.x + static_cast<int>(to * ux), y1 = it.y + static_cast<int>(to * uy);
   }
   static constexpr int ICON_OUT = 34;  // a ray's icon, this far beyond its tip
-  // An item's plate: the whole cells it may draw on, the field kept off them
-  bool onPlate(const rings::Item& it, int i) const {
-    const int C = Inst::CELL, cx = (i % instrument::COLS) * C, cy = (i / instrument::COLS) * C;
-    if (!it.fader()) {
-      const int m = it.r + 22, x0 = (it.x - m) / C, x1 = (it.x + m) / C, y0 = (it.y - m) / C, y1 = (it.y + m) / C;
-      return cx / C >= x0 && cx / C <= x1 && cy / C >= y0 && cy / C <= y1;
+
+  // The ring's shapes, `e` of the way out of its corner (eased)
+  void ringShapes() {
+    if (slide <= 0) return;
+    const float k = 1.0f - slide, e = 1.0f - k * k * k;  // ease out
+    const rings::Corner c = slid;
+    int cx = c == rings::Corner::Scale || c == rings::Corner::Scenes ? board::W : 0;
+    int cy = c == rings::Corner::Sound || c == rings::Corner::Scenes ? board::W : 0;
+    int values[rings::MAX_ITEMS], ticks[rings::MAX_ITEMS];
+    for (int i = 0; i < rings::MAX_ITEMS; ++i) values[i] = ticks[i] = -1;
+    if (c == rings::Corner::Sound) values[0] = volumePct, values[1] = light, values[2] = static_cast<int>(in.rate() * 100.0f + 0.5f);
+    if (c == rings::Corner::Voice) {
+      for (int f = 0; f < living::MACROS; ++f)
+        values[f] = static_cast<int>(macros.now[f] * 100.0f + 0.5f), ticks[f] = static_cast<int>(macros.set[f] * 100.0f + 0.5f);
+      values[living::MACROS] = static_cast<int>(macros.life * 100.0f + 0.5f);
     }
-    // a ray (and its icon beyond): any corner or the middle of the cell within reach of it
-    static constexpr int PTS[5][2] = {{0, 0}, {20, 0}, {0, 20}, {20, 20}, {10, 10}};
-    for (const auto& p : PTS) {
-      float along, across;
-      rings::Rings<board::W>::onRay(it, cx + p[0], cy + p[1], along, across);
-      const float reach = it.w / 2 + 8.0f;
-      if (along > it.from - reach && along < it.h + reach && std::fabs(across) <= reach) return true;
-      if (std::fabs(along - (it.h + ICON_OUT)) <= 28 && std::fabs(across) <= 28) return true;
+    int current = -1;
+    if (c == rings::Corner::Voice) current = in.moodIndex + rings::VOICE_RAYS;
+    if (c == rings::Corner::Scale) current = in.scaleIndex;
+    if (c == rings::Corner::Sound && midi) current = static_cast<int>(rings::Sound::Midi);
+    for (int i = 0; i < slidCount; ++i) {
+      const rings::Item& it = slidItems[i];
+      const bool hot = i == slidHot;
+      if (it.fader()) {  // a ray: dark its whole length, bright to its value, your tick, its icon beyond
+        const int hue = c == rings::Corner::Voice ? i : i * 2;
+        const uint16_t col = colour565[hue % in.scale.count][2][hot ? 15 : 12], dark = colour565[hue % in.scale.count][2][3];
+        const float from = it.from * e, to = it.h * e, split = from + (to - from) * std::max(0, values[i]) / 100.0f;
+        int x0, y0, x1, y1;
+        rayEnds(it, from, to, x0, y0, x1, y1);
+        Shape& r = add(Shape::Ray, dark);
+        r.x = x0, r.y = y0, r.x2 = x1, r.y2 = y1, r.w = it.w;
+        if (values[i] > 0) {
+          rayEnds(it, from, split, x0, y0, x1, y1);
+          Shape& b = add(Shape::Ray, col);
+          b.x = x0, b.y = y0, b.x2 = x1, b.y2 = y1, b.w = it.w;
+        }
+        if (ticks[i] >= 0) {
+          const float at = from + (to - from) * ticks[i] / 100.0f, a = it.a / 57.2957795f;
+          const float px = std::sin(a) * (it.w / 2 + 3), py = std::cos(a) * (it.w / 2 + 3);
+          int tx, ty, u0, u1;
+          rayEnds(it, at, at, tx, ty, u0, u1);
+          Shape& t = add(Shape::Line, 0xFFFF);
+          t.x = static_cast<int16_t>(tx - px), t.y = static_cast<int16_t>(ty - py), t.x2 = static_cast<int16_t>(tx + px), t.y2 = static_cast<int16_t>(ty + py), t.w = 3;
+        }
+        int ix, iy, u0, u1;
+        rayEnds(it, to + ICON_OUT * e, to + ICON_OUT * e, ix, iy, u0, u1);
+        Shape& plate = add(Shape::Disc, ground);
+        plate.x = ix, plate.y = iy, plate.r = static_cast<int16_t>(22 * e);
+        Shape& ic = add(Shape::Icon, hot ? 0xFFFF : 0xB596);
+        ic.x = ix, ic.y = iy, ic.r = static_cast<int16_t>(40 * e), ic.corner = static_cast<uint8_t>(c), ic.index = static_cast<uint8_t>(i);
+        continue;
+      }
+      const int16_t x = static_cast<int16_t>(cx + (it.x - cx) * e), y = static_cast<int16_t>(cy + (it.y - cy) * e);
+      const int16_t r = static_cast<int16_t>(std::max(4.0f, (hot ? it.r + 8 : it.r) * e));
+      const uint16_t col = colour565[i % in.scale.count][2][hot ? 13 : 8];
+      if (c == rings::Corner::Scenes) {
+        Shape& disc = add(Shape::Disc, sceneKept[i] ? 0x18E3 : ground);
+        disc.x = x, disc.y = y, disc.r = r;
+        Shape& rim = add(Shape::Ring, col);
+        rim.x = x, rim.y = y, rim.r = r;
+        if (sceneKept[i] && e > 0.9f) {
+          Shape& th = add(Shape::Thumb, 0);
+          th.x = x, th.y = y, th.index = static_cast<uint8_t>(i);
+        } else {
+          const int16_t p = static_cast<int16_t>(8 * e);
+          Shape& h = add(Shape::Line, col);
+          h.x = x - p, h.y = y, h.x2 = x + p, h.y2 = y, h.w = 3;
+          Shape& v = add(Shape::Line, col);
+          v.x = x, v.y = y - p, v.x2 = x, v.y2 = y + p, v.w = 3;
+        }
+        if (hot && rings.keeping() > 0) {
+          Shape& arc = add(Shape::Arc, 0xFFFF);
+          arc.x = x, arc.y = y, arc.r = static_cast<int16_t>(r + 10), arc.x2 = static_cast<int16_t>(360 * rings.keeping());
+        }
+        continue;
+      }
+      Shape& disc = add(Shape::Disc, c == rings::Corner::Scale ? 0x18E3 : col);
+      disc.x = x, disc.y = y, disc.r = r;
+      if (i == current) {
+        Shape& now = add(Shape::Ring, 0xFFFF);
+        now.x = x, now.y = y, now.r = static_cast<int16_t>(r + 5);
+      }
+      Shape& ic = add(Shape::Icon, 0xFFFF);
+      ic.x = x, ic.y = y, ic.r = r, ic.corner = static_cast<uint8_t>(c), ic.index = static_cast<uint8_t>(i);
     }
-    return false;
   }
-  void cover() {
+
+  // This frame's overlay
+  void overlay(lgfx::LGFX_Device& d) {
+    shapeCount = 0;
+    ringShapes();
+    if (hint) {
+      Shape& t = add(Shape::Text, 0xE71C);
+      d.setFont(&fonts::Roboto_Thin_24);
+      t.x = board::W / 2, t.y = Inst::CELL, t.r = static_cast<int16_t>(d.textWidth(hint) / 2 + 1), t.text = hint;
+    }
+    const char* error = !out.running() ? "no sound" : voiceWhy ? "no voice" : nullptr;
+    if (error) {
+      static char line[96];
+      std::snprintf(line, sizeof(line), "%s: %s", error, !out.running() ? out.error() : voiceWhy);
+      Shape& t = add(Shape::Text, 0xFFFF);
+      d.setFont(&fonts::Font2);
+      t.x = board::W / 2, t.y = board::H - 10, t.r = static_cast<int16_t>(d.textWidth(line) / 2 + 1), t.text = line, t.index = 1;
+    }
+    for (int m = 0; m < markCount; ++m) {
+      Shape& s = add(Shape::Ring, marks[m].colour);
+      s.x = marks[m].x, s.y = marks[m].y, s.r = marks[m].r;
+    }
+  }
+
+  // What the ground and the field want of each cell: its square (size and colour) or its dot
+  void want(uint32_t now) {
+    const bool dim = slide > 0;
+    const float breath = in.breath(now), drift = static_cast<float>(now % DRIFT_MS) / DRIFT_MS;
+    const int line = in.percussion && perc::KITS[in.moodIndex % 5].level > 0 && !dim ? in.scanColumn() : -1;
+    const int C = Inst::CELL;
+    for (int i = 0; i < instrument::CELLS; ++i) {
+      const int g = in.life.glow[i];
+      int size = 0;
+      uint16_t col = 0;
+      if (g) {  // breathing: a slow swell, a quick lift at the breath's start, the edge behind the middle
+        float q = breath - wave[i];
+        q -= std::floor(q);
+        const float swell = 0.5f - 0.5f * std::cos(6.2831853f * q), lift = std::exp(-q * 10.0f);
+        const float grow = 0.86f + 0.1f * swell + 0.06f * lift;
+        size = static_cast<int>((2.0f + (C - 2) * g / 255.0f) * grow + 0.5f);
+        size = std::min(C - 2, size) & ~1;  // even: centred on the cell
+        int k = (g * (in.age[i] >= 8 ? 13 : 16)) >> 8;
+        k = 6 + (k > 15 ? 15 : k) * 9 / 15 + static_cast<int>(2.0f * lift + swell);
+        if (dim) k >>= 1;
+        col = colour565[in.life.hue[i] % instrument::MAX_DEGREES][Inst::bandOf(i / instrument::COLS)][k > 15 ? 15 : k];
+      }
+      wantSize[i] = static_cast<uint8_t>(size), wantColour[i] = size ? col : 0;
+      int dot = 0;
+      if (!size) {
+        const int c = i % instrument::COLS, r = i / instrument::COLS;
+        const float w = 0.5f + 0.5f * std::sin(6.2831853f * (drift - static_cast<float>(c + r) / (2 * instrument::COLS)));
+        dot = 1 + static_cast<int>(w * 1.99f);  // 1 or 2: barely there
+        if (line >= 0) {
+          const int behind = (line - c + instrument::COLS) % instrument::COLS;
+          if (behind < 3) dot += 3 - behind;
+        }
+        if (dim) dot = 1;
+      }
+      wantDot[i] = static_cast<uint8_t>(dot);
+    }
+  }
+
+  void markDirty(int x0, int y0, int x1, int y1) {
+    const int t0 = std::max(0, x0 / TILE), t1 = std::min(TILES - 1, x1 / TILE);
+    const int u0 = std::max(0, y0 / TILE), u1 = std::min(TILES - 1, y1 / TILE);
+    if (x1 < 0 || y1 < 0) return;
+    for (int v = u0; v <= u1; ++v)
+      for (int t = t0; t <= t1; ++t) dirty[v * TILES + t] = true;
+  }
+
+  // One tile, its three layers, pushed whole
+  void compose(lgfx::LGFX_Device& d, int t, int v) {
+    auto& g = *tile;
+    const int ox = t * TILE, oy = v * TILE, C = Inst::CELL;
+    g.fillScreen(ground);
+    for (int r = 0; r < CPT; ++r)
+      for (int c = 0; c < CPT; ++c) {
+        const int i = (v * CPT + r) * instrument::COLS + t * CPT + c;
+        const int x = c * C, y = r * C, s = wantSize[i];
+        if (s) g.fillRect(x + (C - s) / 2, y + (C - s) / 2, s, s, wantColour[i]);
+        else if (wantDot[i]) g.fillRect(x + C / 2 - 1, y + C / 2 - 1, 2, 2, dotColour[wantDot[i]]);
+        shownSize[i] = wantSize[i], shownColour[i] = wantColour[i], shownDot[i] = wantDot[i];
+      }
+    for (int k = 0; k < shapeCount; ++k) {
+      const Shape& s = shapes[k];
+      int x0, y0, x1, y1;
+      s.bounds(x0, y0, x1, y1);
+      if (x1 < ox || y1 < oy || x0 >= ox + TILE || y0 >= oy + TILE) continue;
+      const int x = s.x - ox, y = s.y - oy;
+      switch (s.kind) {
+        case Shape::Ring: g.drawCircle(x, y, s.r, s.colour), g.drawCircle(x, y, s.r - 1, s.colour); break;
+        case Shape::Disc: g.fillCircle(x, y, s.r, s.colour); break;
+        case Shape::Ray: g.drawWideLine(x, y, s.x2 - ox, s.y2 - oy, s.w / 2.0f, s.colour); break;
+        case Shape::Line: g.drawWideLine(x, y, s.x2 - ox, s.y2 - oy, s.w / 2.0f, s.colour); break;
+        case Shape::Icon: icon(g, static_cast<rings::Corner>(s.corner), s.index, x, y, s.r, s.colour); break;
+        case Shape::Arc: g.fillArc(x, y, s.r, s.r - 4, -90, -90 + s.x2, s.colour); break;
+        case Shape::Thumb:
+          if (scenes) thumbnail(g, scenes[s.index], x, y);
+          break;
+        case Shape::Text:
+          if (s.index)
+            g.setFont(&fonts::Font2);
+          else
+            g.setFont(&fonts::Roboto_Thin_24);
+          g.setTextDatum(lgfx::middle_center);
+          g.setTextColor(s.colour);
+          g.drawString(s.text, x, y);
+          break;
+      }
+    }
+    g.pushSprite(&d, ox, oy);
+  }
+
+  // The frame: what each layer wants, the tiles where it differs from what they show, drawn
+  void draw(lgfx::LGFX_Device& d, uint32_t now, uint32_t dt) {
+    if (!tile) {
+      tile = new lgfx::LGFX_Sprite(&d);
+      tile->setColorDepth(16);
+      tile->setPsram(false);
+      tile->createSprite(TILE, TILE);
+    }
+    const bool all = in.keyVersion != keyDrawn || !shownOnce;
+    if (in.keyVersion != keyDrawn) colours();
+    slideRing(dt);
+    markUp(now);
+    want(now);
+    overlay(d);
+    std::memset(dirty, all, sizeof(dirty));
+    const int C = Inst::CELL;
     for (int i = 0; i < instrument::CELLS; ++i)
-      for (int k = 0; k < rings.count() && !under[i]; ++k)
-        if (onPlate(rings.items()[k], i)) under[i] = 1;
+      if (wantSize[i] != shownSize[i] || wantColour[i] != shownColour[i] || wantDot[i] != shownDot[i]) {
+        const int x = (i % instrument::COLS) * C, y = (i / instrument::COLS) * C;
+        markDirty(x, y, x + C - 1, y + C - 1);
+      }
+    const int most = std::max(shapeCount, shownCount);
+    for (int k = 0; k < most; ++k) {
+      if (k < shapeCount && k < shownCount && shapes[k] == shown[k]) continue;
+      int x0, y0, x1, y1;
+      if (k < shapeCount) shapes[k].bounds(x0, y0, x1, y1), markDirty(x0, y0, x1, y1);
+      if (k < shownCount) shown[k].bounds(x0, y0, x1, y1), markDirty(x0, y0, x1, y1);
+    }
+    d.startWrite();
+    for (int v = 0; v < TILES; ++v)
+      for (int t = 0; t < TILES; ++t)
+        if (dirty[v * TILES + t]) compose(d, t, v);
+    d.endWrite();
+    for (int k = 0; k < shapeCount; ++k) shown[k] = shapes[k];
+    shownCount = shapeCount, shownOnce = true;
   }
 
   // An item's icon: the corner's own for its index
-  void icon(lgfx::LGFX_Device& d, rings::Corner c, int i, int x, int y, int r, uint16_t col) {
+  template <class G> void icon(G& d, rings::Corner c, int i, int x, int y, int r, uint16_t col) {
     switch (c) {
       case rings::Corner::Voice:
         switch (static_cast<rings::Macro>(i)) {
@@ -775,7 +892,7 @@ private:
   }
 
   // A kept scene's cells, small, in a disc
-  void thumbnail(lgfx::LGFX_Device& d, const instrument::Scene& sc, int x, int y) {
+  template <class G> void thumbnail(G& d, const instrument::Scene& sc, int x, int y) {
     const int x0 = x - instrument::COLS, y0 = y - instrument::ROWS;
     for (int i = 0; i < instrument::CELLS; ++i)
       if (sc.cells[i]) {
@@ -783,89 +900,6 @@ private:
         d.fillRect(x0 + 2 * (i % instrument::COLS), y0 + 2 * (i / instrument::COLS), 2, 2,
                    colour565[deg][Inst::bandOf(i / instrument::COLS)][13]);
       }
-  }
-
-  void drawItems(lgfx::LGFX_Device& d) {
-    const int C = Inst::CELL;
-    const rings::Item* it = rings.items();
-    const rings::Corner c = rings.open();
-    int current = -1;
-    if (c == rings::Corner::Voice) current = in.moodIndex + rings::VOICE_RAYS;
-    if (c == rings::Corner::Scale) current = in.scaleIndex;
-    if (c == rings::Corner::Sound && midi) current = static_cast<int>(rings::Sound::Midi);
-    for (int i = 0; i < instrument::CELLS; ++i)
-      if (under[i]) d.fillRect((i % instrument::COLS) * C, (i / instrument::COLS) * C, C, C, ground), drawnSize[i] = 0;
-    for (int i = 0; i < rings.count(); ++i) {
-      if (it[i].fader()) continue;
-      const bool hot = i == rings.hotItem();
-      const int r = hot ? it[i].r + 8 : it[i].r;
-      const uint16_t col = colour565[i % in.scale.count][2][hot ? 13 : 8];
-      if (c == rings::Corner::Scenes) {
-        static instrument::Scene sc;
-        char key[8];
-        std::snprintf(key, sizeof(key), "scene%d", i);
-        const bool kept = prefs && prefs->getBytesLength(key) == sizeof(instrument::Scene) && prefs->getBytes(key, &sc, sizeof(sc));
-        d.fillCircle(it[i].x, it[i].y, r, kept ? 0x18E3 : ground);
-        d.drawCircle(it[i].x, it[i].y, r, col), d.drawCircle(it[i].x, it[i].y, r - 1, col);
-        if (kept) thumbnail(d, sc, it[i].x, it[i].y);
-        else d.drawWideLine(it[i].x - 8, it[i].y, it[i].x + 8, it[i].y, 1.5f, col), d.drawWideLine(it[i].x, it[i].y - 8, it[i].x, it[i].y + 8, 1.5f, col);
-        continue;
-      }
-      d.fillCircle(it[i].x, it[i].y, r, c == rings::Corner::Scale ? 0x18E3 : col);
-      if (i == current) d.drawCircle(it[i].x, it[i].y, r + 4, TFT_WHITE), d.drawCircle(it[i].x, it[i].y, r + 5, TFT_WHITE);
-      icon(d, c, i, it[i].x, it[i].y, r, TFT_WHITE);
-    }
-    drawFaders(d, true);
-  }
-
-  // The open ring's rays: dark their whole length, bright from their foot to their value, an icon beyond
-  // each tip; on the voice's, a white tick where your setting is (the bright part is what plays, the
-  // field's pull included); drawn where it moved
-  void drawFaders(lgfx::LGFX_Device& d, bool force) {
-    const rings::Corner c = rings.open();
-    int values[rings::VOICE_RAYS], ticks[rings::VOICE_RAYS], n = 0;
-    if (c == rings::Corner::Sound) {
-      n = rings::FADERS;
-      values[0] = volumePct, values[1] = light, values[2] = static_cast<int>(in.rate() * 100.0f + 0.5f);
-      for (int f = 0; f < n; ++f) ticks[f] = -1;
-    } else if (c == rings::Corner::Voice) {
-      n = rings::VOICE_RAYS;
-      for (int f = 0; f < living::MACROS; ++f)
-        values[f] = static_cast<int>(macros.now[f] * 100.0f + 0.5f), ticks[f] = static_cast<int>(macros.set[f] * 100.0f + 0.5f);
-      values[living::MACROS] = static_cast<int>(macros.life * 100.0f + 0.5f), ticks[living::MACROS] = -1;
-    }
-    for (int f = 0; f < n; ++f) {
-      const int key = values[f] * 101 + ticks[f] + 1;
-      if (!force && faderDrawn[f] == key) continue;
-      faderDrawn[f] = key;
-      const rings::Item& it = rings.items()[f];
-      const bool hot = rings.hotItem() == f;
-      const int hue = c == rings::Corner::Voice ? f : f * 2;
-      const uint16_t col = colour565[hue % in.scale.count][2][hot ? 15 : 12];
-      const uint16_t dark = colour565[hue % in.scale.count][2][3];
-      const float r = it.w / 2.0f, from = it.from, to = it.h;
-      const float split = from + (to - from) * values[f] / 100.0f;
-      int x0, y0, x1, y1;
-      rayEnds(it, from, to, x0, y0, x1, y1);
-      d.drawWideLine(x0, y0, x1, y1, r, dark);
-      if (values[f] > 0) {
-        rayEnds(it, from, split, x0, y0, x1, y1);
-        d.drawWideLine(x0, y0, x1, y1, r, col);
-      }
-      if (ticks[f] >= 0) {  // your setting: a short white bar across the ray
-        const float at = from + (to - from) * ticks[f] / 100.0f, a = it.a / 57.2957795f;
-        const float px = std::sin(a) * (r + 3), py = std::cos(a) * (r + 3);  // across the ray, on screen
-        int tx, ty, u0, u1;
-        rayEnds(it, at, at, tx, ty, u0, u1);
-        d.drawWideLine(static_cast<int>(tx - px), static_cast<int>(ty - py), static_cast<int>(tx + px), static_cast<int>(ty + py), 1.5f, TFT_WHITE);
-      }
-      if (force) {
-        int ix, iy, unused0, unused1;
-        rayEnds(it, to + ICON_OUT, to + ICON_OUT, ix, iy, unused0, unused1);
-        d.fillCircle(ix, iy, 22, ground);
-        icon(d, c, f, ix, iy, 40, hot ? TFT_WHITE : 0xB596);
-      }
-    }
   }
 
   static void task(void* arg) {

@@ -60,7 +60,8 @@ The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch cont
 - **The field starts empty**; the first touch plants the first seed. A cell grows from nothing when it is born and shrinks away when it dies, over about half a generation.
 - **The cells breathe**: they swell and settle with the breath (six generations), with a quick lift on its first, the field's edge a little behind its middle.
 - **Touch shows**: a ring under each finger in the colour it paints (larger as a held finger presses; white in a hand's gesture), a ripple where a tap lands.
-- **Hints**, in a word on the top line: each gesture's doing as it happens (glider, brush, the rate, the key, exhale, frozen), the name of the item under a finger in a corner, and, while nothing touches for 12 s (and at the start), a ghost hand showing the gestures one by one. The corners' items are icons: the moods' (flower, waves, maze, drops, coral), each scale on the pitch wheel in its colours, kept scenes as small fields.
+- **Hints**, in a word on the top line, only while nothing touches for 12 s and the field is quiet (under 40 living cells): a ghost hand showing the gestures one by one with the gesture's name, and, while a corner is open, the name of the item under the finger. The corners' items are icons: the moods' (flower, waves, maze, drops, coral), each scale on the pitch wheel in its colours, kept scenes as small fields.
+- **The screen** is three layers: the ground (dots drifting on a slow wave, lit as the scan line passes), the field (the cells as glowing squares) and the overlay (corner rings, finger and tap rings, the ghost hand, the hint). They are composed per 40 px tile in a sprite in internal RAM and pushed whole, only the tiles whose cells or shapes changed, so nothing tears or is left behind.
 - **Each generation** (0.9 s, six to a 5.4 s breath) the living cells are counted into notes (a degree in a band); the twelve heaviest get the pad's voices, each gliding to its note's level (from its cell count), filter (young cells brighter) and pan.
 - **Tap**: plants five to seven cells around the finger in the colour of the nearest living cell (or the next of the scale on an empty spot), and sounds at once.
 - **Drag**: paints the cells the finger crosses in one colour; a fast stroke sparkles (opens the filters for a second).
@@ -73,7 +74,7 @@ The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch cont
 
 Once a second finger lands, the contact is a gesture of the hand until every finger lifts: no taps, strokes or holds.
 
-**The corners** (step 3): a finger held 1 s in a corner opens its ring, an arc of items drawn over the field (which lives on beneath, at half light); lifting on one picks it, lifting elsewhere picks nothing. A quick touch in a corner still reaches the field as a tap.
+**The corners** (step 3): a finger held 1 s in a corner opens its ring, which slides out of the corner (0.22 s, and back in as it closes), an arc of items drawn over the field (which lives on beneath, at half light); lifting on one picks it, lifting elsewhere picks nothing. A quick touch in a corner still reaches the field as a tap.
 
 | Corner | Ring |
 | --- | --- |
