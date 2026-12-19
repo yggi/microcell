@@ -6,6 +6,7 @@
 
 #include "../../src/engine.h"
 #include "../../src/instrument.h"
+#include "../../src/rings.h"
 
 using namespace voxcell;
 using namespace voxcell::instrument;
@@ -198,6 +199,95 @@ void test_a_palm_held_freezes_the_field() {
   TEST_ASSERT_EQUAL_MEMORY(snap, in.life.state, sizeof(snap));
 }
 
+void test_a_mood_sets_the_rule_and_its_sound() {
+  static Inst in;
+  in.begin(3, 25);
+  in.setMood(3);  // rain: Seeds, B2/S
+  TEST_ASSERT_EQUAL_UINT16(1u << 2, in.life.birth);
+  TEST_ASSERT_EQUAL_UINT16(0, in.life.survive);
+  in.update(nullptr, 0, 1000);
+  in.update(nullptr, 0, 1900);  // a generation: in Seeds nothing survives one
+  for (int v = 0; v < VOICES; ++v) TEST_ASSERT_TRUE(in.voices()[v].level <= MOODS[3].level + 1e-6f);
+}
+
+void test_a_scene_comes_back_as_it_was_kept() {
+  static Inst in;
+  in.begin(5, 25);
+  in.setMood(2), in.setScale(2);
+  in.key = 5, in.generationMs = 1500;
+  const Scene kept = in.snapshot();
+  in.begin(9, 10);
+  TEST_ASSERT_TRUE(in.load(kept));
+  TEST_ASSERT_EQUAL_INT(2, in.moodIndex);
+  TEST_ASSERT_EQUAL_INT(2, in.scaleIndex);
+  TEST_ASSERT_EQUAL_INT(5, in.key);
+  TEST_ASSERT_EQUAL_UINT32(1500, in.generationMs);
+  TEST_ASSERT_EQUAL_MEMORY(kept.cells, in.life.state, sizeof(kept.cells));
+}
+
+void test_a_scale_change_keeps_each_cell_in_the_scale() {
+  static Inst in;
+  in.begin(5, 30);
+  in.setScale(2);  // dorian, seven degrees
+  in.setScale(0);  // back to five
+  for (int i = 0; i < CELLS; ++i) TEST_ASSERT_TRUE(in.life.state[i] <= 5);
+}
+
+using R = rings::Rings<480>;
+static int ringStep(R& r, const Finger* f, int n, uint32_t now, rings::Pick& p) {
+  Finger out[5];
+  return r.update(f, n, now, out, p);
+}
+
+void test_a_corner_held_opens_its_ring_and_a_lift_picks() {
+  static R r;
+  rings::Pick p;
+  Finger f{0, 20, 20, 30};
+  TEST_ASSERT_EQUAL_INT(0, ringStep(r, &f, 1, 0, p));  // kept from the field
+  ringStep(r, &f, 1, 500, p);
+  TEST_ASSERT_TRUE(r.open() == rings::Corner::None);
+  ringStep(r, &f, 1, 1000, p);
+  TEST_ASSERT_TRUE(r.open() == rings::Corner::Mood);
+  const rings::Item it = r.items()[3];
+  Finger on{0, it.x, it.y, 30};
+  ringStep(r, &on, 1, 1100, p);
+  ringStep(r, nullptr, 0, 1200, p);
+  TEST_ASSERT_TRUE(p.corner == rings::Corner::Mood);
+  TEST_ASSERT_EQUAL_INT(3, p.index);
+  TEST_ASSERT_TRUE(r.open() == rings::Corner::None);
+}
+
+void test_a_quick_corner_touch_reaches_the_field_as_a_tap() {
+  static R r;
+  static Inst in;
+  in.begin(1, 0);
+  rings::Pick p;
+  Finger f{0, 460, 20, 30}, out[5];
+  int n = r.update(&f, 1, 1000, out, p);
+  in.update(out, n, 1000);
+  n = r.update(nullptr, 0, 1100, out, p);  // lifted: the field gets the touch now
+  TEST_ASSERT_EQUAL_INT(1, n);
+  in.update(out, n, 1100);
+  n = r.update(nullptr, 0, 1120, out, p);
+  in.update(out, n, 1120);
+  TEST_ASSERT_TRUE(alive(in) >= 5);
+}
+
+void test_resting_on_a_scene_slot_keeps_the_field_there() {
+  static R r;
+  rings::Pick p;
+  Finger f{0, 470, 470, 30};
+  ringStep(r, &f, 1, 0, p);
+  ringStep(r, &f, 1, 1000, p);
+  TEST_ASSERT_TRUE(r.open() == rings::Corner::Scenes);
+  const rings::Item it = r.items()[5];
+  Finger on{0, it.x, it.y, 30};
+  for (uint32_t t = 1100; t < 2800; t += 50) ringStep(r, &on, 1, t, p);
+  ringStep(r, nullptr, 0, 2900, p);
+  TEST_ASSERT_TRUE(p.keep);
+  TEST_ASSERT_EQUAL_INT(5, p.index);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_tap_plants_and_sounds_at_once);
@@ -210,5 +300,11 @@ int main() {
   RUN_TEST(test_a_pinch_sets_the_rate_and_a_turn_the_key);
   RUN_TEST(test_three_fingers_swiped_exhale_the_field);
   RUN_TEST(test_a_palm_held_freezes_the_field);
+  RUN_TEST(test_a_mood_sets_the_rule_and_its_sound);
+  RUN_TEST(test_a_scene_comes_back_as_it_was_kept);
+  RUN_TEST(test_a_scale_change_keeps_each_cell_in_the_scale);
+  RUN_TEST(test_a_corner_held_opens_its_ring_and_a_lift_picks);
+  RUN_TEST(test_a_quick_corner_touch_reaches_the_field_as_a_tap);
+  RUN_TEST(test_resting_on_a_scene_slot_keeps_the_field_there);
   return UNITY_END();
 }

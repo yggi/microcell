@@ -54,7 +54,7 @@ Or from a browser: the flasher (microcell's Pages, `/flasher/`) lists vox-cell o
 
 ## Playing
 
-The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch control scheme"), built in four steps; steps 1 and 2 are in. The whole screen is a 24 × 24 field of the coloured Game of Life, and the field is the score:
+The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch control scheme"), built in four steps; steps 1 to 3 are in. The whole screen is a 24 × 24 field of the coloured Game of Life, and the field is the score:
 
 - **A cell's colour is its note**: a degree of the scale (pentatonic minor on D), drawn on the family's pitch wheel (`mc::color::note`). Its row band is its register (four bands of six rows, D2 to D5, low at the bottom), its column its place left to right, its age how bright it sounds.
 - **Each generation** (0.9 s, six to a 5.4 s breath) the living cells are counted into notes (a degree in a band); the twelve heaviest get the pad's voices, each gliding to its note's level (from its cell count), filter (young cells brighter) and pan.
@@ -69,15 +69,26 @@ The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch cont
 
 Once a second finger lands, the contact is a gesture of the hand until every finger lifts: no taps, strokes or holds.
 
-Still to come: moods, corner rings and scenes (step 3); grains, shimmer, the pulse and MIDI (4).
+**The corners** (step 3): a finger held 1 s in a corner opens its ring, an arc of items; lifting on one picks it, lifting elsewhere picks nothing. A quick touch in a corner still reaches the field as a tap.
 
-`src/instrument.h` (the field, the gestures, the scoring and voice allocation), `src/engine.h` (the targets played by the pad and reverb), `src/look.h` (the colours) are pure; `src/play.h` hosts them on the board. `tools/play_session.cpp` plays a scripted minute on the computer to a WAV, with frames of the field:
+| Corner | Ring |
+| --- | --- |
+| Top left | The mood: a rule and its sound. **garden** (B3/S23, Conway's: drones, pulses, melodies), **tide** (B36/S23, HighLife: replicators, longer echoes), **moss** (B3/S12345, a maze: deep held drones), **rain** (B2/S, Seeds: sparks, bright and short), **coral** (B35678/S5678, Diamoeba: swelling chords) |
+| Top right | The scale: pentatonic minor (the default) or major, dorian, lydian, whole tone; each cell keeps its degree |
+| Bottom left | vol − / vol + (5 % a step), light − / light + (five steps from `BL_FLOOR`), test (the hardware test) |
+| Bottom right | Eight scenes in Preferences (`scene0`..`scene7`: the cells, mood, scale, key and rate): lift on a slot to load it; rest on it 1.5 s (a ring fills round it) to keep the field there |
+
+Mood, scale, volume and light are kept across restarts.
+
+Still to come: grains, shimmer, the pulse and MIDI (step 4).
+
+`src/instrument.h` (the field, the gestures, the scoring and voice allocation, moods, scales, scenes), `src/rings.h` (the corners), `src/engine.h` (the targets played by the pad and reverb), `src/look.h` (the colours) are pure; `src/play.h` hosts them on the board. `tools/play_session.cpp` plays a scripted minute on the computer to a WAV, with frames of the field:
 
 ```bash
 g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/play_session.cpp -o /tmp/play_session && /tmp/play_session /tmp
 ```
 
-Serial: `vol N` (0-100, kept), `test` restarts into the hardware test; so does a finger held 5 s in the top-left corner. The test's header's left plays again.
+Serial: `vol N` (0-100, kept), `test` restarts into the hardware test (as the bottom-left ring's test does). The test's header's left plays again.
 
 ## The test
 

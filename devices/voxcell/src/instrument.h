@@ -27,6 +27,44 @@ struct Scale {
   uint8_t steps[MAX_DEGREES];
 };
 static constexpr Scale PENTATONIC_MINOR = {"pentatonic minor", 5, {0, 3, 5, 7, 10}};
+static constexpr Scale SCALES[] = {
+    PENTATONIC_MINOR,
+    {"pentatonic major", 5, {0, 2, 4, 7, 9}},
+    {"dorian", 7, {0, 2, 3, 5, 7, 9, 10}},
+    {"lydian", 7, {0, 2, 4, 6, 7, 9, 11}},
+    {"whole tone", 6, {0, 2, 4, 6, 8, 10}},
+};
+static constexpr int SCALE_COUNT = sizeof(SCALES) / sizeof(SCALES[0]);
+
+// A mood: a rule (masks of neighbour counts) and how it sounds
+struct Mood {
+  const char* name;
+  uint16_t birth, survive;
+  float cutoff;       // added to every voice's filter
+  float level;        // the pad's level, 0 to 1
+  float tau;          // how slowly the voices follow, a factor on the glides
+  float decay, wet;   // the reverb
+};
+static constexpr uint16_t B(int a, int b = -1, int c = -1, int d = -1, int e = -1) {
+  return static_cast<uint16_t>((a >= 0 ? 1u << a : 0) | (b >= 0 ? 1u << b : 0) | (c >= 0 ? 1u << c : 0) | (d >= 0 ? 1u << d : 0) |
+                               (e >= 0 ? 1u << e : 0));
+}
+static constexpr Mood MOODS[] = {
+    {"garden", B(3), B(2, 3), 0.0f, 1.0f, 1.0f, 0.90f, 0.50f},             // Conway's Life: drones, pulses, melodies
+    {"tide", B(3, 6), B(2, 3), -0.05f, 0.9f, 1.5f, 0.93f, 0.60f},          // HighLife: replicators, longer echoes
+    {"moss", B(3), B(1, 2, 3, 4, 5), -0.15f, 0.8f, 2.5f, 0.92f, 0.45f},    // a maze: deep held drones
+    {"rain", B(2), 0, 0.25f, 0.6f, 0.25f, 0.88f, 0.65f},                  // Seeds: sparks, bright and short
+    {"coral", B(3, 5, 6, 7, 8), B(5, 6, 7, 8), 0.05f, 0.85f, 1.8f, 0.91f, 0.55f},  // Diamoeba: swelling chords
+};
+static constexpr int MOOD_COUNT = sizeof(MOODS) / sizeof(MOODS[0]);
+
+// A field kept: its cells (a degree each, 0 dead), its mood, scale, key and rate
+struct Scene {
+  uint8_t version = 1;
+  uint8_t mood = 0, scale = 0, key = 0;
+  uint16_t generationMs = 900;
+  uint8_t cells[COLS * ROWS] = {};
+};
 
 // What a voice is told, once a generation (or at once after a touch)
 struct Target {
@@ -61,6 +99,7 @@ public:
   static constexpr int SWIPE = 80;                 // pixels three fingers travel to exhale
 
   Scale scale = PENTATONIC_MINOR;
+  int scaleIndex = 0, moodIndex = 0;
   int root = 38;  // D2: the lowest band's root; each band an octave up
   int key = 0;    // semitones the field is transposed by (a two-finger turn moves it by fifths)
   uint32_t generationMs = GENERATION_MS;
@@ -77,6 +116,7 @@ public:
     lastGen = 0;
     started = false;
     key = 0, generationMs = GENERATION_MS, frozen = false, exhaling = 0;
+    life.birth = MOODS[moodIndex].birth, life.survive = MOODS[moodIndex].survive;
     for (auto& t : targets) t = Target{};
     for (auto& v : since) v = 0;
     score(0, false);
@@ -85,6 +125,7 @@ public:
   // Every loop: the fingers down now, the time. True when the targets changed.
   bool update(const Finger* f, int n, uint32_t now) {
     if (!started) started = true, lastGen = now;
+    lastNow = now;
     bool touched = fingers(f, n, now);
     bool changed = touched;
     if (now - lastGen >= generationMs) {
@@ -99,6 +140,47 @@ public:
 
   // The voices' targets, VOICES of them
   const Target* voices() const { return targets; }
+  const Mood& mood() const { return MOODS[moodIndex]; }
+
+  void setMood(int m) {
+    moodIndex = (m % MOOD_COUNT + MOOD_COUNT) % MOOD_COUNT;
+    life.birth = MOODS[moodIndex].birth, life.survive = MOODS[moodIndex].survive;
+    ++moodVersion;
+    score(lastNow, true);
+  }
+  // Another scale: each cell keeps its degree, folded into the new scale's count
+  void setScale(int i) {
+    scaleIndex = (i % SCALE_COUNT + SCALE_COUNT) % SCALE_COUNT;
+    scale = SCALES[scaleIndex];
+    for (auto& c : life.state)
+      if (c) c = colourCell(c - 1);
+    lastColour %= scale.count;
+    ++keyVersion;
+    retune();
+  }
+  Scene snapshot() const {
+    Scene sc;
+    sc.mood = static_cast<uint8_t>(moodIndex), sc.scale = static_cast<uint8_t>(scaleIndex), sc.key = static_cast<uint8_t>(key);
+    sc.generationMs = static_cast<uint16_t>(generationMs);
+    std::memcpy(sc.cells, life.state, sizeof(sc.cells));
+    return sc;
+  }
+  bool load(const Scene& sc) {
+    if (sc.version != 1) return false;
+    setScale(sc.scale);
+    key = sc.key % 12;
+    generationMs = sc.generationMs < MIN_GENERATION_MS ? MIN_GENERATION_MS : sc.generationMs > MAX_GENERATION_MS ? MAX_GENERATION_MS : sc.generationMs;
+    std::memcpy(life.state, sc.cells, sizeof(sc.cells));
+    for (auto& c : life.state)
+      if (c) c = colourCell(c - 1);
+    std::memset(age, 0, sizeof(age));
+    frozen = false, exhaling = 0;
+    ++keyVersion;
+    setMood(sc.mood);
+    retune();
+    return true;
+  }
+  int moodVersion = 0;  // changes with the mood: the engine's reverb follows
 
   // A note's MIDI pitch: its degree in its band
   float pitchOf(int note) const {
@@ -282,7 +364,7 @@ private:
         while (turn < -180) turn += 360;
         const int fifths = static_cast<int>(std::lround(turn / 30.0f));
         const int k = ((key0 + 7 * fifths) % 12 + 12) % 12;
-        if (k != key) key = k, ++keyVersion, any = true;
+        if (k != key) key = k, ++keyVersion, retune(), any = true;
       }
     }
     if (gestureCount >= 3 && count >= 3) {
@@ -399,7 +481,7 @@ private:
       if (best < 0) break;
       wanted[best] = true;
     }
-    const float tau = touched ? 0.15f : 0.6f;
+    const float tau = (touched ? 0.15f : 0.6f) * MOODS[moodIndex].tau;
     // voices playing a wanted note keep it; the rest fade, and are free once faded
     bool held[NOTES] = {};
     for (int v = 0; v < VOICES; ++v) {
@@ -430,11 +512,19 @@ private:
     const int nt = t.note;
     const float m = mass[nt];
     const float warm = held(nt);  // a finger holding this note swells it and opens it
-    t.level = std::fmin(1.0f, std::sqrt(m / 12.0f) + 0.3f * warm);  // a dozen cells is a full voice
+    const Mood& md = MOODS[moodIndex];
+    t.level = std::fmin(1.0f, std::sqrt(m / 12.0f) + 0.3f * warm) * md.level;  // a dozen cells is a full voice
     const float youth = 1.0f / (1.0f + sumAge[nt] / m / 8.0f);
-    t.cutoff = std::fmin(0.9f, 0.3f + 0.3f * youth + 0.25f * sparkle + 0.3f * warm);
+    t.cutoff = std::fmax(0.1f, std::fmin(0.9f, 0.3f + 0.3f * youth + 0.25f * sparkle + 0.3f * warm + md.cutoff));
     t.pan = 0.8f * ((sumX[nt] / m) / (COLS - 1) * 2.0f - 1.0f);
     t.tau = tau;
+  }
+
+  // Every voice's pitch again, for a new key or scale (they glide there: the engine retunes in place)
+  void retune() {
+    for (auto& t : targets)
+      if (t.note >= 0) t.pitch = pitchOf(t.note);
+    score(lastNow, true);
   }
 
   // The pressure of the fingers holding note `nt` (its colour, in its band), the most of them
@@ -460,7 +550,7 @@ private:
   uint32_t gestureAt = 0;
   float span0 = 0, angle0 = 0, rate0 = GENERATION_MS;
   int exhaling = 0;
-  uint32_t rng = 1, lastGen = 0;
+  uint32_t rng = 1, lastGen = 0, lastNow = 0;
   bool started = false;
 };
 
