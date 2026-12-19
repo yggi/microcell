@@ -56,12 +56,21 @@ struct Play {
   bool soundDirty = false;  // a fader moved: kept in Preferences once the ring closes
   bool drawnOnce = false;
   bool ringDrawn = false;  // the open ring's overlay is on the screen
-  uint8_t under[instrument::CELLS] = {};  // cells an overlay's item covers (the field doesn't draw them)
-  int faderDrawn[2] = {-1, -1};
+  uint8_t under[instrument::CELLS] = {};  // cells an overlay covers (the field doesn't draw them)
+  uint8_t drawnSize[instrument::CELLS] = {};  // each cell's square as drawn, pixels (0: none)
+  uint16_t drawnColour[instrument::CELLS] = {};
+  int faderDrawn[rings::FADERS] = {-1, -1, -1};
+  uint32_t lastLoop = 0;
+  // the hint line over the field's top: a gesture's name as it happens, or, while nothing touches,
+  // the gestures one by one
+  char hint[64] = "";
+  bool hintShown = false;
+  uint32_t hintUntil = 0, idleSince = 0;
+  int hintNext = 0, didSeen = 0;
   int keyDrawn = 0;  // the key the colours were made for
 
   bool begin(uint32_t seed) {
-    in.begin(seed);
+    in.begin(seed, 0);  // an empty field: the first touch plants the first seed
     if (prefs) {
       volumePct = prefs->getUChar("vol", 25);
       // percent ("bright"); before the faders, five steps ("light", 0 to 4)
@@ -102,7 +111,12 @@ struct Play {
     if (in.update(field, k, now)) publish();
     ring(in.takeEvents(), now);
     if (midi) midiDue(now);
-    in.life.fade(36);
+    // the cells' glow (their size and light) eased over about half a generation, whatever the frame rate
+    const uint32_t dt = lastLoop ? now - lastLoop : 20;
+    lastLoop = now;
+    const uint32_t rate = 256u * dt / (in.generationMs * 45 / 100 + 1);
+    in.life.fade(static_cast<uint8_t>(rate < 6 ? 6 : rate > 160 ? 160 : rate));
+    hints(now, fingerCount > 0);
     draw(d);
   }
 
@@ -264,46 +278,143 @@ private:
     portEXIT_CRITICAL(&lock);
   }
 
-  // A fader's value set: the volume or the light, at once
+  // A fader's value set: the volume, the light or the speed, at once
   void fade(rings::Sound f, float v) {
     const uint8_t pct = static_cast<uint8_t>(v * 100.0f + 0.5f);
     if (f == rings::Sound::Volume && pct != volumePct) volumePct = pct, soundDirty = true;
     if (f == rings::Sound::Light && pct != light) light = pct, soundDirty = true, board::backlight(duty());
+    if (f == rings::Sound::Speed) in.setRate(v);
+  }
+
+  // The hint line: what a gesture did, for 1.6 s; with nothing touching for IDLE_MS (and at the
+  // start), the gestures in turn, HINT_MS each
+  static constexpr uint32_t IDLE_MS = 12000, HINT_MS = 4000, SAID_MS = 1600;
+  void hints(uint32_t now, bool touching) {
+    static const char* const TIPS[] = {
+        "tap: plant a seed",
+        "drag: paint living cells",
+        "hold still: a living brush, press to swell",
+        "hold and move: paint a step higher or lower",
+        "double tap: a glider, a melody walking",
+        "two fingers: spread to slow, turn to change key",
+        "three fingers swiped: an exhale",
+        "five fingers for 2 s: freeze, again to thaw",
+        "hold a corner 1 s: mood, scale, sound, scenes",
+    };
+    static constexpr int TIP_COUNT = sizeof(TIPS) / sizeof(TIPS[0]);
+    char next[64] = "";
+    if (in.didVersion != didSeen) {
+      didSeen = in.didVersion;
+      switch (in.did) {
+        case instrument::Did::Glider: std::snprintf(next, sizeof(next), "a glider"); break;
+        case instrument::Did::Brush: std::snprintf(next, sizeof(next), "a living brush"); break;
+        case instrument::Did::Rate: std::snprintf(next, sizeof(next), "%.1f s a step", in.generationMs / 1000.0f); break;
+        case instrument::Did::Key: {
+          static const char* const NAMES[12] = {"D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B", "C", "C#"};
+          std::snprintf(next, sizeof(next), "the key of %s", NAMES[in.key % 12]);
+          break;
+        }
+        case instrument::Did::Exhale: std::snprintf(next, sizeof(next), "exhale"); break;
+        case instrument::Did::Freeze: std::snprintf(next, sizeof(next), "frozen"); break;
+        case instrument::Did::Thaw: std::snprintf(next, sizeof(next), "alive again"); break;
+        default: break;
+      }
+      if (next[0]) hintUntil = now + SAID_MS;
+    }
+    if (touching) idleSince = now;  // 0 until the first touch: the start is idle
+    const bool idle = !touching && (!idleSince || now - idleSince >= IDLE_MS) && rings.open() == rings::Corner::None;
+    bool tip = false;
+    if (!next[0] && idle && static_cast<int32_t>(now - hintUntil) >= 0) {
+      std::snprintf(next, sizeof(next), "%s", TIPS[hintNext]);
+      hintNext = (hintNext + 1) % TIP_COUNT;
+      hintUntil = now + HINT_MS;
+      tip = true;
+    }
+    if (next[0]) {
+      std::snprintf(hint, sizeof(hint), "%s", next);
+      hintShown = true, hintChanged = true, hintIsTip = tip;
+    } else if (hintShown && ((hintIsTip && touching) || (!idle && static_cast<int32_t>(now - hintUntil) >= 0))) {
+      hintShown = false, hintChanged = true;  // a tip goes at a touch; a gesture's name once said
+      if (hintIsTip) hintUntil = now;
+    }
+  }
+  bool hintChanged = false, hintIsTip = false;
+  static constexpr int HINT_C0 = 4, HINT_C1 = 19, HINT_R1 = 1;  // the hint's plate: cells 4-19 of rows 0-1
+  static bool inHint(int i) { return i / instrument::COLS <= HINT_R1 && i % instrument::COLS >= HINT_C0 && i % instrument::COLS <= HINT_C1; }
+
+  // One cell: a square as large as its glow, centred, drawn by what changed (a shrink by the frame
+  // it leaves, so nothing flashes)
+  void cell(lgfx::LGFX_Device& d, int i, bool dim, bool force = false) {
+    const int C = Inst::CELL, x = (i % instrument::COLS) * C, y = (i / instrument::COLS) * C;
+    const int g = in.life.glow[i];
+    int size = g ? 2 + ((C - 4) * g + 128) / 255 : 0;
+    size &= ~1;  // even: centred on the cell
+    int k = (g * (in.age[i] >= 8 ? 13 : 16)) >> 8;
+    k = 6 + (k > 15 ? 15 : k) * 9 / 15;  // light with the glow, from a floor so a small square still reads
+    if (dim) k >>= 1;
+    const uint16_t col = colour565[in.life.hue[i] % instrument::MAX_DEGREES][Inst::bandOf(i / instrument::COLS)][k > 15 ? 15 : k];
+    const int was = force ? C : drawnSize[i];
+    if (!force && size == was && (size == 0 || col == drawnColour[i])) return;
+    if (size < was) {  // the frame between the old square and the new one, back to the ground
+      const int o = (C - was) / 2, n = (C - size) / 2;
+      d.fillRect(x + o, y + o, was, n - o, ground);
+      d.fillRect(x + o, y + C - n, was, n - o, ground);
+      d.fillRect(x + o, y + n, n - o, size, ground);
+      d.fillRect(x + C - n, y + n, n - o, size, ground);
+    }
+    if (size > 0) d.fillRect(x + (C - size) / 2, y + (C - size) / 2, size, size, col);
+    drawnSize[i] = static_cast<uint8_t>(size), drawnColour[i] = col;
   }
 
   // The field, and an open ring's items over it: the field lives on beneath, dimmed, the cells under
-  // an item left to the item's plate. Only what changed is drawn (the panel shows each write).
+  // an item (or the hint) left to its plate. Only what changed is drawn (the panel shows each write).
   void draw(lgfx::LGFX_Device& d) {
     const bool open = rings.open() != rings::Corner::None;
     const bool ringChanged = rings.takeChanged();
     bool all = in.keyVersion != keyDrawn || !drawnOnce;
     if (in.keyVersion != keyDrawn) colours();
-    if (open != ringDrawn) {  // opened or closed: the field again, dimmed or whole
-      std::memset(under, 0, sizeof(under));
-      if (open) cover();
-      ringDrawn = open, all = true;
-      faderDrawn[0] = faderDrawn[1] = -1;
-    }
     d.startWrite();
     if (!drawnOnce) {
       d.fillScreen(ground), drawnOnce = true;
-      if (!out.running()) {  // say why it is silent where it can be seen
+      std::memset(drawnSize, 0, sizeof(drawnSize));
+    }
+    const int C = Inst::CELL;
+    if (open != ringDrawn) {  // opened or closed: its plates given back to the ground, the field again, dimmed or whole
+      for (int i = 0; i < instrument::CELLS; ++i)
+        if (under[i]) d.fillRect((i % instrument::COLS) * C, (i / instrument::COLS) * C, C, C, ground), drawnSize[i] = 0;
+      std::memset(under, 0, sizeof(under));
+      if (open) cover();
+      ringDrawn = open, all = true;
+      for (auto& f : faderDrawn) f = -1;
+      if (open) hintShown = false, hintChanged = true;
+    }
+    if (hintChanged) {  // the hint's plate cleared; the field takes it back if it is gone
+      hintChanged = false;
+      d.fillRect(HINT_C0 * C, 0, (HINT_C1 - HINT_C0 + 1) * C, (HINT_R1 + 1) * C, ground);
+      for (int i = 0; i < instrument::CELLS; ++i)
+        if (inHint(i)) drawnSize[i] = 0;
+      if (hintShown) {
+        d.setFont(&fonts::Font2);
+        d.setTextDatum(lgfx::middle_center);
+        d.setTextColor(TFT_WHITE, ground);
+        d.drawString(hint, board::W / 2, (HINT_R1 + 1) * C / 2);
+      }
+    }
+    if (!out.running()) {  // say why it is silent where it can be seen (the bottom row is given to it)
+      static bool said = false;
+      if (!said || all) {
+        said = true;
         d.setFont(&fonts::Font2);
         d.setTextDatum(lgfx::bottom_center);
         d.setTextColor(TFT_WHITE, ground);
         char why[96];
         std::snprintf(why, sizeof(why), "no sound: %s", out.error());
-        d.drawString(why, board::W / 2, board::H - 4);
+        d.drawString(why, board::W / 2, board::H - 2);
       }
     }
-    const int C = Inst::CELL;
     for (int i = 0; i < instrument::CELLS; ++i) {
-      if ((!all && !in.life.changed[i]) || under[i]) continue;
-      const int x = (i % instrument::COLS) * C, y = (i / instrument::COLS) * C;
-      int k = (in.life.glow[i] * (in.age[i] >= 8 ? 13 : 16)) >> 8;
-      if (k > 15) k = 15;
-      if (open) k >>= 1;  // beneath an overlay, at half light
-      d.fillRect(x + 1, y + 1, C - 2, C - 2, colour565[in.life.hue[i] % instrument::MAX_DEGREES][Inst::bandOf(i / instrument::COLS)][k]);
+      if (under[i] || (hintShown && inHint(i))) continue;
+      if (all || in.life.changed[i] || (drawnSize[i] == 0 && in.life.glow[i])) cell(d, i, open);
     }
     if (open) {
       if (all || ringChanged) drawItems(d);
@@ -318,20 +429,27 @@ private:
     d.endWrite();
   }
 
-  // An item's plate: whole cells round it, the field kept off them
-  static void plate(const rings::Item& it, int& x0, int& y0, int& x1, int& y1) {
-    const int C = Inst::CELL;
-    const int hw = it.fader() ? it.w / 2 + 10 : 58, top = it.fader() ? it.h / 2 + 30 : 58, bottom = it.fader() ? it.h / 2 + 10 : 58;
-    x0 = std::max(0, (it.x - hw) / C), x1 = std::min(instrument::COLS - 1, (it.x + hw) / C);
-    y0 = std::max(0, (it.y - top) / C), y1 = std::min(instrument::ROWS - 1, (it.y + bottom) / C);
+  // An item's plate: the whole cells it may draw on, the field kept off them
+  bool onPlate(const rings::Item& it, int i) const {
+    const int C = Inst::CELL, cx = (i % instrument::COLS) * C, cy = (i / instrument::COLS) * C;
+    if (!it.fader()) {
+      const int x0 = (it.x - 58) / C, x1 = (it.x + 58) / C, y0 = (it.y - 58) / C, y1 = (it.y + 58) / C;
+      return cx / C >= x0 && cx / C <= x1 && cy / C >= y0 && cy / C <= y1;
+    }
+    // a quarter ring: any corner or the middle of the cell within it (and a margin)
+    const float r0 = it.h - it.w / 2 - 8.0f, r1 = it.h + it.w / 2 + 8.0f;
+    static constexpr int PTS[5][2] = {{0, 0}, {20, 0}, {0, 20}, {20, 20}, {10, 10}};
+    for (const auto& p : PTS) {
+      const float dx = static_cast<float>(cx + p[0] - it.x), dy = static_cast<float>(cy + p[1] - it.y);
+      const float r = std::sqrt(dx * dx + dy * dy);
+      if (r >= r0 && r <= r1) return true;
+    }
+    return false;
   }
   void cover() {
-    for (int i = 0; i < rings.count(); ++i) {
-      int x0, y0, x1, y1;
-      plate(rings.items()[i], x0, y0, x1, y1);
-      for (int y = y0; y <= y1; ++y)
-        for (int x = x0; x <= x1; ++x) under[y * instrument::COLS + x] = 1;
-    }
+    for (int i = 0; i < instrument::CELLS; ++i)
+      for (int k = 0; k < rings.count() && !under[i]; ++k)
+        if (onPlate(rings.items()[k], i)) under[i] = 1;
   }
 
   void drawItems(lgfx::LGFX_Device& d) {
@@ -342,12 +460,11 @@ private:
     if (c == rings::Corner::Mood) current = in.moodIndex;
     if (c == rings::Corner::Scale) current = in.scaleIndex;
     if (c == rings::Corner::Sound && midi) current = static_cast<int>(rings::Sound::Midi);
+    for (int i = 0; i < instrument::CELLS; ++i)
+      if (under[i]) d.fillRect((i % instrument::COLS) * C, (i / instrument::COLS) * C, C, C, ground), drawnSize[i] = 0;
     d.setFont(&fonts::Font2);
     d.setTextDatum(lgfx::middle_center);
     for (int i = 0; i < rings.count(); ++i) {
-      int x0, y0, x1, y1;
-      plate(it[i], x0, y0, x1, y1);
-      d.fillRect(x0 * C, y0 * C, (x1 - x0 + 1) * C, (y1 - y0 + 1) * C, ground);
       if (it[i].fader()) continue;
       const bool hot = i == rings.hotItem();
       const int r = hot ? 44 : 36;
@@ -367,28 +484,34 @@ private:
     drawFaders(d, true);
   }
 
-  // The sound ring's faders: a bar filled to its value, its value over it; drawn when it moved
+  // The sound ring's radial faders: a quarter ring filled from the bottom edge to its value, its
+  // name and value on it; drawn when it moved
   void drawFaders(lgfx::LGFX_Device& d, bool force) {
     if (rings.open() != rings::Corner::Sound) return;
-    const int values[2] = {volumePct, light};
-    for (int f = 0; f < 2; ++f) {
+    const int values[rings::FADERS] = {volumePct, light, static_cast<int>(in.rate() * 100.0f + 0.5f)};
+    for (int f = 0; f < rings::FADERS; ++f) {
       if (!force && faderDrawn[f] == values[f]) continue;
       faderDrawn[f] = values[f];
       const rings::Item& it = rings.items()[f];
       const bool hot = rings.hotItem() == f;
       const uint16_t col = colour565[f * 2 % in.scale.count][2][hot ? 15 : 11];
-      const int x = it.x - it.w / 2, y = it.y - it.h / 2, fill = it.h * values[f] / 100;
-      d.fillRoundRect(x, y, it.w, it.h - fill, 8, ground);
-      d.fillRoundRect(x, y + it.h - fill, it.w, fill, 8, col);
-      d.drawRoundRect(x, y, it.w, it.h, 8, col);
-      d.drawRoundRect(x + 1, y + 1, it.w - 2, it.h - 2, 7, col);
-      char label[16];
-      std::snprintf(label, sizeof(label), "%s %d%%", it.label, values[f]);
+      const uint16_t dark = colour565[f * 2 % in.scale.count][2][3];
+      const int r0 = it.h - it.w / 2, r1 = it.h + it.w / 2;
+      // LovyanGFX's angles: degrees clockwise from the right; the bottom edge is 360, straight up 270
+      const float split = 360.0f - 90.0f * values[f] / 100.0f;
+      if (split > 270.5f) d.fillArc(it.x, it.y, r1, r0, 270.0f, split, dark);
+      if (split < 359.5f) d.fillArc(it.x, it.y, r1, r0, split, 360.0f, col);
+      // its name over its value, at 45 degrees, within the ring's width
+      char value[16];
+      if (f == static_cast<int>(rings::Sound::Speed)) std::snprintf(value, sizeof(value), "%.1f s", in.generationMs / 1000.0f);
+      else std::snprintf(value, sizeof(value), "%d%%", values[f]);
       d.setFont(&fonts::Font2);
-      d.setTextDatum(lgfx::bottom_center);
-      d.setTextColor(TFT_WHITE, ground);
-      d.fillRect(it.x - it.w / 2 - 10, y - 26, it.w + 20, 22, ground);
-      d.drawString(label, it.x, y - 6);
+      d.setTextDatum(lgfx::middle_center);
+      d.setTextColor(TFT_WHITE);
+      const float a = 45.0f / 57.2957795f;
+      const int lx = it.x + static_cast<int>(it.h * std::cos(a)), ly = it.y - static_cast<int>(it.h * std::sin(a));
+      d.drawString(it.label, lx, ly - 9);
+      d.drawString(value, lx, ly + 9);
     }
   }
 

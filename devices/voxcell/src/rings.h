@@ -8,17 +8,20 @@
 // vox-cell's settings, behind its corners (the touch scheme's corner rings): a finger held 1 s in a
 // corner opens that corner's ring, an arc of items around it; lifting on an item picks it, lifting
 // elsewhere picks nothing. Top left: the mood; top right: the scale; bottom left: the sound (volume
-// and light as faders, the hardware test, MIDI on H1); bottom right: the scenes (lift on a slot to
-// load it, rest on it 1.5 s to keep the field there). A fader follows the finger once it has rested
+// light and speed as radial faders round the corner, the hardware test, MIDI on H1); bottom right:
+// the scenes (lift on a slot to load it, rest on it 1.5 s to keep the field there). A fader follows
+// the finger once it has rested
 // on it ENGAGE_MS, so a finger crossing it on the way elsewhere leaves it be. A finger in a corner is kept from the field until it is clearly not
 // opening a ring: lifted soon (it reaches the field as the tap it was) or moved out of the corner.
 // Pure: the device draws what `open()` and `items()` say and acts on what `update()` returns.
 namespace voxcell::rings {
 
 enum class Corner : uint8_t { None, Mood, Scale, Sound, Scenes };
-enum class Sound : uint8_t { Volume, Light, Test, Midi };
+enum class Sound : uint8_t { Volume, Light, Speed, Test, Midi };
+static constexpr int FADERS = 3;  // the sound ring's first three items
 
-// A button (a circle round x, y), or a fader (w > 0: a bar w by h round x, y, 0 at its bottom)
+// A button (a circle round x, y), or a radial fader (w > 0: a quarter ring round the corner x, y, h its
+// middle radius, w its width; 0 along the bottom edge, 1 up the side)
 struct Item {
   const char* label;
   int16_t x, y;
@@ -62,8 +65,7 @@ public:
       if (hot != was) restSince = now, changed = true, keepProgress = 0, engaged = false;
       if (hot >= 0 && items_[hot].fader() && (engaged || now - restSince >= ENGAGE_MS)) {
         engaged = true;
-        const Item& it = items_[hot];
-        const float v = static_cast<float>(it.y + it.h / 2 - mine->y) / it.h;
+        const float v = arcValue(items_[hot], mine->x, mine->y);
         pick.fader = hot, pick.value = v < 0 ? 0 : v > 1 ? 1 : v;
       }
       if (corner_ == Corner::Scenes && hot >= 0 && !kept) {
@@ -135,18 +137,21 @@ private:
     hot = -1, kept = false, keptIndex = -1, keepProgress = 0, changed = true, engaged = false;
     static const char* const MOOD[] = {"garden", "tide", "moss", "rain", "coral"};
     static const char* const SCALE[] = {"pent min", "pent maj", "dorian", "lydian", "whole"};
-    static const char* const SOUND[] = {"vol", "light", "test", "midi"};
+    static const char* const SOUND[] = {"vol", "light", "speed", "test", "midi"};
     static const char* const SCENE[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
     const char* const* labels = c == Corner::Mood ? MOOD : c == Corner::Scale ? SCALE : c == Corner::Sound ? SOUND : SCENE;
-    count_ = c == Corner::Scenes ? 8 : c == Corner::Sound ? 4 : 5;
+    count_ = c == Corner::Scenes ? 8 : 5;
     int cx, cy;
     cornerPoint(cx, cy);
     if (c == Corner::Sound) {
-      // two faders standing up from the bottom, the buttons to their right
-      items_[0] = {labels[0], FADER_X0, static_cast<int16_t>(SCREEN - 60 - FADER_H / 2), FADER_W, FADER_H};
-      items_[1] = {labels[1], FADER_X0 + FADER_GAP, static_cast<int16_t>(SCREEN - 60 - FADER_H / 2), FADER_W, FADER_H};
-      items_[2] = {labels[2], static_cast<int16_t>(SCREEN - 110), static_cast<int16_t>(SCREEN - 300)};
-      items_[3] = {labels[3], static_cast<int16_t>(SCREEN - 110), static_cast<int16_t>(SCREEN - 170)};
+      // three quarter rings round the corner, the buttons beyond them
+      static constexpr int16_t RADII[FADERS] = {150, 225, 300};
+      for (int i = 0; i < FADERS; ++i) items_[i] = {labels[i], static_cast<int16_t>(cx), static_cast<int16_t>(cy), FADER_W, RADII[i]};
+      static constexpr float BUTTON_R = 395, ANGLES[2] = {22, 68};
+      for (int i = 0; i < 2; ++i) {
+        const float a = ANGLES[i] / 57.2957795f;
+        items_[FADERS + i] = {labels[FADERS + i], static_cast<int16_t>(cx + BUTTON_R * std::cos(a)), static_cast<int16_t>(cy - BUTTON_R * std::sin(a))};
+      }
       return;
     }
     const float sx = cx ? -1.0f : 1.0f, sy = cy ? -1.0f : 1.0f;  // into the screen
@@ -161,7 +166,8 @@ private:
       items_[i] = {labels[i], static_cast<int16_t>(cx + sx * r * std::cos(a)), static_cast<int16_t>(cy + sy * r * std::sin(a))};
     }
   }
-  static constexpr int16_t FADER_X0 = 140, FADER_GAP = 110, FADER_W = 56, FADER_H = 300;
+  static constexpr int16_t FADER_W = 56;
+
   void close() {
     corner_ = Corner::None;
     count_ = 0;
@@ -172,7 +178,10 @@ private:
   int itemAt(int x, int y) const {
     for (int i = 0; i < count_; ++i) {
       const Item& it = items_[i];
-      if (it.fader() && std::abs(x - it.x) <= it.w / 2 + FADER_SLOP && std::abs(y - it.y) <= it.h / 2 + FADER_SLOP) return i;
+      if (!it.fader()) continue;
+      const float dx = static_cast<float>(x - it.x), dy = static_cast<float>(it.y - y), r = std::sqrt(dx * dx + dy * dy);
+      const float v = arcValue(it, x, y);
+      if (std::fabs(r - it.h) <= it.w / 2 + FADER_SLOP && v > -0.06f && v < 1.06f) return i;
     }
     int best = -1, bestD = HIT * HIT;
     for (int i = 0; i < count_; ++i) {
@@ -183,6 +192,14 @@ private:
     return best;
   }
 
+public:
+  // Where (x, y) lies along a radial fader: 0 at the bottom edge, 1 up the side (beyond: past them)
+  static float arcValue(const Item& it, int x, int y) {
+    const float dx = static_cast<float>(x - it.x), dy = static_cast<float>(it.y - y);
+    return std::atan2(dy, std::fabs(dx)) * (2.0f / 3.14159265f);
+  }
+
+private:
   static const instrument::Finger* find(const instrument::Finger* f, int n, uint8_t id) {
     for (int i = 0; i < n; ++i)
       if (f[i].id == id) return &f[i];
