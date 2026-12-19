@@ -80,6 +80,8 @@ void pollCommands() {
                     of * l.meanUs, static_cast<unsigned long>(l.voiceUs), of * l.voiceUs, l.voiceSounding, l.voiceNotes,
                     static_cast<unsigned long>(l.percUs), of * l.percUs, l.worstWhile,
                     l.worstPressed ? ", the voice pressing" : "");
+      Serial.printf("voxcell screen: %.1f frames a second, drawing mean %lu us, worst %lu us\n", l.fps,
+                    static_cast<unsigned long>(l.drawMeanUs), static_cast<unsigned long>(l.drawWorstUs));
       if (player->voiceWhy) Serial.printf("voxcell: no voice: %s\n", player->voiceWhy);
       else Serial.printf("voxcell: the voice set up in %lu ms on core 1; its tables %u KB in internal RAM, %u KB in PSRAM; internal RAM free %u KB\n",
                          static_cast<unsigned long>(player->voiceSetupMs), static_cast<unsigned>(cellsHotInternal / 1024),

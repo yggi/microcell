@@ -47,6 +47,7 @@ struct Play {
   volatile bool eventsFresh = false;
   // the audio task's time a block, for "load"
   volatile uint32_t loadSumUs = 0, loadWorstUs = 0, loadBlocks = 0;
+  uint32_t frames = 0, drawSumUs = 0, drawWorstUs = 0, framesSince = 0;  // the screen's, since the last load
   enum Doing : uint8_t { IDLE, DRAWING, SAVING };
   volatile uint8_t doing = IDLE, worstDoing = IDLE;  // what the loop does now; did in the worst block
   volatile bool worstPressed = false;
@@ -161,7 +162,11 @@ struct Play {
     in.life.fade(static_cast<uint8_t>(rate < 6 ? 6 : rate > 160 ? 160 : rate));
     hints(now, fingerCount > 0);
     doing = DRAWING;
+    const uint32_t drawFrom = micros();
     draw(d, now, dt);
+    const uint32_t drawUs = micros() - drawFrom;
+    frames = frames + 1, drawSumUs = drawSumUs + drawUs;
+    if (drawUs > drawWorstUs) drawWorstUs = drawUs;
     doing = IDLE;
   }
 
@@ -191,13 +196,19 @@ struct Play {
     const char* worstWhile;
     bool worstPressed;
     int voiceNotes, voiceSounding;
+    float fps;
+    uint32_t drawMeanUs, drawWorstUs;
   };
   Load load() {
     const uint32_t n = loadBlocks;
     static const char* const DOING[] = {"idle", "drawing", "saving"};
     Load l{n ? loadSumUs / n : 0, loadWorstUs, n && engine ? engine->voiceUsSum / n : 0, n && engine ? engine->percUsSum / n : 0,
            DOING[worstDoing % 3], worstPressed,
-           engine ? engine->notesOfVoice() : 0, engine ? engine->voiceSounding() : 0};
+           engine ? engine->notesOfVoice() : 0, engine ? engine->voiceSounding() : 0, 0, 0, drawWorstUs};
+    const uint32_t ms = millis() - framesSince;
+    l.fps = ms ? frames * 1000.0f / ms : 0;
+    l.drawMeanUs = frames ? drawSumUs / frames : 0;
+    frames = drawSumUs = drawWorstUs = 0, framesSince = millis();
     loadSumUs = 0, loadWorstUs = 0, loadBlocks = 0;
     if (engine) engine->voiceUsSum = 0, engine->percUsSum = 0;
     return l;
@@ -874,6 +885,20 @@ private:
         if (!dirty[v * TILES + t] && s.meets(t * TILE, v * TILE, TILE)) dirty[v * TILES + t] = true;
   }
 
+  // A straight band `w` wide, as two triangles: LovyanGFX's drawWideLine smooths its edges pixel by pixel over its
+  // whole box, which a fan of long rays from a corner made the slowest thing on screen
+  template <class G> static void band(G& g, int x0, int y0, int x1, int y1, int w, uint16_t col) {
+    const float dx = static_cast<float>(x1 - x0), dy = static_cast<float>(y1 - y0), len = std::sqrt(dx * dx + dy * dy);
+    if (len < 0.5f) return g.fillCircle(x0, y0, w / 2, col);
+    const float h = w * 0.5f, nx = -dy / len * h, ny = dx / len * h;
+    const int ax = static_cast<int>(std::lround(x0 + nx)), ay = static_cast<int>(std::lround(y0 + ny));
+    const int bx = static_cast<int>(std::lround(x0 - nx)), by = static_cast<int>(std::lround(y0 - ny));
+    const int cx = static_cast<int>(std::lround(x1 - nx)), cy = static_cast<int>(std::lround(y1 - ny));
+    const int ex = static_cast<int>(std::lround(x1 + nx)), ey = static_cast<int>(std::lround(y1 + ny));
+    g.fillTriangle(ax, ay, bx, by, cx, cy, col);
+    g.fillTriangle(ax, ay, cx, cy, ex, ey, col);
+  }
+
   // One tile, its three layers, pushed whole
   void compose(lgfx::LGFX_Device& d, int t, int v) {
     auto& g = *tile;
@@ -895,8 +920,8 @@ private:
       switch (s.kind) {
         case Shape::Ring: g.drawCircle(x, y, s.r, s.colour), g.drawCircle(x, y, s.r - 1, s.colour); break;
         case Shape::Disc: g.fillCircle(x, y, s.r, s.colour); break;
-        case Shape::Ray: g.drawWideLine(x, y, s.x2 - ox, s.y2 - oy, s.w / 2.0f, s.colour); break;
-        case Shape::Line: g.drawWideLine(x, y, s.x2 - ox, s.y2 - oy, s.w / 2.0f, s.colour); break;
+        case Shape::Ray:
+        case Shape::Line: band(g, x, y, s.x2 - ox, s.y2 - oy, s.w, s.colour); break;
         case Shape::Icon: icon(g, static_cast<rings::Corner>(s.corner), s.index, x, y, s.r, s.colour); break;
         case Shape::Arc: g.fillArc(x, y, s.r, s.r - 4, -90, -90 + s.x2, s.colour); break;
         case Shape::Thumb:

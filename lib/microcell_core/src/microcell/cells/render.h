@@ -6,8 +6,8 @@
 // (ftype=), a compressor (compressor=), a key's velocity and pan=, and the mix's left channel.
 //
 // The numbers are `real`, double by default as cells' are (MC_CELLS_REAL=float for a board with a single-precision FPU).
-// The tables are built once, the first time a wave is asked for, about 88 KB of floats each (44 KB in a board's
-// 16 bits, MC_CELLS_FAST).
+// The tables are built once, the first time a wave is asked for, about 88 KB of floats each (22 KB in a board's
+// 16 bits, its lower levels shorter, MC_CELLS_FAST).
 //
 // Lifted from yggi/cells src/engine/render.ts (Auto, waveOf, builtinTerms, blendWave, peakOf, tableFor, Echo, Reverb,
 // Network, Shaper, Ladder, Compressor, distortion, crusher, gritOf, filtersOf, sendsOf, fmOf, swing, envelopeAt,
@@ -315,9 +315,15 @@ inline Wave waveOf(const std::vector<double>& imag) {
   for (double v : raw.back()) peak = std::max(peak, std::fabs(v));
   const double scale = peak > 0 ? 1 / peak : 0;
   Wave w;
-  for (const auto& t : raw) {
-    HotVector<TableSample> f(TABLE);
-    for (int i = 0; i < TABLE; i++) f[i] = toTable(t[i] * scale);
+  for (size_t l = 0; l < raw.size(); l++) {
+    // (a board's: a level of 2^l harmonics in 32 samples to its highest, 256 at least, every (TABLE / size)th of the
+    // full table's, so the lower levels take a fraction of the memory (a sine, one level, whole: FM reads it closely); ahead of its samples, its size's bits)
+    const int size = MC_CELLS_FAST && raw.size() > 1 ? std::min(TABLE, std::max(256, 32 << l)) : TABLE;
+    int bits = 0;
+    while ((1 << bits) < size) bits++;
+    HotVector<TableSample> f(size + 1);
+    f[0] = static_cast<TableSample>(bits);
+    for (int i = 0; i < size; i++) f[i + 1] = toTable(raw[l][static_cast<size_t>(i) * (TABLE / size)] * scale);
     w.tables.push_back(std::move(f));
   }
   return w;
@@ -386,8 +392,10 @@ inline const TableSample* tableFor(const Wave& w, double freq, double rate) {
   const double allowed = std::floor(rate / 2 / std::fabs(freq));
   if (!(allowed >= 1)) return nullptr;
   const int l = std::min(static_cast<int>(w.tables.size()) - 1, static_cast<int>(std::floor(std::log2(allowed))));
-  return w.tables[l].data();
+  return w.tables[l].data() + 1;
 }
+// A table's size as bits (its samples 1 << bits), kept just ahead of them
+inline int tableBits(const TableSample* t) { return static_cast<int>(t[-1]); }
 
 // ---- noise (noise.ts, seeded.ts, realize.ts chanceOf)
 
@@ -1251,11 +1259,12 @@ class Synth {
     const TableSample* table = tableFor(*m.wave, std::fabs(hz), rate);
     double y = 0;
     if (table) {
-      const double p = m.phase * TABLE;
+      const long N = 1L << tableBits(table);
+      const double p = m.phase * static_cast<double>(N);
       const double i = std::floor(p);
       const double frac = p - i;
       const long k = static_cast<long>(i);
-      const double s0 = fromTable(table[((k % TABLE) + TABLE) % TABLE]), s1 = fromTable(table[(((k + 1) % TABLE) + TABLE) % TABLE]);
+      const double s0 = fromTable(table[((k % N) + N) % N]), s1 = fromTable(table[(((k + 1) % N) + N) % N]);
       y = s0 + (s1 - s0) * frac;
     }
     m.phase += hz / rate;
@@ -1365,7 +1374,7 @@ class Synth {
     if (!(allowed >= 1)) return nullptr;
     int e;
     std::frexp(allowed, &e);  // (allowed = m * 2^e, m in [0.5, 1): floor(log2(allowed)) = e - 1)
-    return w.tables[std::min(static_cast<int>(w.tables.size()) - 1, e - 1)].data();
+    return w.tables[std::min(static_cast<int>(w.tables.size()) - 1, e - 1)].data() + 1;
   }
   // A note's frames [a, b) of a block, split at its corners.
   MC_CELLS_HOT_CODE void fastNote(Note& n, long a, long b, long blockStart, real* dry, real* dryR) {
@@ -1408,23 +1417,30 @@ class Synth {
     }
     // (the phase as 32 bits of a lap, as a board's oscillator keeps it: a float's 24 drift a high harmonic audibly
     // within a second; its top 11 bits the table's index)
-    constexpr int FRAC = 32 - 11;
-    static_assert(TABLE == 1 << 11, "the phase's top bits index the table");
-    constexpr float UNIT = 1.0f / static_cast<float>(1u << FRAC);
     const Wave& wave = n.wave ? *n.wave : *wave_;
     uint32_t phase = n.phase32;
     real* const l = dry - blockStart;
     real* const r = dryR ? dryR - blockStart : nullptr;
+    // (the top bits of the phase index the table, as many as its size has; the rest are the step between two samples)
+    int shift = 21;
+    uint32_t mask = TABLE - 1, low = (1u << 21) - 1;
+    float unit = 1.0f / static_cast<float>(1u << 21);
+    auto use = [&](const TableSample* table) {
+      if (!table) return;
+      const int bits = tableBits(table);
+      shift = 32 - bits, mask = (1u << bits) - 1, low = (1u << shift) - 1, unit = 1.0f / static_cast<float>(1u << shift);
+    };
     auto sample = [&](const TableSample* table) {
-      const uint32_t i = phase >> FRAC;
-      const float frac = static_cast<float>(phase & ((1u << FRAC) - 1)) * UNIT;
-      const float s0 = static_cast<float>(table[i]), s1 = static_cast<float>(table[(i + 1) & (TABLE - 1)]);
+      const uint32_t i = phase >> shift;
+      const float frac = static_cast<float>(phase & low) * unit;
+      const float s0 = static_cast<float>(table[i]), s1 = static_cast<float>(table[(i + 1) & mask]);
       return (s0 + (s1 - s0) * frac) * (amp * TABLE_UNIT);
     };
     if (n.semisLines.empty()) {
       // (its pitch holds: the step is the note's own, its table found once)
       if (!n.table && n.tableHz < 0) n.table = tableFor(wave, n.freq, rate_), n.tableHz = n.freq;
       const TableSample* table = n.table;
+      use(table);
       const uint32_t step = n.inc32;
       if (!table) phase += step * static_cast<uint32_t>(b - a);
       else if (!r)
@@ -1439,6 +1455,7 @@ class Synth {
       const float sa = lineAt(n.semisLines, &n.semisAt, a), sb = one ? sa : lineAt(n.semisLines, &n.semisAt, b - 1);
       const float up = std::exp2(sa * (1 / 12.0f));
       const TableSample* table = fastTable(wave, static_cast<float>(n.freq) * up);
+      use(table);
       float inc = n.inc * up;
       const float ratio = one ? 1.0f : std::exp2((sb - sa) * (1 / 12.0f) * perFrame);
       for (long f = a; f < b; f++) {
@@ -1494,10 +1511,11 @@ class Synth {
           if (n.fm) hz += swing(*n.fm, t, rate_);
           const TableSample* table = tableFor(n.wave ? *n.wave : *wave_, hz, rate_);
           if (table) {
-            const double p = n.phase * TABLE;
+            const long N = 1L << tableBits(table);
+            const double p = n.phase * static_cast<double>(N);
             const long i = static_cast<long>(std::floor(p));
             const double frac = p - static_cast<double>(i);
-            const double s0 = fromTable(table[i % TABLE]), s1 = fromTable(table[(i + 1) % TABLE]);
+            const double s0 = fromTable(table[i % N]), s1 = fromTable(table[(i + 1) % N]);
             s = s0 + (s1 - s0) * frac;
           } else s = 0;
           n.phase += hz / rate_;
