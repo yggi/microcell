@@ -33,17 +33,11 @@ struct Play {
   instrument::Finger fingers[5];
   int fingerCount = 0;
   bool drawnOnce = false;
+  int keyDrawn = 0;  // the key the colours were made for
 
   bool begin(uint32_t seed) {
     in.begin(seed);
-    pal.build(in);
-    ground = lgfx::color565(look::GROUND >> 16, (look::GROUND >> 8) & 0xFF, look::GROUND & 0xFF);
-    for (int d = 0; d < instrument::MAX_DEGREES; ++d)
-      for (int b = 0; b < instrument::BANDS; ++b)
-        for (int k = 0; k < look::LEVELS; ++k) {
-          const uint32_t c = pal.colour[d][b][k];
-          colour565[d][b][k] = lgfx::color565(c >> 16, (c >> 8) & 0xFF, c & 0xFF);
-        }
+    colours();
     engine = new Engine();
     engine->begin();
     publish();
@@ -66,6 +60,19 @@ struct Play {
 private:
   static constexpr size_t BLOCK = 64;  // 1.33 ms at 48 kHz
 
+  // the palette for the field's key, in the panel's 16 bits
+  void colours() {
+    pal.build(in);
+    ground = lgfx::color565(look::GROUND >> 16, (look::GROUND >> 8) & 0xFF, look::GROUND & 0xFF);
+    for (int d = 0; d < instrument::MAX_DEGREES; ++d)
+      for (int b = 0; b < instrument::BANDS; ++b)
+        for (int k = 0; k < look::LEVELS; ++k) {
+          const uint32_t c = pal.colour[d][b][k];
+          colour565[d][b][k] = lgfx::color565(c >> 16, (c >> 8) & 0xFF, c & 0xFF);
+        }
+    keyDrawn = in.keyVersion;
+  }
+
   void publish() {
     portENTER_CRITICAL(&lock);
     for (int v = 0; v < instrument::VOICES; ++v) shared[v] = in.voices()[v];
@@ -75,10 +82,13 @@ private:
 
   void draw(lgfx::LGFX_Device& d) {
     const int C = Inst::CELL;
+    // a new key: every cell in its new colour
+    const bool all = in.keyVersion != keyDrawn;
+    if (all) colours();
     d.startWrite();
     if (!drawnOnce) d.fillScreen(ground), drawnOnce = true;
     for (int i = 0; i < instrument::CELLS; ++i) {
-      if (!in.life.changed[i]) continue;
+      if (!all && !in.life.changed[i]) continue;
       const int x = (i % instrument::COLS) * C, y = (i / instrument::COLS) * C;
       const int k = (in.life.glow[i] * (in.age[i] >= 8 ? 13 : 16)) >> 8;
       d.fillRect(x + 1, y + 1, C - 2, C - 2,
