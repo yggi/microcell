@@ -4,8 +4,8 @@
 // panel, five-finger touch, I2S sound to the speaker or a DAC on header H1, the synth bench, frames,
 // steady sound, microSD, DIN MIDI on UART0 and Wi-Fi.
 //
-// Serial (115200, the CH340 on the USB-C): "test" restarts into the hardware test (so does a finger
-// held 5 s in the top-left corner; the test's header's left comes back), "vol N" (0-100) sets the volume; in the test, the report as checks change, "report"
+// Serial (115200, the CH340 on the USB-C): "test" restarts into the hardware test (so does "test" on
+// the bottom-left corner's ring; the test's header's left comes back), "vol N" (0-100) sets the volume; in the test, the report as checks change, "report"
 // prints it all, "pclk N" (8-16) sets the panel's pixel clock and restarts.
 #include <Arduino.h>
 #include <Preferences.h>
@@ -106,7 +106,12 @@ void setup() {
   touch.begin(Wire, board::TOUCH_SDA, board::TOUCH_SCL);
   if (!prefs.getBool("test", false)) {
     player = new play::Play();
-    player->volumePct = prefs.getUChar("vol", 25);
+    player->prefs = &prefs;
+    player->enterTest = [] {
+      prefs.putBool("test", true);
+      delay(100);
+      ESP.restart();
+    };
     if (!player->begin(esp_random())) Serial.printf("voxcell: no sound (%s)\n", player->out.error());
     Serial.printf("voxcell %s: playing; \"test\" for the hardware test\n", VOXCELL_VERSION);
     return;
@@ -142,19 +147,7 @@ void loop() {
     mc::in::TouchPoint pts[5];
     const int n = touch.read(pts, 5);
     pollCommands();
-    const uint32_t now = millis();
-    player->loop(display, pts, n, now);
-    // a finger held still in the top-left corner for 5 s: the hardware test (until the corner rings come)
-    static uint32_t cornerSince = 0;
-    if (n >= 0) {
-      const bool corner = n == 1 && pts[0].x < 40 && pts[0].y < 40;
-      cornerSince = corner ? (cornerSince ? cornerSince : now) : 0;
-    }
-    if (cornerSince && now - cornerSince > 5000) {
-      prefs.putBool("test", true);
-      delay(100);
-      ESP.restart();
-    }
+    player->loop(display, pts, n, millis());
     delay(15);
     return;
   }

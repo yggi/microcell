@@ -4,7 +4,7 @@
 
 // The coloured Game of Life behind vox-cell: a newborn cell takes the colour most of its three
 // parents have, so colonies keep their colour and mix where they meet; a dying cell fades in its
-// colour. Pure. Its rule lifted from yggi/cell-overview engine/shared/life.js @ 24ddde2 (cellLife's
+// colour; the rule is Conway's unless `birth` and `survive` say otherwise. Pure. Its rule lifted from yggi/cell-overview engine/shared/life.js @ 24ddde2 (cellLife's
 // step and its fade); the drawing is the device's. The hardware test runs it to measure frames.
 namespace voxcell {
 
@@ -36,8 +36,8 @@ public:
         const int i = y0 + x;
         const uint8_t s = state[i];
         if (s) {
-          after[i] = (n == 2 || n == 3) ? s : 0;
-        } else if (n == 3) {
+          after[i] = (survive >> n) & 1 ? s : 0;
+        } else if ((birth >> n) & 1) {
           uint8_t counts[COLOURS] = {};
           uint8_t best = 0, bestC = 0;
           for (int j : nb)
@@ -83,6 +83,9 @@ public:
       state[gy * COLS + gx] = static_cast<uint8_t>(1 + colour % COLOURS);
     }
   }
+
+  // The rule as masks of neighbour counts: Conway's B3/S23 unless set (vox-cell's moods set others)
+  uint16_t birth = 1u << 3, survive = 1u << 2 | 1u << 3;
 
   static constexpr int MAX_BIRTHS = 256;
   uint8_t state[CELLS] = {};
