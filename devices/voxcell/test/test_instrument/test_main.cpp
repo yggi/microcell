@@ -248,13 +248,13 @@ void test_a_corner_held_opens_its_ring_and_a_lift_picks() {
   ringStep(r, &f, 1, 500, p);
   TEST_ASSERT_TRUE(r.open() == rings::Corner::None);
   ringStep(r, &f, 1, 1000, p);
-  TEST_ASSERT_TRUE(r.open() == rings::Corner::Mood);
-  const rings::Item it = r.items()[3];
+  TEST_ASSERT_TRUE(r.open() == rings::Corner::Voice);
+  const rings::Item it = r.items()[rings::VOICE_RAYS + 3];  // the fourth mood
   Finger on{0, it.x, it.y, 30};
   ringStep(r, &on, 1, 1100, p);
   ringStep(r, nullptr, 0, 1200, p);
-  TEST_ASSERT_TRUE(p.corner == rings::Corner::Mood);
-  TEST_ASSERT_EQUAL_INT(3, p.index);
+  TEST_ASSERT_TRUE(p.corner == rings::Corner::Voice);
+  TEST_ASSERT_EQUAL_INT(rings::VOICE_RAYS + 3, p.index);
   TEST_ASSERT_TRUE(r.open() == rings::Corner::None);
 }
 
@@ -532,6 +532,69 @@ void test_the_sound_ring_has_sunray_faders_that_a_crossing_finger_leaves_be() {
   }
 }
 
+// The voice corner: six rays down from the top left, none touching another, each on the screen with its
+// icon; the moods inside their feet, clear of them; a finger resting on a ray sets it
+void test_the_voice_corner_has_rays_and_moods() {
+  static R r;
+  rings::Pick p;
+  Finger f{0, 10, 10, 30};
+  ringStep(r, &f, 1, 0, p);
+  ringStep(r, &f, 1, 1000, p);
+  TEST_ASSERT_TRUE(r.open() == rings::Corner::Voice);
+  TEST_ASSERT_EQUAL_INT(rings::VOICE_RAYS + rings::MOODS, r.count());
+  for (int i = 0; i < rings::VOICE_RAYS; ++i) {
+    const rings::Item& it = r.items()[i];
+    TEST_ASSERT_TRUE(it.fader());
+    const float a = it.a / 57.2957795f, tip = it.h + 34 + 22;
+    TEST_ASSERT_TRUE(tip * std::cos(a) <= 480 && -tip * std::sin(a) <= 480);  // the icon on the screen
+    if (i) {  // feet apart: the gap between neighbours wider than both slops
+      const float gap = it.from * std::sin((r.items()[i - 1].a - it.a) / 57.2957795f) - it.w;
+      TEST_ASSERT_TRUE(gap > 2 * 12 - it.w / 2);
+    }
+  }
+  for (int i = rings::VOICE_RAYS; i < r.count(); ++i) {
+    const rings::Item& b = r.items()[i];
+    TEST_ASSERT_TRUE(b.x - b.r >= 0 && b.y - b.r >= 0);
+    TEST_ASSERT_TRUE(std::sqrt(static_cast<float>(b.x * b.x + b.y * b.y)) + b.r + 8 < r.items()[0].from - 12);
+  }
+  TEST_ASSERT_EQUAL_STRING("life", r.items()[static_cast<int>(rings::Macro::Life)].label);
+  // resting 0.75 of the way along glow's ray
+  const rings::Item& g = r.items()[static_cast<int>(rings::Macro::Glow)];
+  const float a = g.a / 57.2957795f, out = g.from + 0.75f * (g.h - g.from);
+  Finger on{0, static_cast<int16_t>(out * std::cos(a)), static_cast<int16_t>(-out * std::sin(a)), 30};
+  ringStep(r, &on, 1, 1100, p);
+  ringStep(r, &on, 1, 1300, p);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Macro::Glow), p.fader);
+  TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.75f, p.value);
+}
+
+// The living macros: a sparse field pulls nothing; a crowded, young, churning field opens bloom and grit,
+// followed over a breath, never past 0..1; at life 0 the field moves nothing
+void test_the_field_moves_the_macros() {
+  living::Macros m;
+  living::Field sparse;
+  sparse.alive = 3;
+  m.field(sparse, CELLS);
+  for (int k = 0; k < 100; ++k) m.update(50, 5400, 0.25f * 0);
+  for (int i = 0; i < living::MACROS; ++i) TEST_ASSERT_FLOAT_WITHIN(0.001f, m.set[i], m.now[i]);
+  living::Field busy;
+  busy.alive = 200, busy.born = 80, busy.died = 70, busy.low = 10, busy.meanAge = 1;
+  m.life = 1;
+  m.field(busy, CELLS);
+  m.update(50, 5400, 0);
+  const float first = m.now[0];
+  TEST_ASSERT_TRUE(first > m.set[0] && first < m.set[0] + 0.05f);  // followed, not jumped
+  for (int k = 0; k < 600; ++k) m.update(50, 5400, 0);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, m.set[0] + 0.5f, m.now[0]);  // bloom: a full pull
+  TEST_ASSERT_TRUE(m.now[4] > m.set[4] + 0.4f);                 // grit: churn
+  TEST_ASSERT_TRUE(m.now[1] < m.set[1]);                        // air: young cells, drier
+  TEST_ASSERT_TRUE(m.now[3] < m.set[3]);                        // weight: little low life
+  for (float v : m.now) TEST_ASSERT_TRUE(v >= 0 && v <= 1);
+  m.life = 0;
+  m.update(50, 5400, 0.25f);
+  for (int i = 0; i < living::MACROS; ++i) TEST_ASSERT_FLOAT_WITHIN(0.001f, m.set[i], m.now[i]);
+}
+
 void test_a_fader_sets_the_rate_as_cc1_does() {
   static Inst in;
   in.begin(1, 0);
@@ -585,5 +648,7 @@ int main() {
   RUN_TEST(test_a_fader_sets_the_rate_as_cc1_does);
   RUN_TEST(test_gestures_say_what_they_did);
   RUN_TEST(test_the_voice_takes_the_loudest_notes);
+  RUN_TEST(test_the_voice_corner_has_rays_and_moods);
+  RUN_TEST(test_the_field_moves_the_macros);
   return UNITY_END();
 }

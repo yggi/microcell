@@ -87,6 +87,8 @@ int main(int argc, char** argv) {
   engine.clock = [] { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
   const uint64_t began = engine.clock();
   engine.mood(in.mood());
+  static living::Macros macros;  // the voice's, moved by the field as on the board
+  uint32_t fieldSeen = 0;
   size_t nextMidi = 0;
   int grains = 0, pulses = 0;
   const float seconds = 60;
@@ -126,6 +128,11 @@ int main(int argc, char** argv) {
       engine.ring(e);
       if (in.keyVersion != key) pal.build(in);
       in.life.fade(36);
+      if (in.fieldVersion != fieldSeen) fieldSeen = in.fieldVersion, macros.field(in.field, instrument::CELLS);
+      macros.update(20, static_cast<float>(in.generationMs) * Inst::BREATH, in.breath(ms));
+      Engine::Macros em;
+      em.bloom = macros.now[0], em.air = macros.now[1], em.glow = macros.now[2], em.weight = macros.now[3], em.grit = macros.now[4];
+      engine.macros(em);
       if (nextShot < sizeof(shots) / sizeof(shots[0]) && t >= shots[nextShot]) {
         ppm(dir + "/field-" + std::to_string(shots[nextShot]) + ".ppm", in, pal);
         ++nextShot;

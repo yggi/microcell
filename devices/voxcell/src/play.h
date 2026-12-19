@@ -60,12 +60,18 @@ struct Play {
   void (*enterTest)() = nullptr;
   uint8_t light = 100;  // the backlight, percent above BL_FLOOR
   bool soundDirty = false;  // a fader moved: kept in Preferences once the ring closes
+  bool voiceDirty = false;  // a macro's ray moved: the same
+  living::Macros macros;    // the voice's: yours, and the field's pull on them
+  uint32_t fieldSeen = 0;
+  float macrosSent[living::MACROS] = {-1, -1, -1, -1, -1};
+  Engine::Macros macroShared;
+  volatile bool macroFresh = false;
   bool drawnOnce = false;
   bool ringDrawn = false;  // the open ring's overlay is on the screen
   uint8_t under[instrument::CELLS] = {};  // cells an overlay covers (the field doesn't draw them)
   uint8_t drawnSize[instrument::CELLS] = {};  // each cell's square as drawn, pixels (0: none)
   uint16_t drawnColour[instrument::CELLS] = {};
-  int faderDrawn[rings::FADERS] = {-1, -1, -1};
+  int faderDrawn[rings::MAX_ITEMS] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
   uint32_t lastLoop = 0;
   // the hint line over the field's top: a gesture's word as it happens, an item's name under the
   // finger in a corner, a demo's word while nothing touches
@@ -104,6 +110,11 @@ struct Play {
       in.setMood(prefs->getUChar("mood", 0));
       in.setScale(prefs->getUChar("scale", 0));
       if (prefs->getBool("midi", false)) setMidi(true);
+      uint8_t m[living::MACROS + 1];
+      if (prefs->getBytesLength("macros") == sizeof(m) && prefs->getBytes("macros", m, sizeof(m))) {
+        for (int i = 0; i < living::MACROS; ++i) macros.set[i] = macros.now[i] = (m[i] > 100 ? 100 : m[i]) / 100.0f;
+        macros.life = (m[living::MACROS] > 100 ? 100 : m[living::MACROS]) / 100.0f;
+      }
     }
     board::backlight(duty());
     colours();
@@ -128,12 +139,19 @@ struct Play {
     instrument::Finger field[5];
     rings::Pick pick;
     const int k = rings.update(fingers, fingerCount, now, field, pick);
-    if (pick.fader >= 0) fade(static_cast<rings::Sound>(pick.fader), pick.value);
+    if (pick.fader >= 0) {
+      if (rings.open() == rings::Corner::Voice) voiceFade(pick.fader, pick.value);
+      else fade(static_cast<rings::Sound>(pick.fader), pick.value);
+    }
     doing = SAVING;
     if (pick.corner != rings::Corner::None && pick.index >= 0) act(pick);
     if (soundDirty && rings.open() == rings::Corner::None) {
       soundDirty = false;
       if (prefs) prefs->putUChar("vol", volumePct), prefs->putUChar("bright", light);
+    }
+    if (voiceDirty && rings.open() == rings::Corner::None) {
+      voiceDirty = false;
+      saveMacros();
     }
     doing = IDLE;
     if (midi) midiIn();
@@ -143,6 +161,10 @@ struct Play {
     // the cells' glow (their size and light) eased over about half a generation, whatever the frame rate
     const uint32_t dt = lastLoop ? now - lastLoop : 20;
     lastLoop = now;
+    // the living macros: the field's last count, followed over a breath, to the voice
+    if (in.fieldVersion != fieldSeen) fieldSeen = in.fieldVersion, macros.field(in.field, instrument::CELLS);
+    macros.update(static_cast<float>(dt), static_cast<float>(in.generationMs) * Inst::BREATH, in.breath(now));
+    publishMacros();
     const uint32_t rate = 256u * dt / (in.generationMs * 45 / 100 + 1);
     in.life.fade(static_cast<uint8_t>(rate < 6 ? 6 : rate > 160 ? 160 : rate));
     hints(now, fingerCount > 0);
@@ -221,9 +243,10 @@ private:
   // what a ring's lift picked
   void act(const rings::Pick& p) {
     switch (p.corner) {
-      case rings::Corner::Mood:
-        in.setMood(p.index);
-        if (prefs) prefs->putUChar("mood", static_cast<uint8_t>(p.index));
+      case rings::Corner::Voice:
+        if (p.index < rings::VOICE_RAYS) break;  // the rays: set as they moved
+        in.setMood(p.index - rings::VOICE_RAYS);
+        if (prefs) prefs->putUChar("mood", static_cast<uint8_t>(p.index - rings::VOICE_RAYS));
         break;
       case rings::Corner::Scale:
         in.setScale(p.index);
@@ -329,6 +352,34 @@ private:
     moodShared = in.moodIndex;
     fresh = true;
     portEXIT_CRITICAL(&lock);
+  }
+
+  // The macros, kept in prefs "macros" (six percents: the five, then life)
+  void saveMacros() {
+    if (!prefs) return;
+    uint8_t m[living::MACROS + 1];
+    for (int i = 0; i < living::MACROS; ++i) m[i] = static_cast<uint8_t>(macros.set[i] * 100.0f + 0.5f);
+    m[living::MACROS] = static_cast<uint8_t>(macros.life * 100.0f + 0.5f);
+    prefs->putBytes("macros", m, sizeof(m));
+  }
+  // What the macros play now, to the audio task where it moved
+  void publishMacros() {
+    bool moved = false;
+    for (int i = 0; i < living::MACROS; ++i) moved |= std::fabs(macros.now[i] - macrosSent[i]) >= 0.004f;
+    if (!moved) return;
+    for (int i = 0; i < living::MACROS; ++i) macrosSent[i] = macros.now[i];
+    Engine::Macros m;
+    m.bloom = macros.now[0], m.air = macros.now[1], m.glow = macros.now[2], m.weight = macros.now[3], m.grit = macros.now[4];
+    portENTER_CRITICAL(&lock);
+    macroShared = m;
+    macroFresh = true;
+    portEXIT_CRITICAL(&lock);
+  }
+  // A voice ray moved: a macro's setting, or life
+  void voiceFade(int ray, float v) {
+    if (ray < living::MACROS) macros.set[ray] = v;
+    else if (ray == static_cast<int>(rings::Macro::Life)) macros.life = v;
+    voiceDirty = true;
   }
 
   // A fader's value set: the volume, the light or the speed, at once
@@ -593,7 +644,7 @@ private:
   bool onPlate(const rings::Item& it, int i) const {
     const int C = Inst::CELL, cx = (i % instrument::COLS) * C, cy = (i / instrument::COLS) * C;
     if (!it.fader()) {
-      const int x0 = (it.x - 58) / C, x1 = (it.x + 58) / C, y0 = (it.y - 58) / C, y1 = (it.y + 58) / C;
+      const int m = it.r + 22, x0 = (it.x - m) / C, x1 = (it.x + m) / C, y0 = (it.y - m) / C, y1 = (it.y + m) / C;
       return cx / C >= x0 && cx / C <= x1 && cy / C >= y0 && cy / C <= y1;
     }
     // a ray (and its icon beyond): any corner or the middle of the cell within reach of it
@@ -602,7 +653,7 @@ private:
       float along, across;
       rings::Rings<board::W>::onRay(it, cx + p[0], cy + p[1], along, across);
       const float reach = it.w / 2 + 8.0f;
-      if (along > rings::RAY_FROM - reach && along < it.h + reach && std::fabs(across) <= reach) return true;
+      if (along > it.from - reach && along < it.h + reach && std::fabs(across) <= reach) return true;
       if (std::fabs(along - (it.h + ICON_OUT)) <= 28 && std::fabs(across) <= 28) return true;
     }
     return false;
@@ -616,8 +667,16 @@ private:
   // An item's icon: the corner's own for its index
   void icon(lgfx::LGFX_Device& d, rings::Corner c, int i, int x, int y, int r, uint16_t col) {
     switch (c) {
-      case rings::Corner::Mood:
-        switch (i) {
+      case rings::Corner::Voice:
+        switch (static_cast<rings::Macro>(i)) {
+          case rings::Macro::Bloom: return icons::bloom(d, x, y, r, col);
+          case rings::Macro::Air: return icons::air(d, x, y, r, col);
+          case rings::Macro::Glow: return icons::glow(d, x, y, r, col);
+          case rings::Macro::Weight: return icons::weight(d, x, y, r, col);
+          case rings::Macro::Grit: return icons::grit(d, x, y, r, col);
+          case rings::Macro::Life: return icons::life(d, x, y, r, col);
+        }
+        switch (i - rings::VOICE_RAYS) {
           case 0: icons::garden(d, x, y, r, col, scaleColour[0]); break;
           case 1: icons::tide(d, x, y, r, col); break;
           case 2: icons::moss(d, x, y, r, col); break;
@@ -659,7 +718,7 @@ private:
     const rings::Item* it = rings.items();
     const rings::Corner c = rings.open();
     int current = -1;
-    if (c == rings::Corner::Mood) current = in.moodIndex;
+    if (c == rings::Corner::Voice) current = in.moodIndex + rings::VOICE_RAYS;
     if (c == rings::Corner::Scale) current = in.scaleIndex;
     if (c == rings::Corner::Sound && midi) current = static_cast<int>(rings::Sound::Midi);
     for (int i = 0; i < instrument::CELLS; ++i)
@@ -667,7 +726,7 @@ private:
     for (int i = 0; i < rings.count(); ++i) {
       if (it[i].fader()) continue;
       const bool hot = i == rings.hotItem();
-      const int r = hot ? 44 : 36;
+      const int r = hot ? it[i].r + 8 : it[i].r;
       const uint16_t col = colour565[i % in.scale.count][2][hot ? 13 : 8];
       if (c == rings::Corner::Scenes) {
         static instrument::Scene sc;
@@ -681,25 +740,38 @@ private:
         continue;
       }
       d.fillCircle(it[i].x, it[i].y, r, c == rings::Corner::Scale ? 0x18E3 : col);
-      if (i == current) d.drawCircle(it[i].x, it[i].y, r + 5, TFT_WHITE), d.drawCircle(it[i].x, it[i].y, r + 6, TFT_WHITE);
+      if (i == current) d.drawCircle(it[i].x, it[i].y, r + 4, TFT_WHITE), d.drawCircle(it[i].x, it[i].y, r + 5, TFT_WHITE);
       icon(d, c, i, it[i].x, it[i].y, r, TFT_WHITE);
     }
     drawFaders(d, true);
   }
 
-  // The sound ring's faders: rays from the corner, bright from their foot to their value, an icon
-  // beyond each tip; drawn when it moved
+  // The open ring's rays: dark their whole length, bright from their foot to their value, an icon beyond
+  // each tip; on the voice's, a white tick where your setting is (the bright part is what plays, the
+  // field's pull included); drawn where it moved
   void drawFaders(lgfx::LGFX_Device& d, bool force) {
-    if (rings.open() != rings::Corner::Sound) return;
-    const int values[rings::FADERS] = {volumePct, light, static_cast<int>(in.rate() * 100.0f + 0.5f)};
-    for (int f = 0; f < rings::FADERS; ++f) {
-      if (!force && faderDrawn[f] == values[f]) continue;
-      faderDrawn[f] = values[f];
+    const rings::Corner c = rings.open();
+    int values[rings::VOICE_RAYS], ticks[rings::VOICE_RAYS], n = 0;
+    if (c == rings::Corner::Sound) {
+      n = rings::FADERS;
+      values[0] = volumePct, values[1] = light, values[2] = static_cast<int>(in.rate() * 100.0f + 0.5f);
+      for (int f = 0; f < n; ++f) ticks[f] = -1;
+    } else if (c == rings::Corner::Voice) {
+      n = rings::VOICE_RAYS;
+      for (int f = 0; f < living::MACROS; ++f)
+        values[f] = static_cast<int>(macros.now[f] * 100.0f + 0.5f), ticks[f] = static_cast<int>(macros.set[f] * 100.0f + 0.5f);
+      values[living::MACROS] = static_cast<int>(macros.life * 100.0f + 0.5f), ticks[living::MACROS] = -1;
+    }
+    for (int f = 0; f < n; ++f) {
+      const int key = values[f] * 101 + ticks[f] + 1;
+      if (!force && faderDrawn[f] == key) continue;
+      faderDrawn[f] = key;
       const rings::Item& it = rings.items()[f];
       const bool hot = rings.hotItem() == f;
-      const uint16_t col = colour565[f * 2 % in.scale.count][2][hot ? 15 : 12];
-      const uint16_t dark = colour565[f * 2 % in.scale.count][2][3];
-      const float r = it.w / 2.0f, from = rings::RAY_FROM, to = it.h;
+      const int hue = c == rings::Corner::Voice ? f : f * 2;
+      const uint16_t col = colour565[hue % in.scale.count][2][hot ? 15 : 12];
+      const uint16_t dark = colour565[hue % in.scale.count][2][3];
+      const float r = it.w / 2.0f, from = it.from, to = it.h;
       const float split = from + (to - from) * values[f] / 100.0f;
       int x0, y0, x1, y1;
       rayEnds(it, from, to, x0, y0, x1, y1);
@@ -708,11 +780,18 @@ private:
         rayEnds(it, from, split, x0, y0, x1, y1);
         d.drawWideLine(x0, y0, x1, y1, r, col);
       }
+      if (ticks[f] >= 0) {  // your setting: a short white bar across the ray
+        const float at = from + (to - from) * ticks[f] / 100.0f, a = it.a / 57.2957795f;
+        const float px = std::sin(a) * (r + 3), py = std::cos(a) * (r + 3);  // across the ray, on screen
+        int tx, ty, u0, u1;
+        rayEnds(it, at, at, tx, ty, u0, u1);
+        d.drawWideLine(static_cast<int>(tx - px), static_cast<int>(ty - py), static_cast<int>(tx + px), static_cast<int>(ty + py), 1.5f, TFT_WHITE);
+      }
       if (force) {
         int ix, iy, unused0, unused1;
         rayEnds(it, to + ICON_OUT, to + ICON_OUT, ix, iy, unused0, unused1);
         d.fillCircle(ix, iy, 22, ground);
-        icon(d, rings::Corner::Sound, f, ix, iy, 40, hot ? TFT_WHITE : 0xB596);
+        icon(d, c, f, ix, iy, 40, hot ? TFT_WHITE : 0xB596);
       }
     }
   }
@@ -740,6 +819,13 @@ private:
         portEXIT_CRITICAL(&p.lock);
         p.engine->set(t);
         if (m != mood) p.engine->mood(instrument::MOODS[m]), mood = m;
+      }
+      if (p.macroFresh) {
+        portENTER_CRITICAL(&p.lock);
+        const Engine::Macros m = p.macroShared;
+        p.macroFresh = false;
+        portEXIT_CRITICAL(&p.lock);
+        p.engine->macros(m);
       }
       if (p.voiceNotesWanted >= 0) p.engine->setVoiceNotes(p.voiceNotesWanted), p.voiceNotesWanted = -1;
       const uint32_t presses = p.engine->presses;

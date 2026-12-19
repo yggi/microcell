@@ -6,6 +6,7 @@
 
 #include "grains.h"
 #include "life.h"
+#include "living.h"
 
 // vox-cell, the instrument: a 24 x 24 field of the coloured Game of Life that is its score. A cell's
 // colour is a degree of the scale (its pitch class), its row band a register, its column a place
@@ -269,6 +270,8 @@ public:
     return (static_cast<float>(steps % BREATH) + within) / BREATH;
   }
   uint32_t steps = 0;  // generations' times passed, frozen or not
+  living::Field field;        // the last generation's, counted
+  uint32_t fieldVersion = 0;  // grows with each count
   // The rate as 0 (the slowest) to 1 (the fastest), as a fader shows it, and set from one
   float rate() const {
     return std::log(static_cast<float>(MAX_GENERATION_MS) / generationMs) / std::log(static_cast<float>(MAX_GENERATION_MS) / MIN_GENERATION_MS);
@@ -328,6 +331,7 @@ private:
       }
     for (int i = 0; i < CELLS; ++i)
       age[i] = !life.state[i] ? 0 : (before[i] == life.state[i] && age[i] < 255) ? age[i] + 1 : 0;
+    counted(before);
     births();
     // the breath's first generation: a thump, as loud as the field is busy, silent while it is sparse
     if (generations % BREATH == 0) {
@@ -338,6 +342,21 @@ private:
       events.pulsePitch = static_cast<float>(root - 12 + key % 12);
     }
     ++generations;
+  }
+
+  // The generation's field for the living macros (living.h): the living, the born, the dead, the lowest
+  // band's living and the living's mean age
+  void counted(const uint8_t* before) {
+    living::Field f;
+    int ages = 0;
+    for (int i = 0; i < CELLS; ++i) {
+      const bool now = life.state[i] != 0, was = before[i] != 0;
+      f.alive += now, f.born += now && !was, f.died += was && !now;
+      if (now) ages += age[i], f.low += i / COLS >= ROWS - BAND_ROWS;
+    }
+    f.meanAge = f.alive ? static_cast<float>(ages) / static_cast<float>(f.alive) : 0;
+    field = f;
+    ++fieldVersion;
   }
 
   // The rule's newborn as grains: at most MAX_GRAINS of them (chosen evenly at random), each its note
