@@ -54,7 +54,7 @@ Or from a browser: the flasher (microcell's Pages, `/flasher/`) lists vox-cell o
 
 ## Playing
 
-The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch control scheme"), built in four steps; steps 1 to 3 are in. The whole screen is a 24 × 24 field of the coloured Game of Life, and the field is the score:
+The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch control scheme"), built in four steps, all four in. The whole screen is a 24 × 24 field of the coloured Game of Life, and the field is the score:
 
 - **A cell's colour is its note**: a degree of the scale (pentatonic minor on D), drawn on the family's pitch wheel (`mc::color::note`). Its row band is its register (four bands of six rows, D2 to D5, low at the bottom), its column its place left to right, its age how bright it sounds.
 - **Each generation** (0.9 s, six to a 5.4 s breath) the living cells are counted into notes (a degree in a band); the twelve heaviest get the pad's voices, each gliding to its note's level (from its cell count), filter (young cells brighter) and pan.
@@ -73,22 +73,28 @@ Once a second finger lands, the contact is a gesture of the hand until every fin
 
 | Corner | Ring |
 | --- | --- |
-| Top left | The mood: a rule and its sound. **garden** (B3/S23, Conway's: drones, pulses, melodies), **tide** (B36/S23, HighLife: replicators, longer echoes), **moss** (B3/S12345, a maze: deep held drones), **rain** (B2/S, Seeds: sparks, bright and short), **coral** (B35678/S5678, Diamoeba: swelling chords) |
+| Top left | The mood: a rule and its sound. **garden** (B3/S23, Conway's: drones, pulses, melodies; glass grains), **tide** (B36/S23, HighLife: replicators, longer echoes, more shimmer), **moss** (B3/S12345, a maze: deep held drones, few bell grains), **rain** (B2/S, Seeds: no pad, bells high and plucks low, no pulse), **coral** (B35678/S5678, Diamoeba: swelling chords) |
 | Top right | The scale: pentatonic minor (the default) or major, dorian, lydian, whole tone; each cell keeps its degree |
-| Bottom left | vol − / vol + (5 % a step), light − / light + (five steps from `BL_FLOOR`), test (the hardware test) |
+| Bottom left | vol − / vol + (5 % a step), light − / light + (five steps from `BL_FLOOR`), test (the hardware test), midi (MIDI on H1 on or off, below) |
 | Bottom right | Eight scenes in Preferences (`scene0`..`scene7`: the cells, mood, scale, key and rate): lift on a slot to load it; rest on it 1.5 s (a ring fills round it) to keep the field there |
 
-Mood, scale, volume and light are kept across restarts.
+Mood, scale, volume, light and MIDI are kept across restarts.
 
-Still to come: grains, shimmer, the pulse and MIDI (step 4).
+**Births, shimmer and the breath** (step 4):
 
-`src/instrument.h` (the field, the gestures, the scoring and voice allocation, moods, scales, scenes), `src/rings.h` (the corners), `src/engine.h` (the targets played by the pad and reverb), `src/look.h` (the colours) are pure; `src/play.h` hosts them on the board. `tools/play_session.cpp` plays a scripted minute on the computer to a WAV, with frames of the field (three are `screenshots/`, the homepage's gallery):
+- **Every birth rings**: the cells the rule gives birth to each play a short grain an octave over their pad note (two sines, one modulating the other: glass, a bell, or a pluck in the lower two bands of rain), at most eight a generation (chosen at random, the rest dropped), spread over its first two thirds; a crowd of births rings softer each. Twelve grains sound at once at most; a new one takes the quietest's place.
+- **The reverb shimmers**: a share of its feedback comes back an octave up (a two-tap pitch shifter on the delay lines' common part, mixed at equal power, high- and low-passed so nothing low or steady goes round again), so the tails rise as they fade; how much is the mood's.
+- **The breath's first generation thumps**: a soft low sine (the key's root an octave under the lowest band), falling an octave into its pitch, as loud as the field is busy (silent under 24 cells, full at 164).
+
+**MIDI** (the bottom-left ring's midi): UART0 runs at 31250 baud on H1's RXD (pin 4) and TXD (pin 6), so the serial console is silent until midi is picked again. In: a note on (any channel) plants a seed in its colour (the scale's nearest degree) and register (its octave over D2; beyond the bands, the nearest), at a random column; CC 1 sets the rate (0 the slowest, 4 s a generation, to 127 the fastest, 0.25 s; the default sits near 68). Out: each grain as a note on channel 1, 180 ms long, when it rings. Wiring needs a MIDI board for 3.3 V logic (its opto's output pulled up to 3.3 V: the S3's pins are not 5 V tolerant; H1 has 5 V but no 3.3 V). Not yet run on the board: RXD is also driven by the CH340's TX, so MIDI in may only work with the USB-C unplugged from a computer (read from the schematic, not tried).
+
+`src/instrument.h` (the field, the gestures, the scoring and voice allocation, births and the breath, MIDI in, moods, scales, scenes), `src/rings.h` (the corners), `src/engine.h` (the targets played by the pad, the grains and the reverb), `src/grains.h` (the grains and the thump), `src/look.h` (the colours) are pure; `src/play.h` hosts them on the board. `tools/play_session.cpp` plays a scripted minute (touches, then MIDI notes and CC 1) on the computer to a WAV, with frames of the field (three are `screenshots/`, the homepage's gallery), in a mood by name:
 
 ```bash
-g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/play_session.cpp -o /tmp/play_session && /tmp/play_session /tmp
+g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/play_session.cpp -o /tmp/play_session && /tmp/play_session /tmp rain
 ```
 
-Serial: `vol N` (0-100, kept), `test` restarts into the hardware test (as the bottom-left ring's test does). The test's header's left plays again.
+Serial: `vol N` (0-100, kept), `load` (the sound task's mean and worst block since the last `load`, of the 1333 µs a block may take), `test` restarts into the hardware test (as the bottom-left ring's test does). The test's header's left plays again.
 
 ## The test
 

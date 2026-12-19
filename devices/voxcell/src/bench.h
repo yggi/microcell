@@ -60,6 +60,7 @@ public:
     lvlTarget = target;
     tau = tauS > 0.001f ? tauS : 0.001f;
   }
+  void setLevelNow(float v) { lvl = lvlTarget = v; }
   float level() const { return lvl; }
   void release() { gate = false; }
   bool sounding() const { return gate || env > 0.0005f; }
@@ -157,13 +158,17 @@ template <size_t N> struct AllPass {
 
 class Reverb {
 public:
-  // decay 0..1 (feedback), damp 0..1 (high-frequency loss a pass), mix 0..1
-  float decay = 0.86f, damp = 0.35f, mix = 0.45f;
+  // decay 0..1 (feedback), damp 0..1 (high-frequency loss a pass), mix 0..1; shimmer 0..0.5: how much
+  // of the tail is fed back an octave up (0: none)
+  float decay = 0.86f, damp = 0.35f, mix = 0.45f, shimmer = 0.0f;
 
   // In place on interleaved stereo frames.
   VOX_HOT void process(float* __restrict io, size_t n) {
     const float keep = 1.0f - damp, dry = 1.0f - mix;
     float q0 = lp[0], q1 = lp[1], q2 = lp[2], q3 = lp[3];  // in locals: see PadVoice::render
+    const float sh = shimmer, keepShare = std::sqrt(1.0f - sh * sh);  // equal power: the tail's length kept
+    float sq = shq, sh0 = shLow;
+    size_t sp = shPos, sd = shD;
     for (size_t i = 0; i < n; ++i) {
       const float inL = io[2 * i], inR = io[2 * i + 1];
       const float dl = apL2.process(apL1.process(inL, 0.6f), 0.6f);
@@ -176,21 +181,41 @@ public:
       q1 += (h1 - q1) * keep;
       q2 += (h2 - q2) * keep;
       q3 += (h3 - q3) * keep;
-      l0.write(dl + decay * q0);
-      l1.write(dr + decay * q1);
-      l2.write(dl + decay * q2);
-      l3.write(dr + decay * q3);
+      // the shimmer: a share of the feedback taken from the lines' common part an octave up (two taps
+      // of a delay line read at twice its speed, crossfaded so each wraps unheard), softened; mixed in
+      // at equal power, so the tail still falls by about `decay` a pass
+      const size_t ib = (sd + SHIFT / 2) & (SHIFT - 1);
+      const float ga = static_cast<float>(sd < SHIFT / 2 ? sd : SHIFT - sd) * (2.0f / SHIFT);
+      const float up = ga * shift[(sp - sd) & (SHIFT - 1)] + (1.0f - ga) * shift[(sp - ib) & (SHIFT - 1)];
+      sq += (up - sq) * 0.3f;  // a low-pass near 2.7 kHz
+      sh0 += (sq - sh0) * 0.02f;  // and a high-pass near 150 Hz: nothing low or steady goes round again
+      const float lifted = sq - sh0;
+      shift[sp] = 0.5f * (q0 + q1 + q2 + q3);
+      sp = (sp + 1) & (SHIFT - 1);
+      sd = sd ? sd - 1 : SHIFT - 1;  // the read falls behind the write by one less each sample: twice the speed
+      const float keepQ = decay * keepShare, lift = decay * sh * lifted;
+      l0.write(dl + keepQ * q0 + lift);
+      l1.write(dr + keepQ * q1 + lift);
+      l2.write(dl + keepQ * q2 + lift);
+      l3.write(dr + keepQ * q3 + lift);
       const float wl = a + c, wr = b + d;
       io[2 * i] = inL * dry + wl * mix;
       io[2 * i + 1] = inR * dry + wr * mix;
     }
     lp[0] = q0, lp[1] = q1, lp[2] = q2, lp[3] = q3;
+    shq = sq, shLow = sh0, shPos = sp, shD = sd;
   }
 
   // the memory its lines take, in bytes
-  static constexpr size_t bytes() { return (2203 + 2593 + 3011 + 3407 + 2 * (557 + 211) + 2 * (577 + 241)) * sizeof(float); }
+  static constexpr size_t bytes() {
+    return (2203 + 2593 + 3011 + 3407 + 2 * (557 + 211) + 2 * (577 + 241) + SHIFT) * sizeof(float);
+  }
 
 private:
+  static constexpr size_t SHIFT = 2048;  // the shimmer's window, 43 ms
+  float shift[SHIFT] = {};
+  float shq = 0, shLow = 0;
+  size_t shPos = 0, shD = SHIFT - 1;
   Line<2203> l0;
   Line<2593> l1;
   Line<3011> l2;
@@ -257,9 +282,14 @@ public:
   // n frames (even, MAX_BLOCK at most) of interleaved stereo at RATE, the reverb on when `wet`:
   // the voices at VRATE, summed, upsampled
   VOX_HOT void render(float* __restrict out, size_t n, bool wet = true) {
+    render(out, n, [](float*, size_t) {}, wet);
+  }
+  // the same, `more(half, m)` adding its own m frames at VRATE before the upsampler
+  template <class More> VOX_HOT void render(float* __restrict out, size_t n, More&& more, bool wet = true) {
     const size_t m = n / 2;
     std::memset(half, 0, m * 2 * sizeof(float));
     for (int v = 0; v < count; ++v) voice[v].render(half, m);
+    more(half, m);
     up.process(half, out, m);
     if (wet) reverb.process(out, n);
   }

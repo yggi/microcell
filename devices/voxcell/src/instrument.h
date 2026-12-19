@@ -1,17 +1,19 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
+#include "grains.h"
 #include "life.h"
 
 // vox-cell, the instrument: a 24 x 24 field of the coloured Game of Life that is its score. A cell's
 // colour is a degree of the scale (its pitch class), its row band a register, its column a place
 // in the stereo field, its age how bright it sounds. Each generation the living cells are counted
 // into notes (a degree in a band), the heaviest notes get the pad's voices, and each voice glides to
-// its note's level, filter and pan. Fingers plant (a tap) and paint (a drag). The scheme is
-// Sebastian's choice of 2026-12-19 (doc "vox-cell: touch control scheme", approved as proposed);
-// this is its first step. Pure: no clock, no screen, no sound of its own; the device and
+// its note's level, filter and pan; the rule's births ring as grains, the breath's first generation
+// thumps. Fingers plant, paint and shape it, and MIDI notes plant seeds. The scheme is Sebastian's
+// choice of 2026-12-19 (doc "vox-cell: touch control scheme", approved as proposed). Pure: no clock, no screen, no sound of its own; the device and
 // tools/play_session.cpp drive it and read its targets.
 namespace voxcell::instrument {
 
@@ -44,17 +46,26 @@ struct Mood {
   float level;        // the pad's level, 0 to 1
   float tau;          // how slowly the voices follow, a factor on the glides
   float decay, wet;   // the reverb
+  float grain;        // the births' grains' level, 0 to 1 (0: none)
+  grains::Kind kind;  // what they ring like (a pluck in the lower two bands where it is Bell: see births())
+  float shimmer;      // the reverb's octave-up feedback
+  float pulse;        // the breath's thump at its loudest, 0 to 1
 };
 static constexpr uint16_t B(int a, int b = -1, int c = -1, int d = -1, int e = -1) {
   return static_cast<uint16_t>((a >= 0 ? 1u << a : 0) | (b >= 0 ? 1u << b : 0) | (c >= 0 ? 1u << c : 0) | (d >= 0 ? 1u << d : 0) |
                                (e >= 0 ? 1u << e : 0));
 }
 static constexpr Mood MOODS[] = {
-    {"garden", B(3), B(2, 3), 0.0f, 1.0f, 1.0f, 0.90f, 0.50f},             // Conway's Life: drones, pulses, melodies
-    {"tide", B(3, 6), B(2, 3), -0.05f, 0.9f, 1.5f, 0.93f, 0.60f},          // HighLife: replicators, longer echoes
-    {"moss", B(3), B(1, 2, 3, 4, 5), -0.15f, 0.8f, 2.5f, 0.92f, 0.45f},    // a maze: deep held drones
-    {"rain", B(2), 0, 0.25f, 0.6f, 0.25f, 0.88f, 0.65f},                  // Seeds: sparks, bright and short
-    {"coral", B(3, 5, 6, 7, 8), B(5, 6, 7, 8), 0.05f, 0.85f, 1.8f, 0.91f, 0.55f},  // Diamoeba: swelling chords
+    // Conway's Life: drones, pulses, melodies; glass grains
+    {"garden", B(3), B(2, 3), 0.0f, 1.0f, 1.0f, 0.90f, 0.50f, 0.45f, grains::Kind::Glass, 0.2f, 0.6f},
+    // HighLife: replicators, longer echoes
+    {"tide", B(3, 6), B(2, 3), -0.05f, 0.9f, 1.5f, 0.93f, 0.60f, 0.35f, grains::Kind::Glass, 0.3f, 0.5f},
+    // a maze: deep held drones, few grains
+    {"moss", B(3), B(1, 2, 3, 4, 5), -0.15f, 0.8f, 2.5f, 0.92f, 0.45f, 0.15f, grains::Kind::Bell, 0.1f, 0.7f},
+    // Seeds: no pad, bells and plucks only
+    {"rain", B(2), 0, 0.25f, 0.0f, 0.25f, 0.88f, 0.65f, 0.6f, grains::Kind::Bell, 0.25f, 0.0f},
+    // Diamoeba: swelling chords
+    {"coral", B(3, 5, 6, 7, 8), B(5, 6, 7, 8), 0.05f, 0.85f, 1.8f, 0.91f, 0.55f, 0.3f, grains::Kind::Glass, 0.15f, 0.6f},
 };
 static constexpr int MOOD_COUNT = sizeof(MOODS) / sizeof(MOODS[0]);
 
@@ -74,6 +85,21 @@ struct Target {
   float cutoff = 0.4f;  // the pad's filter, 0 to 1
   float pan = 0;        // -1 to 1
   float tau = 0.6f;     // seconds its level glides by
+};
+
+// A birth's grain: when (ms into the generation), its pitch, level, pan and kind
+struct Grain {
+  uint16_t delayMs;
+  float pitch, level, pan;
+  grains::Kind kind;
+};
+static constexpr int MAX_GRAINS = 8;  // a generation's: the rest of its births are dropped
+
+// What a generation rang: its grains and the breath's thump (pulse 0: none)
+struct Events {
+  Grain grain[MAX_GRAINS];
+  int grains = 0;
+  float pulse = 0, pulsePitch = 0;
 };
 
 // One finger as the touch controller reports it, in screen pixels
@@ -140,6 +166,38 @@ public:
 
   // The voices' targets, VOICES of them
   const Target* voices() const { return targets; }
+  // What rang since the last call (the latest generation's grains, the breath's thump), then cleared
+  Events takeEvents() {
+    const Events e = events;
+    events = Events{};
+    return e;
+  }
+
+  // MIDI in: a note plants a seed in its colour (the scale's nearest degree) and register (its octave
+  // over the root, the lowest and highest bands taking what is beyond), somewhere in that band
+  void noteIn(int midiNote, int velocity) {
+    if (velocity <= 0) return;
+    const int pc = ((midiNote - root - key) % 12 + 12) % 12;
+    int best = 0, bestD = 12;
+    for (int d = 0; d < scale.count; ++d) {
+      const int a = std::abs(pc - scale.steps[d]), dist = a < 12 - a ? a : 12 - a;
+      if (dist < bestD) best = d, bestD = dist;
+    }
+    int band = (midiNote - root) / 12;
+    band = band < 0 ? 0 : band >= BANDS ? BANDS - 1 : band;
+    const int col = static_cast<int>(Life<COLS, ROWS>::next(rng) % COLS);
+    // a row inside the band, so the seed's 3 x 3 stays in it
+    const int row = ROWS - 1 - (band * BAND_ROWS + 1 + static_cast<int>(Life<COLS, ROWS>::next(rng) % (BAND_ROWS - 2)));
+    plant(col * CELL + CELL / 2, row * CELL + CELL / 2, static_cast<uint8_t>(best));
+    sparkle = std::fmin(1.0f, sparkle + 0.2f + 0.4f * static_cast<float>(velocity) / 127.0f);
+    lastColour = static_cast<uint8_t>(best);
+    score(lastNow, true);
+  }
+  // MIDI in: CC 1, the rate: 0 the slowest generation, 127 the fastest (on a log scale; the default near 68)
+  void rateIn(int value) {
+    const float t = static_cast<float>(value < 0 ? 0 : value > 127 ? 127 : value) / 127.0f;
+    generationMs = static_cast<uint32_t>(MAX_GENERATION_MS * std::pow(static_cast<float>(MIN_GENERATION_MS) / MAX_GENERATION_MS, t) + 0.5f);
+  }
   const Mood& mood() const { return MOODS[moodIndex]; }
 
   void setMood(int m) {
@@ -232,7 +290,49 @@ private:
       }
     for (int i = 0; i < CELLS; ++i)
       age[i] = !life.state[i] ? 0 : (before[i] == life.state[i] && age[i] < 255) ? age[i] + 1 : 0;
+    births();
+    // the breath's first generation: a thump, as loud as the field is busy, silent while it is sparse
+    if (generations % BREATH == 0) {
+      int alive = 0;
+      for (int i = 0; i < CELLS; ++i) alive += life.state[i] ? 1 : 0;
+      const float busy = std::fmin(1.0f, std::fmax(0.0f, static_cast<float>(alive - PULSE_FROM) / PULSE_SPAN));
+      events.pulse = busy * MOODS[moodIndex].pulse;
+      events.pulsePitch = static_cast<float>(root - 12 + key % 12);
+    }
     ++generations;
+  }
+
+  // The rule's newborn as grains: at most MAX_GRAINS of them (chosen evenly at random), each its note
+  // an octave over the pad's, spread over the first two thirds of the generation
+  void births() {
+    const Mood& md = MOODS[moodIndex];
+    if (md.grain <= 0) return;
+    int pick[MAX_GRAINS];
+    int k = 0, seen = 0;
+    for (int b = 0; b < life.births; ++b) {
+      const int i = life.born[b];
+      if (!life.state[i]) continue;  // gone with the exhale
+      ++seen;
+      if (k < MAX_GRAINS) pick[k++] = i;
+      else {  // a reservoir: each birth as likely as the next
+        const uint32_t j = Life<COLS, ROWS>::next(rng) % static_cast<uint32_t>(seen);
+        if (j < MAX_GRAINS) pick[j] = i;
+      }
+    }
+    // a few births ring out, a crowd of them each softer
+    const float each = md.grain / std::sqrt(static_cast<float>(k > 2 ? k : 2) / 2.0f);
+    const uint32_t spread = generationMs * 2 / 3;
+    for (int g = 0; g < k; ++g) {
+      const int i = pick[g];
+      const int band = bandOf(i / COLS);
+      const int note = ((life.state[i] - 1) % scale.count) * BANDS + band;
+      Grain& gr = events.grain[events.grains++];
+      gr.delayMs = static_cast<uint16_t>(Life<COLS, ROWS>::next(rng) % (spread + 1));
+      gr.pitch = pitchOf(note) + 12;
+      gr.level = each;
+      gr.pan = 0.9f * (static_cast<float>(i % COLS) / (COLS - 1) * 2.0f - 1.0f);
+      gr.kind = md.kind == grains::Kind::Bell && band < 2 ? grains::Kind::Pluck : md.kind;
+    }
   }
 
   // The fingers. One finger alone taps, drags and holds; once a second lands, the contact is a
@@ -538,6 +638,9 @@ private:
     return p;
   }
 
+  static constexpr int PULSE_FROM = 24;     // cells alive below which the breath is silent
+  static constexpr float PULSE_SPAN = 140;  // and above which more cells are no louder
+  Events events;
   static constexpr uint32_t FADED_MS = 2500;  // a released voice's note is free after this (4 taus)
   Target targets[VOICES];
   uint32_t since[VOICES] = {};
