@@ -545,12 +545,26 @@ public:
     for (int i = 0; i < MAX_ENTITIES; i++) _ents[i].kind = ENT_NONE;
   }
 
+  mutable uint32_t _noteRgb[128] = {};
+  mutable int _noteRgbBase = -1;
+
   Color3f noteToChromaticRgb(uint8_t note) const {
-    // the pitch's angle on the family's wheel (microcell/color/wheel.h), drawn on the LEDs' own HSL
-    int oct = (int)(note / 12) - 1;
-    float hue = mc::color::pitchAngle(note);
-    float l = clampf(0.50f + (oct - (int)cfg.baseOctave) * 0.115f, 0.11f, 0.91f);
-    return hslToRgb01(hue, 1.0f, l);
+    // the family's pitch colour, version 2 (microcell/color/wheel.h): hue the pitch's angle in OKLCH, lightness the
+    // octave (cfg.baseOctave drawn as the fourth), as vivid as sRGB shows there; computed once a note and octave
+    // setting, so a note-on costs a lookup, not a bisection (the C3 has no FPU)
+    note &= 127;
+    if (_noteRgbBase != cfg.baseOctave) {
+      for (int n = 0; n < 128; ++n) _noteRgb[n] = 0xFF000000u;
+      _noteRgbBase = cfg.baseOctave;
+    }
+    if (_noteRgb[note] & 0xFF000000u) {
+      const int shifted = (int)note + (4 - (int)cfg.baseOctave) * 12;
+      const float L = mc::color::noteLight(shifted);
+      const float hue = mc::color::pitchAngle(note);
+      _noteRgb[note] = mc::color::oklch(L, mc::color::maxChroma(L, hue), hue);
+    }
+    const uint32_t c = _noteRgb[note];
+    return { ((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f };
   }
 
   float noteToChannelX(uint8_t note, uint8_t chIdx) const {
