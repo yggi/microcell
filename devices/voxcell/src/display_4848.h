@@ -178,9 +178,12 @@ public:
 };
 
 // The backlight's LED driver (U5) dimmed through its EN pin, 10 bits. Its boost needs time to start
-// on each EN pulse, so a fast PWM leaves only the top of the duty range lit: at 20 kHz Sebastian's
-// unit cut out below 838 of 1023 (2026-12-18). The frequency is the Backlight check's to choose
-// (prefs "blhz"), until a sweep on hardware settles it.
+// on each EN pulse, so a fast PWM leaves only the top of the duty range lit: on Sebastian's unit
+// (2026-12-18/19, run on hardware) 20 kHz cut out below 838 of 1023; 1 kHz, 500 and 250 Hz dim
+// evenly, 1 kHz going dark at about 160-166. 1 kHz is the default; the Backlight check can choose
+// another (prefs "blhz"). Dimming never goes below BL_FLOOR at the default frequency.
+static constexpr uint32_t BL_HZ = 1000;
+static constexpr uint16_t BL_FLOOR = 200;  // of 1023: 166 measured as the last lit, plus a margin
 inline void backlightBegin(uint32_t hz) { ledcAttach(LCD_BACKLIGHT, hz, 10); }
 inline void backlightFrequency(uint32_t hz) { ledcChangeFrequency(LCD_BACKLIGHT, hz, 10); }
 inline void backlight(uint16_t level1023) { ledcWrite(LCD_BACKLIGHT, level1023); }

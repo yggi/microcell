@@ -314,7 +314,7 @@ struct BacklightCheck : Check<Gfx> {
   uint16_t level = 1023, lastHeld = 1023;
   bool dragging = false;  // a touch that began on the panel: the tap that opened the check never moves it
   void start(Suite&) override {
-    const uint32_t hz = hw.prefs->getUInt("blhz", HZ[0]);
+    const uint32_t hz = hw.prefs->getUInt("blhz", board::BL_HZ);
     for (uint8_t i = 0; i < COUNT; ++i)
       if (HZ[i] == hz) at = i;
   }
