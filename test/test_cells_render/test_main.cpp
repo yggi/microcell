@@ -101,8 +101,37 @@ void test_two_keys_one_let_go() {
   TEST_ASSERT_TRUE(rms(x, 480, 1440) > rms(y, 480, 1440));  // both sounding before the let-go
 }
 
+// Tails beyond a bound faded out (a board's build): the held key sounds on, the oldest let go ones end within the fade.
+void test_choke_ends_the_oldest_tails() {
+  Pressed note;
+  VoiceSpec spec;
+  TEST_ASSERT_TRUE(pressed(&note, &spec));
+  render::Synth synth;
+  synth.begin(spec, 48000, 1);
+  std::vector<float> out(4800);
+  int keys[4];
+  for (int k = 0; k < 4; ++k) {
+    Pressed n = note;
+    n.freq = note.freq * (1 + k * 0.25);
+    keys[k] = synth.press(n);
+  }
+  synth.render(out.data(), 480);
+  for (int k = 0; k < 3; ++k) synth.release(keys[k], 0.01);
+  synth.render(out.data() + 480, 480);
+  TEST_ASSERT_EQUAL(4, static_cast<int>(synth.sounding()));
+  synth.choke(1, 0.005);
+  synth.render(out.data() + 960, 480);
+#if MC_CELLS_FAST
+  TEST_ASSERT_EQUAL(1, static_cast<int>(synth.sounding()));
+#else
+  TEST_ASSERT_EQUAL(4, static_cast<int>(synth.sounding()));  // (cells' renderer plays every tail)
+#endif
+  for (size_t i = 1; i < 1440; ++i) TEST_ASSERT_TRUE(std::fabs(out[i] - out[i - 1]) < 0.2f);
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_choke_ends_the_oldest_tails);
   RUN_TEST(test_the_note_a_key_starts);
   RUN_TEST(test_held_then_let_go);
   RUN_TEST(test_two_keys_one_let_go);

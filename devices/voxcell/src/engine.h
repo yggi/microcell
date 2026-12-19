@@ -235,6 +235,8 @@ private:
       taken[best] = true;
       pressSlot(s, best, t[best]);
     }
+    // (tails beyond TAILS faded out quickly: a key's change moves every note at once, and each tail rings 5 s)
+    for (auto& l : layer) l.choke(static_cast<size_t>(voiceNotes + TAILS), 0.04);
   }
 
   // The knob furthest from its macro turned, at most one each TURN_GAP: a turn relays every note it touches, and a ray
@@ -277,6 +279,7 @@ private:
   int voiceNotes = 4;
   instrument::Mood moodNow{};
   Macros macro;
+  static constexpr int TAILS = 2;  // notes let go a layer keeps ringing beside its held ones
   static constexpr int KNOBS = 3;
   static constexpr int KNOB_LAYER[KNOBS] = {0, 0, 2};
   static constexpr const char* KNOB_CELL[KNOBS] = {"bloom", "grit", "glow"};
