@@ -90,6 +90,9 @@ struct Hot {
 template <typename T>
 using HotVector = std::vector<T, Hot<T>>;
 
+#if MC_CELLS_FAST
+constexpr double FAST_TAIL = 2.8;  // a release's lengths a board plays (its time constant a third of one: e^-8.4)
+#endif
 constexpr int BLOCK = 32;           // frames between a filter's coefficients
 constexpr double NOTE_PEAK = 0.35;  // a note's peak per unit of level
 constexpr double NOISE_PEAK = 2.8;
@@ -150,13 +153,30 @@ class Auto {
     while (i > 0 && events_[i - 1].at > e.at) i--;
     events_.insert(events_.begin() + static_cast<long>(i), e);
   }
-  size_t cuts() const { return cuts_.size(); }
+  size_t cuts() const { return cutsBase_ + cuts_.size(); }
+
+  // What lies behind let go (a host playing for hours: each turn and note adds events and cuts): the events passed
+  // before `before` but the one in force, and the cuts before the `keepCuts`th (cuts() then; a key's close reads only
+  // those made since it opened). Nothing it plays from `before` on changes.
+  void forget(double before, size_t keepCuts) {
+    long k = 0;
+    while (k < j_ && events_[k].at < before) k++;
+    if (k > 0) {
+      events_.erase(events_.begin(), events_.begin() + k);
+      j_ -= k;
+    }
+    const size_t c = std::min(cuts_.size(), keepCuts > cutsBase_ ? keepCuts - cutsBase_ : 0);
+    if (c > 0) {
+      cuts_.erase(cuts_.begin(), cuts_.begin() + static_cast<long>(c));
+      cutsBase_ += c;
+    }
+  }
 
   // A key let go: what its note `me`, laid from `from` held, laid there, laid where its length `d` puts it (render.ts
   // Auto.close). `min` the shortest its envelope holds; < 0, a points track, which loses what it laid past its end.
   void close(int me, size_t since, double from, double d, double min) {
     double cut = std::numeric_limits<double>::infinity();
-    for (size_t k = since; k < cuts_.size(); k++)
+    for (size_t k = since > cutsBase_ ? since - cutsBase_ : 0; k < cuts_.size(); k++)
       if (cuts_[k].by != me && cuts_[k].at > from) cut = std::min(cut, cuts_[k].at);
     const double end = from + d;
     if (min < 0) {
@@ -237,6 +257,7 @@ class Auto {
   };
   std::vector<Event> events_;
   std::vector<Cut> cuts_;
+  size_t cutsBase_ = 0;  // the cuts forgotten
   long j_ = -1;
   double initial_, start_;
 };
@@ -771,6 +792,7 @@ class Synth {
     const int me = ++keys_;
     Auto::by() = me;
     closers_.clear();
+    opens_.clear();
     const double size = std::max(std::fabs(e.gains[0]), std::fabs(e.gains[1]));
     if (!(size > 0)) return 0;
     const double level = e.gains[0] + e.gains[1] < 0 ? -size : size;
@@ -836,6 +858,8 @@ class Synth {
     const double d = std::max(0.0, std::max(at, static_cast<double>(position_) / rate_) - held_.at);
     for (auto& c : closers_) c(d);
     closers_.clear();
+    opens_.clear();
+    opens_.clear();
     for (auto& n : notes_)
       if (n.at == held_.at) {
         n.gateEnd = held_.at + std::max(0.02, d);
@@ -879,6 +903,35 @@ class Synth {
     for (const Turn& x : now)
       if (x.at >= when) relay(cell, x.at);
     return true;
+  }
+
+  // What a host playing for hours lets go now and then (each note and turn adds to a voice's history): what lies more
+  // than `keep` seconds behind of the knobs' turns, the notes laid on knobbed parameters and the tracks' events, but
+  // what is in force there. Nothing it plays changes; cells' renderer, playing a window, never needs it.
+  void forget(double keep = 2) {
+    const double before = static_cast<double>(position_) / rate_ - keep;
+    for (auto& [cell, turns] : turned_) {
+      size_t k = 0;
+      while (k + 1 < turns.size() && turns[k + 1].at < before) k++;
+      turns.erase(turns.begin(), turns.begin() + static_cast<long>(k));
+    }
+    for (auto& [key, list] : laid_) {
+      size_t k = 0;
+      while (k + 1 < list.size() && list[k + 1]->at < before) k++;
+      list.erase(list.begin(), list.begin() + static_cast<long>(k));
+    }
+    auto tidy = [&](Auto& a) {
+      size_t keepCuts = a.cuts();
+      for (const auto& o : opens_)
+        if (o.first == &a) keepCuts = std::min(keepCuts, o.second);
+      a.forget(before, keepCuts);
+    };
+    for (auto& f : filters_) tidy(f.cutoff), tidy(f.q_);
+    for (auto& sd : sends_) tidy(sd.level);
+    for (auto& n : notes_) {
+      if (n.semis) tidy(*n.semis);
+      if (n.level) tidy(*n.level);
+    }
   }
 
   // The next `frames` frames of the mix's left channel, written to `out`.
@@ -983,6 +1036,7 @@ class Synth {
     Auto* a = &auto_;
     const int me = keys_;
     closers_.push_back([a, me, since, min, at](double d) { a->close(me, since, at, d, min); });
+    opens_.push_back({a, since});
   }
 
   // ---- knobs (render.ts ratioOf, scaledBy, scheduled, relayFrom, relay)
@@ -1228,7 +1282,8 @@ class Synth {
     if (n.semis) n.semis->eventsIn(-inf, inf, add);
     if (n.level) n.level->eventsIn(-inf, inf, add);
     std::sort(n.corners.begin(), n.corners.end());
-    n.lastFrame = static_cast<long>(std::ceil(n.end * rate_));
+    // (its release cut where it has fallen ~73 dB, 2.8 of its lengths, not cells' 4: inaudible, a third less to play)
+    n.lastFrame = static_cast<long>(std::ceil(std::min(n.end, n.gateEnd + n.env.release * FAST_TAIL + 0.05) * rate_));
     // (its envelope in frames from its first, in float: a span reads it with no double)
     const double r = rate_;
     n.envOff = static_cast<float>(static_cast<double>(n.start) - n.at * r);
@@ -1477,6 +1532,7 @@ class Synth {
   std::vector<Send> sends_;
   std::vector<Note> notes_;
   std::vector<std::function<void(double)>> closers_;
+  std::vector<std::pair<const Auto*, size_t>> opens_;  // (each closer's track and its cuts then)
   Held held_{};
   bool holding_ = false, started_ = false;
   int keys_ = 0;

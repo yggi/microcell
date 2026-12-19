@@ -98,19 +98,9 @@ public:
   }
 
   // The macros: the voice's knobs from the next block, air on the reverb around the mood's
+  // (the knobs turned at the next block, one at a time: see turnKnobs)
   void macros(const Macros& m) {
     macro = m;
-    if (voiceReady) {
-      const double at = seconds();
-      const auto turn = [&](int l, const char* cell, float v, float& was) {
-        if (std::fabs(v - was) < 0.01f) return;  // (a turn relays every note it touches: not for less)
-        layer[l].knob(cell, v, at);
-        was = v;
-      };
-      turn(0, "bloom", m.bloom, turned[0]);
-      turn(0, "grit", m.grit, turned[1]);
-      turn(2, "glow", m.glow, turned[2]);
-    }
     airReverb();
   }
   const Macros& macros() const { return macro; }
@@ -159,7 +149,7 @@ public:
       const uint64_t t0 = clock ? clock() : 0;
       drums.render(half, m);
       if (clock) percUsSum = percUsSum + static_cast<uint32_t>(clock() - t0);
-      if (voiceReady) renderVoice(half, m);
+      if (voiceReady) turnKnobs(), renderVoice(half, m);
     });
   }
 
@@ -247,6 +237,26 @@ private:
     }
   }
 
+  // The knob furthest from its macro turned, at most one each TURN_GAP: a turn relays every note it touches, and a ray
+  // dragged or the field's pull would ask for one a block. Every few seconds, the layers' history let go.
+  void turnKnobs() {
+    const double at = seconds();
+    if (at - lastTurn < TURN_GAP) return;
+    const float want[KNOBS] = {macro.bloom, macro.grit, macro.glow};
+    int far = -1;
+    for (int k = 0; k < KNOBS; ++k)
+      if (std::fabs(want[k] - turned[k]) >= 0.01f && (far < 0 || std::fabs(want[k] - turned[k]) > std::fabs(want[far] - turned[far]))) far = k;
+    if (far >= 0) {
+      layer[KNOB_LAYER[far]].knob(KNOB_CELL[far], want[far], at);
+      turned[far] = want[far];
+      lastTurn = at;
+    }
+    if (at - lastForget >= FORGET_GAP) {
+      for (auto& l : layer) l.forget();
+      lastForget = at;
+    }
+  }
+
   // m frames of the voice at VRATE, mono, onto both channels of `half`
   VOX_HOT void renderVoice(float* __restrict half, size_t m) {
     const uint64_t t0 = clock ? clock() : 0;
@@ -267,7 +277,12 @@ private:
   int voiceNotes = 4;
   instrument::Mood moodNow{};
   Macros macro;
-  float turned[3] = {-1, -1, -1};
+  static constexpr int KNOBS = 3;
+  static constexpr int KNOB_LAYER[KNOBS] = {0, 0, 2};
+  static constexpr const char* KNOB_CELL[KNOBS] = {"bloom", "grit", "glow"};
+  static constexpr double TURN_GAP = 0.05, FORGET_GAP = 3;
+  float turned[KNOBS] = {-1, -1, -1};
+  double lastTurn = -1, lastForget = 0;
   mc::cells::render::Synth layer[LAYERS];
   mc::cells::Pressed note[LAYERS];
   Slot slot[MAX_NOTES];
