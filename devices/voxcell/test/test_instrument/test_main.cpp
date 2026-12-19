@@ -692,7 +692,7 @@ void test_the_scan_line_strikes_births_and_thumps() {
 
 // Every body struck rings, stays finite and falls silent
 void test_every_body_rings_and_falls_silent() {
-  for (int b = 0; b < 7; ++b) {
+  for (int b = 0; b < perc::BODIES; ++b) {
     perc::Perc<2> p;
     perc::Strike s;
     s.body = static_cast<perc::Body>(b), s.pitch = 62, s.level = 1;
@@ -738,6 +738,134 @@ void test_gestures_say_what_they_did() {
   TEST_ASSERT_TRUE(in.didVersion > v);
 }
 
+// one quick tap at (x, y) landing at t; the events it rang
+static Events tapAt(Inst& in, uint32_t t, int x, int y) {
+  in.takeEvents();
+  Finger f{0, static_cast<int16_t>(x), static_cast<int16_t>(y), 30};
+  in.update(&f, 1, t);
+  Events e = in.takeEvents();
+  in.update(nullptr, 0, t + 60);
+  const Events lift = in.takeEvents();
+  for (int h = 0; h < lift.hits && e.hits < MAX_HITS; ++h) e.hit[e.hits++] = lift.hit[h];
+  return e;
+}
+static const perc::Strike* drumIn(const Events& e) {
+  for (int h = 0; h < e.hits; ++h)
+    if (e.hit[h].finger) return &e.hit[h];
+  return nullptr;
+}
+
+void test_three_steady_taps_start_the_drums_and_take_back_their_seeds() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;  // the scan line's own strikes aside
+  tapAt(in, 1000, 100, 380);
+  TEST_ASSERT_TRUE(alive(in) > 0);  // a seed, as ever
+  tapAt(in, 1500, 300, 380);
+  TEST_ASSERT_FALSE(in.drumming);
+  const Events e = tapAt(in, 2010, 120, 400);  // gaps 500 and 510: a beat
+  TEST_ASSERT_TRUE(in.drumming);
+  TEST_ASSERT_TRUE(in.did == Did::Drums);
+  TEST_ASSERT_EQUAL_INT(0, alive(in));  // both seeds taken back, the third never planted
+  TEST_ASSERT_UINT32_WITHIN(5, 505, in.beatMs);
+  TEST_ASSERT_UINT32_WITHIN(5, 505, in.generationMs);  // the field follows the beat
+  const perc::Strike* s = drumIn(e);
+  TEST_ASSERT_NOT_NULL(s);
+  TEST_ASSERT_EQUAL_INT(36, s->gm);  // bottom left: the kick
+}
+
+void test_uneven_taps_stay_seeds() {
+  static Inst in;
+  in.begin(1, 0);
+  tapAt(in, 1000, 100, 380);
+  tapAt(in, 1300, 300, 380);
+  tapAt(in, 1900, 300, 100);  // gaps 300 and 600
+  TEST_ASSERT_FALSE(in.drumming);
+  TEST_ASSERT_TRUE(alive(in) >= 10);
+}
+
+void test_a_drum_hit_blends_the_corners_by_where_it_lands() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 400 * i, 240, 240);
+  TEST_ASSERT_TRUE(in.drumming);
+  uint32_t t = 1800;
+  // far apart, a beat each: no part plays a character yet
+  const Events kick = tapAt(in, t += 400, 10, 470), snare = tapAt(in, t += 400, 470, 470);
+  const Events hat = tapAt(in, t += 400, 10, 10), body = tapAt(in, t += 400, 470, 10);
+  TEST_ASSERT_EQUAL_INT(1, kick.hits);
+  TEST_ASSERT_EQUAL_INT(36, kick.hit[0].gm);
+  TEST_ASSERT_EQUAL_INT(38, snare.hit[0].gm);
+  TEST_ASSERT_EQUAL_INT(42, hat.hit[0].gm);
+  TEST_ASSERT_EQUAL_INT(0, body.hit[0].gm);  // the mood's body, tuned: its pitch goes out
+  TEST_ASSERT_TRUE(kick.hit[0].pitch < 40 && kick.hit[0].shape.noise < 0.01f && kick.hit[0].shape.drop > 1);
+  TEST_ASSERT_TRUE(snare.hit[0].shape.noise > 0.5f);
+  TEST_ASSERT_TRUE(hat.hit[0].pitch > 85);
+  // the middle: a blend of all four, pitched between
+  const Events mid = tapAt(in, t += 400, 240, 240);
+  const auto& m = mid.hit[0];
+  TEST_ASSERT_TRUE(m.pitch > kick.hit[0].pitch && m.pitch < hat.hit[0].pitch);
+  TEST_ASSERT_TRUE(m.shape.noise > 0.1f && m.shape.drop > 0.1f);
+  TEST_ASSERT_EQUAL_INT(0, alive(in));  // no drum seeds
+  // each corner and the middle ring and fall silent
+  for (const Events* e : {&kick, &snare, &hat, &body, &mid}) {
+    perc::Perc<2> p;
+    p.add(e->hit[0]);
+    static float half[128];
+    float peak = 0;
+    int blocks = 0;
+    for (; p.sounding() && blocks < 24000 * 8 / 64; ++blocks) {
+      std::memset(half, 0, sizeof(half));
+      p.render(half, 64);
+      for (float v : half) peak = std::fabs(v) > peak ? std::fabs(v) : peak;
+    }
+    TEST_ASSERT_TRUE(peak > 0.1f && peak < 4.0f);
+    TEST_ASSERT_TRUE(blocks < 24000 * 4 / 64);
+  }
+}
+
+void test_how_a_part_is_played_gives_its_role() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 240, 240);  // a beat of 0.5 s
+  uint32_t t = 2000;
+  // slow and steady in the top right (where the mood's body sits): heavy, a kick's note
+  Events slow;
+  for (int i = 0; i < 5; ++i) slow = tapAt(in, t += 1000, 400, 80);
+  TEST_ASSERT_EQUAL_INT(36, slow.hit[0].gm);
+  const float slowDecay = slow.hit[0].shape.mode[0].decayS;
+  // fast and varied in the bottom left (where the kick sits): light, a hat's note
+  static const int gaps[] = {120, 180, 110, 200, 130, 170, 120};
+  Events fast;
+  t += 600;
+  for (int g : gaps) fast = tapAt(in, t += g, 60, 420);
+  TEST_ASSERT_TRUE(fast.hit[0].gm == 42 || fast.hit[0].gm == 46);
+  TEST_ASSERT_TRUE(fast.hit[0].level < slow.hit[0].level);
+  TEST_ASSERT_TRUE(fast.hit[0].shape.mode[0].decayS < slowDecay);
+}
+
+void test_hits_pull_the_beat_and_drumming_ends() {
+  static Inst in;
+  in.begin(1, 0);
+  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 240, 240);
+  TEST_ASSERT_TRUE(in.drumming);
+  uint32_t t = 2000;
+  for (int i = 0; i < 12; ++i) tapAt(in, t += 540, 60, 420);  // a little slower
+  TEST_ASSERT_TRUE(in.beatMs > 520 && in.beatMs <= 540);
+  // two bars of quiet end it
+  for (uint32_t q = 0; q <= 8 * 540 + 100; q += 50) in.update(nullptr, 0, t + 100 + q);
+  TEST_ASSERT_FALSE(in.drumming);
+  // as does a drag
+  for (int i = 0; i < 3; ++i) tapAt(in, 20000 + 500 * i, 240, 240);
+  TEST_ASSERT_TRUE(in.drumming);
+  const int at[1][2] = {{100, 100}};
+  hand(in, 21500, 300, 1, at, 120, 0);
+  TEST_ASSERT_FALSE(in.drumming);
+  TEST_ASSERT_TRUE(alive(in) > 0);  // the drag drew
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_tap_plants_and_sounds_at_once);
@@ -774,5 +902,10 @@ int main() {
   RUN_TEST(test_the_field_moves_the_macros);
   RUN_TEST(test_the_scan_line_strikes_births_and_thumps);
   RUN_TEST(test_every_body_rings_and_falls_silent);
+  RUN_TEST(test_three_steady_taps_start_the_drums_and_take_back_their_seeds);
+  RUN_TEST(test_uneven_taps_stay_seeds);
+  RUN_TEST(test_a_drum_hit_blends_the_corners_by_where_it_lands);
+  RUN_TEST(test_how_a_part_is_played_gives_its_role);
+  RUN_TEST(test_hits_pull_the_beat_and_drumming_ends);
   return UNITY_END();
 }
