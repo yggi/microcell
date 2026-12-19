@@ -105,6 +105,15 @@ struct Events {
 // What a gesture just did, for the device to say on screen
 enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw };
 
+// A finger on the field as the instrument reads it, for the device to draw: where, in which colour,
+// whether it holds (a living brush) and how hard, and whether it is part of a hand's gesture
+struct Contact {
+  int16_t x, y;
+  uint8_t colour;  // a degree
+  bool holding, gesture;
+  float pressure;
+};
+
 // One finger as the touch controller reports it, in screen pixels
 struct Finger {
   uint8_t id;
@@ -159,6 +168,7 @@ public:
     bool changed = touched;
     if (now - lastGen >= generationMs) {
       lastGen += generationMs;
+      ++steps;
       if (now - lastGen > 4 * generationMs) lastGen = now;  // a long stall: no catching up
       if (!frozen) generation(), changed = true;
     }
@@ -242,6 +252,23 @@ public:
   Did did = Did::None;  // the latest gesture's doing
   int didVersion = 0;   // changes with each
   void told(Did d) { did = d, ++didVersion; }
+  // The latest tap (a seed planted, or a glider launched): where and in which colour, and a count
+  int tapVersion = 0, tapX = 0, tapY = 0;
+  uint8_t tapColour = 0;
+  // The fingers on the field now, five at most; returns how many
+  int contacts(Contact* out) const {
+    int n = 0;
+    for (const auto& t : touches)
+      if (t.down) out[n++] = {static_cast<int16_t>(t.x), static_cast<int16_t>(t.y), t.colour, t.holding, gesture, t.pressure};
+    return n;
+  }
+  // Where the breath is, 0 to 1: its first generation (the thump) at 0, its last ending at 1
+  float breath(uint32_t now) const {
+    float within = generationMs ? static_cast<float>(now - lastGen) / generationMs : 0;
+    within = within < 0 ? 0 : within > 1 ? 1 : within;
+    return (static_cast<float>(steps % BREATH) + within) / BREATH;
+  }
+  uint32_t steps = 0;  // generations' times passed, frozen or not
   // The rate as 0 (the slowest) to 1 (the fastest), as a fader shows it, and set from one
   float rate() const {
     return std::log(static_cast<float>(MAX_GENERATION_MS) / generationMs) / std::log(static_cast<float>(MAX_GENERATION_MS) / MIN_GENERATION_MS);
@@ -431,6 +458,7 @@ private:
   bool tap(const Touch& t, uint32_t now) {
     const bool twice = now - lastTapAt < DOUBLE_TAP_MS && std::abs(t.x0 - lastTapX) < DOUBLE_TAP_SLOP &&
                        std::abs(t.y0 - lastTapY) < DOUBLE_TAP_SLOP;
+    tapX = t.x0, tapY = t.y0, tapColour = t.colour, ++tapVersion;
     if (twice) {
       glider(t.x0, t.y0, t.colour);
       lastTapAt = 0;

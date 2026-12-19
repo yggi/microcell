@@ -436,7 +436,7 @@ void test_the_grain_pool_drops_the_quietest() {
   TEST_ASSERT_TRUE(peak > 0.1f && peak < 1.0f);
 }
 
-void test_the_sound_ring_has_radial_faders_that_a_crossing_finger_leaves_be() {
+void test_the_sound_ring_has_sunray_faders_that_a_crossing_finger_leaves_be() {
   static R r;
   rings::Pick p;
   Finger f{0, 20, 470, 30};
@@ -449,37 +449,41 @@ void test_the_sound_ring_has_radial_faders_that_a_crossing_finger_leaves_be() {
   TEST_ASSERT_EQUAL_STRING("midi", r.items()[static_cast<int>(rings::Sound::Midi)].label);
   const rings::Item vol = r.items()[static_cast<int>(rings::Sound::Volume)];
   const rings::Item light = r.items()[static_cast<int>(rings::Sound::Light)];
-  auto at = [](const rings::Item& it, float deg, float dr = 0) {
-    const float a = deg / 57.2957795f;
-    return Finger{0, static_cast<int16_t>(it.x + (it.h + dr) * std::cos(a)), static_cast<int16_t>(it.y - (it.h + dr) * std::sin(a)), 30};
+  // a point `v` of the way along a ray (0 its foot, 1 its tip), `side` pixels off it
+  auto at = [](const rings::Item& it, float v, float side = 0) {
+    const float a = it.a / 57.2957795f, out = rings::RAY_FROM + v * (it.h - rings::RAY_FROM);
+    return Finger{0, static_cast<int16_t>(it.x + out * std::cos(a) - side * std::sin(a)),
+                  static_cast<int16_t>(it.y - out * std::sin(a) - side * std::cos(a)), 30};
   };
-  // crossing the volume ring on the way out: untouched
-  Finger cross = at(vol, 45);
+  // crossing the volume ray on the way to the light's: untouched
+  Finger cross = at(vol, 0.5f);
   ringStep(r, &cross, 1, 1050, p);
   TEST_ASSERT_EQUAL_INT(-1, p.fader);
-  // resting on the light ring at 81 degrees: it follows, at 0.9
-  Finger rest = at(light, 81);
+  // resting on the light's ray 0.9 of the way out: it follows
+  Finger rest = at(light, 0.9f);
   ringStep(r, &rest, 1, 1100, p);
   TEST_ASSERT_EQUAL_INT(-1, p.fader);
   ringStep(r, &rest, 1, 1300, p);
   TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Sound::Light), p.fader);
   TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.9f, p.value);
-  // along it to the bottom edge, near its outer rim: still held, at 0
-  Finger low = at(light, 1, light.w / 2 + 4);
+  // in to its foot, a little to the side: still held, at 0
+  Finger low = at(light, 0.0f, light.w / 2 + 4);
   ringStep(r, &low, 1, 1320, p);
   TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Sound::Light), p.fader);
   TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.0f, p.value);
   ringStep(r, nullptr, 0, 1400, p);
   TEST_ASSERT_TRUE(p.corner == rings::Corner::Sound);
-  // the buttons sit beyond the rings and on the screen
+  // the buttons on the screen and clear of the rays
   ringStep(r, &f, 1, 2000, p);
   ringStep(r, &f, 1, 3000, p);
-  const rings::Item outer = r.items()[rings::FADERS - 1];
   for (int i = rings::FADERS; i < r.count(); ++i) {
     const rings::Item& b = r.items()[i];
-    const float dx = static_cast<float>(b.x - outer.x), dy = static_cast<float>(outer.y - b.y);
-    TEST_ASSERT_TRUE(std::sqrt(dx * dx + dy * dy) - 44 > outer.h + outer.w / 2);
     TEST_ASSERT_TRUE(b.x - 44 >= 0 && b.x + 44 <= 480 && b.y - 44 >= 0 && b.y + 44 <= 480);
+    for (int k = 0; k < rings::FADERS; ++k) {
+      float along, across;
+      R::onRay(r.items()[k], b.x, b.y, along, across);
+      TEST_ASSERT_TRUE(std::fabs(across) > 44 + r.items()[k].w / 2 || along > r.items()[k].h + 44);
+    }
   }
 }
 
@@ -532,7 +536,7 @@ int main() {
   RUN_TEST(test_cc1_sets_the_rate_on_a_log_scale);
   RUN_TEST(test_the_shimmer_rings_on_and_falls_silent);
   RUN_TEST(test_the_grain_pool_drops_the_quietest);
-  RUN_TEST(test_the_sound_ring_has_radial_faders_that_a_crossing_finger_leaves_be);
+  RUN_TEST(test_the_sound_ring_has_sunray_faders_that_a_crossing_finger_leaves_be);
   RUN_TEST(test_a_fader_sets_the_rate_as_cc1_does);
   RUN_TEST(test_gestures_say_what_they_did);
   return UNITY_END();

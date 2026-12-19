@@ -8,7 +8,7 @@
 // vox-cell's settings, behind its corners (the touch scheme's corner rings): a finger held 1 s in a
 // corner opens that corner's ring, an arc of items around it; lifting on an item picks it, lifting
 // elsewhere picks nothing. Top left: the mood; top right: the scale; bottom left: the sound (volume
-// light and speed as radial faders round the corner, the hardware test, MIDI on H1); bottom right:
+// light and speed as rays from the corner (sunrays), the hardware test, MIDI on H1); bottom right:
 // the scenes (lift on a slot to load it, rest on it 1.5 s to keep the field there). A fader follows
 // the finger once it has rested
 // on it ENGAGE_MS, so a finger crossing it on the way elsewhere leaves it be. A finger in a corner is kept from the field until it is clearly not
@@ -20,14 +20,15 @@ enum class Corner : uint8_t { None, Mood, Scale, Sound, Scenes };
 enum class Sound : uint8_t { Volume, Light, Speed, Test, Midi };
 static constexpr int FADERS = 3;  // the sound ring's first three items
 
-// A button (a circle round x, y), or a radial fader (w > 0: a quarter ring round the corner x, y, h its
-// middle radius, w its width; 0 along the bottom edge, 1 up the side)
+// A button (a circle round x, y), or a fader (w > 0): a ray from the corner x, y at `a` degrees up off
+// the bottom edge, from RAY_FROM to h pixels out, w wide; 0 at its inner end, 1 at its outer
 struct Item {
   const char* label;
   int16_t x, y;
-  int16_t w = 0, h = 0;
+  int16_t w = 0, h = 0, a = 0;
   bool fader() const { return w > 0; }
 };
+static constexpr int RAY_FROM = 150;  // the rays' feet, far enough out that they never touch
 
 // What a lift did
 struct Pick {
@@ -65,7 +66,7 @@ public:
       if (hot != was) restSince = now, changed = true, keepProgress = 0, engaged = false;
       if (hot >= 0 && items_[hot].fader() && (engaged || now - restSince >= ENGAGE_MS)) {
         engaged = true;
-        const float v = arcValue(items_[hot], mine->x, mine->y);
+        const float v = rayValue(items_[hot], mine->x, mine->y);
         pick.fader = hot, pick.value = v < 0 ? 0 : v > 1 ? 1 : v;
       }
       if (corner_ == Corner::Scenes && hot >= 0 && !kept) {
@@ -144,14 +145,13 @@ private:
     int cx, cy;
     cornerPoint(cx, cy);
     if (c == Corner::Sound) {
-      // three quarter rings round the corner, the buttons beyond them
-      static constexpr int16_t RADII[FADERS] = {150, 225, 300};
-      for (int i = 0; i < FADERS; ++i) items_[i] = {labels[i], static_cast<int16_t>(cx), static_cast<int16_t>(cy), FADER_W, RADII[i]};
-      static constexpr float BUTTON_R = 395, ANGLES[2] = {22, 68};
-      for (int i = 0; i < 2; ++i) {
-        const float a = ANGLES[i] / 57.2957795f;
-        items_[FADERS + i] = {labels[FADERS + i], static_cast<int16_t>(cx + BUTTON_R * std::cos(a)), static_cast<int16_t>(cy - BUTTON_R * std::sin(a))};
-      }
+      // three rays from the corner, the buttons up the side
+      static constexpr int16_t ANGLES[FADERS] = {10, 33, 56};
+      for (int i = 0; i < FADERS; ++i) items_[i] = {labels[i], static_cast<int16_t>(cx), static_cast<int16_t>(cy), FADER_W, RAY_TO, ANGLES[i]};
+      static constexpr float BUTTON_A = 76 / 57.2957795f, BUTTON_R[2] = {200, 340};
+      for (int i = 0; i < 2; ++i)
+        items_[FADERS + i] = {labels[FADERS + i], static_cast<int16_t>(cx + BUTTON_R[i] * std::cos(BUTTON_A)),
+                              static_cast<int16_t>(cy - BUTTON_R[i] * std::sin(BUTTON_A))};
       return;
     }
     const float sx = cx ? -1.0f : 1.0f, sy = cy ? -1.0f : 1.0f;  // into the screen
@@ -166,7 +166,7 @@ private:
       items_[i] = {labels[i], static_cast<int16_t>(cx + sx * r * std::cos(a)), static_cast<int16_t>(cy + sy * r * std::sin(a))};
     }
   }
-  static constexpr int16_t FADER_W = 56;
+  static constexpr int16_t FADER_W = 44, RAY_TO = 400;
 
   void close() {
     corner_ = Corner::None;
@@ -179,9 +179,9 @@ private:
     for (int i = 0; i < count_; ++i) {
       const Item& it = items_[i];
       if (!it.fader()) continue;
-      const float dx = static_cast<float>(x - it.x), dy = static_cast<float>(it.y - y), r = std::sqrt(dx * dx + dy * dy);
-      const float v = arcValue(it, x, y);
-      if (std::fabs(r - it.h) <= it.w / 2 + FADER_SLOP && v > -0.06f && v < 1.06f) return i;
+      float along, across;
+      onRay(it, x, y, along, across);
+      if (std::fabs(across) <= it.w / 2 + FADER_SLOP && along > RAY_FROM - FADER_SLOP && along < it.h + FADER_SLOP) return i;
     }
     int best = -1, bestD = HIT * HIT;
     for (int i = 0; i < count_; ++i) {
@@ -193,10 +193,17 @@ private:
   }
 
 public:
-  // Where (x, y) lies along a radial fader: 0 at the bottom edge, 1 up the side (beyond: past them)
-  static float arcValue(const Item& it, int x, int y) {
+  // (x, y) in a ray's terms: pixels out along it from the corner, and off it to the side
+  static void onRay(const Item& it, int x, int y, float& along, float& across) {
+    const float a = it.a / 57.2957795f, ux = std::cos(a), uy = std::sin(a);
     const float dx = static_cast<float>(x - it.x), dy = static_cast<float>(it.y - y);
-    return std::atan2(dy, std::fabs(dx)) * (2.0f / 3.14159265f);
+    along = dx * ux + dy * uy, across = -dx * uy + dy * ux;
+  }
+  // Where (x, y) lies along a fader: 0 at its inner end, 1 at its outer (beyond: past them)
+  static float rayValue(const Item& it, int x, int y) {
+    float along, across;
+    onRay(it, x, y, along, across);
+    return (along - RAY_FROM) / (it.h - RAY_FROM);
   }
 
 private:

@@ -58,7 +58,9 @@ The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch cont
 
 - **A cell's colour is its note**: a degree of the scale (pentatonic minor on D), drawn on the family's pitch wheel (`mc::color::note`). Its row band is its register (four bands of six rows, D2 to D5, low at the bottom), its column its place left to right, its age how bright it sounds.
 - **The field starts empty**; the first touch plants the first seed. A cell grows from nothing when it is born and shrinks away when it dies, over about half a generation.
-- **Hints**: the top line says each gesture's doing as it happens (a glider, a living brush, the rate, the key, exhale, frozen), and while nothing touches it for 12 s (and at the start), the gestures one by one.
+- **The cells breathe**: they swell and settle with the breath (six generations), with a quick lift on its first, the field's edge a little behind its middle.
+- **Touch shows**: a ring under each finger in the colour it paints (larger as a held finger presses; white in a hand's gesture), a ripple where a tap lands.
+- **Hints**, in a word on the top line: each gesture's doing as it happens (glider, brush, the rate, the key, exhale, frozen), the name of the item under a finger in a corner, and, while nothing touches for 12 s (and at the start), a ghost hand showing the gestures one by one. The corners' items are icons: the moods' (flower, waves, maze, drops, coral), each scale on the pitch wheel in its colours, kept scenes as small fields.
 - **Each generation** (0.9 s, six to a 5.4 s breath) the living cells are counted into notes (a degree in a band); the twelve heaviest get the pad's voices, each gliding to its note's level (from its cell count), filter (young cells brighter) and pan.
 - **Tap**: plants five to seven cells around the finger in the colour of the nearest living cell (or the next of the scale on an empty spot), and sounds at once.
 - **Drag**: paints the cells the finger crosses in one colour; a fast stroke sparkles (opens the filters for a second).
@@ -77,7 +79,7 @@ Once a second finger lands, the contact is a gesture of the hand until every fin
 | --- | --- |
 | Top left | The mood: a rule and its sound. **garden** (B3/S23, Conway's: drones, pulses, melodies; glass grains), **tide** (B36/S23, HighLife: replicators, longer echoes, more shimmer), **moss** (B3/S12345, a maze: deep held drones, few bell grains), **rain** (B2/S, Seeds: no pad, bells high and plucks low, no pulse), **coral** (B35678/S5678, Diamoeba: swelling chords) |
 | Top right | The scale: pentatonic minor (the default) or major, dorian, lydian, whole tone; each cell keeps its degree |
-| Bottom left | Three radial faders round the corner, vol, light and speed (0 along the bottom edge, full up the side; rest on one 0.15 s and it follows the finger, so crossing it on the way out leaves it be; light runs from `BL_FLOOR` up, speed from 4 s to 0.25 s a generation), test (the hardware test), midi (MIDI on H1 on or off, below) |
+| Bottom left | Three faders as sunrays from the corner, vol, light and speed (0 at a ray's foot, full at its tip; rest on one 0.15 s and it follows the finger, so crossing it on the way out leaves it be; light runs from `BL_FLOOR` up, speed from 4 s to 0.25 s a generation), test (the hardware test), midi (MIDI on H1 on or off, below) |
 | Bottom right | Eight scenes in Preferences (`scene0`..`scene7`: the cells, mood, scale, key and rate): lift on a slot to load it; rest on it 1.5 s (a ring fills round it) to keep the field there |
 
 Mood, scale, volume, light (`bright`, percent) and MIDI are kept across restarts. If the sound can't start, the field's bottom line says why.
