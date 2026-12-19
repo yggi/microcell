@@ -12,6 +12,9 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <Wire.h>
+#include <esp_heap_caps.h>
+
+#include <new>
 
 #include <microcell/ota/tag.h>
 
@@ -112,7 +115,10 @@ void setup() {
   board::backlight(1023);
   touch.begin(Wire, board::TOUCH_SDA, board::TOUCH_SCL);
   if (!prefs.getBool("test", false)) {
-    player = new play::Play();
+    // in internal RAM: the I2S driver refuses a callback context in PSRAM (CONFIG_I2S_ISR_IRAM_SAFE),
+    // and a plain new of anything over 4 KB lands there (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL)
+    void* mem = heap_caps_malloc(sizeof(play::Play), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    player = mem ? new (mem) play::Play() : new play::Play();
     player->prefs = &prefs;
     player->enterTest = [] {
       prefs.putBool("test", true);

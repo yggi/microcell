@@ -6,10 +6,14 @@
 // and settings in Preferences, and MIDI on UART0 (H1's RXD and TXD, the serial console's pins: while
 // MIDI is on, the console is off).
 #include <Arduino.h>
+#include <algorithm>
+#include <cstring>
 #include <Preferences.h>
 #include <freertos/FreeRTOS.h>
 
+#include <esp_heap_caps.h>
 #include <esp_timer.h>
+#include <new>
 #include <microcell/in/gt911.h>
 #include <microcell/midi.h>
 #include <microcell/out/audio_i2s.h>
@@ -48,23 +52,30 @@ struct Play {
   rings::Rings<board::W> rings;
   Preferences* prefs = nullptr;
   void (*enterTest)() = nullptr;
-  uint8_t light = 4;  // of LIGHTS: the backlight
-  static constexpr int LIGHTS = 5;
+  uint8_t light = 100;  // the backlight, percent above BL_FLOOR
+  bool soundDirty = false;  // a fader moved: kept in Preferences once the ring closes
   bool drawnOnce = false;
+  bool ringDrawn = false;  // the open ring's overlay is on the screen
+  uint8_t under[instrument::CELLS] = {};  // cells an overlay's item covers (the field doesn't draw them)
+  int faderDrawn[2] = {-1, -1};
   int keyDrawn = 0;  // the key the colours were made for
 
   bool begin(uint32_t seed) {
     in.begin(seed);
     if (prefs) {
       volumePct = prefs->getUChar("vol", 25);
-      light = prefs->getUChar("light", LIGHTS - 1) % LIGHTS;
+      // percent ("bright"); before the faders, five steps ("light", 0 to 4)
+      light = prefs->isKey("bright") ? prefs->getUChar("bright", 100) : static_cast<uint8_t>(prefs->getUChar("light", 4) % 5 * 25);
+      if (light > 100) light = 100;
       in.setMood(prefs->getUChar("mood", 0));
       in.setScale(prefs->getUChar("scale", 0));
       if (prefs->getBool("midi", false)) setMidi(true);
     }
     board::backlight(duty());
     colours();
-    engine = new Engine();
+    // internal RAM, as its comment says: a plain new of its size would land in PSRAM, too slow for the sound
+    void* mem = heap_caps_malloc(sizeof(Engine), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    engine = mem ? new (mem) Engine() : new Engine();
     engine->begin();
     publish();
     if (!out.begin(48000, board::I2S_BCK, board::I2S_WS, board::I2S_DOUT, BLOCK, 8)) return false;
@@ -81,14 +92,18 @@ struct Play {
     instrument::Finger field[5];
     rings::Pick pick;
     const int k = rings.update(fingers, fingerCount, now, field, pick);
+    if (pick.fader >= 0) fade(static_cast<rings::Sound>(pick.fader), pick.value);
     if (pick.corner != rings::Corner::None && pick.index >= 0) act(pick);
+    if (soundDirty && rings.open() == rings::Corner::None) {
+      soundDirty = false;
+      if (prefs) prefs->putUChar("vol", volumePct), prefs->putUChar("bright", light);
+    }
     if (midi) midiIn();
     if (in.update(field, k, now)) publish();
     ring(in.takeEvents(), now);
     if (midi) midiDue(now);
     in.life.fade(36);
-    if (rings.open() != rings::Corner::None) drawRing(d);
-    else draw(d);
+    draw(d);
   }
 
   // MIDI on H1 (UART0 at 31250), or the console back (115200)
@@ -118,7 +133,7 @@ struct Play {
   }
   static constexpr uint32_t BLOCK_US = 1333;
 
-  uint16_t duty() const { return static_cast<uint16_t>(board::BL_FLOOR + (1023 - board::BL_FLOOR) * light / (LIGHTS - 1)); }
+  uint16_t duty() const { return static_cast<uint16_t>(board::BL_FLOOR + (1023 - board::BL_FLOOR) * light / 100); }
 
 private:
   static constexpr size_t BLOCK = 64;  // 1.33 ms at 48 kHz
@@ -149,17 +164,12 @@ private:
         break;
       case rings::Corner::Sound:
         switch (static_cast<rings::Sound>(p.index)) {
-          case rings::Sound::Quieter: volumePct = volumePct >= 5 ? volumePct - 5 : 0; break;
-          case rings::Sound::Louder: volumePct = volumePct <= 95 ? volumePct + 5 : 100; break;
-          case rings::Sound::Dimmer: light = light ? light - 1 : 0; break;
-          case rings::Sound::Brighter: light = light < LIGHTS - 1 ? light + 1 : light; break;
           case rings::Sound::Test:
             if (enterTest) enterTest();
             break;
           case rings::Sound::Midi: setMidi(!midi); break;
+          default: break;  // the faders: set as they moved
         }
-        board::backlight(duty());
-        if (prefs) prefs->putUChar("vol", volumePct), prefs->putUChar("light", light);
         break;
       case rings::Corner::Scenes: {
         char key[8];
@@ -178,47 +188,6 @@ private:
       default: break;
     }
     publish();
-  }
-
-  // An open ring: the field set aside (it lives on, unseen), the items on the ground
-  void drawRing(lgfx::LGFX_Device& d) {
-    if (!rings.takeChanged()) {
-      // only the keeping arc grows
-      const int h = rings.hotItem();
-      if (h >= 0 && rings.open() == rings::Corner::Scenes && rings.keeping() > 0) {
-        const rings::Item& it = rings.items()[h];
-        d.fillArc(it.x, it.y, 54, 50, -90, -90 + static_cast<int>(360 * rings.keeping()), TFT_WHITE);
-      }
-      return;
-    }
-    d.startWrite();
-    d.fillScreen(ground);
-    const rings::Item* it = rings.items();
-    const rings::Corner c = rings.open();
-    int current = -1;
-    if (c == rings::Corner::Mood) current = in.moodIndex;
-    if (c == rings::Corner::Scale) current = in.scaleIndex;
-    if (c == rings::Corner::Sound && midi) current = static_cast<int>(rings::Sound::Midi);
-    d.setFont(&fonts::Font2);
-    d.setTextDatum(lgfx::middle_center);
-    for (int i = 0; i < rings.count(); ++i) {
-      const bool hot = i == rings.hotItem();
-      const int r = hot ? 44 : 36;
-      bool filled = true;
-      if (c == rings::Corner::Scenes && prefs) {
-        char key[8];
-        std::snprintf(key, sizeof(key), "scene%d", i);
-        filled = prefs->getBytesLength(key) == sizeof(instrument::Scene);
-      }
-      const uint16_t col = colour565[i % in.scale.count][2][hot ? 15 : 10];
-      if (filled) d.fillCircle(it[i].x, it[i].y, r, col);
-      else d.drawCircle(it[i].x, it[i].y, r, col), d.drawCircle(it[i].x, it[i].y, r - 1, col);
-      if (i == current) d.drawCircle(it[i].x, it[i].y, r + 5, TFT_WHITE), d.drawCircle(it[i].x, it[i].y, r + 6, TFT_WHITE);
-      d.setTextColor(TFT_WHITE);
-      d.drawString(it[i].label, it[i].x, it[i].y);
-    }
-    d.endWrite();
-    drawnOnce = false;  // closed, the field is drawn whole again
   }
 
   // A generation's grains and thump to the audio task; with MIDI on, its births out as notes
@@ -295,22 +264,132 @@ private:
     portEXIT_CRITICAL(&lock);
   }
 
+  // A fader's value set: the volume or the light, at once
+  void fade(rings::Sound f, float v) {
+    const uint8_t pct = static_cast<uint8_t>(v * 100.0f + 0.5f);
+    if (f == rings::Sound::Volume && pct != volumePct) volumePct = pct, soundDirty = true;
+    if (f == rings::Sound::Light && pct != light) light = pct, soundDirty = true, board::backlight(duty());
+  }
+
+  // The field, and an open ring's items over it: the field lives on beneath, dimmed, the cells under
+  // an item left to the item's plate. Only what changed is drawn (the panel shows each write).
   void draw(lgfx::LGFX_Device& d) {
-    const int C = Inst::CELL;
-    // a new key: every cell in its new colour; after a ring: every cell
-    const bool all = in.keyVersion != keyDrawn || !drawnOnce;
+    const bool open = rings.open() != rings::Corner::None;
+    const bool ringChanged = rings.takeChanged();
+    bool all = in.keyVersion != keyDrawn || !drawnOnce;
     if (in.keyVersion != keyDrawn) colours();
-    rings.takeChanged();
+    if (open != ringDrawn) {  // opened or closed: the field again, dimmed or whole
+      std::memset(under, 0, sizeof(under));
+      if (open) cover();
+      ringDrawn = open, all = true;
+      faderDrawn[0] = faderDrawn[1] = -1;
+    }
     d.startWrite();
-    if (!drawnOnce) d.fillScreen(ground), drawnOnce = true;
+    if (!drawnOnce) {
+      d.fillScreen(ground), drawnOnce = true;
+      if (!out.running()) {  // say why it is silent where it can be seen
+        d.setFont(&fonts::Font2);
+        d.setTextDatum(lgfx::bottom_center);
+        d.setTextColor(TFT_WHITE, ground);
+        char why[96];
+        std::snprintf(why, sizeof(why), "no sound: %s", out.error());
+        d.drawString(why, board::W / 2, board::H - 4);
+      }
+    }
+    const int C = Inst::CELL;
     for (int i = 0; i < instrument::CELLS; ++i) {
-      if (!all && !in.life.changed[i]) continue;
+      if ((!all && !in.life.changed[i]) || under[i]) continue;
       const int x = (i % instrument::COLS) * C, y = (i / instrument::COLS) * C;
-      const int k = (in.life.glow[i] * (in.age[i] >= 8 ? 13 : 16)) >> 8;
-      d.fillRect(x + 1, y + 1, C - 2, C - 2,
-                 colour565[in.life.hue[i] % instrument::MAX_DEGREES][Inst::bandOf(i / instrument::COLS)][k > 15 ? 15 : k]);
+      int k = (in.life.glow[i] * (in.age[i] >= 8 ? 13 : 16)) >> 8;
+      if (k > 15) k = 15;
+      if (open) k >>= 1;  // beneath an overlay, at half light
+      d.fillRect(x + 1, y + 1, C - 2, C - 2, colour565[in.life.hue[i] % instrument::MAX_DEGREES][Inst::bandOf(i / instrument::COLS)][k]);
+    }
+    if (open) {
+      if (all || ringChanged) drawItems(d);
+      else drawFaders(d, false);
+      // the keeping arc grows on a rested scene slot
+      const int h = rings.hotItem();
+      if (h >= 0 && rings.open() == rings::Corner::Scenes && rings.keeping() > 0) {
+        const rings::Item& it = rings.items()[h];
+        d.fillArc(it.x, it.y, 54, 50, -90, -90 + static_cast<int>(360 * rings.keeping()), TFT_WHITE);
+      }
     }
     d.endWrite();
+  }
+
+  // An item's plate: whole cells round it, the field kept off them
+  static void plate(const rings::Item& it, int& x0, int& y0, int& x1, int& y1) {
+    const int C = Inst::CELL;
+    const int hw = it.fader() ? it.w / 2 + 10 : 58, top = it.fader() ? it.h / 2 + 30 : 58, bottom = it.fader() ? it.h / 2 + 10 : 58;
+    x0 = std::max(0, (it.x - hw) / C), x1 = std::min(instrument::COLS - 1, (it.x + hw) / C);
+    y0 = std::max(0, (it.y - top) / C), y1 = std::min(instrument::ROWS - 1, (it.y + bottom) / C);
+  }
+  void cover() {
+    for (int i = 0; i < rings.count(); ++i) {
+      int x0, y0, x1, y1;
+      plate(rings.items()[i], x0, y0, x1, y1);
+      for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) under[y * instrument::COLS + x] = 1;
+    }
+  }
+
+  void drawItems(lgfx::LGFX_Device& d) {
+    const int C = Inst::CELL;
+    const rings::Item* it = rings.items();
+    const rings::Corner c = rings.open();
+    int current = -1;
+    if (c == rings::Corner::Mood) current = in.moodIndex;
+    if (c == rings::Corner::Scale) current = in.scaleIndex;
+    if (c == rings::Corner::Sound && midi) current = static_cast<int>(rings::Sound::Midi);
+    d.setFont(&fonts::Font2);
+    d.setTextDatum(lgfx::middle_center);
+    for (int i = 0; i < rings.count(); ++i) {
+      int x0, y0, x1, y1;
+      plate(it[i], x0, y0, x1, y1);
+      d.fillRect(x0 * C, y0 * C, (x1 - x0 + 1) * C, (y1 - y0 + 1) * C, ground);
+      if (it[i].fader()) continue;
+      const bool hot = i == rings.hotItem();
+      const int r = hot ? 44 : 36;
+      bool filled = true;
+      if (c == rings::Corner::Scenes && prefs) {
+        char key[8];
+        std::snprintf(key, sizeof(key), "scene%d", i);
+        filled = prefs->getBytesLength(key) == sizeof(instrument::Scene);
+      }
+      const uint16_t col = colour565[i % in.scale.count][2][hot ? 15 : 10];
+      if (filled) d.fillCircle(it[i].x, it[i].y, r, col);
+      else d.drawCircle(it[i].x, it[i].y, r, col), d.drawCircle(it[i].x, it[i].y, r - 1, col);
+      if (i == current) d.drawCircle(it[i].x, it[i].y, r + 5, TFT_WHITE), d.drawCircle(it[i].x, it[i].y, r + 6, TFT_WHITE);
+      d.setTextColor(TFT_WHITE);
+      d.drawString(it[i].label, it[i].x, it[i].y);
+    }
+    drawFaders(d, true);
+  }
+
+  // The sound ring's faders: a bar filled to its value, its value over it; drawn when it moved
+  void drawFaders(lgfx::LGFX_Device& d, bool force) {
+    if (rings.open() != rings::Corner::Sound) return;
+    const int values[2] = {volumePct, light};
+    for (int f = 0; f < 2; ++f) {
+      if (!force && faderDrawn[f] == values[f]) continue;
+      faderDrawn[f] = values[f];
+      const rings::Item& it = rings.items()[f];
+      const bool hot = rings.hotItem() == f;
+      const uint16_t col = colour565[f * 2 % in.scale.count][2][hot ? 15 : 11];
+      const int x = it.x - it.w / 2, y = it.y - it.h / 2, fill = it.h * values[f] / 100;
+      d.fillRoundRect(x, y, it.w, it.h - fill, 8, ground);
+      d.fillRoundRect(x, y + it.h - fill, it.w, fill, 8, col);
+      d.drawRoundRect(x, y, it.w, it.h, 8, col);
+      d.drawRoundRect(x + 1, y + 1, it.w - 2, it.h - 2, 7, col);
+      char label[16];
+      std::snprintf(label, sizeof(label), "%s %d%%", it.label, values[f]);
+      d.setFont(&fonts::Font2);
+      d.setTextDatum(lgfx::bottom_center);
+      d.setTextColor(TFT_WHITE, ground);
+      d.fillRect(it.x - it.w / 2 - 10, y - 26, it.w + 20, 22, ground);
+      d.drawString(label, it.x, y - 6);
+    }
   }
 
   static void task(void* arg) {

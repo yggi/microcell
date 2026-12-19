@@ -436,22 +436,52 @@ void test_the_grain_pool_drops_the_quietest() {
   TEST_ASSERT_TRUE(peak > 0.1f && peak < 1.0f);
 }
 
-void test_the_sound_ring_has_six_items_none_touching() {
+void test_the_sound_ring_has_faders_that_a_crossing_finger_leaves_be() {
   static R r;
   rings::Pick p;
   Finger f{0, 20, 470, 30};
   ringStep(r, &f, 1, 0, p);
   ringStep(r, &f, 1, 1000, p);
   TEST_ASSERT_TRUE(r.open() == rings::Corner::Sound);
-  TEST_ASSERT_EQUAL_INT(6, r.count());
+  TEST_ASSERT_EQUAL_INT(4, r.count());
+  const rings::Item vol = r.items()[static_cast<int>(rings::Sound::Volume)];
+  const rings::Item light = r.items()[static_cast<int>(rings::Sound::Light)];
+  TEST_ASSERT_TRUE(vol.fader() && light.fader());
   TEST_ASSERT_EQUAL_STRING("midi", r.items()[static_cast<int>(rings::Sound::Midi)].label);
+  // crossing the volume fader quickly on the way to the light: the volume isn't touched
+  Finger on{0, vol.x, static_cast<int16_t>(vol.y), 30};
+  ringStep(r, &on, 1, 1050, p);
+  TEST_ASSERT_EQUAL_INT(-1, p.fader);
+  // resting on the light fader near its top: it follows, top = 1, bottom = 0
+  Finger top{0, light.x, static_cast<int16_t>(light.y - light.h / 2 + 30), 30};
+  ringStep(r, &top, 1, 1100, p);
+  TEST_ASSERT_EQUAL_INT(-1, p.fader);
+  ringStep(r, &top, 1, 1300, p);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Sound::Light), p.fader);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.9f, p.value);
+  Finger low{0, light.x, static_cast<int16_t>(light.y + light.h / 2 + 5), 30};  // just below: still held, at 0
+  ringStep(r, &low, 1, 1320, p);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Sound::Light), p.fader);
+  TEST_ASSERT_EQUAL_FLOAT(0, p.value);
+  // lifted on the fader: nothing to pick but the value already set
+  ringStep(r, nullptr, 0, 1400, p);
+  TEST_ASSERT_TRUE(p.corner == rings::Corner::Sound);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Sound::Light), p.index);
+  // no two items meet, all on the screen
+  ringStep(r, &f, 1, 2000, p);
+  ringStep(r, &f, 1, 3000, p);
   for (int i = 0; i < r.count(); ++i) {
     const rings::Item& a = r.items()[i];
-    TEST_ASSERT_TRUE(a.x >= 36 && a.x < 480 - 36 && a.y >= 36 && a.y < 480 - 36);  // on the screen
+    const int ra = a.fader() ? 0 : 44;
+    const int ax0 = a.x - (a.fader() ? a.w / 2 : ra), ax1 = a.x + (a.fader() ? a.w / 2 : ra);
+    const int ay0 = a.y - (a.fader() ? a.h / 2 : ra), ay1 = a.y + (a.fader() ? a.h / 2 : ra);
+    TEST_ASSERT_TRUE(ax0 >= 0 && ax1 <= 480 && ay0 >= 0 && ay1 <= 480);
     for (int j = i + 1; j < r.count(); ++j) {
       const rings::Item& b = r.items()[j];
-      const int dx = a.x - b.x, dy = a.y - b.y;
-      TEST_ASSERT_TRUE(dx * dx + dy * dy > 88 * 88);  // two hot items' circles don't meet
+      const int rb = b.fader() ? 0 : 44;
+      const int bx0 = b.x - (b.fader() ? b.w / 2 : rb), bx1 = b.x + (b.fader() ? b.w / 2 : rb);
+      const int by0 = b.y - (b.fader() ? b.h / 2 : rb), by1 = b.y + (b.fader() ? b.h / 2 : rb);
+      TEST_ASSERT_TRUE(ax1 < bx0 || bx1 < ax0 || ay1 < by0 || by1 < ay0);
     }
   }
 }
@@ -480,6 +510,6 @@ int main() {
   RUN_TEST(test_cc1_sets_the_rate_on_a_log_scale);
   RUN_TEST(test_the_shimmer_rings_on_and_falls_silent);
   RUN_TEST(test_the_grain_pool_drops_the_quietest);
-  RUN_TEST(test_the_sound_ring_has_six_items_none_touching);
+  RUN_TEST(test_the_sound_ring_has_faders_that_a_crossing_finger_leaves_be);
   return UNITY_END();
 }
