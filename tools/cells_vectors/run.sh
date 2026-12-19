@@ -25,6 +25,10 @@ if ! python3 "$root/devices/voxcell/tools/cells_instruments.py" "$cells/fixtures
 fi
 g++ -std=c++17 -O2 -Wall -Wextra -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/runner"
 "$work/runner" "$cells/fixtures/native"
+# the same as a board builds it (float, its pitch and level drawn per block: render.h MC_CELLS_FAST), to -70 dB
+g++ -std=c++17 -O2 -Wall -Wextra -DMC_CELLS_REAL=float -DMC_CELLS_FAST=1 -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/fast"
+"$work/fast" "$cells/fixtures/native"
 # microcell's own cases (r2.json): the forms no seed instrument uses, rendered by cells at the tag and checked the same way
 node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/r2.ts" "$cells" "$work/r2" > /dev/null
 "$work/runner" "$work/r2"
+"$work/fast" "$work/r2"
