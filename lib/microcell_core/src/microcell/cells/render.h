@@ -614,8 +614,9 @@ class Network {
   }
   real step(real x) {
     static constexpr real HALF_ROOT_HALF = static_cast<real>(1 / 1.4142135623730951 / 2);
-    real o[8];
-    for (int k = 0; k < 8; k++) o[k] = lines_[k][at_[k]] * gains_[k];
+    // (each line read once: its out is both what the matrix mixes and what the sum takes)
+    real o[8], out[8];
+    for (int k = 0; k < 8; k++) out[k] = o[k] = lines_[k][at_[k]] * gains_[k];
     for (int h = 1; h < 8; h *= 2)
       for (int i = 0; i < 8; i += 2 * h)
         for (int j = i; j < i + h; j++) {
@@ -624,10 +625,9 @@ class Network {
           o[j + h] = a - b;
         }
     real y = 0;
+    for (int k = 0; k < 8; k += 2) y += out[k], y -= out[k + 1];
     for (int k = 0; k < 8; k++) {
       auto& line = lines_[k];
-      const real out = line[at_[k]] * gains_[k];
-      y += k % 2 ? -out : out;
       line[at_[k]] = x + o[k] * HALF_ROOT_HALF;
       if (++at_[k] == line.size()) at_[k] = 0;
     }
@@ -674,7 +674,6 @@ class Synth {
     spec_ = spec;
     master_ = master;
     rate_ = rate;
-    perFrame_ = 1 / rate;
     Auto::slack() = NOTE_SLACK / rate;
     notes_.clear();
     returns_.clear();
@@ -853,6 +852,11 @@ class Synth {
 
  private:
   struct Mod;
+  // A track drawn straight from `frame` on, `slope` a frame (MC_CELLS_FAST).
+  struct Line {
+    long frame;
+    float value, slope;
+  };
   struct Note {
     long start = 0;
     double at = 0, end = 0, gateEnd = 0, peak = 0, left = 1, right = 1, freq = 0;
@@ -869,6 +873,10 @@ class Synth {
     long lastFrame = 0;
     float inc = 0;
     uint32_t inc32 = 0, phase32 = 0;
+    float envOff = 0, envGate = 0, envSlack = 0, envAttack = 0, envTau = 1, envRelTau = 1, envPeak = 0, envSustain = 0, envAtGate = 0;
+    bool envDecays = false;
+    std::vector<Line> semisLines, levelLines;
+    size_t semisAt = 0, levelAt = 0;
   };
   // A filter of the voice: its cutoff and Q, and its stages for each channel (two biquads under 24db, a ladder for a
   // ladder low-pass); the right channel's only where a compressor reads both.
@@ -1137,17 +1145,23 @@ class Synth {
 
 #if MC_CELLS_FAST
   // envelopeAt in float: the S3's FPU has an exp for floats, and none for doubles.
-  static float fastEnvelopeAt(const Note& n, double t) {
-    const float peak = static_cast<float>(n.peak), attack = static_cast<float>(n.env.attack), decay = static_cast<float>(n.env.decay);
-    const float sustain = peak * static_cast<float>(n.env.sustain);
-    auto open = [&](double w) {
-      if (w < -Auto::slack()) return 0.0f;
-      const float u = static_cast<float>(std::max(0.0, w));
-      if (u < attack) return peak * u / attack;
-      return decay > 0 ? sustain + (peak - sustain) * std::exp(-(u - attack) / (decay / 3)) : sustain;
-    };
-    if (t < n.gateEnd) return open(t - n.at);
-    return open(n.gateEnd - n.at) * std::exp(-static_cast<float>(t - n.gateEnd) / (std::max(static_cast<float>(n.env.release), 0.005f) / 3));
+  // envelopeAt in float and in frames: `u` frames after the note's start (render.ts's open), and at frame `f`.
+  static float fastOpen(const Note& n, float u) {
+    if (u < -n.envSlack) return 0.0f;
+    u = std::max(0.0f, u);
+    if (u < n.envAttack) return n.envPeak * u / n.envAttack;
+    return n.envDecays ? n.envSustain + (n.envPeak - n.envSustain) * std::exp(-(u - n.envAttack) / n.envTau) : n.envSustain;
+  }
+  static float fastEnvelopeAt(const Note& n, long f) {
+    const float since = static_cast<float>(f - n.start);  // (frames since its first: exact in a float for 5 minutes)
+    if (since < n.envGate) return fastOpen(n, since - n.envOff);
+    return n.envAtGate * std::exp(-(since - n.envGate) / n.envRelTau);
+  }
+  // A line's value at frame `f`: the one of `lines` it falls in (`at`, the one it was in last, moves on).
+  static float lineAt(const std::vector<Line>& lines, size_t* at, long f) {
+    while (*at + 1 < lines.size() && lines[*at + 1].frame <= f) ++*at;
+    const Line& l = lines[*at];
+    return l.value + l.slope * static_cast<float>(f - l.frame);
   }
 
   // A note's frames where a span drawn straight would cut a corner: its attack's peak, its gate's end, and each event
@@ -1164,6 +1178,37 @@ class Synth {
     if (n.level) n.level->eventsIn(-inf, inf, add);
     std::sort(n.corners.begin(), n.corners.end());
     n.lastFrame = static_cast<long>(std::ceil(n.end * rate_));
+    // (its envelope in frames from its first, in float: a span reads it with no double)
+    const double r = rate_;
+    n.envOff = static_cast<float>(static_cast<double>(n.start) - n.at * r);
+    n.envGate = static_cast<float>(n.gateEnd * r - static_cast<double>(n.start));
+    n.envSlack = static_cast<float>(Auto::slack() * r);
+    n.envAttack = static_cast<float>(n.env.attack * r);
+    n.envTau = static_cast<float>(n.env.decay * r / 3);
+    n.envRelTau = static_cast<float>(std::max(n.env.release, 0.005) * r / 3);
+    n.envPeak = static_cast<float>(n.peak);
+    n.envSustain = static_cast<float>(n.peak * n.env.sustain);
+    n.envDecays = n.env.decay > 0;
+    n.envAtGate = fastOpen(n, n.envGate - n.envOff);
+    // (its pitch and level as straight lines between its corners, read from copies of their tracks, so the tracks'
+    // own reading moves on as it did)
+    auto lines = [&](const Auto* track, std::vector<Line>* out) {
+      out->clear();
+      if (!track) return;
+      Auto copy = *track;
+      std::vector<long> bounds{n.start};
+      for (long c : n.corners)
+        if (c > bounds.back() && c < n.lastFrame) bounds.push_back(c);
+      bounds.push_back(std::max(n.lastFrame, bounds.back() + 1));
+      for (size_t i = 0; i + 1 < bounds.size(); i++) {
+        const long a = bounds[i], b = bounds[i + 1];
+        const double va = copy.at(static_cast<double>(a) / r), vb = b - a > 1 ? copy.at(static_cast<double>(b - 1) / r) : va;
+        out->push_back({a, static_cast<float>(va), b - a > 1 ? static_cast<float>((vb - va) / static_cast<double>(b - 1 - a)) : 0.0f});
+      }
+    };
+    lines(n.semis.get(), &n.semisLines);
+    lines(n.level.get(), &n.levelLines);
+    n.semisAt = n.levelAt = 0;
     n.inc = static_cast<float>(n.freq / rate_ * 4294967296.0);
     n.inc32 = static_cast<uint32_t>(static_cast<int64_t>(n.freq / rate_ * 4294967296.0));
   }
@@ -1189,12 +1234,11 @@ class Synth {
   // Frames [a, b) of a note: its pitch and level read at its first frame and its last (never past it, where a turn
   // may lay events yet), drawn straight between, in float.
   void fastSpan(Note& n, long a, long b, long blockStart, real* dry, real* dryR) {
-    const double ta = static_cast<double>(a) * perFrame_, tb = static_cast<double>(b - 1) * perFrame_;
-    auto level = [&](double t) { return fastEnvelopeAt(n, t) * (n.level ? static_cast<float>(n.level->at(t)) : 1.0f); };
+    auto level = [&](long f) { return fastEnvelopeAt(n, f) * (n.levelLines.empty() ? 1.0f : lineAt(n.levelLines, &n.levelAt, f)); };
     const bool one = b - a <= 1;
     const float frames = one ? 1.0f : static_cast<float>(b - 1 - a);
-    float amp = level(ta);
-    const float dAmp = one ? 0.0f : (level(tb) - amp) / frames;
+    float amp = level(a);
+    const float dAmp = one ? 0.0f : (level(b - 1) - amp) / frames;
     const float left = static_cast<float>(n.left), right = static_cast<float>(n.right);
     if (noise_) {
       const size_t size = noise_->size();
@@ -1230,14 +1274,14 @@ class Synth {
       phase += step;
       amp += dAmp;
     };
-    if (!n.semis) {
+    if (n.semisLines.empty()) {
       // (its pitch holds: the step is the note's own, its table found once)
       if (!n.table && n.tableHz < 0) n.table = tableFor(wave, n.freq, rate_), n.tableHz = n.freq;
       table = n.table;
       for (long f = a; f < b; f++) frame(f, n.inc32);
     } else {
       // (a pitch moving by semitones moves its frequency by a constant ratio a frame: drawn so, it is exact between corners)
-      const float sa = static_cast<float>(n.semis->at(ta)), sb = one ? sa : static_cast<float>(n.semis->at(tb));
+      const float sa = lineAt(n.semisLines, &n.semisAt, a), sb = one ? sa : lineAt(n.semisLines, &n.semisAt, b - 1);
       const float up = std::exp2(sa / 12.0f);
       table = fastTable(wave, static_cast<float>(n.freq) * up);
       float inc = n.inc * up;
@@ -1354,7 +1398,7 @@ class Synth {
   }
 
   VoiceSpec spec_;
-  double rate_ = 48000, master_ = BUILTIN_POSTGAIN, perFrame_ = 1.0 / 48000;
+  double rate_ = 48000, master_ = BUILTIN_POSTGAIN;
   const Wave* wave_ = nullptr;
   const std::vector<float>* noise_ = nullptr;
   std::vector<Shaper> grit_;
