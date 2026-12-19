@@ -103,7 +103,7 @@ public:
     if (voiceReady) {
       const double at = seconds();
       const auto turn = [&](int l, const char* cell, float v, float& was) {
-        if (std::fabs(v - was) < 0.004f) return;
+        if (std::fabs(v - was) < 0.01f) return;  // (a turn relays every note it touches: not for less)
         layer[l].knob(cell, v, at);
         was = v;
       };

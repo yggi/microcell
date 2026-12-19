@@ -1,11 +1,11 @@
 &vox from (&bloom, &glow, &weight, &grit)
 &vox range=C1..C7 [&body * .3, &sub * .5 * &weight, &glass * .14]
-&body s=saw..square * &grit loop=261.6255653005986 lpf=180..5200 * &bloom lpq=1..6 * &grit env=&swell
+&body s=saw loop=261.6255653005986 lpf=180..5200 * &bloom lpq=1..8 * &grit env=&swell
 &sub s=sine loop=130.8127826502993 env=&swell
 &glass s=tri loop=523.2511306011972 lpf=300..9000 * &glow env=&shine
 &bloom .4
 &glow .3
 &weight .5
 &grit .1
-&swell map=adsr attack=.05..2.5 * &bloom decay=1.5 sustain=.85 release=4
-&shine map=adsr 1.2 3 .5 5
+&swell map=adsr attack=.05..2.5 * &bloom decay=1.5 sustain=.85 release=2
+&shine map=adsr 1.2 3 .5 2.5
