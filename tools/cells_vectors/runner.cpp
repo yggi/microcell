@@ -250,7 +250,12 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
 
 // ---- renders: one key pressed at 0 and let go at the vector's release, the left channel against cells' own
 
-constexpr double WITHIN = -80;  // dB: the difference's RMS under the reference's
+// dB: the difference's RMS under the reference's; a board's build (MC_CELLS_FAST, in float) is held to -70
+#if MC_CELLS_FAST
+constexpr double WITHIN = -70;
+#else
+constexpr double WITHIN = -80;
+#endif
 
 struct Renders {
   int tried = 0, within = 0, refused = 0, off = 0, unchecked = 0;
