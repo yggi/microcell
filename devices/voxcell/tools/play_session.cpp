@@ -2,8 +2,9 @@
 // the engine, written as a WAV, with the field as PPM frames at a few moments, to hear and see the
 // mapping before it is flashed.
 //   g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/play_session.cpp -o /tmp/play_session
-//   /tmp/play_session out/ [mood]   (session.wav or session-<mood>.wav, field-<s>.ppm; mood a name of
+//   /tmp/play_session out/ [mood] [voice notes, 0-8]   (session.wav or session-<mood>.wav, field-<s>.ppm; mood a name of
 //   instrument::MOODS, garden by default)
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -80,7 +81,11 @@ int main(int argc, char** argv) {
   for (int m = 0; m < instrument::MOOD_COUNT; ++m)
     if (mood == instrument::MOODS[m].name) in.setMood(m);
   pal.build(in);
-  engine.begin();
+  const char* why = nullptr;
+  if (!engine.begin(&why)) std::fprintf(stderr, "no voice: %s\n", why);
+  if (argc > 3) engine.setVoiceNotes(std::atoi(argv[3]));
+  engine.clock = [] { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
+  const uint64_t began = engine.clock();
   engine.mood(in.mood());
   size_t nextMidi = 0;
   int grains = 0, pulses = 0;
@@ -129,6 +134,9 @@ int main(int argc, char** argv) {
     engine.render(buf, block);
     bench::toPcm(buf, pcm.data() + f * 2, block, 0.9f);
   }
+  const double took = static_cast<double>(engine.clock() - began);
+  std::printf("%s: %u voice notes pressed (%d at most), the voice %.1f%% of the sound's time on this computer (%.1f ms a second of sound)\n", mood.c_str(),
+              static_cast<unsigned>(engine.presses), engine.notesOfVoice(), 100.0 * engine.voiceUsSum / took, took / 1000.0 / seconds);
   const std::string wav = dir + (argc > 2 ? "/session-" + mood + ".wav" : "/session.wav");
   FILE* out = std::fopen(wav.c_str(), "wb");
   if (!out) return 1;

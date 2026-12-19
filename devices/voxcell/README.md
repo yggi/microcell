@@ -86,6 +86,7 @@ Mood, scale, volume, light (`bright`, percent) and MIDI are kept across restarts
 
 **Births, shimmer and the breath** (step 4):
 
+- **The voice**: over the pads, the loudest notes (four by default) are played by a cells instrument, [`voice/vox.cells`](voice/vox.cells), read from its bytecode by microcell's cells library at the pads' 24 kHz: a body (a saw that leans to a square), a sub an octave down and a triangle glass an octave up, each a layer pressed for the note. Its pad voice fades out as the voice takes the note, and costs nothing while silent. Its macros: **bloom** (the body's filter and attack), **glow** (the glass's brightness), **grit** (square and resonance), **weight** (the sub's share) and **air** (the reverb's length and wet around the mood's). `tools/voice.sh` writes `src/voice_cells.h` from it with yggi/cells at microcell's pin; CI checks it is current. Edit `vox.cells` (Cell studio plays it as it is), run `tools/voice.sh`, build.
 - **Every birth rings**: the cells the rule gives birth to each play a short grain an octave over their pad note (two sines, one modulating the other: glass, a bell, or a pluck in the lower two bands of rain), at most eight a generation (chosen at random, the rest dropped), spread over its first two thirds; a crowd of births rings softer each. Twelve grains sound at once at most; a new one takes the quietest's place.
 - **The reverb shimmers**: a share of its feedback comes back an octave up (a two-tap pitch shifter on the delay lines' common part, mixed at equal power, high- and low-passed so nothing low or steady goes round again), so the tails rise as they fade; how much is the mood's.
 - **The breath's first generation thumps**: a soft low sine (the key's root an octave under the lowest band), falling an octave into its pitch, as loud as the field is busy (silent under 24 cells, full at 164).
@@ -98,7 +99,7 @@ Mood, scale, volume, light (`bright`, percent) and MIDI are kept across restarts
 g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/play_session.cpp -o /tmp/play_session && /tmp/play_session /tmp rain
 ```
 
-Serial: `vol N` (0-100, kept), `load` (the sound task's mean and worst block since the last `load`, of the 1333 µs a block may take), `test` restarts into the hardware test (as the bottom-left ring's test does). The test's header's left plays again.
+Serial: `vol N` (0-100, kept), `load` (the sound task's mean and worst block since the last `load`, of the 1333 µs a block may take; the voice's share of it; how many of its notes sound; what the screen's loop was doing in the worst block: drawing, saving to Preferences, or idle, and whether the voice pressed a note in it), `voice N` (0-8, kept as `voice`: how many of the loudest notes the voice plays; 0 the pads alone), `test` restarts into the hardware test (as the bottom-left ring's test does). The test's header's left plays again.
 
 ## The test
 

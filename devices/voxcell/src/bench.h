@@ -77,6 +77,7 @@ public:
   // can't tell they don't alias. The envelope moves by one step a block (its turn at the top
   // clamped once a block), so the loop has no branch but the saws' resets.
   VOX_HOT void render(float* __restrict out, size_t n) {
+    if (lvl == 0.0f && lvlTarget == 0.0f) return;  // silent by its level (vox-cell's voice plays its note): no cost
     const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
     float p0 = phase[0], p1 = phase[1], p2 = phase[2];
     const float d0 = dt[0], d1 = dt[1], d2 = dt[2];

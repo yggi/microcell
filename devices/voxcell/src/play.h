@@ -47,6 +47,10 @@ struct Play {
   volatile bool eventsFresh = false;
   // the audio task's time a block, for "load"
   volatile uint32_t loadSumUs = 0, loadWorstUs = 0, loadBlocks = 0;
+  enum Doing : uint8_t { IDLE, DRAWING, SAVING };
+  volatile uint8_t doing = IDLE, worstDoing = IDLE;  // what the loop does now; did in the worst block
+  volatile bool worstPressed = false;
+  volatile int voiceNotesWanted = -1;  // a new count for the voice, taken by the audio task
   bool midi = false;  // MIDI on UART0 at 31250 (prefs "midi"); the console at 115200 when off
   volatile uint8_t volumePct = 40;
   instrument::Finger fingers[5];
@@ -106,7 +110,9 @@ struct Play {
     // internal RAM, as its comment says: a plain new of its size would land in PSRAM, too slow for the sound
     void* mem = heap_caps_malloc(sizeof(Engine), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     engine = mem ? new (mem) Engine() : new Engine();
-    engine->begin();
+    engine->clock = [] { return static_cast<uint64_t>(esp_timer_get_time()); };
+    if (!engine->begin(&voiceWhy)) voiceWhy = voiceWhy ? voiceWhy : "the voice didn't start";
+    if (prefs) engine->setVoiceNotes(prefs->getUChar("voice", 4));
     publish();
     if (!out.begin(48000, board::I2S_BCK, board::I2S_WS, board::I2S_DOUT, BLOCK, 8)) return false;
     xTaskCreatePinnedToCore(task, "sound", 8192, this, configMAX_PRIORITIES - 2, nullptr, 1);
@@ -123,11 +129,13 @@ struct Play {
     rings::Pick pick;
     const int k = rings.update(fingers, fingerCount, now, field, pick);
     if (pick.fader >= 0) fade(static_cast<rings::Sound>(pick.fader), pick.value);
+    doing = SAVING;
     if (pick.corner != rings::Corner::None && pick.index >= 0) act(pick);
     if (soundDirty && rings.open() == rings::Corner::None) {
       soundDirty = false;
       if (prefs) prefs->putUChar("vol", volumePct), prefs->putUChar("bright", light);
     }
+    doing = IDLE;
     if (midi) midiIn();
     if (in.update(field, k, now)) publish();
     ring(in.takeEvents(), now);
@@ -138,7 +146,9 @@ struct Play {
     const uint32_t rate = 256u * dt / (in.generationMs * 45 / 100 + 1);
     in.life.fade(static_cast<uint8_t>(rate < 6 ? 6 : rate > 160 ? 160 : rate));
     hints(now, fingerCount > 0);
+    doing = DRAWING;
     draw(d, now);
+    doing = IDLE;
   }
 
   // MIDI on H1 (UART0 at 31250), or the console back (115200)
@@ -160,12 +170,30 @@ struct Play {
     if (prefs) prefs->putBool("midi", on);
   }
 
-  // The audio task's load since the last call: its mean and worst block, in microseconds of BLOCK_US
-  void load(uint32_t& meanUs, uint32_t& worstUs) {
+  // The audio task's load since the last call: its mean and worst block, in microseconds of BLOCK_US; the voice's
+  // mean share of a block; what the loop was doing when the worst block came, and whether the voice pressed in it
+  struct Load {
+    uint32_t meanUs, worstUs, voiceUs;
+    const char* worstWhile;
+    bool worstPressed;
+    int voiceNotes, voiceSounding;
+  };
+  Load load() {
     const uint32_t n = loadBlocks;
-    meanUs = n ? loadSumUs / n : 0, worstUs = loadWorstUs;
+    static const char* const DOING[] = {"idle", "drawing", "saving"};
+    Load l{n ? loadSumUs / n : 0, loadWorstUs, n && engine ? engine->voiceUsSum / n : 0, DOING[worstDoing % 3], worstPressed,
+           engine ? engine->notesOfVoice() : 0, engine ? engine->voiceSounding() : 0};
     loadSumUs = 0, loadWorstUs = 0, loadBlocks = 0;
+    if (engine) engine->voiceUsSum = 0;
+    return l;
   }
+  // The voice's notes (0: the pads alone), kept in prefs "voice"
+  void setVoiceNotes(int k) {
+    if (!engine) return;
+    voiceNotesWanted = k;
+    if (prefs) prefs->putUChar("voice", static_cast<uint8_t>(k));
+  }
+  const char* voiceWhy = nullptr;  // why the voice didn't start (null: it did)
   static constexpr uint32_t BLOCK_US = 1333;
 
   uint16_t duty() const { return static_cast<uint16_t>(board::BL_FLOOR + (1023 - board::BL_FLOOR) * light / 100); }
@@ -522,6 +550,10 @@ private:
         char why[96];
         std::snprintf(why, sizeof(why), "no sound: %s", out.error());
         d.drawString(why, board::W / 2, board::H - 2);
+      } else if (voiceWhy) {
+        char why[96];
+        std::snprintf(why, sizeof(why), "no voice: %s", voiceWhy);
+        d.drawString(why, board::W / 2, board::H - 2);
       }
     }
     const float breath = in.breath(now);
@@ -709,12 +741,14 @@ private:
         p.engine->set(t);
         if (m != mood) p.engine->mood(instrument::MOODS[m]), mood = m;
       }
+      if (p.voiceNotesWanted >= 0) p.engine->setVoiceNotes(p.voiceNotesWanted), p.voiceNotesWanted = -1;
+      const uint32_t presses = p.engine->presses;
       const int64_t t0 = esp_timer_get_time();
       p.engine->render(mix, BLOCK);
       bench::toPcm(mix, pcm, BLOCK, p.volumePct / 100.0f);
       const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - t0);
       p.loadSumUs = p.loadSumUs + us, p.loadBlocks = p.loadBlocks + 1;
-      if (us > p.loadWorstUs) p.loadWorstUs = us;
+      if (us > p.loadWorstUs) p.loadWorstUs = us, p.worstDoing = p.doing, p.worstPressed = p.engine->presses != presses;
       p.out.write(pcm, BLOCK);
     }
   }

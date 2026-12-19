@@ -73,6 +73,7 @@ jobs:
         with:
           node-version: 22
       - run: tools/cells_vectors/run.sh
+      - run: devices/voxcell/tools/voice.sh --check  # vox-cell's voice: its bytecode written by cells at the pin, current
 
   companion-golden:
     # Companion is being split into components (tools/companion_golden): one scripted session on

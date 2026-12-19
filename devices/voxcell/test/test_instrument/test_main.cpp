@@ -395,6 +395,51 @@ void test_cc1_sets_the_rate_on_a_log_scale() {
   TEST_ASSERT_TRUE(in.generationMs > 850 && in.generationMs < 950);  // near the default
 }
 
+// The cells voice (voice/vox.cells): it reads, takes the loudest targets (up to its count), the pads let those go,
+// it sounds, follows a target's new pitch, and lets go what falls silent; at 0 notes the pads play alone.
+void test_the_voice_takes_the_loudest_notes() {
+  static Engine e;
+  e = Engine{};
+  const char* why = nullptr;
+  TEST_ASSERT_TRUE_MESSAGE(e.begin(&why), why ? why : "");
+  TEST_ASSERT_TRUE(e.hasVoice());
+  e.mood(MOODS[0]);
+  e.setVoiceNotes(2);
+  Target t[VOICES];
+  for (int v = 0; v < 4; ++v) t[v].note = static_cast<int8_t>(v), t[v].pitch = 50.0f + 4 * v, t[v].level = 0.2f + 0.2f * v;
+  e.set(t);
+  TEST_ASSERT_EQUAL(2, e.voiceSounding());
+  TEST_ASSERT_EQUAL_UINT32(2, e.presses);
+  static float buf[128];
+  float peak = 0;
+  for (int b = 0; b < 48000 / 64; ++b) {
+    e.render(buf, 64);
+    for (float v : buf) {
+      TEST_ASSERT_TRUE(std::isfinite(v));
+      peak = std::fabs(v) > peak ? std::fabs(v) : peak;
+    }
+  }
+  TEST_ASSERT_TRUE(peak > 0.01f);
+  TEST_ASSERT_TRUE(e.pad.voice[3].level() < 0.01f);  // the two loudest (2, 3) are the voice's: their pads faded
+  TEST_ASSERT_TRUE(e.pad.voice[3].level() < e.pad.voice[0].level());
+  t[3].pitch = 61;  // a new note: let go and pressed again
+  e.set(t);
+  TEST_ASSERT_EQUAL_UINT32(3, e.presses);
+  t[2].level = 0;  // silent: let go, the next loudest taken
+  e.set(t);
+  TEST_ASSERT_EQUAL(2, e.voiceSounding());
+  TEST_ASSERT_EQUAL_UINT32(4, e.presses);
+  e.setVoiceNotes(0);
+  TEST_ASSERT_EQUAL(0, e.voiceSounding());
+  Engine::Macros m;
+  m.grit = 0.9f, m.air = 1;
+  e.macros(m);  // turns the knobs live
+  for (int b = 0; b < 48000 / 64; ++b) {
+    e.render(buf, 64);
+    for (float v : buf) TEST_ASSERT_TRUE(std::isfinite(v));
+  }
+}
+
 void test_the_shimmer_rings_on_and_falls_silent() {
   // every mood's reverb, a full generation's grains and a thump: the tail falls, never grows
   for (int m = 0; m < MOOD_COUNT; ++m) {
@@ -539,5 +584,6 @@ int main() {
   RUN_TEST(test_the_sound_ring_has_sunray_faders_that_a_crossing_finger_leaves_be);
   RUN_TEST(test_a_fader_sets_the_rate_as_cc1_does);
   RUN_TEST(test_gestures_say_what_they_did);
+  RUN_TEST(test_the_voice_takes_the_loudest_notes);
   return UNITY_END();
 }

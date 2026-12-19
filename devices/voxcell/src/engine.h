@@ -3,15 +3,25 @@
 #include <cstddef>
 #include <cstring>
 
+#include <microcell/cells/bytecode.h>
+#include <microcell/cells/parser.h>
+#include <microcell/cells/press.h>
+#include <microcell/cells/render.h>
+
 #include "bench.h"
 #include "grains.h"
 #include "instrument.h"
+#include "voice_cells.h"
 
 // vox-cell's sound: the instrument's twelve targets played by the bench's pad voices (at 24 kHz,
 // upsampled once) into its reverb, with the births' grains and the breath's thump beside them (into
 // the same upsampler and reverb, whose shimmer lifts the grains' tails an octave). Each voice glides to its target's level and pan; a voice is
 // retuned when its target's pitch moves: another note (which the instrument gives it once faded),
 // or a new key or scale.
+// Over the pads, the voice: voice/vox.cells, a cells instrument (yggi/cells) played by microcell's bytecode
+// interpreter at the pads' 24 kHz, its three layers (body, sub, glass) pressed for each of the loudest `voiceNotes`
+// targets, its macros (bloom, glow, grit as its knobs; weight as the sub's share of its mix, as vox.cells' mix writes
+// it; air as the reverb's length and wet) set by `macros`.
 // Pure: the device's audio task and tools/play_session.cpp call it a block at a time.
 namespace voxcell {
 
@@ -19,7 +29,20 @@ class Engine {
 public:
   static constexpr size_t MAX_BLOCK = bench::Pad<instrument::VOICES>::MAX_BLOCK;
 
-  void begin() {
+  // The five macros, each 0 to 1 (voice_cells::MACROS' order)
+  struct Macros {
+    float bloom = 0.4f, air = 0.6f, glow = 0.3f, weight = 0.5f, grit = 0.1f;
+  };
+  static constexpr int LAYERS = 3;
+  static constexpr int MAX_NOTES = 8;  // the voice's notes at most (voiceNotes: 0 to this)
+
+  // False (with `why`) where the voice can't be read: the pads play on without it.
+  bool begin(const char** why = nullptr) {
+    beginPads();
+    return beginVoice(why);
+  }
+
+  void beginPads() {
     for (int v = 0; v < instrument::VOICES; ++v) {
       auto& pv = pad.voice[v];
       pv.setTimes(0.05f, 0.05f);  // the gate opens at once; the level does the shaping
@@ -32,20 +55,86 @@ public:
     pad.reverb.decay = 0.9f, pad.reverb.mix = 0.5f;
   }
 
+  // The voice's layers from its bytecode (the first time builds the interpreter's wave tables: seconds on the S3, so on
+  // core 1 before the sound starts)
+  bool beginVoice(const char** why) {
+    mc::cells::bytecode::Bytecode b;
+    mc::cells::Parser parser;
+    if (!b.read(voice_cells::BYTECODE, sizeof(voice_cells::BYTECODE)) || !parser.parse(b)) {
+      if (why) *why = "the voice's bytecode doesn't read";
+      return false;
+    }
+    for (int l = 0; l < LAYERS; ++l) {
+      mc::cells::Press press;
+      mc::cells::VoiceSpec spec;
+      if (!press.press(parser.cells, voice_cells::LAYERS[l], 0, &note[l], &spec) || !layer[l].begin(spec, bench::VRATE, 1)) {
+        if (why) *why = "a layer of the voice doesn't press";
+        return false;
+      }
+    }
+    voiceReady = true;
+    macros(Macros{});
+    return true;
+  }
+
   // The latest targets: applied at the next block
+  // (a target the voice plays fades from the pads: the voice is its sound, and a silent pad voice costs nothing)
   void set(const instrument::Target* t) {
+    bool onVoice[instrument::VOICES] = {};
+    if (voiceReady) {
+      voice(t);
+      for (const auto& sl : slot)
+        if (sl.target >= 0) onVoice[sl.target] = true;
+    }
     for (int v = 0; v < instrument::VOICES; ++v) {
       auto& pv = pad.voice[v];
       // a new note, or the same note in a new key or scale: retuned in place
       if (t[v].note >= 0 && t[v].pitch != pitch[v]) pv.setNote(t[v].pitch), pitch[v] = t[v].pitch;
-      pv.setLevel(t[v].note >= 0 ? t[v].level * GAIN : 0, t[v].tau);
+      pv.setLevel(t[v].note >= 0 && !onVoice[v] ? t[v].level * GAIN : 0, onVoice[v] ? PAD_HANDOVER : t[v].tau);
       pv.setPan(t[v].pan);
       if (std::fabs(t[v].cutoff - cutoff[v]) > 0.005f) pv.setFilter(t[v].cutoff, 0.2f), cutoff[v] = t[v].cutoff;
     }
   }
 
+  // The macros: the voice's knobs from the next block, air on the reverb around the mood's
+  void macros(const Macros& m) {
+    macro = m;
+    if (voiceReady) {
+      const double at = seconds();
+      const auto turn = [&](int l, const char* cell, float v, float& was) {
+        if (std::fabs(v - was) < 0.004f) return;
+        layer[l].knob(cell, v, at);
+        was = v;
+      };
+      turn(0, "bloom", m.bloom, turned[0]);
+      turn(0, "grit", m.grit, turned[1]);
+      turn(2, "glow", m.glow, turned[2]);
+    }
+    airReverb();
+  }
+  const Macros& macros() const { return macro; }
+
+  // How many of the loudest targets the voice plays (0: the pads alone): its cost on the S3 grows with it
+  void setVoiceNotes(int n) {
+    voiceNotes = n < 0 ? 0 : n > MAX_NOTES ? MAX_NOTES : n;
+    for (int s = voiceNotes; s < MAX_NOTES; ++s) letGo(s);
+  }
+  int notesOfVoice() const { return voiceNotes; }
+  bool hasVoice() const { return voiceReady; }
+  // The voice's notes sounding now (held keys)
+  int voiceSounding() const {
+    int k = 0;
+    for (const auto& sl : slot) k += sl.target >= 0;
+    return k;
+  }
+
   // A mood's reverb
-  void mood(const instrument::Mood& m) { pad.reverb.decay = m.decay, pad.reverb.mix = m.wet, pad.reverb.shimmer = m.shimmer; }
+  void mood(const instrument::Mood& m) {
+    moodNow = m;
+    hasMood = true;
+    pad.reverb.shimmer = m.shimmer;
+    airReverb();
+  }
 
   // What a generation rang, from now (its grains each after their delay)
   void ring(const instrument::Events& e) {
@@ -61,15 +150,117 @@ public:
     pad.render(out, n, [this](float* half, size_t m) {
       grain.render(half, m);
       grain.pulse.render(half, m);
+      if (voiceReady) renderVoice(half, m);
     });
   }
+
+  // (the host's clock in microseconds, to time the voice: "load"; null: untimed)
+  uint64_t (*clock)() = nullptr;
+  volatile uint32_t voiceUsSum = 0;  // the voice's time since the host last cleared it
+  volatile uint32_t presses = 0;     // the voice's notes pressed so far
 
   static constexpr int GRAINS = 12;  // sounding at once: a generation's eight, and the last ones' tails
   bench::Pad<instrument::VOICES> pad;
   grains::Grains<GRAINS> grain;
 
+  // The voice's share of each layer (vox.cells' mix: body .3, sub .5 * weight, glass .14) and its level beside the pads
+  static constexpr float BODY = 0.3f, SUB = 0.5f, GLASS = 0.14f, VOICE_GAIN = 1.1f;
+  static constexpr float VOICE_ON = 0.12f;   // a target's level from which the voice takes it
+  static constexpr float VOICE_OFF = 0.04f;  // and under which it lets it go
+  static constexpr float PAD_HANDOVER = 1.0f;  // seconds a pad voice fades by as the voice takes its note
+
 private:
   static constexpr float GAIN = 0.35f;  // twelve full voices stay under the soft clip's knee
+  struct Slot {
+    int target = -1;  // the target it plays (-1: free)
+    float pitch = 0;
+    int key[LAYERS] = {};
+  };
+
+  double seconds() const { return static_cast<double>(frames) / bench::VRATE; }
+
+  void airReverb() {
+    const float decay = hasMood ? moodNow.decay : 0.9f, wet = hasMood ? moodNow.wet : 0.5f;
+    const float a = macro.air - 0.5f;  // around the mood's own
+    pad.reverb.decay = std::fmin(0.96f, std::fmax(0.7f, decay + 0.1f * a));
+    pad.reverb.mix = std::fmin(0.85f, std::fmax(0.1f, wet * (1.0f + 1.2f * a)));
+  }
+
+  void letGo(int s) {
+    Slot& sl = slot[s];
+    if (sl.target < 0) return;
+    const double at = seconds();
+    for (int l = 0; l < LAYERS; ++l)
+      if (sl.key[l]) layer[l].release(sl.key[l], at);
+    sl.target = -1;
+  }
+
+  void pressSlot(int s, int v, const instrument::Target& t) {
+    Slot& sl = slot[s];
+    sl.target = v, sl.pitch = t.pitch;
+    const double at = seconds(), freq = 440.0 * std::pow(2.0, (t.pitch - 69.0) / 12.0);
+    const float lv = t.level * (hasMood ? moodNow.level : 1.0f);
+    for (int l = 0; l < LAYERS; ++l) {
+      mc::cells::Pressed n = note[l];
+      n.at = at, n.freq = freq * (note[l].freq / note[0].freq);  // (each layer at its own octave over the body)
+      n.level = lv * lv;
+      sl.key[l] = layer[l].press(n);
+    }
+    presses = presses + 1;
+  }
+
+  // The loudest targets on the voice: a slot keeps its target while it sounds at its pitch; a free slot takes the
+  // loudest target left over VOICE_ON
+  void voice(const instrument::Target* t) {
+    if (hasMood && moodNow.level < 0.05f) {  // a mood without the pads (rain): nor the voice
+      for (int s = 0; s < MAX_NOTES; ++s) letGo(s);
+      return;
+    }
+    bool taken[instrument::VOICES] = {};
+    for (int s = 0; s < voiceNotes; ++s) {
+      Slot& sl = slot[s];
+      if (sl.target < 0) continue;
+      const auto& tt = t[sl.target];
+      if (tt.note < 0 || tt.level < VOICE_OFF || tt.pitch != sl.pitch) letGo(s);
+      else taken[sl.target] = true;
+    }
+    for (int s = 0; s < voiceNotes; ++s) {
+      if (slot[s].target >= 0) continue;
+      int best = -1;
+      for (int v = 0; v < instrument::VOICES; ++v)
+        if (!taken[v] && t[v].note >= 0 && t[v].level >= VOICE_ON && (best < 0 || t[v].level > t[best].level)) best = v;
+      if (best < 0) break;
+      taken[best] = true;
+      pressSlot(s, best, t[best]);
+    }
+  }
+
+  // m frames of the voice at VRATE, mono, onto both channels of `half`
+  VOX_HOT void renderVoice(float* __restrict half, size_t m) {
+    const uint64_t t0 = clock ? clock() : 0;
+    float* b = scratch;
+    const float share[LAYERS] = {BODY, SUB * macro.weight, GLASS};
+    std::memset(sum, 0, m * sizeof(float));
+    for (int l = 0; l < LAYERS; ++l) {
+      layer[l].render(b, static_cast<long>(m));
+      const float g = share[l] * VOICE_GAIN;
+      for (size_t i = 0; i < m; ++i) sum[i] += g * b[i];
+    }
+    for (size_t i = 0; i < m; ++i) half[2 * i] += sum[i], half[2 * i + 1] += sum[i];
+    frames += m;
+    if (clock) voiceUsSum = voiceUsSum + static_cast<uint32_t>(clock() - t0);
+  }
+
+  bool voiceReady = false, hasMood = false;
+  int voiceNotes = 4;
+  instrument::Mood moodNow{};
+  Macros macro;
+  float turned[3] = {-1, -1, -1};
+  mc::cells::render::Synth layer[LAYERS];
+  mc::cells::Pressed note[LAYERS];
+  Slot slot[MAX_NOTES];
+  uint64_t frames = 0;
+  float scratch[MAX_BLOCK / 2], sum[MAX_BLOCK / 2];
   static constexpr float GRAIN_GAIN = 0.3f, PULSE_GAIN = 0.8f;
   float pitch[instrument::VOICES] = {};
   float cutoff[instrument::VOICES] = {};
