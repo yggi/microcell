@@ -515,20 +515,20 @@ struct CellsCheck : Check<Gfx> {
     }
     // each instrument: a note, and its voice's own work; notes that fit half a core, as eight-note voices
     int worst = -1, worstFit = 0;
-    char each[160] = "";
+    // (the detail holds 95 characters: each instrument by its first four letters, a note's and its voice's share)
+    char each[80] = "";
     size_t used = 0;
     for (int i = 0; i < audio.cellsCount; ++i) {
       const float one = audio.cells[i].us[0] / 1e6f, eight = audio.cells[i].us[1] / 1e6f;  // of a core
       const float note = (eight - one) / 7, voice = std::max(0.0f, one - note);
       const int fit = note > 0 ? static_cast<int>(0.5f / (note + voice / 8)) : 0;
       if (worst < 0 || fit < worstFit) worst = i, worstFit = fit;
-      used += std::snprintf(each + used, sizeof(each) - std::min(used, sizeof(each)), "%s%s %.2f%%/%.2f%%", i ? ", " : "",
-                            cells_instruments::ALL[i].id, note * 100, voice * 100);
+      used += std::snprintf(each + used, sizeof(each) - std::min(used, sizeof(each)), " %.4s %.1f/%.1f", cells_instruments::ALL[i].id, note * 100, voice * 100);
       used = std::min(used, sizeof(each) - 1);
     }
-    char d[256];
-    std::snprintf(d, sizeof(d), "%d notes of %s in 50%% (a note/its voice of a core: %s; set up %u ms)", worstFit,
-                  worst < 0 ? "none" : cells_instruments::ALL[worst].id, each, static_cast<unsigned>(audio.cellsSetupMs));
+    char d[96];
+    std::snprintf(d, sizeof(d), "%d notes of %.12s; note/voice %%:%s; %u ms", worstFit, worst < 0 ? "none" : cells_instruments::ALL[worst].id, each,
+                  static_cast<unsigned>(audio.cellsSetupMs));
     s.set(*this, worst >= 0 && worstFit >= 24 ? Status::Pass : Status::Fail, d);  // a pad's 12 voices, twice over
   }
   void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {

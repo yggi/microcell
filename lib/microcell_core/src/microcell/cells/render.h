@@ -380,6 +380,20 @@ class Biquad {
     // (a cutoff that holds still keeps its coefficients: the same numbers, without a cosine, a sine and a power)
     if (freq == freq_ && q == q_ && rate == rate_) return;
     freq_ = freq, q_ = q, rate_ = rate;
+#if MC_CELLS_FAST
+    // (in float: a moving cutoff sets these every block, and the S3 has no double cosine)
+    const float f = std::min(std::max(static_cast<float>(freq), 1.0f), static_cast<float>(rate) / 2 - 1);
+    const float w0 = 2 * static_cast<float>(PI_RAD) * f / static_cast<float>(rate);
+    const float c = std::cos(w0), sn = std::sin(w0);
+    const float alpha = type_ == Bandpass ? sn / (2 * std::max(static_cast<float>(q), 1e-4f)) : sn / (2 * std::pow(10.0f, static_cast<float>(q) / 20));
+    const float a0 = 1 + alpha;
+    a1_ = static_cast<real>(-2 * c / a0);
+    a2_ = static_cast<real>((1 - alpha) / a0);
+    const float b0 = (type_ == Bandpass ? alpha : type_ == Lowpass ? (1 - c) / 2 : (1 + c) / 2) / a0;
+    b0_ = static_cast<real>(b0);
+    b1_ = static_cast<real>((type_ == Bandpass ? 0 : type_ == Lowpass ? 1 - c : -(1 + c)) / a0);
+    b2_ = type_ == Bandpass ? -b0_ : b0_;
+#else
     const double f = std::min(std::max(freq, 1.0), rate / 2 - 1);
     const double w0 = 2 * PI_RAD * f / rate;
     const double c = std::cos(w0);
@@ -391,6 +405,7 @@ class Biquad {
     b0_ = static_cast<real>(b0);
     b1_ = static_cast<real>((type_ == Bandpass ? 0 : type_ == Lowpass ? 1 - c : -(1 + c)) / a0);
     b2_ = type_ == Bandpass ? -b0_ : b0_;
+#endif
   }
   real run(real x) {
     const real y = b0_ * x + z1_;
@@ -616,6 +631,7 @@ class Synth {
     spec_ = spec;
     master_ = master;
     rate_ = rate;
+    perFrame_ = 1 / rate;
     Auto::slack() = NOTE_SLACK / rate;
     notes_.clear();
     returns_.clear();
@@ -725,6 +741,9 @@ class Synth {
     Auto::by() = 0;
     size_t i = notes_.size();
     while (i > 0 && notes_[i - 1].at > n.at) i--;
+#if MC_CELLS_FAST
+    fastCorners(n);
+#endif
     notes_.insert(notes_.begin() + static_cast<long>(i), std::move(n));
     if (e.held) {
       held_ = {e.at, me, env.release};
@@ -746,6 +765,9 @@ class Synth {
         n.gateEnd = held_.at + std::max(0.02, d);
         n.end = n.gateEnd + n.env.release * 4 + 0.05;
       }
+#if MC_CELLS_FAST
+    for (auto& n : notes_) fastCorners(n);  // (its tracks closed: their corners where they now are)
+#endif
   }
 
   // The voice's knobs (decision 123), each its cell and the number written for it.
@@ -797,8 +819,13 @@ class Synth {
     std::unique_ptr<Mod> fm;
     double phase = 0;
     long grain = 0;
-    const float* table = nullptr;  // (MC_CELLS_FAST: its table, for the pitch `tableHz`)
+    // (MC_CELLS_FAST: its table, for the pitch `tableHz`; its corners and last frame; its step as 32 bits of a lap)
+    const float* table = nullptr;
     double tableHz = -1;
+    std::vector<long> corners;
+    long lastFrame = 0;
+    float inc = 0;
+    uint32_t inc32 = 0, phase32 = 0;
   };
   // A filter of the voice: its cutoff and Q, and its stages for each channel (two biquads under 24db, a ladder for a
   // ladder low-pass); the right channel's only where a compressor reads both.
@@ -1080,39 +1107,51 @@ class Synth {
     return open(n.gateEnd - n.at) * std::exp(-static_cast<float>(t - n.gateEnd) / (std::max(static_cast<float>(n.env.release), 0.005f) / 3));
   }
 
-  // A note's frames [a, b) of a block, split where its envelope turns (the attack's peak, the gate's end), so a corner
-  // is never drawn straight across.
+  // A note's frames where a span drawn straight would cut a corner: its attack's peak, its gate's end, and each event
+  // of its pitch's and level's tracks; and its last frame. Found when it is pressed and when it is let go (what moves
+  // its tracks), so a block reads them as frames, with no double.
+  void fastCorners(Note& n) const {
+    auto frameOf = [&](double t) { return static_cast<long>(std::ceil(t * rate_ - 1e-9)); };
+    n.corners.clear();
+    auto add = [&](double t) { n.corners.push_back(frameOf(t)); };
+    add(n.at + n.env.attack);
+    add(n.gateEnd);
+    const double inf = std::numeric_limits<double>::infinity();
+    if (n.semis) n.semis->eventsIn(-inf, inf, add);
+    if (n.level) n.level->eventsIn(-inf, inf, add);
+    std::sort(n.corners.begin(), n.corners.end());
+    n.lastFrame = static_cast<long>(std::ceil(n.end * rate_));
+    n.inc = static_cast<float>(n.freq / rate_ * 4294967296.0);
+    n.inc32 = static_cast<uint32_t>(static_cast<int64_t>(n.freq / rate_ * 4294967296.0));
+  }
+  // tableFor in float: the table of the most harmonics under half the rate at `hz` (its octave by the exponent).
+  const float* fastTable(const Wave& w, float hz) const {
+    const float allowed = std::floor(static_cast<float>(rate_) * 0.5f / std::fabs(hz));
+    if (!(allowed >= 1)) return nullptr;
+    int e;
+    std::frexp(allowed, &e);  // (allowed = m * 2^e, m in [0.5, 1): floor(log2(allowed)) = e - 1)
+    return w.tables[std::min(static_cast<int>(w.tables.size()) - 1, e - 1)].data();
+  }
+  // A note's frames [a, b) of a block, split at its corners.
   void fastNote(Note& n, long a, long b, long blockStart, real* dry, real* dryR) {
     if (a >= b) return;
-    if (a == n.start) n.phase = 0;
-    auto frameOf = [&](double t) { return static_cast<long>(std::ceil(t * rate_ - 1e-9)); };
-    // (and where its pitch's or level's track turns)
-    long cuts[8];
-    int count = 0;
-    auto cut = [&](double t) {
-      const long c = frameOf(t);
-      if (c > a && c < b && count < 8) cuts[count++] = c;
-    };
-    cut(n.at + n.env.attack);
-    cut(n.gateEnd);
-    const double ta = static_cast<double>(a) / rate_, tb = static_cast<double>(b) / rate_;
-    if (n.semis) n.semis->eventsIn(ta, tb, cut);
-    if (n.level) n.level->eventsIn(ta, tb, cut);
-    for (int i = 1; i < count; i++)
-      for (int k = i; k > 0 && cuts[k - 1] > cuts[k]; k--) std::swap(cuts[k - 1], cuts[k]);
+    if (a == n.start) n.phase32 = 0;
     long from = a;
-    for (int k = 0; k < count; k++)
-      if (cuts[k] > from) fastSpan(n, from, cuts[k], blockStart, dry, dryR), from = cuts[k];
+    for (long c : n.corners) {
+      if (c >= b) break;
+      if (c > from) fastSpan(n, from, c, blockStart, dry, dryR), from = c;
+    }
     fastSpan(n, from, b, blockStart, dry, dryR);
   }
   // Frames [a, b) of a note: its pitch and level read at its first frame and its last (never past it, where a turn
   // may lay events yet), drawn straight between, in float.
   void fastSpan(Note& n, long a, long b, long blockStart, real* dry, real* dryR) {
-    const double ta = static_cast<double>(a) / rate_, tb = static_cast<double>(b - 1) / rate_;
+    const double ta = static_cast<double>(a) * perFrame_, tb = static_cast<double>(b - 1) * perFrame_;
     auto level = [&](double t) { return fastEnvelopeAt(n, t) * (n.level ? static_cast<float>(n.level->at(t)) : 1.0f); };
-    const float frames = b - a > 1 ? static_cast<float>(b - 1 - a) : 1.0f;
-    float amp = static_cast<float>(level(ta));
-    const float dAmp = (static_cast<float>(level(tb)) - amp) / frames;
+    const bool one = b - a <= 1;
+    const float frames = one ? 1.0f : static_cast<float>(b - 1 - a);
+    float amp = level(ta);
+    const float dAmp = one ? 0.0f : (level(tb) - amp) / frames;
     const float left = static_cast<float>(n.left), right = static_cast<float>(n.right);
     if (noise_) {
       const size_t size = noise_->size();
@@ -1127,19 +1166,14 @@ class Synth {
       }
       return;
     }
-    auto pitch = [&](double t) { return n.semis ? n.freq * static_cast<double>(std::exp2(static_cast<float>(n.semis->at(t)) / 12.0f)) : n.freq; };
-    const double hzA = pitch(ta), hzB = n.semis && b - a > 1 ? pitch(tb) : hzA;
-    // (its table looked up again only when its pitch moved)
-    if (hzA != n.tableHz) n.table = tableFor(n.wave ? *n.wave : *wave_, hzA, rate_), n.tableHz = hzA;
-    const float* table = n.table;
     // (the phase as 32 bits of a lap, as a board's oscillator keeps it: a float's 24 drift a high harmonic audibly
     // within a second; its top 11 bits the table's index)
-    constexpr double LAP = 4294967296.0;
     constexpr int FRAC = 32 - 11;
     static_assert(TABLE == 1 << 11, "the phase's top bits index the table");
-    uint32_t phase = static_cast<uint32_t>(static_cast<uint64_t>(n.phase * LAP));
-    const double incA = hzA / rate_ * LAP, incB = hzB / rate_ * LAP;
     constexpr float UNIT = 1.0f / static_cast<float>(1u << FRAC);
+    const Wave& wave = n.wave ? *n.wave : *wave_;
+    uint32_t phase = n.phase32;
+    const float* table;
     auto frame = [&](long f, uint32_t step) {
       float y = 0;
       if (table) {
@@ -1153,16 +1187,21 @@ class Synth {
       phase += step;
       amp += dAmp;
     };
-    if (incA == incB) {
-      const uint32_t inc = static_cast<uint32_t>(static_cast<int64_t>(incA));
-      for (long f = a; f < b; f++) frame(f, inc);
+    if (!n.semis) {
+      // (its pitch holds: the step is the note's own, its table found once)
+      if (!n.table && n.tableHz < 0) n.table = tableFor(wave, n.freq, rate_), n.tableHz = n.freq;
+      table = n.table;
+      for (long f = a; f < b; f++) frame(f, n.inc32);
     } else {
       // (a pitch moving by semitones moves its frequency by a constant ratio a frame: drawn so, it is exact between corners)
-      float inc = static_cast<float>(incA);
-      const float ratio = static_cast<float>(std::pow(incB / incA, 1.0 / static_cast<double>(frames)));
+      const float sa = static_cast<float>(n.semis->at(ta)), sb = one ? sa : static_cast<float>(n.semis->at(tb));
+      const float up = std::exp2(sa / 12.0f);
+      table = fastTable(wave, static_cast<float>(n.freq) * up);
+      float inc = n.inc * up;
+      const float ratio = one ? 1.0f : std::exp2((sb - sa) / 12.0f / frames);
       for (long f = a; f < b; f++) frame(f, static_cast<uint32_t>(inc)), inc *= ratio;
     }
-    n.phase = static_cast<double>(phase) / LAP;
+    n.phase32 = phase;
   }
 #endif
 
@@ -1186,12 +1225,14 @@ class Synth {
     const bool both = compressor_ != nullptr;  // (the right channel only for the compressor, which reads the louder)
     for (auto& n : notes_) {
       if (n.start >= to) break;
-      const long last = static_cast<long>(std::ceil(n.end * rate_));
 #if MC_CELLS_FAST
+      const long last = n.lastFrame;
       if (!n.fm) {
         fastNote(n, std::max(from, n.start), std::min(to, last), blockStart, dry, dryR);
         continue;
       }
+#else
+      const long last = static_cast<long>(std::ceil(n.end * rate_));
 #endif
       for (long f = std::max(from, n.start); f < std::min(to, last); f++) {
         const double t = static_cast<double>(f) / rate_;
@@ -1220,7 +1261,11 @@ class Synth {
         dryR[f - blockStart] += static_cast<real>(y * n.right);
       }
     }
+#if MC_CELLS_FAST
+    notes_.erase(std::remove_if(notes_.begin(), notes_.end(), [&](const Note& n) { return n.lastFrame <= to; }), notes_.end());
+#else
     notes_.erase(std::remove_if(notes_.begin(), notes_.end(), [&](const Note& n) { return std::ceil(n.end * rate_) <= static_cast<double>(to); }), notes_.end());
+#endif
     // its grit, then its filters, their coefficients from the block's first frame
     for (const auto& g : grit_)
       for (long f = from; f < to; f++) {
@@ -1266,7 +1311,7 @@ class Synth {
   }
 
   VoiceSpec spec_;
-  double rate_ = 48000, master_ = BUILTIN_POSTGAIN;
+  double rate_ = 48000, master_ = BUILTIN_POSTGAIN, perFrame_ = 1.0 / 48000;
   const Wave* wave_ = nullptr;
   const std::vector<float>* noise_ = nullptr;
   std::vector<Shaper> grit_;
