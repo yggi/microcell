@@ -19,6 +19,9 @@
 namespace voxcell::bench {
 
 static constexpr float RATE = 48000.0f;
+// The pad's voices run at half the rate: an ambient pad's filter stays at 8 kHz or below, so the
+// saws lose nothing audible there, and they cost half. Pad upsamples their sum once (Halfband).
+static constexpr float VRATE = RATE / 2;
 static constexpr float PI_F = 3.14159265358979f;
 
 class PadVoice {
@@ -27,7 +30,7 @@ public:
     const float f = 440.0f * std::pow(2.0f, (midiNote - 69.0f) / 12.0f);
     static constexpr float CENTS[3] = {-9.0f, 0.0f, 7.0f};
     for (int i = 0; i < 3; ++i) {
-      dt[i] = f * std::pow(2.0f, CENTS[i] / 1200.0f) / RATE;
+      dt[i] = f * std::pow(2.0f, CENTS[i] / 1200.0f) / VRATE;
       inv[i] = 1.0f / dt[i];
       seed = seed * 1664525u + 1013904223u;
       phase[i] = static_cast<float>(seed >> 8) / 16777216.0f;
@@ -43,16 +46,16 @@ public:
   // cutoff 0..1 (about 60 Hz to 8 kHz), resonance 0..1
   void setFilter(float cutoff, float resonance) {
     const float hz = 60.0f * std::pow(133.0f, cutoff);
-    g = std::tan(PI_F * hz / RATE);
+    g = std::tan(PI_F * hz / VRATE);
     k = 2.0f - 1.9f * resonance;
   }
 
-  // Adds n frames into interleaved stereo `out`. The state is read into locals first: written
+  // Adds n frames (at VRATE) into interleaved stereo `out`. The state is read into locals first: written
   // through `out` (a float*), members would be reloaded and stored every sample, as the compiler
   // can't tell they don't alias. The envelope moves by one step a block (its turn at the top
   // clamped once a block), so the loop has no branch but the saws' resets.
   VOX_HOT void render(float* __restrict out, size_t n) {
-    const float att = 1.0f / (2.0f * RATE), rel = 1.0f / (4.0f * RATE);  // 2 s in, 4 s out
+    const float att = 1.0f / (2.0f * VRATE), rel = 1.0f / (4.0f * VRATE);  // 2 s in, 4 s out
     const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
     float p0 = phase[0], p1 = phase[1], p2 = phase[2];
     const float d0 = dt[0], d1 = dt[1], d2 = dt[2];
@@ -177,6 +180,33 @@ VOX_HOT inline void toPcm(const float* in, int16_t* out, size_t frames, float ga
   }
 }
 
+// Twice the rate, stereo: a 23-tap Kaiser half-band (beta 5.65; flat to 8 kHz within 0.01 dB, the
+// images above 16 kHz 59 dB down). Even outputs are the input itself; odd ones take 12 taps.
+template <size_t MAX_IN> class Halfband {
+public:
+  static constexpr int K = 6;
+  // m interleaved stereo frames in, 2m out
+  VOX_HOT void process(const float* __restrict in, float* __restrict out, size_t m) {
+    static constexpr float C[K] = {0.623130253f, -0.174791987f, 0.0730012381f, -0.0287007497f, 0.00865070015f, -0.00118318674f};
+    for (int ch = 0; ch < 2; ++ch) {
+      float* b = buf[ch];
+      for (size_t i = 0; i < m; ++i) b[H + i] = in[2 * i + ch];
+      for (size_t c = 0; c < m; ++c) {
+        const float* x = b + c + K - 1;  // the centre: x[0] and x[1] are the odd output's neighbours
+        float odd = 0.0f;
+        for (int j = 0; j < K; ++j) odd += C[j] * (x[-j] + x[j + 1]);
+        out[4 * c + ch] = x[0];
+        out[4 * c + 2 + ch] = odd;
+      }
+      for (int i = 0; i < H; ++i) b[i] = b[m + i];
+    }
+  }
+
+private:
+  static constexpr int H = 2 * K - 1;  // the history a block keeps
+  float buf[2][H + MAX_IN] = {};
+};
+
 // A pad of `voices` voices on a slow chord, its reverb, rendered a block at a time.
 template <int MAX_VOICES> class Pad {
 public:
@@ -192,15 +222,21 @@ public:
   void releaseAll() {
     for (int v = 0; v < count; ++v) voice[v].release();
   }
-  // n frames of interleaved stereo, the reverb on when `wet`
+  static constexpr size_t MAX_BLOCK = 128;  // frames a render, even
+  // n frames (even, MAX_BLOCK at most) of interleaved stereo at RATE, the reverb on when `wet`:
+  // the voices at VRATE, summed, upsampled
   VOX_HOT void render(float* __restrict out, size_t n, bool wet = true) {
-    std::memset(out, 0, n * 2 * sizeof(float));
-    for (int v = 0; v < count; ++v) voice[v].render(out, n);
+    const size_t m = n / 2;
+    std::memset(half, 0, m * 2 * sizeof(float));
+    for (int v = 0; v < count; ++v) voice[v].render(half, m);
+    up.process(half, out, m);
     if (wet) reverb.process(out, n);
   }
   int count = 0;
   PadVoice voice[MAX_VOICES];
   Reverb reverb;
+  Halfband<MAX_BLOCK / 2> up;
+  float half[MAX_BLOCK];  // MAX_BLOCK / 2 stereo frames at VRATE
 };
 
 }  // namespace voxcell::bench
