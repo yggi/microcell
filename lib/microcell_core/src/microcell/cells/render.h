@@ -534,13 +534,15 @@ class Echo : public Return {
     const long size = whole_ + 2;
     for (long f = from; f < to; f++) {
       const long i = f - blockStart;
-      const long a = (n_ - whole_ + size * 2) % size;
-      const long b = (a - 1 + size) % size;
+      // (n - whole, a lap on: the line is whole + 2 long; wrapped by a comparison, as a board divides slowly)
+      long a = n_ + 2, b = n_ + 1;
+      if (a >= size) a -= size;
+      if (b >= size) b -= size;
       const real y = line_[a] * (1 - frac_) + line_[b] * frac_;
       line_[n_] = input[i] + feedback_ * y;
       out[i] = y;
       input[i] = 0;
-      n_ = (n_ + 1) % size;
+      if (++n_ == size) n_ = 0;
     }
   }
 
@@ -571,6 +573,7 @@ class Network {
     scale_ = static_cast<real>(std::sqrt(wet / energy));
   }
   real step(real x) {
+    static constexpr real HALF_ROOT_HALF = static_cast<real>(1 / 1.4142135623730951 / 2);
     real o[8];
     for (int k = 0; k < 8; k++) o[k] = lines_[k][at_[k]] * gains_[k];
     for (int h = 1; h < 8; h *= 2)
@@ -585,8 +588,8 @@ class Network {
       auto& line = lines_[k];
       const real out = line[at_[k]] * gains_[k];
       y += k % 2 ? -out : out;
-      line[at_[k]] = x + o[k] / static_cast<real>(std::sqrt(2.0)) / 2;
-      at_[k] = (at_[k] + 1) % line.size();
+      line[at_[k]] = x + o[k] * HALF_ROOT_HALF;
+      if (++at_[k] == line.size()) at_[k] = 0;
     }
     return y * scale_;
   }
@@ -611,7 +614,7 @@ class Reverb : public Return {
       pre_[n_] = input[i];
       input[i] = 0;
       out[i] = net_.step(x);
-      n_ = (n_ + 1) % pre_.size();
+      if (++n_ == pre_.size()) n_ = 0;
     }
   }
 
