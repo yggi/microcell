@@ -17,11 +17,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <functional>
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -39,9 +41,47 @@
 #define MC_CELLS_FAST 0
 #endif
 
+#ifdef MC_CELLS_HOT_MALLOC
+// A board's own place for what a frame reads (wave tables, delay lines): internal RAM where it has room
+void* MC_CELLS_HOT_MALLOC(std::size_t bytes);
+void MC_CELLS_HOT_FREE(void* p);
+#endif
+
 namespace mc::cells::render {
 
 using real = MC_CELLS_REAL;
+
+// What a frame reads, in a board's fastest memory when it says where (MC_CELLS_HOT_MALLOC, MC_CELLS_HOT_FREE: on an
+// S3 driving an RGB panel from PSRAM, a read from PSRAM waits behind the panel's), else the heap's.
+template <typename T>
+struct Hot {
+  using value_type = T;
+  Hot() = default;
+  template <typename U>
+  Hot(const Hot<U>&) {}
+  T* allocate(std::size_t n) {
+#ifdef MC_CELLS_HOT_MALLOC
+    void* p = MC_CELLS_HOT_MALLOC(n * sizeof(T));
+#else
+    void* p = std::malloc(n * sizeof(T));
+#endif
+    if (!p) throw std::bad_alloc();
+    return static_cast<T*>(p);
+  }
+  void deallocate(T* p, std::size_t) {
+#ifdef MC_CELLS_HOT_MALLOC
+    MC_CELLS_HOT_FREE(p);
+#else
+    std::free(p);
+#endif
+  }
+  template <typename U>
+  bool operator==(const Hot<U>&) const { return true; }
+  template <typename U>
+  bool operator!=(const Hot<U>&) const { return false; }
+};
+template <typename T>
+using HotVector = std::vector<T, Hot<T>>;
 
 constexpr int BLOCK = 32;           // frames between a filter's coefficients
 constexpr double NOTE_PEAK = 0.35;  // a note's peak per unit of level
@@ -197,7 +237,7 @@ class Auto {
 // ---- wavetables (render.ts waveOf): a wave's harmonics up to 2^l in `tables[l]`, all scaled so the fullest peaks at 1
 
 struct Wave {
-  std::vector<std::vector<float>> tables;
+  std::vector<HotVector<float>> tables;
 };
 
 inline const std::vector<double>& sines() {
@@ -234,7 +274,7 @@ inline Wave waveOf(const std::vector<double>& imag) {
   const double scale = peak > 0 ? 1 / peak : 0;
   Wave w;
   for (const auto& t : raw) {
-    std::vector<float> f(TABLE);
+    HotVector<float> f(TABLE);
     for (int i = 0; i < TABLE; i++) f[i] = static_cast<float>(t[i] * scale);
     w.tables.push_back(std::move(f));
   }
@@ -550,7 +590,7 @@ class Echo : public Return {
   real feedback_;
   long whole_ = 0, n_ = 0;
   real frac_ = 0;
-  std::vector<real> line_;
+  HotVector<real> line_;
 };
 
 // A feedback delay network of eight lines mixed by a Hadamard matrix, scaled to the convolver's wet energy.
@@ -595,7 +635,7 @@ class Network {
   }
 
  private:
-  std::vector<real> lines_[8];
+  HotVector<real> lines_[8];
   size_t at_[8] = {};
   real gains_[8] = {};
   real scale_ = 1;
@@ -621,7 +661,7 @@ class Reverb : public Return {
  private:
   static constexpr double LINES[8] = {29.7, 37.1, 41.1, 43.7, 53.3, 59.3, 61.7, 71.9};
   Network net_;
-  std::vector<real> pre_;
+  HotVector<real> pre_;
   size_t n_ = 0;
 };
 
