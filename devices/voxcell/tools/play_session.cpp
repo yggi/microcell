@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
   static living::Macros macros;  // the voice's, moved by the field as on the board
   uint32_t fieldSeen = 0;
   size_t nextMidi = 0;
-  int grains = 0, pulses = 0;
+  int grains = 0, pulses = 0, hits = 0;
   const float seconds = 60;
   const size_t total = static_cast<size_t>(48000 * seconds), block = 64;
   std::vector<int16_t> pcm(total * 2);
@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
         else in.rateIn(MIDI[nextMidi].cc1);
       if (in.update(fingers, n, ms)) engine.set(in.voices());
       const instrument::Events e = in.takeEvents();
-      grains += e.grains, pulses += e.pulse > 0 ? 1 : 0;
+      grains += e.grains, pulses += e.pulse > 0 ? 1 : 0, hits += e.hits;
       engine.ring(e);
       if (in.keyVersion != key) pal.build(in);
       in.life.fade(36);
@@ -155,7 +155,7 @@ int main(int argc, char** argv) {
   std::fwrite("data", 1, 4, out), u32(dataBytes);
   std::fwrite(pcm.data(), 2, pcm.size(), out);
   std::fclose(out);
-  std::printf("%s: %s, %.0f s, %d generations, %d grains, %d pulses, %u ms a generation, key %d\n", wav.c_str(), mood.c_str(), seconds,
-              in.generations, grains, pulses, static_cast<unsigned>(in.generationMs), in.key);
+  std::printf("%s: %s, %.0f s, %d generations, %d grains, %d pulses, %d strikes, %u ms a generation, key %d\n", wav.c_str(), mood.c_str(), seconds,
+              in.generations, grains, pulses, hits, static_cast<unsigned>(in.generationMs), in.key);
   return 0;
 }

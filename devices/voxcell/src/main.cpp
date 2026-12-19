@@ -7,7 +7,8 @@
 // Serial (115200, the CH340 on the USB-C): "test" restarts into the hardware test (so does "test" on
 // the bottom-left corner's ring; the test's header's left comes back), "vol N" (0-100) sets the volume,
 // "load" prints the sound task's load since the last "load" (and the voice's share), "voice N" (0-8) how many of the
-// loudest notes the cells voice plays (0: the pads alone; prefs "voice"); in the test, the report as checks
+// loudest notes the cells voice plays (0: the pads alone; prefs "voice"), "perc 0|1" the scan line's percussion
+// off or on (prefs "perc"); in the test, the report as checks
 // change, "report" prints it all, "pclk N" (8-16) sets the panel's pixel clock and restarts. With
 // MIDI on (the bottom-left ring's "midi"), UART0 is MIDI's at 31250 and the console is silent.
 #include <Arduino.h>
@@ -74,11 +75,15 @@ void pollCommands() {
     } else if (std::strcmp(line, "load") == 0 && player) {
       const play::Play::Load l = player->load();
       const float of = 100.0f / play::Play::BLOCK_US;
-      Serial.printf("voxcell load: sound mean %lu us, worst %lu us of %lu (%.1f%% of core 1); voice %lu us (%.1f%%), %d of %d notes sounding; worst block while %s%s\n",
+      Serial.printf("voxcell load: sound mean %lu us, worst %lu us of %lu (%.1f%% of core 1); voice %lu us (%.1f%%), %d of %d notes sounding; percussion %lu us (%.1f%%); worst block while %s%s\n",
                     static_cast<unsigned long>(l.meanUs), static_cast<unsigned long>(l.worstUs), static_cast<unsigned long>(play::Play::BLOCK_US),
-                    of * l.meanUs, static_cast<unsigned long>(l.voiceUs), of * l.voiceUs, l.voiceSounding, l.voiceNotes, l.worstWhile,
+                    of * l.meanUs, static_cast<unsigned long>(l.voiceUs), of * l.voiceUs, l.voiceSounding, l.voiceNotes,
+                    static_cast<unsigned long>(l.percUs), of * l.percUs, l.worstWhile,
                     l.worstPressed ? ", the voice pressing" : "");
       if (player->voiceWhy) Serial.printf("voxcell: no voice: %s\n", player->voiceWhy);
+    } else if (std::sscanf(line, "perc %u", &v) == 1 && v <= 1 && player) {
+      player->setPercussion(v == 1);
+      Serial.printf("voxcell: the percussion %s\n", v ? "on" : "off");
     } else if (std::sscanf(line, "voice %u", &v) == 1 && v <= Engine::MAX_NOTES && player) {
       player->setVoiceNotes(static_cast<int>(v));
       Serial.printf("voxcell: the voice plays the %u loudest notes (0: the pads alone)\n", v);

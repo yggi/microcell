@@ -11,6 +11,7 @@
 #include "bench.h"
 #include "grains.h"
 #include "instrument.h"
+#include "perc.h"
 #include "voice_cells.h"
 
 // vox-cell's sound: the instrument's twelve targets played by the bench's pad voices (at 24 kHz,
@@ -18,7 +19,7 @@
 // the same upsampler and reverb, whose shimmer lifts the grains' tails an octave). Each voice glides to its target's level and pan; a voice is
 // retuned when its target's pitch moves: another note (which the instrument gives it once faded),
 // or a new key or scale.
-// Over the pads, the voice: voice/vox.cells, a cells instrument (yggi/cells) played by microcell's bytecode
+// Beside them, the scan line's percussion (perc.h). Over the pads, the voice: voice/vox.cells, a cells instrument (yggi/cells) played by microcell's bytecode
 // interpreter at the pads' 24 kHz, its three layers (body, sub, glass) pressed for each of the loudest `voiceNotes`
 // targets, its macros (bloom, glow, grit as its knobs; weight as the sub's share of its mix, as vox.cells' mix writes
 // it; air as the reverb's length and wet) set by `macros`.
@@ -143,6 +144,11 @@ public:
       grain.add(gr.pitch, gr.level * GRAIN_GAIN, gr.pan, gr.kind, static_cast<uint32_t>(gr.delayMs) * static_cast<uint32_t>(bench::VRATE) / 1000u);
     }
     if (e.pulse > 0) grain.pulse.start(e.pulsePitch, e.pulse * PULSE_GAIN);
+    for (int h = 0; h < e.hits; ++h) {
+      perc::Strike s = e.hit[h];
+      s.level *= PERC_GAIN;
+      drums.add(s);
+    }
   }
 
   // n frames (even, MAX_BLOCK at most) of interleaved stereo at 48 kHz
@@ -150,6 +156,9 @@ public:
     pad.render(out, n, [this](float* half, size_t m) {
       grain.render(half, m);
       grain.pulse.render(half, m);
+      const uint64_t t0 = clock ? clock() : 0;
+      drums.render(half, m);
+      if (clock) percUsSum = percUsSum + static_cast<uint32_t>(clock() - t0);
       if (voiceReady) renderVoice(half, m);
     });
   }
@@ -157,11 +166,14 @@ public:
   // (the host's clock in microseconds, to time the voice: "load"; null: untimed)
   uint64_t (*clock)() = nullptr;
   volatile uint32_t voiceUsSum = 0;  // the voice's time since the host last cleared it
+  volatile uint32_t percUsSum = 0;   // the percussion's
   volatile uint32_t presses = 0;     // the voice's notes pressed so far
 
   static constexpr int GRAINS = 12;  // sounding at once: a generation's eight, and the last ones' tails
   bench::Pad<instrument::VOICES> pad;
   grains::Grains<GRAINS> grain;
+  static constexpr int HITS = 8;  // struck bodies sounding at once
+  perc::Perc<HITS> drums;
 
   // The voice's share of each layer (vox.cells' mix: body .3, sub .5 * weight, glass .14) and its level beside the pads
   static constexpr float BODY = 0.3f, SUB = 0.5f, GLASS = 0.14f, VOICE_GAIN = 1.1f;
@@ -261,7 +273,7 @@ private:
   Slot slot[MAX_NOTES];
   uint64_t frames = 0;
   float scratch[MAX_BLOCK / 2], sum[MAX_BLOCK / 2];
-  static constexpr float GRAIN_GAIN = 0.3f, PULSE_GAIN = 0.8f;
+  static constexpr float GRAIN_GAIN = 0.3f, PULSE_GAIN = 0.8f, PERC_GAIN = 0.5f;
   float pitch[instrument::VOICES] = {};
   float cutoff[instrument::VOICES] = {};
 };

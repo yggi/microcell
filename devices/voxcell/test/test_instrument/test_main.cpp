@@ -595,6 +595,68 @@ void test_the_field_moves_the_macros() {
   for (int i = 0; i < living::MACROS; ++i) TEST_ASSERT_FLOAT_WITHIN(0.001f, m.set[i], m.now[i]);
 }
 
+// The scan line: across the field once in SWEEP generations; a birth under it strikes once (in its
+// band's body), the lowest band thumps four times a sweep while it lives; off, nothing strikes
+void test_the_scan_line_strikes_births_and_thumps() {
+  static Inst in;
+  in.begin(7, 0);
+  in.setMood(0);  // garden: wood, glass, a thump
+  uint32_t now = 0;
+  in.update(nullptr, 0, now);
+  // a block in the lowest band (still life: it lives on) and a blinker in the middle bands (births each generation)
+  for (int r : {20, 21})
+    for (int c : {0, 1, 12, 13}) in.life.state[r * COLS + c] = 1;  // two blocks, under columns 0 and 12
+  for (int c : {10, 11, 12}) in.life.state[9 * COLS + c] = 2;
+  int thumps = 0, strikes = 0, columns[COLS] = {};
+  const uint32_t sweep = in.generationMs * Inst::SWEEP;
+  for (now = 20; now <= 2 * sweep; now += 20) {
+    in.update(nullptr, 0, now);
+    const Events e = in.takeEvents();
+    for (int h = 0; h < e.hits; ++h) {
+      const auto& s = e.hit[h];
+      if (s.body == perc::Body::Thump) ++thumps;
+      else {
+        ++strikes;
+        TEST_ASSERT_TRUE(s.body == perc::Body::Wood);  // the middle bands' body in garden
+        TEST_ASSERT_TRUE(s.cell >= 0 && in.life.state[s.cell]);
+        columns[s.cell % COLS]++;
+      }
+      TEST_ASSERT_TRUE(s.level > 0 && s.level <= 1 && s.pan >= -1 && s.pan <= 1);
+    }
+  }
+  TEST_ASSERT_EQUAL_INT(4, thumps);  // two sweeps: columns 0 and 12 (of 0, 6, 12, 18) have low life, the band isn't busy
+  TEST_ASSERT_TRUE(strikes >= 2 && strikes <= 6);
+  for (int c = 0; c < COLS; ++c) TEST_ASSERT_TRUE(columns[c] <= 2);  // once a column a sweep
+  in.percussion = false;
+  for (uint32_t end = now + sweep; now < end; now += 20) {
+    in.update(nullptr, 0, now);
+    TEST_ASSERT_EQUAL_INT(0, in.takeEvents().hits);
+  }
+}
+
+// Every body struck rings, stays finite and falls silent
+void test_every_body_rings_and_falls_silent() {
+  for (int b = 0; b < 7; ++b) {
+    perc::Perc<2> p;
+    perc::Strike s;
+    s.body = static_cast<perc::Body>(b), s.pitch = 62, s.level = 1;
+    p.add(s);
+    static float half[128];
+    float peak = 0;
+    int blocks = 0;
+    for (; p.sounding() && blocks < 24000 * 20 / 64; ++blocks) {
+      std::memset(half, 0, sizeof(half));
+      p.render(half, 64);
+      for (float v : half) {
+        TEST_ASSERT_TRUE(std::isfinite(v));
+        peak = std::fabs(v) > peak ? std::fabs(v) : peak;
+      }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(peak > 0.05f && peak < 2.0f, "a body's peak");
+    TEST_ASSERT_TRUE_MESSAGE(blocks < 24000 * 8 / 64, "a body rings under 8 s");
+  }
+}
+
 void test_a_fader_sets_the_rate_as_cc1_does() {
   static Inst in;
   in.begin(1, 0);
@@ -650,5 +712,7 @@ int main() {
   RUN_TEST(test_the_voice_takes_the_loudest_notes);
   RUN_TEST(test_the_voice_corner_has_rays_and_moods);
   RUN_TEST(test_the_field_moves_the_macros);
+  RUN_TEST(test_the_scan_line_strikes_births_and_thumps);
+  RUN_TEST(test_every_body_rings_and_falls_silent);
   return UNITY_END();
 }
