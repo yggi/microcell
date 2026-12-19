@@ -34,6 +34,19 @@
 #include "display_4848.h"
 #include "life.h"
 
+// microcell's cells library's wave tables and delay lines (render.h MC_CELLS_HOT_MALLOC, set in platformio.ini):
+// internal RAM while 64 KB of it stay free for the radio and the panel, else PSRAM, which the panel's DMA keeps busy.
+// What went where is counted for the Cells check.
+inline size_t cellsHotInternal = 0, cellsHotPsram = 0;
+void* voxcell_hot_malloc(size_t bytes) {
+  if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) > bytes + 64 * 1024)
+    if (void* p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) return cellsHotInternal += bytes, p;
+  void* p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (p) cellsHotPsram += bytes;
+  return p;
+}
+void voxcell_hot_free(void* p) { heap_caps_free(p); }
+
 namespace voxcell {
 
 using Gfx = lgfx::LovyanGFX;
@@ -116,7 +129,7 @@ struct Audio {
         sounding = false;
       }
       if (a.cellsAsked) {
-        if (a.prepareCells()) a.runCells();
+        a.measureCells();
         a.cellsAsked = false;
         a.cellsDone = true;
         sounding = false;
@@ -183,36 +196,32 @@ struct Audio {
   }
   // The instruments set up here, on core 1, where nothing else waits on this task: the first time builds their wave
   // tables and noises in double, far longer than core 0's watchdog lets its loop go (seconds of it reset the board).
-  // Each measure on synths begun anew, the keys pressed at their 0.
-  bool prepareCells() {
-    for (int i = 0; i < cellsCount; ++i)
-      for (auto*& synth : cells[i].synth) delete synth, synth = nullptr;
+  // One instrument at a time, set up, timed and let go, so each has the internal RAM its tables and delay lines want
+  // (voxcell_hot_malloc); each on synths begun anew, the keys pressed at their 0.
+  bool measureCells() {
     cellsCount = 0;
     cellsError[0] = 0;
-    const int64_t t0 = esp_timer_get_time();
+    cellsSetupMs = 0;
     for (const auto& in : cells_instruments::ALL) {
       if (cellsCount >= CELLS_MAX) break;
+      CellsRun& run = cells[cellsCount];
       std::string why;
-      if (!prepare(in, &cells[cellsCount], &why)) {
+      const int64_t t0 = esp_timer_get_time();
+      if (!prepare(in, &run, &why)) {
         std::snprintf(cellsError, sizeof(cellsError), "%s: %s", in.id, why.c_str());
         return false;
       }
+      cellsSetupMs += static_cast<uint32_t>((esp_timer_get_time() - t0) / 1000);
+      static float buf[BLOCK];
+      for (int k = 0; k < 2; ++k) {
+        const int64_t t1 = esp_timer_get_time();
+        for (uint32_t b = 0; b < 48000 / BLOCK; ++b) run.synth[k]->render(buf, BLOCK);
+        run.us[k] = static_cast<uint32_t>(esp_timer_get_time() - t1);
+      }
+      for (auto*& synth : run.synth) delete synth, synth = nullptr;
       cellsCount++;
     }
-    cellsSetupMs = static_cast<uint32_t>((esp_timer_get_time() - t0) / 1000);
     return true;
-  }
-
-  // each instrument's voice for a second with one key held, then with eight: what a note costs, and what the
-  // voice's own work (its filters, its sends' returns) costs
-  void runCells() {
-    static float buf[BLOCK];
-    for (int i = 0; i < cellsCount; ++i)
-      for (int k = 0; k < 2; ++k) {
-        const int64_t t0 = esp_timer_get_time();
-        for (uint32_t b = 0; b < 48000 / BLOCK; ++b) cells[i].synth[k]->render(buf, BLOCK);
-        cells[i].us[k] = static_cast<uint32_t>(esp_timer_get_time() - t0);
-      }
   }
 };
 inline Audio audio;
@@ -516,7 +525,8 @@ struct CellsCheck : Check<Gfx> {
     }
     // each instrument: a note, and its voice's own work; notes that fit half a core, as eight-note voices
     int worst = -1, worstFit = 0;
-    // (the detail holds 95 characters: each instrument by its first four letters, a note's and its voice's share)
+    // (the detail holds 95 characters: each instrument by its first four letters, a note's and its voice's share of
+    // a core in %; then how much of the library's hot memory went to internal RAM and how much to PSRAM)
     char each[80] = "";
     size_t used = 0;
     for (int i = 0; i < audio.cellsCount; ++i) {
@@ -528,8 +538,8 @@ struct CellsCheck : Check<Gfx> {
       used = std::min(used, sizeof(each) - 1);
     }
     char d[96];
-    std::snprintf(d, sizeof(d), "%d notes of %.12s; note/voice %%:%s; %u ms", worstFit, worst < 0 ? "none" : cells_instruments::ALL[worst].id, each,
-                  static_cast<unsigned>(audio.cellsSetupMs));
+    std::snprintf(d, sizeof(d), "%d notes of %.12s; %%:%s; hot %uK int %uK ps", worstFit, worst < 0 ? "none" : cells_instruments::ALL[worst].id, each,
+                  static_cast<unsigned>(cellsHotInternal / 1024), static_cast<unsigned>(cellsHotPsram / 1024));
     s.set(*this, worst >= 0 && worstFit >= 24 ? Status::Pass : Status::Fail, d);  // a pad's 12 voices, twice over
   }
   void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {
