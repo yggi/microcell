@@ -48,7 +48,7 @@ constexpr double NOTE_SLACK = 1e-6;
 constexpr double NOISE_SECONDS = 4;
 constexpr int QUANTUM = 128;  // the shortest echo, in frames
 constexpr double SHARED_ECHO_TIME = 0.375, SHARED_ECHO_FEEDBACK = 0.35, OWN_ECHO_SEND = 0.3;
-constexpr double PI = 3.14159265358979323846;
+constexpr double PI_RAD = 3.14159265358979323846;
 // The sound card's master (postgain=) where a piece writes no card: Strudel's default gain (compiler/builtin.ts).
 constexpr double BUILTIN_POSTGAIN = 0.8;
 
@@ -190,7 +190,7 @@ struct Wave {
 inline const std::vector<double>& sines() {
   static std::vector<double> s = [] {
     std::vector<double> v(TABLE);
-    for (int i = 0; i < TABLE; i++) v[i] = std::sin(2 * PI * i / TABLE);
+    for (int i = 0; i < TABLE; i++) v[i] = std::sin(2 * PI_RAD * i / TABLE);
     return v;
   }();
   return s;
@@ -236,9 +236,9 @@ inline std::vector<double> builtinTerms(Builtin type) {
   std::vector<double> imag(n + 1, 0.0);
   for (int k = 1; k <= n; k++)
     imag[k] = type == Builtin::Sine       ? 1
-              : type == Builtin::Sawtooth ? (2 / (PI * k)) * (k % 2 ? 1 : -1)
-              : type == Builtin::Square   ? (2 / (PI * k)) * (1 - (k % 2 ? -1 : 1))
-                                          : (8 * std::sin(PI * k / 2)) / ((PI * k) * (PI * k));
+              : type == Builtin::Sawtooth ? (2 / (PI_RAD * k)) * (k % 2 ? 1 : -1)
+              : type == Builtin::Square   ? (2 / (PI_RAD * k)) * (1 - (k % 2 ? -1 : 1))
+                                          : (8 * std::sin(PI_RAD * k / 2)) / ((PI_RAD * k) * (PI_RAD * k));
   return imag;
 }
 
@@ -365,7 +365,7 @@ class Biquad {
   explicit Biquad(Type type) : type_(type) {}
   void set(double freq, double q, double rate) {
     const double f = std::min(std::max(freq, 1.0), rate / 2 - 1);
-    const double w0 = 2 * PI * f / rate;
+    const double w0 = 2 * PI_RAD * f / rate;
     const double c = std::cos(w0);
     const double alpha = type_ == Bandpass ? std::sin(w0) / (2 * std::max(q, 1e-4)) : std::sin(w0) / (2 * std::pow(10.0, q / 20));
     const double a0 = 1 + alpha;
@@ -402,11 +402,11 @@ class Shaper {
   }
   // distort=: Tone's Distortion curve, k = 100 x amount, 1024 points.
   static Shaper distortion(double amount) {
-    const double k = amount * 100, deg = PI / 180;
+    const double k = amount * 100, deg = PI_RAD / 180;
     std::vector<float> c(1024);
     for (size_t i = 0; i < c.size(); i++) {
       const double x = static_cast<double>(i) / (c.size() - 1) * 2 - 1;
-      c[i] = static_cast<float>(std::fabs(x) < 0.001 ? 0 : ((3 + k) * x * 20 * deg) / (PI + k * std::fabs(x)));
+      c[i] = static_cast<float>(std::fabs(x) < 0.001 ? 0 : ((3 + k) * x * 20 * deg) / (PI_RAD + k * std::fabs(x)));
     }
     return Shaper(std::move(c));
   }
@@ -427,7 +427,7 @@ class Ladder {
  public:
   explicit Ladder(double drive) : drive_(std::min(2000.0, std::max(0.1, std::exp(drive)))) {}
   void set(double freq, double q, double rate) {
-    cutoff_ = std::min(1.0, freq * 2 * PI / rate);
+    cutoff_ = std::min(1.0, freq * 2 * PI_RAD / rate);
     k_ = std::min(8.0, q * 0.13);
     makeup_ = (1 / drive_) * std::min(1.75, 1 + k_);
   }
@@ -667,7 +667,7 @@ class Synth {
     const double size = std::max(std::fabs(e.gains[0]), std::fabs(e.gains[1]));
     if (!(size > 0)) return;
     const double level = e.gains[0] + e.gains[1] < 0 ? -size : size;
-    const double x = ((4 / PI) * std::atan2(std::fabs(e.gains[1]), std::fabs(e.gains[0])) - 1 + 1) / 2 * (PI / 2);
+    const double x = ((4 / PI_RAD) * std::atan2(std::fabs(e.gains[1]), std::fabs(e.gains[0])) - 1 + 1) / 2 * (PI_RAD / 2);
     const Adsr env = e.hasEnv ? e.env : Adsr{};
     const double dur = std::max(0.02, e.held ? e.dur : e.dur * ARTICULATION);
     Note n;

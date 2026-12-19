@@ -295,14 +295,14 @@ class Press {
   // series.ts rampedSeries for a ramp of `v` on a steady clock of `rate` steps a second: its value where the note starts,
   // each step's start inside it, and its value just before the note's end.
   static void ramped(const std::vector<double>& v, double rate, bool edge, double from, double to, std::vector<Level>* out) {
-    const double EPS = 1e-9;
+    const double TINY = 1e-9;
     const size_t n = v.size();
     const double period = static_cast<double>(n);
     auto val = [&](size_t i) { return std::max(0.0, v[i]); };
     auto valueAt = [&](double c) {
       const double lap = std::floor(c / period);
       const double local = c - lap * period;
-      size_t i = static_cast<size_t>(std::min(period - 1, std::floor(local + EPS)));
+      size_t i = static_cast<size_t>(std::min(period - 1, std::floor(local + TINY)));
       const double va = val(i);
       const bool last = i == n - 1;
       if (last && edge) return va;
@@ -314,19 +314,19 @@ class Press {
     for (double lap = std::floor(c0 / period); lap * period < c1; lap++)
       for (size_t k = 0; k < n; k++) {
         const double c = lap * period + static_cast<double>(k);
-        if (c > c0 + EPS && c < c1 - EPS) out->push_back({c / rate, val(k), !edge || k != 0});
+        if (c > c0 + TINY && c < c1 - TINY) out->push_back({c / rate, val(k), !edge || k != 0});
       }
     out->push_back({to, valueAt(c1 - 1e-6), true});
   }
 
   // series.ts valueThen
   static double valueThen(const std::vector<Level>& s, double time) {
-    const double EPS = 1e-9;
+    const double TINY = 1e-9;
     size_t i = 0;
     for (size_t k = 0; k < s.size(); k++)
-      if (s[k].at <= time + EPS) i = k;
-    if (i + 1 >= s.size() || !s[i + 1].ramp || std::fabs(s[i].at - time) < EPS) return s[i].level;
-    return s[i].level + (s[i + 1].level - s[i].level) * (time - s[i].at) / std::max(EPS, s[i + 1].at - s[i].at);
+      if (s[k].at <= time + TINY) i = k;
+    if (i + 1 >= s.size() || !s[i + 1].ramp || std::fabs(s[i].at - time) < TINY) return s[i].level;
+    return s[i].level + (s[i + 1].level - s[i].level) * (time - s[i].at) / std::max(TINY, s[i + 1].at - s[i].at);
   }
 
   // series.ts paramTracks: a moving parameter over [from, to).
