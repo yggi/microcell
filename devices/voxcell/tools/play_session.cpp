@@ -2,7 +2,8 @@
 // the engine, written as a WAV, with the field as PPM frames at a few moments, to hear and see the
 // mapping before it is flashed.
 //   g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/play_session.cpp -o /tmp/play_session
-//   /tmp/play_session out/   (session.wav, field-<s>.ppm)
+//   /tmp/play_session out/ [mood]   (session.wav or session-<mood>.wav, field-<s>.ppm; mood a name of
+//   instrument::MOODS, garden by default)
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -39,6 +40,16 @@ const Move SCRIPT[] = {
     {45.0f, 45.15f, 1, 280, 260, 280, 260},
     {52.0f, 52.4f, 3, 240, 160, 240, 360, 200, 200},      // three fingers swiped down: the exhale
 };
+// MIDI in: notes (seeds in their colour and register) and CC 1 (the rate), when (seconds)
+struct Midi {
+  float at;
+  int note, velocity, cc1;  // cc1 < 0: a note
+};
+const Midi MIDI[] = {
+    {40.0f, 62, 90, -1}, {40.5f, 69, 70, -1}, {41.0f, 74, 100, -1}, {41.5f, 81, 60, -1},  // D A D A, rising
+    {42.0f, 0, 0, 90},                                                                   // CC 1 up: faster
+    {48.0f, 0, 0, 68},                                                                   // and back
+};
 
 void ppm(const std::string& path, const Inst& in, const look::Palette<Inst>& pal) {
   FILE* f = std::fopen(path.c_str(), "wb");
@@ -64,9 +75,15 @@ int main(int argc, char** argv) {
   static Inst in;
   static Engine engine;
   static look::Palette<Inst> pal;
+  std::string mood = argc > 2 ? argv[2] : "garden";
   in.begin(20261219);
+  for (int m = 0; m < instrument::MOOD_COUNT; ++m)
+    if (mood == instrument::MOODS[m].name) in.setMood(m);
   pal.build(in);
   engine.begin();
+  engine.mood(in.mood());
+  size_t nextMidi = 0;
+  int grains = 0, pulses = 0;
   const float seconds = 60;
   const size_t total = static_cast<size_t>(48000 * seconds), block = 64;
   std::vector<int16_t> pcm(total * 2);
@@ -95,7 +112,13 @@ int main(int argc, char** argv) {
           }
         }
       const int key = in.keyVersion;
+      for (; nextMidi < sizeof(MIDI) / sizeof(MIDI[0]) && t >= MIDI[nextMidi].at; ++nextMidi)
+        if (MIDI[nextMidi].cc1 < 0) in.noteIn(MIDI[nextMidi].note, MIDI[nextMidi].velocity);
+        else in.rateIn(MIDI[nextMidi].cc1);
       if (in.update(fingers, n, ms)) engine.set(in.voices());
+      const instrument::Events e = in.takeEvents();
+      grains += e.grains, pulses += e.pulse > 0 ? 1 : 0;
+      engine.ring(e);
       if (in.keyVersion != key) pal.build(in);
       in.life.fade(36);
       if (nextShot < sizeof(shots) / sizeof(shots[0]) && t >= shots[nextShot]) {
@@ -106,7 +129,8 @@ int main(int argc, char** argv) {
     engine.render(buf, block);
     bench::toPcm(buf, pcm.data() + f * 2, block, 0.9f);
   }
-  FILE* out = std::fopen((dir + "/session.wav").c_str(), "wb");
+  const std::string wav = dir + (argc > 2 ? "/session-" + mood + ".wav" : "/session.wav");
+  FILE* out = std::fopen(wav.c_str(), "wb");
   if (!out) return 1;
   const uint32_t dataBytes = static_cast<uint32_t>(pcm.size() * 2), rate = 48000;
   auto u32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, out); };
@@ -116,7 +140,7 @@ int main(int argc, char** argv) {
   std::fwrite("data", 1, 4, out), u32(dataBytes);
   std::fwrite(pcm.data(), 2, pcm.size(), out);
   std::fclose(out);
-  std::printf("%s/session.wav: %.0f s, %d generations, %u ms a generation, key %d\n", dir.c_str(), seconds, in.generations,
-              in.generationMs, in.key);
+  std::printf("%s: %s, %.0f s, %d generations, %d grains, %d pulses, %u ms a generation, key %d\n", wav.c_str(), mood.c_str(), seconds,
+              in.generations, grains, pulses, static_cast<unsigned>(in.generationMs), in.key);
   return 0;
 }

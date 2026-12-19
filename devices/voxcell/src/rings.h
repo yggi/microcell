@@ -8,14 +8,14 @@
 // vox-cell's settings, behind its corners (the touch scheme's corner rings): a finger held 1 s in a
 // corner opens that corner's ring, an arc of items around it; lifting on an item picks it, lifting
 // elsewhere picks nothing. Top left: the mood; top right: the scale; bottom left: the sound (volume,
-// light, the hardware test); bottom right: the scenes (lift on a slot to load it, rest on it 1.5 s
+// light, the hardware test, MIDI on H1); bottom right: the scenes (lift on a slot to load it, rest on it 1.5 s
 // to keep the field there). A finger in a corner is kept from the field until it is clearly not
 // opening a ring: lifted soon (it reaches the field as the tap it was) or moved out of the corner.
 // Pure: the device draws what `open()` and `items()` say and acts on what `update()` returns.
 namespace voxcell::rings {
 
 enum class Corner : uint8_t { None, Mood, Scale, Sound, Scenes };
-enum class Sound : uint8_t { Quieter, Louder, Dimmer, Brighter, Test };
+enum class Sound : uint8_t { Quieter, Louder, Dimmer, Brighter, Test, Midi };
 
 struct Item {
   const char* label;
@@ -121,18 +121,19 @@ private:
     hot = -1, kept = false, keptIndex = -1, keepProgress = 0, changed = true;
     static const char* const MOOD[] = {"garden", "tide", "moss", "rain", "coral"};
     static const char* const SCALE[] = {"pent min", "pent maj", "dorian", "lydian", "whole"};
-    static const char* const SOUND[] = {"vol -", "vol +", "light -", "light +", "test"};
+    static const char* const SOUND[] = {"vol -", "vol +", "light -", "light +", "test", "midi"};
     static const char* const SCENE[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
     const char* const* labels = c == Corner::Mood ? MOOD : c == Corner::Scale ? SCALE : c == Corner::Sound ? SOUND : SCENE;
-    count_ = c == Corner::Scenes ? 8 : 5;
+    count_ = c == Corner::Scenes ? 8 : c == Corner::Sound ? 6 : 5;
     int cx, cy;
     cornerPoint(cx, cy);
     const float sx = cx ? -1.0f : 1.0f, sy = cy ? -1.0f : 1.0f;  // into the screen
-    // on a quarter arc, from 12 to 78 degrees off the edge: five on one at 260 px, eight on two
-    // (four at 190, four at 320), so no two items touch
+    // on a quarter arc, from 12 to 78 degrees off the edge: five on one at 260 px, more on two (the
+    // first half at 190, the rest at 320), so no two items touch
+    const bool two = count_ > 5;
+    const int inner = (count_ + 1) / 2;
     for (int i = 0; i < count_; ++i) {
-      const bool two = count_ > 5;
-      const int ring = two ? i / 4 : 0, k = two ? i % 4 : i, of = two ? 4 : count_;
+      const int ring = two && i >= inner ? 1 : 0, k = ring ? i - inner : i, of = two ? (ring ? count_ - inner : inner) : count_;
       const float r = two ? (ring ? 320.0f : 190.0f) : 260.0f;
       const float a = (12.0f + 66.0f * static_cast<float>(k) / (of - 1)) / 57.2957795f;
       items_[i] = {labels[i], static_cast<int16_t>(cx + sx * r * std::cos(a)), static_cast<int16_t>(cy + sy * r * std::sin(a))};
