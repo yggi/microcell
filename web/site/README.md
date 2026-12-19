@@ -25,6 +25,9 @@ icon:                       # 16 rows of 16: '#' ink.deep, '+' ink, 'o' white, '
 facts:                      # the page's own lines in the facts panel, after the derived ones
   - label: Sound
     value: one GPIO as a 1-bit PDM stream
+screenshots:                # optional: a gallery on the page, turned in the home's card
+  - src: screenshots/home.png   # a PNG or a GIF beside the page, copied with it
+    caption: Home is the mixer.
 links:                      # buttons under the facts; relative ones resolve on GitHub beside the page
   - label: README
     href: README.md
@@ -33,6 +36,8 @@ links:                      # buttons under the facts; relative ones resolve on 
 The prose: the page's body. Headings are set in the font; relative links resolve on GitHub,
 pictures beside device.md are copied with the page.
 ```
+
+Screenshots are the firmware's own screens drawn on the computer, never mockups: each device's README names the tool that draws them (cell-phone's `tools/shots.cpp`, fifth's `tools/fifth_face/run.sh`, vox-cell's `tools/play_session.cpp`). The page shows them in a strip that scrolls one at a time, with arrows and thumbnails; the home's card turns them every 3.2 s, not while pointed at and not for a reader who asks for less motion. Pictures up to 480 pixels a side are pixel art, scaled up at whole pixels.
 
 What is derived, never written: the identity model and the boards and chips (`tools/release/targets.json`), and from the manifest the firmware carries (`tools/release/release.py manifest --json`, compiled from the device's controls table) its engines with their factory programs, its snapshots and every control by group, with its range, default, CC and NRPN.
 

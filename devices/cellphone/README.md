@@ -137,4 +137,6 @@ g++ -std=c++17 -O2 -I ../../lib/microcell_core/src -I src tools/shell_walk.cpp -
 mkdir -p /tmp/shell && /tmp/shell_walk /tmp/shell                 # frame-NNNN.ppm, groove.wav
 g++ -std=c++17 -O2 -I ../../lib/microcell_core/src -I src tools/render_screens.cpp -o /tmp/render_screens
 mkdir -p /tmp/cellphone && /tmp/render_screens /tmp/cellphone   # PPM stills, a walk-through, the CHR sheet
+g++ -std=c++17 -O2 -I ../../lib/microcell_core/src -I src tools/shots.cpp -o /tmp/shots
+mkdir -p /tmp/shots && /tmp/shots /tmp/shots                     # home.ppm and an <app>.ppm each: screenshots/ as PNGs
 ```

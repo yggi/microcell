@@ -58,6 +58,17 @@ main { flex: 1; width: 100%; max-width: 68rem; margin: 0 auto; padding: 0 1.25re
 .card .tag { flex: 1; font-size: 14px; line-height: 1.45; color: #000; }
 .card .foot { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-top: .25rem; font-size: 12px; color: var(--hue-deep); }
 
+/* a card's screen: the device's screenshots on black, one at a time, turned by the home's script */
+.card .screen {
+  position: relative; display: block; width: 100%; aspect-ratio: 16 / 10;
+  background: #000; border: 4px solid var(--ink-deep); box-shadow: 4px 4px 0 var(--hue-deep);
+}
+.card .screen img {
+  position: absolute; inset: 6px; width: calc(100% - 12px); height: calc(100% - 12px); object-fit: contain;
+  opacity: 0; transition: opacity .4s steps(4);
+}
+.card .screen img.on { opacity: 1; }
+
 /* how far a device has come: cell-phone's level meter, in three steps */
 .meter { display: inline-flex; gap: 3px; padding: 3px; background: #000; }
 .meter i { width: 22px; height: 8px; background: var(--grey-deep); }
@@ -121,6 +132,33 @@ td code { display: block; font-size: 12px; color: var(--grey-neon); }
 .links a { display: block; padding: .55rem .7rem .45rem; background: var(--magenta-neon); color: #000; text-decoration: none; font-size: 12px; }
 .links a:hover { background: var(--magenta-pale); }
 
+/* a device's screens: a strip that scrolls a picture at a time, arrows on it, thumbnails under it */
+.gallery { margin: 0 0 2.25rem; }
+.gallery h2 { display: flex; align-items: center; gap: .75rem; }
+.gallery h2 .n { font-size: 13px; color: var(--cyan-neon); }
+.stage { position: relative; border: 4px solid var(--hue-deep); background: #000; }
+.strip { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.strip::-webkit-scrollbar { display: none; }
+.strip figure { flex: 0 0 100%; margin: 0; padding: 1rem 1rem .75rem; scroll-snap-align: center; display: flex; flex-direction: column; align-items: center; gap: .75rem; }
+.strip img { display: block; max-width: 100%; height: auto; max-height: min(30rem, 70vh); width: auto; object-fit: contain; }
+.strip figcaption { color: var(--grey-neon); font-size: 14px; text-align: center; max-width: 40rem; }
+img.pixel { image-rendering: pixelated; }
+.strip img.pixel { height: min(30rem, 70vh); }
+.step {
+  position: absolute; top: 50%; transform: translateY(-50%); border: 0; cursor: pointer;
+  width: 2.75rem; height: 2.75rem; background: var(--hue); color: var(--ink-deep); font-size: 16px;
+  box-shadow: 4px 4px 0 var(--hue-deep);
+}
+.step:hover { background: var(--hue-pale); }
+.step:active { transform: translate(2px, calc(-50% + 2px)); box-shadow: 2px 2px 0 var(--hue-deep); }
+.step.prev { left: .6rem; }
+.step.next { right: .6rem; }
+.thumbs { list-style: none; margin: .75rem 0 0; padding: 0; display: flex; gap: .6rem; overflow-x: auto; }
+.thumbs a { display: block; height: 4.5rem; padding: 3px; background: #000; border: 3px solid var(--grey-deep); }
+.thumbs a[aria-current] { border-color: var(--hue); }
+.thumbs a:hover { border-color: var(--hue-pale); }
+.thumbs img { display: block; height: 100%; width: auto; image-rendering: auto; }
+
 section { margin-top: 2.5rem; }
 section h2 { font-size: 24px; margin: 0 0 .75rem; color: var(--hue); }
 .lead { color: var(--grey-neon); margin: 0 0 1rem; }
@@ -148,4 +186,8 @@ summary .n { color: var(--cyan-neon); font-size: 13px; }
   .zig { top: 1.9rem; }
   .bar a { font-size: 12px; }
 }
-@media (prefers-reduced-motion: reduce) { .card { transition: none; } }
+@media (max-width: 52rem) {
+  .step { display: none; }
+  .strip img.pixel { height: auto; width: 100%; max-width: 30rem; }
+}
+@media (prefers-reduced-motion: reduce) { .card, .card .screen img { transition: none; } }
