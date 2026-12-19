@@ -112,7 +112,7 @@ struct Play {
       if (prefs->getBool("midi", false)) setMidi(true);
       in.percussion = prefs->getBool("perc", true);
       uint8_t m[living::MACROS + 1];
-      if (prefs->getBytesLength("macros") == sizeof(m) && prefs->getBytes("macros", m, sizeof(m))) {
+      if (prefs->isKey("macros") && prefs->getBytesLength("macros") == sizeof(m) && prefs->getBytes("macros", m, sizeof(m))) {
         for (int i = 0; i < living::MACROS; ++i) macros.set[i] = macros.now[i] = (m[i] > 100 ? 100 : m[i]) / 100.0f;
         macros.life = (m[living::MACROS] > 100 ? 100 : m[living::MACROS]) / 100.0f;
       }
@@ -123,11 +123,13 @@ struct Play {
     void* mem = heap_caps_malloc(sizeof(Engine), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     engine = mem ? new (mem) Engine() : new Engine();
     engine->clock = [] { return static_cast<uint64_t>(esp_timer_get_time()); };
-    if (!engine->begin(&voiceWhy)) voiceWhy = voiceWhy ? voiceWhy : "the voice didn't start";
+    // the pads now; the voice in the sound task, on core 1: its first set-up builds the cells library's wave
+    // tables, seconds of work that would starve core 0's watchdog here (setup and loop run on core 0)
+    engine->beginPads();
     if (prefs) engine->setVoiceNotes(prefs->getUChar("voice", 4));
     publish();
     if (!out.begin(48000, board::I2S_BCK, board::I2S_WS, board::I2S_DOUT, BLOCK, 8)) return false;
-    xTaskCreatePinnedToCore(task, "sound", 8192, this, configMAX_PRIORITIES - 2, nullptr, 1);
+    xTaskCreatePinnedToCore(task, "sound", 16384, this, configMAX_PRIORITIES - 2, nullptr, 1);
     return true;
   }
 
@@ -222,7 +224,8 @@ struct Play {
     voiceNotesWanted = k;
     if (prefs) prefs->putUChar("voice", static_cast<uint8_t>(k));
   }
-  const char* voiceWhy = nullptr;  // why the voice didn't start (null: it did)
+  const char* volatile voiceWhy = nullptr;  // why the voice didn't start (null: it did)
+  volatile uint32_t voiceSetupMs = 0;          // how long its set-up took, on core 1
   static constexpr uint32_t BLOCK_US = 1333;
 
   uint16_t duty() const { return static_cast<uint16_t>(board::BL_FLOOR + (1023 - board::BL_FLOOR) * light / 100); }
@@ -867,6 +870,12 @@ private:
 
   static void task(void* arg) {
     auto& p = *static_cast<Play*>(arg);
+    {
+      const char* why = nullptr;
+      const int64_t t0 = esp_timer_get_time();
+      if (!p.engine->beginVoice(&why)) p.voiceWhy = why ? why : "the voice didn't start";
+      p.voiceSetupMs = static_cast<uint32_t>((esp_timer_get_time() - t0) / 1000);
+    }
     static float mix[BLOCK * 2];
     static int16_t pcm[BLOCK * 2];
     instrument::Target t[instrument::VOICES];

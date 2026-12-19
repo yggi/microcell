@@ -81,6 +81,7 @@ void pollCommands() {
                     static_cast<unsigned long>(l.percUs), of * l.percUs, l.worstWhile,
                     l.worstPressed ? ", the voice pressing" : "");
       if (player->voiceWhy) Serial.printf("voxcell: no voice: %s\n", player->voiceWhy);
+      else Serial.printf("voxcell: the voice set up in %lu ms on core 1\n", static_cast<unsigned long>(player->voiceSetupMs));
     } else if (std::sscanf(line, "perc %u", &v) == 1 && v <= 1 && player) {
       player->setPercussion(v == 1);
       Serial.printf("voxcell: the percussion %s\n", v ? "on" : "off");
