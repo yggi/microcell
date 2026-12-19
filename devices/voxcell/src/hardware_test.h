@@ -85,11 +85,13 @@ struct Audio {
   CellsRun cells[CELLS_MAX];
   int cellsCount = 0;
   volatile bool cellsAsked = false, cellsDone = false;
+  uint32_t cellsSetupMs = 0;
+  char cellsError[128] = "";
 
   bool begin() {
     if (started) return true;
     if (!out.begin(48000, board::I2S_BCK, board::I2S_WS, board::I2S_DOUT, BLOCK, 8)) return false;
-    xTaskCreatePinnedToCore(task, "audio", 8192, this, configMAX_PRIORITIES - 2, nullptr, 1);
+    xTaskCreatePinnedToCore(task, "audio", 16384, this, configMAX_PRIORITIES - 2, nullptr, 1);
     started = true;
     return true;
   }
@@ -114,7 +116,7 @@ struct Audio {
         sounding = false;
       }
       if (a.cellsAsked) {
-        a.runCells();
+        if (a.prepareCells()) a.runCells();
         a.cellsAsked = false;
         a.cellsDone = true;
         sounding = false;
@@ -153,6 +155,51 @@ struct Audio {
     for (uint32_t i = 0; i < 48000 / BLOCK; ++i) pad.reverb.process(buf, BLOCK);
     benchReverbUs = static_cast<uint32_t>(esp_timer_get_time() - t0);
     pad.start(0, 1);
+  }
+
+  // An instrument's voice as two synths, one key held on one, eight on the other. False with `why` where it can't.
+  static bool prepare(const cells_instruments::Instrument& in, CellsRun* run, std::string* why) {
+    mc::cells::bytecode::Bytecode b;
+    if (!b.read(in.bytecode, in.size)) return *why = b.error(), false;
+    mc::cells::Parser parser;
+    if (!parser.parse(b)) return *why = parser.error(), false;
+    mc::cells::Press press;
+    mc::cells::Pressed note;
+    mc::cells::VoiceSpec spec;
+    if (!press.press(parser.cells, in.voice, 0, &note, &spec)) return *why = press.error(), false;
+    for (int k = 0; k < 2; ++k) {
+      auto* synth = new mc::cells::render::Synth();
+      synth->begin(spec, 48000, 1);
+      // (eight keys a fourth apart, over two octaves, as a pad's chord spreads)
+      for (int key = 0; key < (k ? 8 : 1); ++key) {
+        mc::cells::Pressed n = note;
+        n.freq = note.freq * std::pow(2.0, (key * 5 % 24) / 12.0);
+        synth->press(n);
+      }
+      run->synth[k] = synth;
+    }
+    return true;
+  }
+  // The instruments set up here, on core 1, where nothing else waits on this task: the first time builds their wave
+  // tables and noises in double, far longer than core 0's watchdog lets its loop go (seconds of it reset the board).
+  // Each measure on synths begun anew, the keys pressed at their 0.
+  bool prepareCells() {
+    for (int i = 0; i < cellsCount; ++i)
+      for (auto*& synth : cells[i].synth) delete synth, synth = nullptr;
+    cellsCount = 0;
+    cellsError[0] = 0;
+    const int64_t t0 = esp_timer_get_time();
+    for (const auto& in : cells_instruments::ALL) {
+      if (cellsCount >= CELLS_MAX) break;
+      std::string why;
+      if (!prepare(in, &cells[cellsCount], &why)) {
+        std::snprintf(cellsError, sizeof(cellsError), "%s: %s", in.id, why.c_str());
+        return false;
+      }
+      cellsCount++;
+    }
+    cellsSetupMs = static_cast<uint32_t>((esp_timer_get_time() - t0) / 1000);
+    return true;
   }
 
   // each instrument's voice for a second with one key held, then with eight: what a note costs, and what the
@@ -444,65 +491,28 @@ struct BudgetCheck : Check<Gfx> {
 struct CellsCheck : Check<Gfx> {
   CellsCheck() : Check({"cells", "Cells note", "notes of the heaviest seed instrument that fit half a core at 48 kHz", Verdict::Auto}) {}
   bool waiting = false;
-  uint32_t setupMs = 0;
   void open(Suite& s) override { measure(s); }
   uint8_t actions() const override { return 1; }
   const char* actionLabel(uint8_t) const override { return "Measure"; }
   void action(Suite& s, uint8_t) override { measure(s); }
-  // An instrument's voice as two synths, one key held on one, eight on the other. False with `why` where it can't.
-  static bool prepare(const cells_instruments::Instrument& in, Audio::CellsRun* run, std::string* why) {
-    mc::cells::bytecode::Bytecode b;
-    if (!b.read(in.bytecode, in.size)) return *why = b.error(), false;
-    mc::cells::Parser parser;
-    if (!parser.parse(b)) return *why = parser.error(), false;
-    mc::cells::Press press;
-    mc::cells::Pressed note;
-    mc::cells::VoiceSpec spec;
-    if (!press.press(parser.cells, in.voice, 0, &note, &spec)) return *why = press.error(), false;
-    for (int k = 0; k < 2; ++k) {
-      auto* synth = new mc::cells::render::Synth();
-      synth->begin(spec, 48000, 1);
-      // (eight keys a fourth apart, over two octaves, as a pad's chord spreads)
-      for (int key = 0; key < (k ? 8 : 1); ++key) {
-        mc::cells::Pressed n = note;
-        n.freq = note.freq * std::pow(2.0, (key * 5 % 24) / 12.0);
-        synth->press(n);
-      }
-      run->synth[k] = synth;
-    }
-    return true;
-  }
   void measure(Suite& s) {
     if (!audio.begin()) {
       failI2s(s, *this);
       return;
     }
-    // (each measure on synths begun anew, the keys pressed at their 0; the first builds the tables too)
-    for (int i = 0; i < audio.cellsCount; ++i)
-      for (auto*& synth : audio.cells[i].synth) delete synth, synth = nullptr;
-    audio.cellsCount = 0;
-    const uint32_t t0 = millis();
-    for (const auto& in : cells_instruments::ALL) {
-      if (audio.cellsCount >= Audio::CELLS_MAX) break;
-      std::string why;
-      if (!prepare(in, &audio.cells[audio.cellsCount], &why)) {
-        char d[128];
-        std::snprintf(d, sizeof(d), "%s: %s", in.id, why.c_str());
-        s.set(*this, Status::Fail, d);
-        return;
-      }
-      audio.cellsCount++;
-    }
-    setupMs = millis() - t0;
     audio.playing = false;
     audio.cellsDone = false;
     audio.cellsAsked = true;
     waiting = true;
-    s.detail(*this, "measuring, a few seconds");
+    s.detail(*this, "building the tables and measuring, up to a minute the first time");
   }
   void poll(Suite& s, uint32_t) override {
     if (!waiting || !audio.cellsDone) return;
     waiting = false;
+    if (audio.cellsError[0]) {
+      s.set(*this, Status::Fail, audio.cellsError);
+      return;
+    }
     // each instrument: a note, and its voice's own work; notes that fit half a core, as eight-note voices
     int worst = -1, worstFit = 0;
     char each[160] = "";
@@ -518,7 +528,7 @@ struct CellsCheck : Check<Gfx> {
     }
     char d[256];
     std::snprintf(d, sizeof(d), "%d notes of %s in 50%% (a note/its voice of a core: %s; set up %u ms)", worstFit,
-                  worst < 0 ? "none" : cells_instruments::ALL[worst].id, each, static_cast<unsigned>(setupMs));
+                  worst < 0 ? "none" : cells_instruments::ALL[worst].id, each, static_cast<unsigned>(audio.cellsSetupMs));
     s.set(*this, worst >= 0 && worstFit >= 24 ? Status::Pass : Status::Fail, d);  // a pad's 12 voices, twice over
   }
   void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {
