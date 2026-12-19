@@ -108,14 +108,14 @@ struct Events {
 };
 
 // What a gesture just did, for the device to say on screen
-enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw, Clear };
+enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw, Clear, Drums };
 // Each one's gesture and its effect, as the screen and the README name them
 struct DidName {
   const char *gesture, *effect;
 };
 inline constexpr DidName DID_NAMES[] = {
     {"", ""}, {"double tap", "spawn"}, {"hold", "paint"}, {"spread", "tempo"}, {"twist", "key"},
-    {"swipe", "exhale"}, {"palm", "freeze"}, {"palm", "thaw"}, {"double swipe", "clear"},
+    {"swipe", "exhale"}, {"palm", "freeze"}, {"palm", "thaw"}, {"double swipe", "clear"}, {"rhythm", "drums"},
 };
 
 // A finger on the field as the instrument reads it, for the device to draw: where, in which colour,
@@ -149,6 +149,12 @@ public:
   static constexpr uint32_t HOLD_MS = 300;         // still this long: a hold
   static constexpr uint32_t FREEZE_MS = 2000;      // five fingers held this long freeze the field
   static constexpr int SWIPE = 80;                 // pixels three fingers travel to exhale
+  // Finger drumming: three taps whose gaps agree within BEAT_AGREE, BEAT_MIN_MS to BEAT_MAX_MS apart, start it
+  static constexpr uint32_t BEAT_MIN_MS = 150, BEAT_MAX_MS = 1500;
+  static constexpr float BEAT_AGREE = 0.12f;
+  static constexpr float BEAT_PULL = 0.1f;   // how far each hit pulls the tempo and the phase toward itself
+  static constexpr int QUIET_BEATS = 8;      // two bars of four without a hit end it
+  static constexpr float DRUM_LEVEL = 1.6f;  // a hit's level: over the pads, as played
 
   Scale scale = PENTATONIC_MINOR;
   int scaleIndex = 0, moodIndex = 0;
@@ -188,6 +194,7 @@ public:
       if (!frozen) generation(), changed = true;
     }
     if (!frozen) scan(now);
+    if (drumming && now - lastDrumAt > QUIET_BEATS * beatMs) drumming = false;
     sparkle *= 0.97f;  // a stroke's brightness fades over about a second at 50 loops a second
     hurry *= 0.985f;   // and its hurry over about two
     spring(now);
@@ -304,6 +311,40 @@ public:
   living::Field field;        // the last generation's, counted
   uint8_t bornMask[CELLS] = {};  // its births
   int scanCol = -1;              // the scan line's column
+  // Finger drumming: on once three taps keep a beat, until another gesture or QUIET_BEATS without a hit. While
+  // on, every finger landing is a hit and the field's generation is the tapped beat (two of them under
+  // MIN_GENERATION_MS). A hit sounds the four corners' drums blended by where it lands (perc::blend), shaped by
+  // how its part is played: hits near each other (PART_PX) are a part, heavy when slow and steady, light when
+  // fast and varied.
+  bool drumming = false;
+  uint32_t beatMs = 0;
+  static constexpr int PARTS = 4, GAPS = 6;
+  static constexpr int PART_PX = 120;
+  struct Part {
+    float x = 0, y = 0;
+    uint32_t last = 0;  // its latest hit (0: none)
+    uint16_t gap[GAPS] = {};
+    int gaps = 0;
+    float heavy = 0, light = 0;
+  };
+  Part parts[PARTS];
+  // The corners' weights at (x, y): bilinear, eased so each quadrant is mostly its own corner
+  static void cornerWeights(int x, int y, float (&w)[4]) {
+    const auto ease = [](float t) {
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      return t * t * (3.0f - 2.0f * t);
+    };
+    const float u = ease(static_cast<float>(x) / SCREEN), v = ease(static_cast<float>(y) / SCREEN);  // v: 1 at the bottom
+    w[perc::KICK] = (1 - u) * v, w[perc::SNARE] = u * v, w[perc::HAT] = (1 - u) * (1 - v), w[perc::PERC] = u * (1 - v);
+  }
+  static int cornerAt(int x, int y) {
+    float w[4];
+    cornerWeights(x, y, w);
+    int best = 0;
+    for (int c = 1; c < 4; ++c)
+      if (w[c] > w[best]) best = c;
+    return best;
+  }
   bool percussion = true;        // the scan line strikes (prefs "perc")
   uint32_t fieldVersion = 0;  // grows with each count
   // The rate as 0 (the slowest) to 1 (the fastest), as a fader shows it, and set from one
@@ -497,6 +538,7 @@ private:
       }
       const int dx = f[k].x - t.x, dy = f[k].y - t.y;
       const bool far = std::abs(f[k].x - t.x0) > TAP_SLOP || std::abs(f[k].y - t.y0) > TAP_SLOP;
+      if (drumming && (far || now - t.at >= HOLD_MS)) drumming = false;  // a drag or a hold: the field's again
       if (!t.holding && !t.dragging && !far && now - t.at >= HOLD_MS) {
         t.holding = true, t.hx = f[k].x, t.hy = f[k].y, told(Did::Brush, f[k].x, f[k].y);
         any |= stroke(t, f[k].x, f[k].y);
@@ -533,11 +575,12 @@ private:
           t.size0 = f[i].size;
           t.colour = colourNear(t.x, t.y);
           t.first = t.colour;
+          if (drumming) drum(t.x0, t.y0, t.colour, now), any = true;
           break;
         }
     }
     const int count = downCount();
-    if (count >= 2 && !gesture && !gestureDone) startGesture(count, now);
+    if (count >= 2 && !gesture && !gestureDone && !drumming) startGesture(count, now);
     if (gesture) any |= handGesture(count, was, now);
     if (count == 0) gesture = gestureDone = false;  // every finger up: the next contact starts afresh
     return any;
@@ -558,6 +601,16 @@ private:
   }
 
   bool tap(const Touch& t, uint32_t now) {
+    if (drumming) return false;  // struck as it landed
+    if (rhythm(t.at)) {          // the third of a steady beat: the two before it taken back, the drums
+      const uint32_t beat = (t.at - beforeTap[0].at) / 2;
+      for (int i = 1; i >= 0; --i) takeBack(beforeTap[i]);
+      beforeTap[0] = beforeTap[1] = Before{};
+      lastTapAt = 0;
+      startDrums(beat, t, now);
+      return true;
+    }
+    remember(t);
     const bool twice = lastTapAt && t.at - lastTapAt < DOUBLE_TAP_MS && std::abs(t.x0 - lastTapX) < DOUBLE_TAP_SLOP &&
                        std::abs(t.y0 - lastTapY) < DOUBLE_TAP_SLOP;
     tapX = t.x0, tapY = t.y0, tapColour = t.colour, ++tapVersion;
@@ -571,6 +624,140 @@ private:
     }
     return true;
   }
+
+  // What the 5 x 5 round a tap held before it planted there (or launched a glider), the latest two, to take
+  // back when the next tap makes them a beat (5 x 5: a seed may have grown a generation or two since)
+  struct Before {
+    uint32_t at = 0;  // its landing (0: none)
+    int cx = 0, cy = 0;
+    uint8_t state[25] = {}, age[25] = {};
+  };
+  Before beforeTap[2];
+  void remember(const Touch& t) {
+    const int c = cellAt(t.x0, t.y0);
+    beforeTap[0] = beforeTap[1];
+    Before& b = beforeTap[1];
+    b = Before{};
+    if (c < 0) return;
+    b.at = t.at ? t.at : 1, b.cx = c % COLS, b.cy = c / COLS;
+    for (int k = 0; k < 25; ++k) {
+      const int i = cellOf(b.cx + k % 5 - 2, b.cy + k / 5 - 2);
+      b.state[k] = life.state[i], b.age[k] = age[i];
+    }
+  }
+  void takeBack(const Before& b) {
+    if (!b.at) return;
+    for (int k = 0; k < 25; ++k) {
+      const int i = cellOf(b.cx + k % 5 - 2, b.cy + k / 5 - 2);
+      life.state[i] = b.state[k], age[i] = b.age[k];
+    }
+  }
+  static int cellOf(int x, int y) { return ((y + ROWS) % ROWS) * COLS + (x + COLS) % COLS; }
+  // Whether a tap landing at `at` is the third of a steady beat with the two before it
+  bool rhythm(uint32_t at) const {
+    if (!beforeTap[0].at || !beforeTap[1].at) return false;
+    const uint32_t a = beforeTap[1].at - beforeTap[0].at, b = at - beforeTap[1].at;
+    const auto fits = [](uint32_t g) { return g >= BEAT_MIN_MS && g <= BEAT_MAX_MS; };
+    if (!fits(a) || !fits(b)) return false;
+    const float d = std::fabs(static_cast<float>(a) - static_cast<float>(b));
+    return d <= BEAT_AGREE * static_cast<float>(a > b ? a : b);
+  }
+  void startDrums(uint32_t beat, const Touch& t, uint32_t now) {
+    drumming = true;
+    beatMs = beat, hurry = 0;
+    followBeat();
+    lastGen = t.at;  // the third tap is the generation's first beat
+    lastHitAt = 0;
+    for (auto& p : parts) p = Part{};
+    told(Did::Drums, t.x0, t.y0);
+    drum(t.x0, t.y0, t.colour, now);
+  }
+  // The field's generation: the beat, or two under the shortest generation
+  void followBeat() {
+    uint32_t g = beatMs < MIN_GENERATION_MS ? 2 * beatMs : beatMs;
+    generationMs = g < MIN_GENERATION_MS ? MIN_GENERATION_MS : g > MAX_GENERATION_MS ? MAX_GENERATION_MS : g;
+  }
+  // A finger drum at (x, y): its quadrant's role, softer toward the centre; it pulls the beat toward itself
+  void drum(int x, int y, uint8_t colour, uint32_t now) {
+    if (lastHitAt) {  // a gap near the beat nudges the tempo
+      const float gap = static_cast<float>(now - lastHitAt), beat = static_cast<float>(beatMs);
+      if (std::fabs(gap - beat) <= BEAT_AGREE * beat) {
+        beatMs = static_cast<uint32_t>(beat + BEAT_PULL * (gap - beat) + 0.5f);
+        beatMs = beatMs < BEAT_MIN_MS ? BEAT_MIN_MS : beatMs > BEAT_MAX_MS ? BEAT_MAX_MS : beatMs;
+        followBeat();
+      }
+    }
+    if (beatMs) {  // and its phase: the generations' start moves a tenth of the way to the nearest beat
+      int32_t off = static_cast<int32_t>((now - lastGen) % beatMs);
+      if (off > static_cast<int32_t>(beatMs / 2)) off -= static_cast<int32_t>(beatMs);
+      lastGen += static_cast<uint32_t>(static_cast<int32_t>(BEAT_PULL * static_cast<float>(off)));
+    }
+    lastHitAt = lastDrumAt = now;
+    Part& p = partOf(x, y, now);
+    // the corners: kick and snare in the key, the metal high, the mood's body in the colour under the finger
+    const int tonic = root + key;
+    const auto within = [](int lo, int pc) { return static_cast<float>(lo + ((pc - lo) % 12 + 12) % 12); };
+    const perc::Body body = perc::KITS[moodIndex % 5].mid;
+    const perc::Vector v[4] = {
+        {perc::KICK_SHAPE, within(28, tonic)},       // E1 to D#2
+        {perc::SNARE_SHAPE, within(48, tonic + 7)},  // its fifth, an octave and more up
+        {perc::HAT_SHAPE, within(91, tonic)},
+        {perc::SHAPES[static_cast<int>(body)],
+         pitchOf((colour % scale.count) * BANDS + 2) + 12.0f * perc::SHAPES[static_cast<int>(body)].octave},
+    };
+    float w[4];
+    cornerWeights(x, y, w);
+    perc::Strike s;
+    s.finger = true;
+    s.cell = static_cast<int16_t>(cellAt(x, y));
+    s.shape = perc::blend(v, w, p.heavy, p.light, s.pitch);
+    s.level = DRUM_LEVEL * (1.0f + 0.2f * p.heavy - 0.4f * p.light);
+    s.pan = 0.5f * (static_cast<float>(x) / (SCREEN / 2) - 1.0f);
+    // its General MIDI note: by how it is played, else by its nearest corner
+    static constexpr uint8_t GM[4] = {36, 38, 42, 0};
+    const int corner = cornerAt(x, y);
+    s.gm = p.heavy > 0.5f ? 36 : p.light > 0.5f ? (s.shape.noiseS > 0.1f ? 46 : 42) : GM[corner];
+    addHit(s);
+  }
+  uint32_t lastHitAt = 0, lastDrumAt = 0;
+  // The part a hit at (x, y) joins (the nearest within PART_PX, else the longest quiet one, anew), its
+  // character updated from its gaps against the beat
+  Part& partOf(int x, int y, uint32_t now) {
+    Part* best = nullptr;
+    float nearest = PART_PX;
+    for (auto& p : parts)
+      if (p.last) {
+        const float d = std::hypot(p.x - x, p.y - y);
+        if (d < nearest) nearest = d, best = &p;
+      }
+    if (!best) {
+      best = &parts[0];
+      for (auto& p : parts)
+        if (p.last < best->last) best = &p;
+      *best = Part{};
+      best->x = static_cast<float>(x), best->y = static_cast<float>(y);
+    }
+    Part& p = *best;
+    if (p.last && now - p.last < 4 * beatMs) {
+      for (int i = GAPS - 1; i > 0; --i) p.gap[i] = p.gap[i - 1];
+      p.gap[0] = static_cast<uint16_t>(now - p.last);
+      p.gaps = p.gaps < GAPS ? p.gaps + 1 : GAPS;
+    }
+    p.x += 0.3f * (x - p.x), p.y += 0.3f * (y - p.y);
+    p.last = now ? now : 1;
+    if (p.gaps >= 2 && beatMs) {
+      float mean = 0, var = 0;
+      for (int i = 0; i < p.gaps; ++i) mean += p.gap[i];
+      mean /= p.gaps;
+      for (int i = 0; i < p.gaps; ++i) var += (p.gap[i] - mean) * (p.gap[i] - mean);
+      const float steady = 1.0f - clamp01(std::sqrt(var / p.gaps) / mean / 0.25f);  // spread under a quarter of the gap
+      const float rate = static_cast<float>(beatMs) / mean;                            // hits a beat
+      p.heavy = steady * clamp01(1.5f - rate);
+      p.light = clamp01((rate - 1.5f) / 1.5f) * (1.0f - 0.5f * steady);
+    }
+    return p;
+  }
+  static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
   // The hand: what the fingers were when it began, and what they are now
   void startGesture(int count, uint32_t now) {

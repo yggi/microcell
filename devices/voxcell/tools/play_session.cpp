@@ -1,5 +1,5 @@
 // vox-cell's instrument on the computer: a scripted minute of touches played through the field and
-// the engine, written as a WAV, with the field as PPM frames at a few moments, to hear and see the
+// the engine (its last six seconds finger drums), written as a WAV, with the field as PPM frames at a few moments, to hear and see the
 // mapping before it is flashed.
 //   g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/play_session.cpp -o /tmp/play_session
 //   /tmp/play_session out/ [mood] [voice notes, 0-8]   (session.wav or session-<mood>.wav, field-<s>.ppm; mood a name of
@@ -40,6 +40,17 @@ const Move SCRIPT[] = {
     {44.0f, 44.5f, 1, 200, 220, 200, 220},                // taps
     {45.0f, 45.15f, 1, 280, 260, 280, 260},
     {52.0f, 52.4f, 3, 240, 160, 240, 360, 200, 200},      // three fingers swiped down: the exhale
+    {54.0f, 54.1f, 1, 120, 360, 120, 360},                // three taps on a beat of 0.5 s: the drums
+    {54.5f, 54.6f, 1, 120, 360, 120, 360},
+    {55.0f, 55.1f, 1, 120, 360, 120, 360},
+#define VOX_DRUM_BAR(t)                                                                               \
+  {t, t + 0.1f, 1, 80, 400, 80, 400}, {t + 0.25f, t + 0.35f, 1, 120, 120, 120, 120},                 \
+      {t + 0.5f, t + 0.6f, 1, 400, 400, 400, 400}, {t + 0.75f, t + 0.85f, 1, 120, 120, 120, 120},      \
+      {t + 1.0f, t + 1.1f, 1, 80, 400, 80, 400}, {t + 1.125f, t + 1.2f, 1, 230, 250, 230, 250},          \
+      {t + 1.25f, t + 1.35f, 1, 20, 20, 20, 20}, {t + 1.5f, t + 1.6f, 1, 400, 400, 400, 400},          \
+      {t + 1.75f, t + 1.85f, 1, 400, 80, 400, 80}
+    VOX_DRUM_BAR(55.5f), VOX_DRUM_BAR(57.5f),             // kick, hat, snare, hat; a soft kick, an open hat, a wood
+#undef VOX_DRUM_BAR
 };
 // MIDI in: notes (seeds in their colour and register) and CC 1 (the rate), when (seconds)
 struct Midi {
