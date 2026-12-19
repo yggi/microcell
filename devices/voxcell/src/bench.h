@@ -21,19 +21,6 @@ namespace voxcell::bench {
 static constexpr float RATE = 48000.0f;
 static constexpr float PI_F = 3.14159265358979f;
 
-// PolyBLEP: the step of a saw's reset smoothed over a sample either side
-VOX_HOT inline float polyBlep(float t, float dt) {
-  if (t < dt) {
-    t /= dt;
-    return t + t - t * t - 1.0f;
-  }
-  if (t > 1.0f - dt) {
-    t = (t - 1.0f) / dt;
-    return t * t + t + t + 1.0f;
-  }
-  return 0.0f;
-}
-
 class PadVoice {
 public:
   void start(float midiNote, float pan, uint32_t seed) {
@@ -41,6 +28,7 @@ public:
     static constexpr float CENTS[3] = {-9.0f, 0.0f, 7.0f};
     for (int i = 0; i < 3; ++i) {
       dt[i] = f * std::pow(2.0f, CENTS[i] / 1200.0f) / RATE;
+      inv[i] = 1.0f / dt[i];
       seed = seed * 1664525u + 1013904223u;
       phase[i] = static_cast<float>(seed >> 8) / 16777216.0f;
     }
@@ -59,34 +47,53 @@ public:
     k = 2.0f - 1.9f * resonance;
   }
 
-  // Adds n frames into interleaved stereo `out`.
-  VOX_HOT void render(float* out, size_t n) {
+  // Adds n frames into interleaved stereo `out`. The state is read into locals first: written
+  // through `out` (a float*), members would be reloaded and stored every sample, as the compiler
+  // can't tell they don't alias. The envelope moves by one step a block (its turn at the top
+  // clamped once a block), so the loop has no branch but the saws' resets.
+  VOX_HOT void render(float* __restrict out, size_t n) {
     const float att = 1.0f / (2.0f * RATE), rel = 1.0f / (4.0f * RATE);  // 2 s in, 4 s out
     const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+    float p0 = phase[0], p1 = phase[1], p2 = phase[2];
+    const float d0 = dt[0], d1 = dt[1], d2 = dt[2];
+    const float i0 = inv[0], i1 = inv[1], i2 = inv[2];
+    float s1 = ic1, s2 = ic2, e = env;
+    const float step = gate ? (e < 1.0f ? att : 0.0f) : (e > 0.0f ? -rel : 0.0f);
+    const float l = gl * (1.0f / 3.0f), r = gr * (1.0f / 3.0f);
     for (size_t i = 0; i < n; ++i) {
-      float s = 0.0f;
-      for (int o = 0; o < 3; ++o) {
-        float t = phase[o];
-        s += 2.0f * t - 1.0f - polyBlep(t, dt[o]);
-        t += dt[o];
-        phase[o] = t >= 1.0f ? t - 1.0f : t;
-      }
+      const float s = saw(p0, d0, i0) + saw(p1, d1, i1) + saw(p2, d2, i2);
       // TPT state-variable filter, low-pass out (Zavalishin)
-      const float v3 = s - ic2;
-      const float v1 = a1 * ic1 + a2 * v3;
-      const float v2 = ic2 + a2 * ic1 + a3 * v3;
-      ic1 = 2.0f * v1 - ic1;
-      ic2 = 2.0f * v2 - ic2;
-      env += gate ? (env < 1.0f ? att : 0.0f) : (env > 0.0f ? -rel : 0.0f);
-      if (env < 0.0f) env = 0.0f;
-      const float v = v2 * env * (1.0f / 3.0f);
-      out[2 * i] += v * gl;
-      out[2 * i + 1] += v * gr;
+      const float v3 = s - s2;
+      const float v1 = a1 * s1 + a2 * v3;
+      const float v2 = s2 + a2 * s1 + a3 * v3;
+      s1 = 2.0f * v1 - s1;
+      s2 = 2.0f * v2 - s2;
+      e += step;
+      const float v = v2 * e;
+      out[2 * i] += v * l;
+      out[2 * i + 1] += v * r;
     }
+    phase[0] = p0, phase[1] = p1, phase[2] = p2;
+    ic1 = s1, ic2 = s2;
+    env = e > 1.0f ? 1.0f : e < 0.0f ? 0.0f : e;
   }
 
 private:
-  float phase[3] = {}, dt[3] = {};
+  // One band-limited saw's sample, its phase stepped; the PolyBLEP's divide taken as a multiply
+  VOX_HOT static float saw(float& t, float dt, float inv) {
+    float v = 2.0f * t - 1.0f;
+    if (t < dt) {
+      const float x = t * inv;
+      v -= x + x - x * x - 1.0f;
+    } else if (t > 1.0f - dt) {
+      const float x = (t - 1.0f) * inv;
+      v -= x * x + x + x + 1.0f;
+    }
+    t += dt;
+    if (t >= 1.0f) t -= 1.0f;
+    return v;
+  }
+  float phase[3] = {}, dt[3] = {}, inv[3] = {};
   float g = 0.2f, k = 1.4f, ic1 = 0.0f, ic2 = 0.0f;
   float env = 0.0f, gl = 0.7f, gr = 0.7f;
   bool gate = false;
@@ -120,7 +127,9 @@ public:
   float decay = 0.86f, damp = 0.35f, mix = 0.45f;
 
   // In place on interleaved stereo frames.
-  VOX_HOT void process(float* io, size_t n) {
+  VOX_HOT void process(float* __restrict io, size_t n) {
+    const float keep = 1.0f - damp, dry = 1.0f - mix;
+    float q0 = lp[0], q1 = lp[1], q2 = lp[2], q3 = lp[3];  // in locals: see PadVoice::render
     for (size_t i = 0; i < n; ++i) {
       const float inL = io[2 * i], inR = io[2 * i + 1];
       const float dl = apL2.process(apL1.process(inL, 0.6f), 0.6f);
@@ -129,18 +138,19 @@ public:
       // Hadamard 4: an even mix of every line into every other
       const float h0 = 0.5f * (a + b + c + d), h1 = 0.5f * (a - b + c - d);
       const float h2 = 0.5f * (a + b - c - d), h3 = 0.5f * (a - b - c + d);
-      lp[0] += (h0 - lp[0]) * (1.0f - damp);
-      lp[1] += (h1 - lp[1]) * (1.0f - damp);
-      lp[2] += (h2 - lp[2]) * (1.0f - damp);
-      lp[3] += (h3 - lp[3]) * (1.0f - damp);
-      l0.write(dl + decay * lp[0]);
-      l1.write(dr + decay * lp[1]);
-      l2.write(dl + decay * lp[2]);
-      l3.write(dr + decay * lp[3]);
+      q0 += (h0 - q0) * keep;
+      q1 += (h1 - q1) * keep;
+      q2 += (h2 - q2) * keep;
+      q3 += (h3 - q3) * keep;
+      l0.write(dl + decay * q0);
+      l1.write(dr + decay * q1);
+      l2.write(dl + decay * q2);
+      l3.write(dr + decay * q3);
       const float wl = a + c, wr = b + d;
-      io[2 * i] = inL * (1.0f - mix) + wl * mix;
-      io[2 * i + 1] = inR * (1.0f - mix) + wr * mix;
+      io[2 * i] = inL * dry + wl * mix;
+      io[2 * i + 1] = inR * dry + wr * mix;
     }
+    lp[0] = q0, lp[1] = q1, lp[2] = q2, lp[3] = q3;
   }
 
   // the memory its lines take, in bytes
@@ -183,7 +193,7 @@ public:
     for (int v = 0; v < count; ++v) voice[v].release();
   }
   // n frames of interleaved stereo, the reverb on when `wet`
-  VOX_HOT void render(float* out, size_t n, bool wet = true) {
+  VOX_HOT void render(float* __restrict out, size_t n, bool wet = true) {
     std::memset(out, 0, n * 2 * sizeof(float));
     for (int v = 0; v < count; ++v) voice[v].render(out, n);
     if (wet) reverb.process(out, n);
