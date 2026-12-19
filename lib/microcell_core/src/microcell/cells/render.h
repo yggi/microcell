@@ -934,6 +934,33 @@ class Synth {
     }
   }
 
+  // The notes sounding now (held, or ringing out)
+  size_t sounding() const { return notes_.size(); }
+
+  // At most `most` notes sounding: the oldest of those let go beyond it faded out over `fade` seconds (a host that
+  // moves many notes at once, as a key's change does, would otherwise play every tail on top of every new note).
+  // MC_CELLS_FAST alone; elsewhere nothing (cells' renderer plays every tail).
+  void choke(size_t most, double fade = 0.03) {
+#if MC_CELLS_FAST
+    if (notes_.size() <= most) return;
+    const long f = position_, frames = std::max(1L, static_cast<long>(fade * rate_));
+    const double now = static_cast<double>(f) / rate_;
+    std::vector<Note*> gone;
+    for (auto& n : notes_)
+      if (n.gateEnd <= now && n.start < f && n.lastFrame > f + frames) gone.push_back(&n);
+    std::sort(gone.begin(), gone.end(), [](const Note* a, const Note* b) { return a->gateEnd < b->gateEnd; });
+    size_t over = notes_.size() - most;
+    for (Note* n : gone) {
+      if (!over) break;
+      --over;
+      n->chokeAt = f, n->chokeFrames = frames;
+      applyChoke(*n);
+    }
+#else
+    (void)most, (void)fade;
+#endif
+  }
+
   // The next `frames` frames of the mix's left channel, written to `out`.
   MC_CELLS_HOT_CODE void render(float* out, long frames) {
     const long end = position_ + frames;
@@ -978,6 +1005,7 @@ class Synth {
     uint32_t inc32 = 0, phase32 = 0;
     float envOff = 0, envGate = 0, envSlack = 0, envAttack = 0, envTau = 1, envRelTau = 1, envPeak = 0, envSustain = 0, envAtGate = 0;
     float envRise = 0, envFall = -1, envRelFall = -1;  // (its slopes as factors: a board divides in software)
+    long chokeAt = -1, chokeFrames = 0;                // (choke: faded out from this frame over these)
     bool envDecays = false;
     std::vector<Line> semisLines, levelLines;
     size_t semisAt = 0, levelAt = 0;
@@ -1257,6 +1285,15 @@ class Synth {
     if (u < n.envAttack) return n.envRise * u;
     return n.envDecays ? n.envSustain + (n.envPeak - n.envSustain) * std::exp((u - n.envAttack) * n.envFall) : n.envSustain;
   }
+  // A choked note's envelope: from what it plays at chokeAt, down 60 dB over chokeFrames, and over
+  static void applyChoke(Note& n) {
+    n.envAtGate = fastEnvelopeAt(n, n.chokeAt);
+    n.envGate = static_cast<float>(n.chokeAt - n.start);
+    n.envRelFall = -7.0f / static_cast<float>(n.chokeFrames);
+    n.lastFrame = std::min(n.lastFrame, n.chokeAt + n.chokeFrames);
+    if (!std::binary_search(n.corners.begin(), n.corners.end(), n.chokeAt))
+      n.corners.insert(std::upper_bound(n.corners.begin(), n.corners.end(), n.chokeAt), n.chokeAt);
+  }
   MC_CELLS_HOT_CODE static float fastEnvelopeAt(const Note& n, long f) {
     const float since = static_cast<float>(f - n.start);  // (frames since its first: exact in a float for 5 minutes)
     if (since < n.envGate) return fastOpen(n, since - n.envOff);
@@ -1299,6 +1336,7 @@ class Synth {
     n.envSustain = static_cast<float>(n.peak * n.env.sustain);
     n.envDecays = n.env.decay > 0;
     n.envAtGate = fastOpen(n, n.envGate - n.envOff);
+    if (n.chokeAt >= 0) applyChoke(n);
     // (its pitch and level as straight lines between its corners, read from copies of their tracks, so the tracks'
     // own reading moves on as it did)
     auto lines = [&](const Auto* track, std::vector<Line>* out) {
