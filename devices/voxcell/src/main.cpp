@@ -81,7 +81,10 @@ void pollCommands() {
                     static_cast<unsigned long>(l.percUs), of * l.percUs, l.worstWhile,
                     l.worstPressed ? ", the voice pressing" : "");
       if (player->voiceWhy) Serial.printf("voxcell: no voice: %s\n", player->voiceWhy);
-      else Serial.printf("voxcell: the voice set up in %lu ms on core 1\n", static_cast<unsigned long>(player->voiceSetupMs));
+      else Serial.printf("voxcell: the voice set up in %lu ms on core 1; its tables %u KB in internal RAM, %u KB in PSRAM; internal RAM free %u KB\n",
+                         static_cast<unsigned long>(player->voiceSetupMs), static_cast<unsigned>(cellsHotInternal / 1024),
+                         static_cast<unsigned>(cellsHotPsram / 1024),
+                         static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
     } else if (std::sscanf(line, "perc %u", &v) == 1 && v <= 1 && player) {
       player->setPercussion(v == 1);
       Serial.printf("voxcell: the percussion %s\n", v ? "on" : "off");
