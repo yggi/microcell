@@ -54,14 +54,22 @@ Or from a browser: the flasher (microcell's Pages, `/flasher/`) lists vox-cell o
 
 ## Playing
 
-The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch control scheme"), built in four steps; this is the first. The whole screen is a 24 × 24 field of the coloured Game of Life, and the field is the score:
+The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch control scheme"), built in four steps; steps 1 and 2 are in. The whole screen is a 24 × 24 field of the coloured Game of Life, and the field is the score:
 
 - **A cell's colour is its note**: a degree of the scale (pentatonic minor on D), drawn on the family's pitch wheel (`mc::color::note`). Its row band is its register (four bands of six rows, D2 to D5, low at the bottom), its column its place left to right, its age how bright it sounds.
 - **Each generation** (0.9 s, six to a 5.4 s breath) the living cells are counted into notes (a degree in a band); the twelve heaviest get the pad's voices, each gliding to its note's level (from its cell count), filter (young cells brighter) and pan.
 - **Tap**: plants five to seven cells around the finger in the colour of the nearest living cell (or the next of the scale on an empty spot), and sounds at once.
 - **Drag**: paints the cells the finger crosses in one colour; a fast stroke sparkles (opens the filters for a second).
 
-Still to come: hold with pressure, double-tap gliders, pinch for the rate, rotate to transpose, the exhale and the freeze (step 2); moods, corner rings and scenes (3); grains, shimmer, the pulse and MIDI (4).
+- **Double tap**: a glider, heading away from the field's centre: a melody walking through the scale.
+- **Hold** (still for 0.3 s): a living brush; the cells under the finger stay alive, its note swells and opens the harder it presses (the GT911's contact size against its first; the range is a guess until read on the board). Moved up or down while held, it paints a scale step higher or lower a cell of travel.
+- **Two fingers**: spread apart, the generations slow (0.25 to 4 s); turned, the field transposes, 30 degrees a fifth (the colours follow).
+- **Three or more fingers swiped** 80 px: the exhale, every cell gone over one breath (six generations).
+- **Five fingers held still for 2 s**: the field freezes, its chord held as a drone; again to let it live.
+
+Once a second finger lands, the contact is a gesture of the hand until every finger lifts: no taps, strokes or holds.
+
+Still to come: moods, corner rings and scenes (step 3); grains, shimmer, the pulse and MIDI (4).
 
 `src/instrument.h` (the field, the gestures, the scoring and voice allocation), `src/engine.h` (the targets played by the pad and reverb), `src/look.h` (the colours) are pure; `src/play.h` hosts them on the board. `tools/play_session.cpp` plays a scripted minute on the computer to a WAV, with frames of the field:
 

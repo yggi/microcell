@@ -49,12 +49,23 @@ template <int SCREEN = 480> class Instrument {
 public:
   static constexpr int CELL = SCREEN / COLS;
   static constexpr int NOTES = MAX_DEGREES * BANDS;
-  static constexpr uint32_t GENERATION_MS = 900;  // six to a breath of 5.4 s
-  static constexpr uint32_t TAP_MS = 300;         // a touch shorter than this that hardly moved is a tap
-  static constexpr int TAP_SLOP = 12;             // pixels a tap may move
+  static constexpr uint32_t GENERATION_MS = 900;  // the default: six to a breath of 5.4 s
+  static constexpr uint32_t MIN_GENERATION_MS = 250, MAX_GENERATION_MS = 4000;  // a pinch's range
+  static constexpr int BREATH = 6;                 // generations a breath
+  static constexpr uint32_t TAP_MS = 300;          // a touch shorter than this that hardly moved is a tap
+  static constexpr uint32_t DOUBLE_TAP_MS = 400;   // a second tap this soon, this near, launches a glider
+  static constexpr int DOUBLE_TAP_SLOP = 40;
+  static constexpr int TAP_SLOP = 12;              // pixels a tap may move
+  static constexpr uint32_t HOLD_MS = 300;         // still this long: a hold
+  static constexpr uint32_t FREEZE_MS = 2000;      // five fingers held this long freeze the field
+  static constexpr int SWIPE = 80;                 // pixels three fingers travel to exhale
 
   Scale scale = PENTATONIC_MINOR;
   int root = 38;  // D2: the lowest band's root; each band an octave up
+  int key = 0;    // semitones the field is transposed by (a two-finger turn moves it by fifths)
+  uint32_t generationMs = GENERATION_MS;
+  bool frozen = false;
+  int keyVersion = 0;  // changes with the key: the colours are drawn anew
 
   // A soup, about `percent` of the cells alive in the scale's colours
   void begin(uint32_t seed, uint8_t percent = 18) {
@@ -65,6 +76,7 @@ public:
     std::memset(age, 0, sizeof(age));
     lastGen = 0;
     started = false;
+    key = 0, generationMs = GENERATION_MS, frozen = false, exhaling = 0;
     for (auto& t : targets) t = Target{};
     for (auto& v : since) v = 0;
     score(0, false);
@@ -75,11 +87,10 @@ public:
     if (!started) started = true, lastGen = now;
     bool touched = fingers(f, n, now);
     bool changed = touched;
-    if (now - lastGen >= GENERATION_MS) {
-      lastGen += GENERATION_MS;
-      if (now - lastGen > 4 * GENERATION_MS) lastGen = now;  // a long stall: no catching up
-      generation();
-      changed = true;
+    if (now - lastGen >= generationMs) {
+      lastGen += generationMs;
+      if (now - lastGen > 4 * generationMs) lastGen = now;  // a long stall: no catching up
+      if (!frozen) generation(), changed = true;
     }
     sparkle *= 0.97f;  // a stroke's brightness fades over about a second at 50 loops a second
     if (changed) score(now, touched);
@@ -92,10 +103,8 @@ public:
   // A note's MIDI pitch: its degree in its band
   float pitchOf(int note) const {
     const int degree = note / BANDS, band = note % BANDS;
-    return static_cast<float>(root + 12 * band + scale.steps[degree % scale.count]);
+    return static_cast<float>(root + 12 * band + (key + scale.steps[degree % scale.count]) % 12);
   }
-  // A cell's pitch class (0 to 11), for its colour: the root plus its degree
-  int pitchClassOf(uint8_t state) const { return (root + scale.steps[(state - 1) % scale.count]) % 12; }
   static int bandOf(int row) { return (ROWS - 1 - row) / BAND_ROWS; }
 
   Life<COLS, ROWS> life;
@@ -107,10 +116,16 @@ private:
   struct Touch {
     bool down = false;
     uint8_t id = 0;
-    uint32_t at = 0;
+    uint32_t at = 0, stillSince = 0;
     int x0 = 0, y0 = 0, x = 0, y = 0, lastCell = -1;
-    bool dragging = false;
-    uint8_t colour = 0;  // a degree
+    int hx = 0, hy = 0;     // where it began holding
+    bool dragging = false;  // moved past the tap's slop
+    bool holding = false;   // held still, then perhaps moved: a living brush
+    uint8_t colour = 0;     // a degree
+    uint8_t first = 0;      // its colour when it landed
+    uint16_t size0 = 0;
+    float pressure = 0;     // 0 to 1, from its contact size
+    int colour0() const { return first; }
   };
 
   uint8_t colourCell(uint32_t degree) const { return static_cast<uint8_t>(1 + degree % scale.count); }
@@ -119,33 +134,71 @@ private:
     uint8_t before[CELLS];
     std::memcpy(before, life.state, sizeof(before));
     life.step();
+    // the exhale: over one breath, every cell goes; a share of those left each generation
+    if (exhaling > 0) {
+      for (int i = 0; i < CELLS; ++i)
+        if (life.state[i] && Life<COLS, ROWS>::next(rng) % exhaling == 0) life.state[i] = 0;
+      --exhaling;
+    }
+    // held fingers keep the cells under them alive (a plus of five in their colour)
+    for (auto& t : touches)
+      if (t.down && t.holding && !gesture) {
+        const int c = cellAt(t.x, t.y);
+        if (c < 0) continue;
+        static constexpr int PLUS[5][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (auto& d : PLUS) set((c % COLS + d[0] + COLS) % COLS, (c / COLS + d[1] + ROWS) % ROWS, t.colour, false);
+      }
     for (int i = 0; i < CELLS; ++i)
       age[i] = !life.state[i] ? 0 : (before[i] == life.state[i] && age[i] < 255) ? age[i] + 1 : 0;
     ++generations;
   }
 
-  // The fingers: new ones start a touch, gone ones end it (a tap if short and still), moving ones paint
+  // The fingers. One finger alone taps, drags and holds; once a second lands, the contact is a
+  // gesture of the hand until every finger lifts: two pinch (the rate) and turn (the key), three or
+  // more swipe (the exhale), five held still freeze.
   bool fingers(const Finger* f, int n, uint32_t now) {
     bool any = false;
+    const int was = downCount();
+    // the touches already down: lifted, or moved
     for (auto& t : touches) {
       if (!t.down) continue;
       int k = -1;
       for (int i = 0; i < n; ++i)
         if (f[i].id == t.id) k = i;
       if (k < 0) {  // lifted
-        if (!t.dragging && now - t.at < TAP_MS) plant(t.x0, t.y0, t.colour), any = true;
+        if (!gesture && !t.dragging && !t.holding && now - t.at < TAP_MS) any |= tap(t, now);
         t.down = false;
         continue;
       }
+      if (gesture) {
+        t.x = f[k].x, t.y = f[k].y;
+        continue;
+      }
       const int dx = f[k].x - t.x, dy = f[k].y - t.y;
-      if (!t.dragging && (std::abs(f[k].x - t.x0) > TAP_SLOP || std::abs(f[k].y - t.y0) > TAP_SLOP)) t.dragging = true;
-      if (t.dragging && (dx || dy)) {
+      const bool far = std::abs(f[k].x - t.x0) > TAP_SLOP || std::abs(f[k].y - t.y0) > TAP_SLOP;
+      if (!t.holding && !t.dragging && !far && now - t.at >= HOLD_MS) {
+        t.holding = true, t.hx = f[k].x, t.hy = f[k].y;
         any |= stroke(t, f[k].x, f[k].y);
-        const float speed = std::sqrt(static_cast<float>(dx * dx + dy * dy));  // pixels a loop
-        sparkle = std::fmin(1.0f, sparkle + speed / 400.0f);
+      }
+      if (!t.holding && !t.dragging && far) t.dragging = true;
+      if (t.holding) {
+        // a held finger moved up or down steps its colour, a scale step a cell of travel
+        const int steps = (t.hy - f[k].y) / CELL;
+        const uint8_t c = static_cast<uint8_t>(((t.colour0() + steps) % scale.count + scale.count) % scale.count);
+        if (c != t.colour) t.colour = c, any = true;
+        const float p = pressureOf(t, f[k].size);
+        if (std::fabs(p - t.pressure) > 0.05f) t.pressure = p, any = true;
+      }
+      if ((t.dragging || t.holding) && (dx || dy)) {
+        any |= stroke(t, f[k].x, f[k].y);
+        if (t.dragging) {
+          const float speed = std::sqrt(static_cast<float>(dx * dx + dy * dy));  // pixels a loop
+          sparkle = std::fmin(1.0f, sparkle + speed / 400.0f);
+        }
       }
       t.x = f[k].x, t.y = f[k].y;
     }
+    // new fingers
     for (int i = 0; i < n; ++i) {
       bool known = false;
       for (auto& t : touches) known |= t.down && t.id == f[i].id;
@@ -153,13 +206,125 @@ private:
       for (auto& t : touches)
         if (!t.down) {
           t = Touch{};
-          t.down = true, t.id = f[i].id, t.at = now;
+          t.down = true, t.id = f[i].id, t.at = t.stillSince = now;
           t.x0 = t.x = f[i].x, t.y0 = t.y = f[i].y;
+          t.size0 = f[i].size;
           t.colour = colourNear(t.x, t.y);
+          t.first = t.colour;
           break;
         }
     }
+    const int count = downCount();
+    if (count >= 2 && !gesture && !gestureDone) startGesture(count, now);
+    if (gesture) any |= handGesture(count, was, now);
+    if (count == 0) gesture = gestureDone = false;  // every finger up: the next contact starts afresh
     return any;
+  }
+
+  int downCount() const {
+    int c = 0;
+    for (const auto& t : touches) c += t.down ? 1 : 0;
+    return c;
+  }
+
+  // A contact size to a pressure: the GT911's size grows as a finger flattens. Its range is a guess
+  // until it is read on the board (choose it there): its first size is light, 2.5 times that is full.
+  static float pressureOf(const Touch& t, uint16_t size) {
+    if (!t.size0) return 0.5f;
+    const float k = (static_cast<float>(size) / t.size0 - 1.0f) / 1.5f;
+    return k < 0 ? 0 : k > 1 ? 1 : k;
+  }
+
+  bool tap(const Touch& t, uint32_t now) {
+    const bool twice = now - lastTapAt < DOUBLE_TAP_MS && std::abs(t.x0 - lastTapX) < DOUBLE_TAP_SLOP &&
+                       std::abs(t.y0 - lastTapY) < DOUBLE_TAP_SLOP;
+    if (twice) {
+      glider(t.x0, t.y0, t.colour);
+      lastTapAt = 0;
+    } else {
+      plant(t.x0, t.y0, t.colour);
+      lastTapAt = now, lastTapX = t.x0, lastTapY = t.y0;
+    }
+    return true;
+  }
+
+  // The hand: what the fingers were when it began, and what they are now
+  void startGesture(int count, uint32_t now) {
+    gesture = true;
+    gestureAt = now;
+    gestureCount = count;
+    pairFrom(span0, angle0);
+    rate0 = generationMs, key0 = key;
+    centroid(cx0, cy0);
+    swiped = false, froze = false;
+  }
+  bool handGesture(int count, int was, uint32_t now) {
+    bool any = false;
+    if (count > gestureCount) {  // more fingers came: the gesture begins again with them
+      gestureCount = count;
+      pairFrom(span0, angle0);
+      rate0 = generationMs, key0 = key;
+      centroid(cx0, cy0);
+      gestureAt = now;
+    }
+    if (count < was && count < 2) gestureDone = true;  // fingers lifted: no new gesture until all are up
+    if (gestureCount == 2 && count == 2) {
+      float span, angle;
+      pairFrom(span, angle);
+      if (span0 > 20 && span > 20) {
+        // apart is slower (time stretched), together faster
+        float ms = rate0 * span / span0;
+        ms = ms < MIN_GENERATION_MS ? MIN_GENERATION_MS : ms > MAX_GENERATION_MS ? MAX_GENERATION_MS : ms;
+        generationMs = static_cast<uint32_t>(ms);
+        // a turn of 30 degrees is a fifth
+        float turn = angle - angle0;
+        while (turn > 180) turn -= 360;
+        while (turn < -180) turn += 360;
+        const int fifths = static_cast<int>(std::lround(turn / 30.0f));
+        const int k = ((key0 + 7 * fifths) % 12 + 12) % 12;
+        if (k != key) key = k, ++keyVersion, any = true;
+      }
+    }
+    if (gestureCount >= 3 && count >= 3) {
+      int x, y;
+      centroid(x, y);
+      const int moved = std::abs(x - cx0) + std::abs(y - cy0);
+      if (!swiped && moved > SWIPE) swiped = true, exhaling = BREATH;
+      if (count == 5 && !froze && !swiped && moved < SWIPE / 2 && now - gestureAt >= FREEZE_MS)
+        froze = true, frozen = !frozen, any = true;
+    }
+    return any;
+  }
+  // The first two fingers down: how far apart, and their line's angle in degrees
+  void pairFrom(float& span, float& angle) const {
+    const Touch* p[2] = {nullptr, nullptr};
+    int found = 0;
+    for (const auto& t : touches)
+      if (t.down && found < 2) p[found++] = &t;
+    span = angle = 0;
+    if (found < 2) return;
+    const float dx = static_cast<float>(p[1]->x - p[0]->x), dy = static_cast<float>(p[1]->y - p[0]->y);
+    span = std::sqrt(dx * dx + dy * dy);
+    angle = std::atan2(dy, dx) * 57.2957795f;
+  }
+  void centroid(int& x, int& y) const {
+    int sx = 0, sy = 0, c = 0;
+    for (const auto& t : touches)
+      if (t.down) sx += t.x, sy += t.y, ++c;
+    x = c ? sx / c : 0, y = c ? sy / c : 0;
+  }
+
+  // A double tap: a glider, heading away from the field's centre
+  void glider(int x, int y, uint8_t colour) {
+    const int c = cellAt(x, y);
+    if (c < 0) return;
+    const int cx = c % COLS, cy = c / COLS;
+    const int sx = cx < COLS / 2 ? -1 : 1, sy = cy < ROWS / 2 ? -1 : 1;  // its heading
+    // the glider heading down and right: .#. / ..# / ###; mirrored for the other headings
+    static constexpr int CELLS_OF[5][2] = {{0, -1}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}};
+    for (int dy = -1; dy <= 1; ++dy)
+      for (int dx = -1; dx <= 1; ++dx) life.state[((cy + dy + ROWS) % ROWS) * COLS + (cx + dx + COLS) % COLS] = 0;
+    for (auto& d : CELLS_OF) set((cx + sx * d[0] + COLS) % COLS, (cy + sy * d[1] + ROWS) % ROWS, colour);
   }
 
   // A touch's colour: the nearest living cell's within two cells, or else the next of the scale, so
@@ -208,10 +373,10 @@ private:
     return true;
   }
 
-  void set(int x, int y, uint8_t colour) {
+  void set(int x, int y, uint8_t colour, bool young = true) {
     const int i = y * COLS + x;
+    if (young || life.state[i] != colourCell(colour)) age[i] = 0;
     life.state[i] = colourCell(colour);
-    age[i] = 0;
   }
 
   // The field counted into notes, the heaviest given voices
@@ -264,11 +429,23 @@ private:
   void aim(Target& t, const float* mass, const float* sumX, const float* sumAge, float tau) {
     const int nt = t.note;
     const float m = mass[nt];
-    t.level = std::fmin(1.0f, std::sqrt(m / 12.0f));  // a dozen cells is a full voice
+    const float warm = held(nt);  // a finger holding this note swells it and opens it
+    t.level = std::fmin(1.0f, std::sqrt(m / 12.0f) + 0.3f * warm);  // a dozen cells is a full voice
     const float youth = 1.0f / (1.0f + sumAge[nt] / m / 8.0f);
-    t.cutoff = std::fmin(0.85f, 0.3f + 0.3f * youth + 0.25f * sparkle);
+    t.cutoff = std::fmin(0.9f, 0.3f + 0.3f * youth + 0.25f * sparkle + 0.3f * warm);
     t.pan = 0.8f * ((sumX[nt] / m) / (COLS - 1) * 2.0f - 1.0f);
     t.tau = tau;
+  }
+
+  // The pressure of the fingers holding note `nt` (its colour, in its band), the most of them
+  float held(int nt) const {
+    float p = 0;
+    for (const auto& t : touches)
+      if (t.down && t.holding && !gesture) {
+        const int c = cellAt(t.x, t.y);
+        if (c >= 0 && t.colour * BANDS + bandOf(c / COLS) == nt) p = std::fmax(p, 0.25f + 0.75f * t.pressure);
+      }
+    return p;
   }
 
   static constexpr uint32_t FADED_MS = 2500;  // a released voice's note is free after this (4 taus)
@@ -276,6 +453,13 @@ private:
   uint32_t since[VOICES] = {};
   Touch touches[5];
   uint8_t lastColour = 0;
+  uint32_t lastTapAt = 0;
+  int lastTapX = 0, lastTapY = 0;
+  bool gesture = false, gestureDone = false, swiped = false, froze = false;
+  int gestureCount = 0, cx0 = 0, cy0 = 0, key0 = 0;
+  uint32_t gestureAt = 0;
+  float span0 = 0, angle0 = 0, rate0 = GENERATION_MS;
+  int exhaling = 0;
   uint32_t rng = 1, lastGen = 0;
   bool started = false;
 };
