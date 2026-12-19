@@ -436,7 +436,7 @@ private:
     // a few births ring out, a crowd of them each softer
     const float each = md.grain / std::sqrt(static_cast<float>(k > 2 ? k : 2) / 2.0f);
     const uint32_t spread = generationMs * 2 / 3;
-    for (int g = 0; g < k; ++g) {
+    for (int g = 0; g < k && events.grains < MAX_GRAINS; ++g) {  // (events not yet taken: never past the end)
       const int i = pick[g];
       const int band = bandOf(i / COLS);
       const int note = ((life.state[i] - 1) % scale.count) * BANDS + band;
