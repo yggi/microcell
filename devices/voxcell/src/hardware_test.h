@@ -74,7 +74,7 @@ struct Audio {
   volatile uint32_t worstEver = 0;                     // since the last reset
   // the bench, timed in the task
   volatile bool benchAsked = false, benchDone = false;
-  volatile uint32_t benchVoiceUs = 0, benchReverbUs = 0;  // per second of audio: one voice dry, the reverb alone
+  volatile uint32_t benchVoiceUs = 0, benchReverbUs = 0;  // per second of audio: one voice dry (at 24 kHz), the upsampler and the reverb
   // cells' instruments (microcell's cells library), timed in the task: for each, a second of one key held on its
   // voice, then of eight; set up on core 0 by the Cells check
   static constexpr int CELLS_MAX = 4;
@@ -139,7 +139,7 @@ struct Audio {
     }
   }
 
-  // A second of audio, twice: four voices dry, then the reverb alone; the output fed nothing
+  // A second of audio, twice: four voices dry (at half the rate), then the upsampler and the reverb; the output fed nothing
   // meanwhile (it plays the silence auto_clear leaves, and counts those blocks as underruns, which
   // the Steady check takes into account by not measuring across a bench).
   void runBench() {
@@ -148,11 +148,12 @@ struct Audio {
     int64_t t0 = esp_timer_get_time();
     for (uint32_t i = 0; i < 48000 / BLOCK; ++i) {
       std::memset(buf, 0, sizeof(buf));
-      for (int v = 0; v < 4; ++v) pad.voice[v].render(buf, BLOCK);
+      for (int v = 0; v < 4; ++v) pad.voice[v].render(buf, BLOCK / 2);  // the voices run at half the rate
     }
     benchVoiceUs = static_cast<uint32_t>((esp_timer_get_time() - t0) / 4);
+    static float wide[BLOCK * 2];
     t0 = esp_timer_get_time();
-    for (uint32_t i = 0; i < 48000 / BLOCK; ++i) pad.reverb.process(buf, BLOCK);
+    for (uint32_t i = 0; i < 48000 / BLOCK; ++i) pad.up.process(buf, wide, BLOCK / 2), pad.reverb.process(wide, BLOCK);
     benchReverbUs = static_cast<uint32_t>(esp_timer_get_time() - t0);
     pad.start(0, 1);
   }
@@ -470,13 +471,13 @@ struct BudgetCheck : Check<Gfx> {
     const float voice = audio.benchVoiceUs / 1e6f, reverb = audio.benchReverbUs / 1e6f;  // of a core
     const int fit = voice > 0 ? static_cast<int>((0.5f - reverb) / voice) : 0;
     char d[96];
-    std::snprintf(d, sizeof(d), "a voice %.1f%% of a core, the reverb %.1f%%: %d voices with it in 50%%",
+    std::snprintf(d, sizeof(d), "a voice %.1f%% of a core, upsampler+reverb %.1f%%: %d voices with them in 50%%",
                   voice * 100, reverb * 100, fit);
     s.set(*this, fit >= 12 ? Status::Pass : Status::Fail, d);  // the concept's pad wants 12
   }
   void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {
     g.setTextColor(pal::MUTED, pal::SURFACE);
-    g.drawString("a voice: 3 band-limited saws, a filter, an envelope", v.x, v.y);
+    g.drawString("a voice: 3 band-limited saws, a filter, an envelope, at 24 kHz", v.x, v.y);
     char l[64];
     std::snprintf(l, sizeof(l), "the reverb: 4 lines, 4 all-passes, %u KB", static_cast<unsigned>(bench::Reverb::bytes() >> 10));
     g.drawString(l, v.x, v.y + LINE);
