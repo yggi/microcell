@@ -89,10 +89,9 @@ struct Audio {
   volatile bool benchAsked = false, benchDone = false;
   volatile uint32_t benchVoiceUs = 0, benchReverbUs = 0;  // per second of audio: one voice dry (at 24 kHz), the upsampler and the reverb
   // cells' instruments (microcell's cells library), timed in the task: for each, a second of one key held on its
-  // voice, then of eight; set up on core 0 by the Cells check
+  // voice, then of eight, each on a synth of its own (measureCells)
   static constexpr int CELLS_MAX = 4;
   struct CellsRun {
-    mc::cells::render::Synth* synth[2] = {nullptr, nullptr};  // one key, eight keys
     uint32_t us[2] = {0, 0};
   };
   CellsRun cells[CELLS_MAX];
@@ -171,33 +170,30 @@ struct Audio {
     pad.start(0, 1);
   }
 
-  // An instrument's voice as two synths, one key held on one, eight on the other. False with `why` where it can't.
-  static bool prepare(const cells_instruments::Instrument& in, CellsRun* run, std::string* why) {
+  // An instrument's voice on a synth begun anew, `keys` keys pressed at its 0 (eight a fourth apart, over two octaves,
+  // as a pad's chord spreads). Null with `why` where it can't.
+  static mc::cells::render::Synth* prepare(const cells_instruments::Instrument& in, int keys, std::string* why) {
     mc::cells::bytecode::Bytecode b;
-    if (!b.read(in.bytecode, in.size)) return *why = b.error(), false;
+    if (!b.read(in.bytecode, in.size)) return *why = b.error(), nullptr;
     mc::cells::Parser parser;
-    if (!parser.parse(b)) return *why = parser.error(), false;
+    if (!parser.parse(b)) return *why = parser.error(), nullptr;
     mc::cells::Press press;
     mc::cells::Pressed note;
     mc::cells::VoiceSpec spec;
-    if (!press.press(parser.cells, in.voice, 0, &note, &spec)) return *why = press.error(), false;
-    for (int k = 0; k < 2; ++k) {
-      auto* synth = new mc::cells::render::Synth();
-      synth->begin(spec, 48000, 1);
-      // (eight keys a fourth apart, over two octaves, as a pad's chord spreads)
-      for (int key = 0; key < (k ? 8 : 1); ++key) {
-        mc::cells::Pressed n = note;
-        n.freq = note.freq * std::pow(2.0, (key * 5 % 24) / 12.0);
-        synth->press(n);
-      }
-      run->synth[k] = synth;
+    if (!press.press(parser.cells, in.voice, 0, &note, &spec)) return *why = press.error(), nullptr;
+    auto* synth = new mc::cells::render::Synth();
+    synth->begin(spec, 48000, 1);
+    for (int key = 0; key < keys; ++key) {
+      mc::cells::Pressed n = note;
+      n.freq = note.freq * std::pow(2.0, (key * 5 % 24) / 12.0);
+      synth->press(n);
     }
-    return true;
+    return synth;
   }
   // The instruments set up here, on core 1, where nothing else waits on this task: the first time builds their wave
   // tables and noises in double, far longer than core 0's watchdog lets its loop go (seconds of it reset the board).
-  // One instrument at a time, set up, timed and let go, so each has the internal RAM its tables and delay lines want
-  // (voxcell_hot_malloc); each on synths begun anew, the keys pressed at their 0.
+  // One synth at a time, set up, timed and let go, so each has the internal RAM its tables and delay lines want
+  // (voxcell_hot_malloc): one key, then eight.
   bool measureCells() {
     cellsCount = 0;
     cellsError[0] = 0;
@@ -206,19 +202,20 @@ struct Audio {
       if (cellsCount >= CELLS_MAX) break;
       CellsRun& run = cells[cellsCount];
       std::string why;
-      const int64_t t0 = esp_timer_get_time();
-      if (!prepare(in, &run, &why)) {
-        std::snprintf(cellsError, sizeof(cellsError), "%s: %s", in.id, why.c_str());
-        return false;
-      }
-      cellsSetupMs += static_cast<uint32_t>((esp_timer_get_time() - t0) / 1000);
       static float buf[BLOCK];
       for (int k = 0; k < 2; ++k) {
+        const int64_t t0 = esp_timer_get_time();
+        mc::cells::render::Synth* synth = prepare(in, k ? 8 : 1, &why);
+        if (!synth) {
+          std::snprintf(cellsError, sizeof(cellsError), "%s: %s", in.id, why.c_str());
+          return false;
+        }
         const int64_t t1 = esp_timer_get_time();
-        for (uint32_t b = 0; b < 48000 / BLOCK; ++b) run.synth[k]->render(buf, BLOCK);
+        cellsSetupMs += static_cast<uint32_t>((t1 - t0) / 1000);
+        for (uint32_t b = 0; b < 48000 / BLOCK; ++b) synth->render(buf, BLOCK);
         run.us[k] = static_cast<uint32_t>(esp_timer_get_time() - t1);
+        delete synth;
       }
-      for (auto*& synth : run.synth) delete synth, synth = nullptr;
       cellsCount++;
     }
     return true;
