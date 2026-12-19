@@ -3,7 +3,7 @@
 // ambient synth would use, checked one by one on its own screen, with a report on the USB serial port.
 // Beyond "does it work", four checks measure what the concept depends on: how many pad voices and
 // how much reverb render in time at 48 kHz (Synth budget), what a note of cells' renderer ported to
-// C++ costs (Cells note, cells_note.h), how fast the Game of Life and a full frame
+// C++ costs (Cells note: the seed's heaviest instruments through microcell's cells library), how fast the Game of Life and a full frame
 // reach the panel (Frames), and whether the sound stays whole while the screen, the flash and the
 // radio work hard (Steady sound).
 //
@@ -18,15 +18,19 @@
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
 
+#include <microcell/cells/bytecode.h>
+#include <microcell/cells/parser.h>
+#include <microcell/cells/press.h>
+#include <microcell/cells/render.h>
 #include <microcell/hwtest/suite.h>
 #include <microcell/in/gt911.h>
 #include <microcell/out/audio_i2s.h>
 
-// the audio path in internal RAM, not run from flash (bench.h, cells_note.h)
+// the audio path in internal RAM, not run from flash (bench.h)
 #define VOX_HOT IRAM_ATTR
 #include "bench.h"
 #include "board_4848.h"
-#include "cells_note.h"
+#include "cells_instruments.h"
 #include "display_4848.h"
 #include "life.h"
 
@@ -71,10 +75,16 @@ struct Audio {
   // the bench, timed in the task
   volatile bool benchAsked = false, benchDone = false;
   volatile uint32_t benchVoiceUs = 0, benchReverbUs = 0;  // per second of audio: one voice dry, the reverb alone
-  // cells' saw bass (cells_note.h), timed in the task: a second of one note, then of eight on one voice
+  // cells' instruments (microcell's cells library), timed in the task: for each, a second of one key held on its
+  // voice, then of eight; set up on core 0 by the Cells check
+  static constexpr int CELLS_MAX = 4;
+  struct CellsRun {
+    mc::cells::render::Synth* synth[2] = {nullptr, nullptr};  // one key, eight keys
+    uint32_t us[2] = {0, 0};
+  };
+  CellsRun cells[CELLS_MAX];
+  int cellsCount = 0;
   volatile bool cellsAsked = false, cellsDone = false;
-  volatile uint32_t cellsOneUs = 0, cellsEightUs = 0;
-  const cellsport::Wave* cellsWave = nullptr;
 
   bool begin() {
     if (started) return true;
@@ -145,29 +155,16 @@ struct Audio {
     pad.start(0, 1);
   }
 
-  // cells' saw bass as cell-universe's seed has it (cutoff .4, res .3: lpf 60 to 1236 Hz, Q 6.1 dB),
-  // a second of one key held on its voice, then of eight keys on it (a voice filters its notes'
-  // sum once): what a note costs, and what the voice's filter and the block's work cost.
+  // each instrument's voice for a second with one key held, then with eight: what a note costs, and what the
+  // voice's own work (its filters, its sends' returns) costs
   void runCells() {
-    using namespace cellsport;
-    static Voice<8> v;
     static float buf[BLOCK];
-    const EnvTrack lpf{60, 1236, 0.003f, 0.3f, 0.35f, 0.08f};
-    for (int keys : {1, 8}) {
-      v = Voice<8>{};
-      v.wave = cellsWave;
-      v.lpq = 6.1f;
-      for (int k = 0; k < keys; ++k)
-        v.press(0, 65.406f * std::pow(2.0f, (k * 5 % 24) / 12.0f), 0.25f, 0.004f, 0.25f, 0.6f, 0.08f);
-      schedule(v.lpf, lpf, 0, 600);
-      const int64_t t0 = esp_timer_get_time();
-      for (uint32_t i = 0; i < 48000 / BLOCK; ++i) {
-        std::memset(buf, 0, sizeof(buf));
-        v.render(buf, BLOCK);
+    for (int i = 0; i < cellsCount; ++i)
+      for (int k = 0; k < 2; ++k) {
+        const int64_t t0 = esp_timer_get_time();
+        for (uint32_t b = 0; b < 48000 / BLOCK; ++b) cells[i].synth[k]->render(buf, BLOCK);
+        cells[i].us[k] = static_cast<uint32_t>(esp_timer_get_time() - t0);
       }
-      const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - t0);
-      (keys == 1 ? cellsOneUs : cellsEightUs) = us;
-    }
   }
 };
 inline Audio audio;
@@ -440,63 +437,95 @@ struct BudgetCheck : Check<Gfx> {
   }
 };
 
-// cells' renderer on the device: the seed's saw bass through cells_note.h (proven against cells' own
-// render on the desktop by tools/cells_golden), timed. Its wave's tables (88 KB) are built in PSRAM
-// on core 0 the first time, about a second.
+// cells' renderer on the device: the seed's heaviest instruments (cells_instruments.h), each read from its bytecode,
+// parsed, pressed and rendered by microcell's cells library (lib/microcell_core/src/microcell/cells/, proven against
+// cells' own renders on the computer by tools/cells_vectors), timed on core 1. Their tables are built on core 0 the
+// first time, a second or two.
 struct CellsCheck : Check<Gfx> {
-  CellsCheck() : Check({"cells", "Cells note", "notes of cells' saw bass that fit half a core at 48 kHz", Verdict::Auto}) {}
-  cellsport::Wave wave;
-  bool waiting = false, tablesInternal = false;
-  uint32_t buildMs = 0;
+  CellsCheck() : Check({"cells", "Cells note", "notes of the heaviest seed instrument that fit half a core at 48 kHz", Verdict::Auto}) {}
+  bool waiting = false;
+  uint32_t setupMs = 0;
   void open(Suite& s) override { measure(s); }
   uint8_t actions() const override { return 1; }
   const char* actionLabel(uint8_t) const override { return "Measure"; }
   void action(Suite& s, uint8_t) override { measure(s); }
+  // An instrument's voice as two synths, one key held on one, eight on the other. False with `why` where it can't.
+  static bool prepare(const cells_instruments::Instrument& in, Audio::CellsRun* run, std::string* why) {
+    mc::cells::bytecode::Bytecode b;
+    if (!b.read(in.bytecode, in.size)) return *why = b.error(), false;
+    mc::cells::Parser parser;
+    if (!parser.parse(b)) return *why = parser.error(), false;
+    mc::cells::Press press;
+    mc::cells::Pressed note;
+    mc::cells::VoiceSpec spec;
+    if (!press.press(parser.cells, in.voice, 0, &note, &spec)) return *why = press.error(), false;
+    for (int k = 0; k < 2; ++k) {
+      auto* synth = new mc::cells::render::Synth();
+      synth->begin(spec, 48000, 1);
+      // (eight keys a fourth apart, over two octaves, as a pad's chord spreads)
+      for (int key = 0; key < (k ? 8 : 1); ++key) {
+        mc::cells::Pressed n = note;
+        n.freq = note.freq * std::pow(2.0, (key * 5 % 24) / 12.0);
+        synth->press(n);
+      }
+      run->synth[k] = synth;
+    }
+    return true;
+  }
   void measure(Suite& s) {
     if (!audio.begin()) {
       failI2s(s, *this);
       return;
     }
-    if (!wave.tables) {
-      // internal RAM if it has the room (the panel's PSRAM traffic slows each read from PSRAM)
-      auto* mem = static_cast<float*>(heap_caps_malloc(cellsport::Wave::BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-      tablesInternal = mem != nullptr;
-      if (!mem) mem = static_cast<float*>(heap_caps_malloc(cellsport::Wave::BYTES, MALLOC_CAP_SPIRAM));
-      auto* scratch = static_cast<double*>(heap_caps_malloc(2 * cellsport::TABLE * sizeof(double), MALLOC_CAP_SPIRAM));
-      if (!mem || !scratch) {
-        free(mem), free(scratch);
-        s.set(*this, Status::Fail, "no PSRAM for the wave's tables");
+    // (each measure on synths begun anew, the keys pressed at their 0; the first builds the tables too)
+    for (int i = 0; i < audio.cellsCount; ++i)
+      for (auto*& synth : audio.cells[i].synth) delete synth, synth = nullptr;
+    audio.cellsCount = 0;
+    const uint32_t t0 = millis();
+    for (const auto& in : cells_instruments::ALL) {
+      if (audio.cellsCount >= Audio::CELLS_MAX) break;
+      std::string why;
+      if (!prepare(in, &audio.cells[audio.cellsCount], &why)) {
+        char d[128];
+        std::snprintf(d, sizeof(d), "%s: %s", in.id, why.c_str());
+        s.set(*this, Status::Fail, d);
         return;
       }
-      const uint32_t t0 = millis();
-      wave.build(cellsport::Builtin::Sawtooth, mem, scratch);
-      buildMs = millis() - t0;
-      free(scratch);
+      audio.cellsCount++;
     }
-    audio.cellsWave = &wave;
+    setupMs = millis() - t0;
     audio.playing = false;
     audio.cellsDone = false;
     audio.cellsAsked = true;
     waiting = true;
-    s.detail(*this, "measuring, about 2 s");
+    s.detail(*this, "measuring, a few seconds");
   }
   void poll(Suite& s, uint32_t) override {
     if (!waiting || !audio.cellsDone) return;
     waiting = false;
-    const float one = audio.cellsOneUs / 1e6f, eight = audio.cellsEightUs / 1e6f;  // of a core
-    const float note = (eight - one) / 7, voice = one - note;                        // a note; a voice's filter and block
-    // notes that fit half a core, as eight-note voices: each voice its filter, each note its own
-    const int fit = note > 0 ? static_cast<int>(0.5f / (note + voice / 8)) : 0;
-    char d[128];
-    std::snprintf(d, sizeof(d), "a note %.2f%% of a core, a voice's filter %.2f%%: %d notes in 50%% (tables %u ms, %s)",
-                  note * 100, voice * 100, fit, static_cast<unsigned>(buildMs), tablesInternal ? "internal" : "PSRAM");
-    s.set(*this, fit >= 24 ? Status::Pass : Status::Fail, d);  // a pad's 12 voices, twice over
+    // each instrument: a note, and its voice's own work; notes that fit half a core, as eight-note voices
+    int worst = -1, worstFit = 0;
+    char each[160] = "";
+    size_t used = 0;
+    for (int i = 0; i < audio.cellsCount; ++i) {
+      const float one = audio.cells[i].us[0] / 1e6f, eight = audio.cells[i].us[1] / 1e6f;  // of a core
+      const float note = (eight - one) / 7, voice = std::max(0.0f, one - note);
+      const int fit = note > 0 ? static_cast<int>(0.5f / (note + voice / 8)) : 0;
+      if (worst < 0 || fit < worstFit) worst = i, worstFit = fit;
+      used += std::snprintf(each + used, sizeof(each) - std::min(used, sizeof(each)), "%s%s %.2f%%/%.2f%%", i ? ", " : "",
+                            cells_instruments::ALL[i].id, note * 100, voice * 100);
+      used = std::min(used, sizeof(each) - 1);
+    }
+    char d[256];
+    std::snprintf(d, sizeof(d), "%d notes of %s in 50%% (a note/its voice of a core: %s; set up %u ms)", worstFit,
+                  worst < 0 ? "none" : cells_instruments::ALL[worst].id, each, static_cast<unsigned>(setupMs));
+    s.set(*this, worst >= 0 && worstFit >= 24 ? Status::Pass : Status::Fail, d);  // a pad's 12 voices, twice over
   }
   void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {
     g.setTextColor(pal::MUTED, pal::SURFACE);
-    g.drawString("cells' saw bass, ported: a band-limited table,", v.x, v.y);
-    g.drawString("its envelope, a moving low-pass on its voice", v.x, v.y + LINE);
-    g.drawString("matches cells' own render to -92 dB (desktop)", v.x, v.y + 2 * LINE);
+    g.drawString("the seed's heaviest instruments, read from", v.x, v.y);
+    g.drawString("their bytecode and played by microcell's cells", v.x, v.y + LINE);
+    g.drawString("library (bit-exact with cells on the computer)", v.x, v.y + 2 * LINE);
     g.drawString("passes at 24 notes in half a core", v.x, v.y + 3 * LINE);
   }
 };

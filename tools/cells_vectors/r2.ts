@@ -1,5 +1,5 @@
 // Renders microcell's own cases (r2.json: cores using the forms the seed instruments don't, FM, the ladder, 24 dB
-// filters, a compressor, pink and brown noise, pan, a softer key) with yggi/cells at the pinned tag, written as cells'
+// filters, a compressor, pink and brown noise, pan, a softer key, knobs turned mid-note) with yggi/cells at the pinned tag, written as cells'
 // native vectors are (fixtures/native/), into the folder given second: each core, its bytecode, its tree, the key
 // pressed at 0 into the core on a card of its own under a resting line (cells' `pressedPiece`, yggi/cells#1198) and
 // let go at 0.25 s, the mix's left channel for 0.5 s at 48 kHz.
@@ -18,7 +18,7 @@ const RATE = 48000;
 const SECONDS = 0.5;
 const RELEASE = 0.25;
 const CHUNK = 2048;
-const cases = JSON.parse(readFileSync(new URL('./r2.json', import.meta.url), 'utf8')) as { id: string; voice: string; core: string; velocity?: number }[];
+const cases = JSON.parse(readFileSync(new URL('./r2.json', import.meta.url), 'utf8')) as { id: string; voice: string; core: string; velocity?: number; turns?: [string, number, number][] }[];
 mkdirSync(out, { recursive: true });
 const vectors: { id: string; kind: string; voice: string }[] = [];
 for (const c of cases) {
@@ -30,12 +30,18 @@ for (const c of cases) {
   const total = Math.round(SECONDS * RATE);
   const mix = new Float32Array(total);
   let released = false;
+  const turns = [...(c.turns ?? [])];
   for (let at = 0; at < total; at += CHUNK) {
     const n = Math.min(CHUNK, total - at);
+    // (a knob turned as a host turns it: before the chunk its time falls in, for that time)
+    while (turns.length && turns[0]![2] < (at + n) / RATE) {
+      const [cell, value, when] = turns.shift()!;
+      if (!player.knob(cell, value, when)) throw new Error(`${c.id}: no knob ${cell}`);
+    }
     if (!released && (at + n) / RATE > RELEASE) released = player.release(c.voice, undefined, RELEASE) || true;
     mix.set(player.render(n).mix[0], at);
   }
-  const press = { voice: c.voice, load, key: null, velocity, at: 0, release: RELEASE, seconds: SECONDS, rate: RATE };
+  const press = { voice: c.voice, load, key: null, velocity, at: 0, release: RELEASE, seconds: SECONDS, rate: RATE, turns: c.turns ?? [] };
   const bytecode = Buffer.from(encode(c.core)).toString('base64');
   writeFileSync(join(out, `${c.id}.json`), JSON.stringify({ id: c.id, kind: 'instrument', core: c.core, bytecode, tree: treeOf(c.core), press }) + '\n');
   writeFileSync(join(out, `${c.id}.f32`), new Uint8Array(mix.buffer));

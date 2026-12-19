@@ -605,6 +605,8 @@ class Synth {
     sends_.clear();
     grit_.clear();
     filters_.clear();
+    turned_.clear();
+    laid_.clear();
     position_ = 0;
     started_ = false;
     if (spec.noise()) noise_ = &noise(spec.source - VoiceSpec::White, rate);
@@ -692,12 +694,13 @@ class Synth {
     if (spec_.blend)
       if (const Track* s = e.param("s"); s && s->kind == Track::Points && !s->points.empty())
         n.wave = &blendWave(builtin(spec_.source), builtin(spec_.to), s->points[0].value);
+    const int by = e.held ? me : 0;
     for (auto& f : filters_) {
-      if (const Track* t = e.param(f.key)) opened(e.held, e.at, f.cutoff, *t, [&] { schedule(f.cutoff, true, *t, e.at, dur); });
-      if (const Track* t = e.param(f.q)) opened(e.held, e.at, f.q_, *t, [&] { schedule(f.q_, false, *t, e.at, dur); });
+      if (const Track* t = e.param(f.key)) opened(e.held, e.at, f.cutoff, *t, [&] { scheduled(f.cutoff, f.key, true, *t, e.at, dur, by); });
+      if (const Track* t = e.param(f.q)) opened(e.held, e.at, f.q_, *t, [&] { scheduled(f.q_, f.q, false, *t, e.at, dur, by); });
     }
     for (auto& sd : sends_)
-      if (const Track* t = e.param(sd.key)) opened(e.held, e.at, sd.level, *t, [&] { schedule(sd.level, false, *t, e.at, dur); });
+      if (const Track* t = e.param(sd.key)) opened(e.held, e.at, sd.level, *t, [&] { scheduled(sd.level, sd.key, false, *t, e.at, dur, by); });
     if (noise_) {
       const std::string place = spec_.seeded ? "noise#" + std::to_string(spec_.seed) : spec_.name;
       n.grain = static_cast<long>(std::floor(grainOffset(spec_.seeded ? 0 : spec_.seed, place, e.at) * rate_));
@@ -726,6 +729,26 @@ class Synth {
         n.gateEnd = held_.at + std::max(0.02, d);
         n.end = n.gateEnd + n.env.release * 4 + 0.05;
       }
+  }
+
+  // The voice's knobs (decision 123), each its cell and the number written for it.
+  const std::vector<std::pair<std::string, double>>& knobs() const { return spec_.knobs; }
+
+  // A knob turned (render.ts knob): `cell` holds `value` from `at` seconds on (now, if that has passed) in place of the
+  // number written: the note ringing then, if its track is points, laid again from there, and each note laid after it.
+  // An envelope's peak takes it from the next note. False where `cell` isn't one of `knobs()`.
+  bool knob(const std::string& cell, double value, double at) {
+    if (!spec_.knob(cell) || !std::isfinite(value) || !std::isfinite(at)) return false;
+    const double when = std::max(at, static_cast<double>(position_) / rate_);
+    auto& turns = turned_[cell];
+    turns.erase(std::remove_if(turns.begin(), turns.end(), [&](const Turn& x) { return x.at == when; }), turns.end());
+    turns.push_back({when, value});
+    std::stable_sort(turns.begin(), turns.end(), [](const Turn& a, const Turn& b) { return a.at < b.at; });
+    // (this turn and each made before it for a later time, in order: turns hold by when, not by when made)
+    const std::vector<Turn> now = turns;
+    for (const Turn& x : now)
+      if (x.at >= when) relay(cell, x.at);
+    return true;
   }
 
   // The next `frames` frames of the mix's left channel, written to `out`.
@@ -783,6 +806,15 @@ class Synth {
     int id;
     double release;
   };
+  struct Turn {
+    double at, value;
+  };
+  // A note's track laid on a knobbed parameter: by the key that laid it (0: none held).
+  struct Laid {
+    Track track;
+    double at, dur;
+    int by;
+  };
 
   static Builtin builtin(VoiceSpec::Source s) {
     return s == VoiceSpec::Sine ? Builtin::Sine : s == VoiceSpec::Triangle ? Builtin::Triangle : s == VoiceSpec::Sawtooth ? Builtin::Sawtooth : Builtin::Square;
@@ -803,6 +835,123 @@ class Synth {
     Auto* a = &auto_;
     const int me = keys_;
     closers_.push_back([a, me, since, min, at](double d) { a->close(me, since, at, d, min); });
+  }
+
+  // ---- knobs (render.ts ratioOf, scaledBy, scheduled, relayFrom, relay)
+
+  // What a parameter's knobs multiply its track by at `t`: each one's value then over the number it was laid with.
+  double ratioOf(const VoiceSpec::Knobbed& kb, double t) const {
+    double r = 1;
+    for (const std::string& f : kb.factors) {
+      const double* w = spec_.knob(f);
+      if (!w) continue;
+      double value = *w;
+      if (auto it = turned_.find(f); it != turned_.end())
+        for (auto x = it->second.rbegin(); x != it->second.rend(); ++x)
+          if (x->at <= t + 1e-9) {
+            value = x->value;
+            break;
+          }
+      const double laid = kb.unit ? (*w == 0 ? 1 : *w) : *w;
+      if (value != laid) r = r * value / laid;
+    }
+    return r;
+  }
+  static Track scaledBy(const Track& given, const VoiceSpec::Knobbed& kb, double r) {
+    if (kb.unit && given.unit.empty()) return given;
+    Track t = kb.unit ? given.unit[0] : given;
+    t.unit.clear();
+    if (r == 1) return t;
+    if (t.kind == Track::Points)
+      for (auto& x : t.points) x.value = kb.lo + (x.value - kb.lo) * r;
+    else t.peak = kb.lo + (t.peak - kb.lo) * r;
+    return t;
+  }
+  Auto* autoOf(const std::string& key) {
+    for (auto& f : filters_) {
+      if (key == f.key) return &f.cutoff;
+      if (key == f.q) return &f.q_;
+    }
+    for (auto& sd : sends_)
+      if (key == sd.key) return &sd.level;
+    return nullptr;
+  }
+  static bool isFreq(const std::string& key) { return key == "lpf" || key == "hpf" || key == "bpf"; }
+  // A note's track laid on a parameter, the knobs turned on it applied, and kept for a turn while it rings.
+  void scheduled(Auto& a, const std::string& key, bool freq, const Track& track, double at, double dur, int by) {
+    const VoiceSpec::Knobbed* kb = spec_.knobbedOf(key);
+    if (!kb) return schedule(a, freq, track, at, dur);
+    auto& list = laid_[key];
+    const double now = static_cast<double>(position_) / rate_;
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const std::shared_ptr<Laid>& x) { return !(x->at + x->dur >= now - 1 || x->at >= at); }), list.end());
+    auto laid = std::make_shared<Laid>(Laid{track, at, dur, by});
+    list.push_back(laid);
+    // (a key held: its length is its own once it is let go, for a turn after)
+    if (by) closers_.push_back([laid](double d) { laid->dur = d; });
+    std::stable_sort(list.begin(), list.end(), [](const auto& x, const auto& y) { return x->at < y->at; });
+    schedule(a, freq, scaledBy(track, *kb, ratioOf(*kb, at)), at, dur);
+    // (a turn made before this note was laid that falls inside it reaches it there, as it would have reached it ringing)
+    std::vector<double> inside;
+    for (const std::string& f : kb->factors)
+      if (auto it = turned_.find(f); it != turned_.end())
+        for (const Turn& x : it->second)
+          if (x.at > at) inside.push_back(x.at);
+    std::sort(inside.begin(), inside.end());
+    inside.erase(std::unique(inside.begin(), inside.end()), inside.end());
+    for (double t : inside) relayFrom(a, freq, *kb, *laid, t);
+  }
+  // The rest of a note's points track laid again from a turn at `when`, at the knobs then.
+  void relayFrom(Auto& a, bool freq, const VoiceSpec::Knobbed& kb, const Laid& note, double when) {
+    if (note.track.kind != Track::Points) return;
+    auto cut = [when](const Track& t) {
+      if (t.kind != Track::Points) return t;
+      Track c = t;
+      c.points.clear();
+      c.unit.clear();
+      c.points.push_back({when, valueAt(t.points, when), false});
+      for (const auto& x : t.points)
+        if (x.at > when) c.points.push_back(x);
+      return c;
+    };
+    Track track = cut(note.track);
+    if (!note.track.unit.empty()) track.unit.push_back(cut(note.track.unit[0]));
+    schedule(a, freq, scaledBy(track, kb, ratioOf(kb, when)), when, std::max(0.0, note.at + note.dur - when));
+  }
+  // A points track's value at a time: held, or along a ramp to the next point.
+  static double valueAt(const std::vector<Track::Point>& points, double t) {
+    size_t i = 0;
+    while (i + 1 < points.size() && points[i + 1].at <= t) i++;
+    const auto& a = points[i];
+    if (i + 1 >= points.size() || !points[i + 1].ramp || t <= a.at) return a.value;
+    const auto& b = points[i + 1];
+    return a.value + (b.value - a.value) * (t - a.at) / std::max(1e-9, b.at - a.at);
+  }
+  // A knob's parameters laid again from a turn at `when`: the note in force there, if its track is points, and each after.
+  void relay(const std::string& cell, double when) {
+    for (const auto& kb : spec_.knobbed) {
+      if (std::find(kb.factors.begin(), kb.factors.end(), cell) == kb.factors.end()) continue;
+      Auto* a = autoOf(kb.key);
+      auto it = laid_.find(kb.key);
+      if (!a || it == laid_.end() || it->second.empty()) continue;
+      const bool freq = isFreq(kb.key);
+      std::shared_ptr<Laid> inForce;
+      for (auto x = it->second.rbegin(); x != it->second.rend(); ++x)
+        if ((*x)->at <= when) {
+          inForce = *x;
+          break;
+        }
+      // (each laid again as the note it is: a key's cuts are its own)
+      if (inForce) {
+        Auto::by() = inForce->by;
+        relayFrom(*a, freq, kb, *inForce, when);
+      }
+      for (const auto& x : it->second)
+        if (x->at > when) {
+          Auto::by() = x->by;
+          schedule(*a, freq, scaledBy(x->track, kb, ratioOf(kb, x->at)), x->at, x->dur);
+        }
+      Auto::by() = 0;
+    }
   }
 
   // render.ts schedule: a track laid on a parameter for one note, exponential for a frequency.
@@ -995,6 +1144,8 @@ class Synth {
   bool holding_ = false, started_ = false;
   int keys_ = 0;
   long position_ = 0;
+  std::map<std::string, std::vector<Turn>> turned_;
+  std::map<std::string, std::vector<std::shared_ptr<Laid>>> laid_;
 };
 
 }  // namespace mc::cells::render

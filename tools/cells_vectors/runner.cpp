@@ -275,6 +275,23 @@ void sound(const std::string& dir, const std::string& id, const std::string& jso
   }
   const double RATE = 48000, RELEASE = 0.25;
   const long CHUNK = 2048;
+  // its knobs turned, each [cell, value, at] (decision 123): before the chunk its time falls in, as a host turns one
+  struct Turn {
+    std::string cell;
+    double value, at;
+  };
+  std::vector<Turn> turns;
+  {
+    const std::string t = value(value(json, "press"), "turns");
+    for (size_t i = t.find("[\""); i != std::string::npos; i = t.find("[\"", i + 1)) {
+      const size_t q = t.find('"', i + 2);
+      char* end;
+      const double v = std::strtod(t.c_str() + q + 2, &end);
+      const double at = std::strtod(end + 1, nullptr);
+      turns.push_back({t.substr(i + 2, q - i - 2), v, at});
+    }
+  }
+  size_t turned = 0;
   mc::cells::render::Synth synth;
   // (pressed into a piece with a card of its own, which writes no postgain=, the card's master is 1; into the core alone,
   // the built-in card's)
@@ -291,6 +308,12 @@ void sound(const std::string& dir, const std::string& id, const std::string& jso
       synth.release(RELEASE);
       released = true;
     }
+    for (; turned < turns.size() && turns[turned].at < (at + n) / RATE; turned++)
+      if (!synth.knob(turns[turned].cell, turns[turned].value, turns[turned].at)) {
+        r.off++;
+        std::printf("  RENDER OFF %s: no knob %s\n", id.c_str(), turns[turned].cell.c_str());
+        return;
+      }
     synth.render(got.data() + at, n);
     at += n;
   }
