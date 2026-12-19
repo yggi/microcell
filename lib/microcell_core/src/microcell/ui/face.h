@@ -15,7 +15,8 @@
 // screen line; the panels' controls bound by NRPN, as cell-universe's microcell faces bind them
 // (remote.ts: `{ kind: 'nrpn', number, range, channel }`). One file is the face cell-universe draws and
 // the face a device draws. Read from JSON (json.h), laid out into rectangles here; drawing is the
-// device's. Pure.
+// device's. Its problems and its layout are the family's face contract, version 1 (yggi/music-commons
+// contracts/face, #97 @ ecf80f1), whose vectors test/test_ui runs. Pure.
 namespace mc::ui {
 
 struct Rect {
@@ -240,6 +241,8 @@ inline bool readFace(const json::Value& v, Face& out, std::string& error) {
     p.name = m.second["name"].str();
     p.channel = detail::small(m.second["channel"], 1);
     detail::readChildren(m.second["children"], p);
+    // the panel's own columns before a group's (the hub's face contract)
+    if (m.second["columns"].isNumber() && detail::small(m.second["columns"], 0) > 0) p.columns = detail::small(m.second["columns"], 0);
     out.parts.emplace_back(m.first, std::move(p));
   }
   const auto& look = v["look"];

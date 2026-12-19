@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "face_vectors.h"
 #include "pitch_colour_vectors.h"
 
 #include <microcell/ui/curves.h>
@@ -382,6 +383,71 @@ void test_the_theme_says_how_specific() {
   TEST_ASSERT_EQUAL_HEX32(7, hue::parse("@1/2/3/4", 7));
 }
 
+// The family's face contract, version 1: every vector's problems, areas and controls, exactly.
+void test_the_face_contract_v1() {
+  json::Reader r;
+  json::Value file, lifted;
+  TEST_ASSERT_TRUE(r.parse(std::string(FACE_VECTORS), file));
+  TEST_ASSERT_TRUE(r.parse(std::string(FACE_LIFTED), lifted));
+  TEST_ASSERT_EQUAL_STRING("face", file["contract"].str().c_str());
+  TEST_ASSERT_EQUAL_INT(1, static_cast<int>(file["version"].num()));
+  auto named = [&](const std::string& n) -> const json::Value& {
+    const json::Value& w = file["faces"][n.c_str()];
+    return w.isObject() ? w : lifted["faces"][n.c_str()];
+  };
+  int problems = 0, layouts = 0, panels = 0, missed = 0;
+  for (const auto& v : file["vectors"].items) {
+    Face f;
+    std::string err;
+    const json::Value& fv = v["face"].isString() ? named(v["face"].str()) : v["face"];
+    TEST_ASSERT_TRUE_MESSAGE(readFace(fv, f, err), err.c_str());
+    const std::string kind = v["kind"].str();
+    if (kind == "problems") {
+      ++problems;
+      const auto got = faceProblems(f);
+      bool same = got.size() == v["problems"].items.size();
+      for (size_t i = 0; same && i < got.size(); ++i) same = got[i] == v["problems"][i].str();
+      if (!same) ++missed, std::printf("problems of %s differ\n", v["name"].isString() ? v["name"].str().c_str() : v["face"].str().c_str());
+    } else if (kind == "layout") {
+      ++layouts;
+      const auto& b = v["box"];
+      const Rect box{static_cast<int>(b["x"].num()), static_cast<int>(b["y"].num()), static_cast<int>(b["w"].num()), static_cast<int>(b["h"].num())};
+      const auto got = layoutFace(f, box, static_cast<int>(v["gap"].num()), [&](const Cell& c) {
+        for (const auto& m : f.cells)
+          if (&m.second == &c) return static_cast<int>(v["auto"][m.first.c_str()].num(0));
+        return 0;
+      });
+      bool same = got.size() == v["areas"].items.size();
+      for (size_t i = 0; same && i < got.size(); ++i) {
+        const auto& a = v["areas"][i];
+        same = got[i].name == a["name"].str() && got[i].r.x == a["x"].num() && got[i].r.y == a["y"].num() && got[i].r.w == a["w"].num() &&
+               got[i].r.h == a["h"].num();
+      }
+      if (!same) ++missed, std::printf("layout of %s at %d differs\n", v["face"].str().c_str(), box.w);
+    } else if (kind == "panel") {
+      ++panels;
+      const Panel* p = f.part(v["part"].str());
+      TEST_ASSERT_NOT_NULL(p);
+      int cols = p->columns;
+      if (cols == 0)
+        for (const auto& n : p->nodes) cols += n.size;
+      const auto& b = v["box"];
+      const Rect box{static_cast<int>(b["x"].num()), static_cast<int>(b["y"].num()), static_cast<int>(b["w"].num()), static_cast<int>(b["h"].num())};
+      const auto got = layoutPanel(*p, box, static_cast<int>(v["gap"].num()));
+      bool same = cols == v["columns"].num() && got.size() == v["controls"].items.size();
+      for (size_t i = 0; same && i < got.size(); ++i) {
+        const auto& c = v["controls"][i];
+        same = got[i].r.x == c["x"].num() && got[i].r.y == c["y"].num() && got[i].r.w == c["w"].num() && got[i].r.h == c["h"].num();
+      }
+      if (!same) ++missed, std::printf("part %s of %s differs\n", v["part"].str().c_str(), v["face"].str().c_str());
+    }
+  }
+  TEST_ASSERT_EQUAL_INT(12, problems);
+  TEST_ASSERT_EQUAL_INT(8, layouts);
+  TEST_ASSERT_EQUAL_INT(16, panels);
+  TEST_ASSERT_EQUAL_INT(0, missed);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_json_reads_what_a_face_holds);
@@ -390,6 +456,7 @@ int main() {
   RUN_TEST(test_problems_as_cell_universe_says_them);
   RUN_TEST(test_areas_fill_the_bounds_auto_first);
   RUN_TEST(test_a_panel_places_each_control_where_it_fits);
+  RUN_TEST(test_the_face_contract_v1);
   RUN_TEST(test_a_brains_own_types_and_keys);
   RUN_TEST(test_views_holds_tints_and_roles);
   RUN_TEST(test_hues_by_name);
