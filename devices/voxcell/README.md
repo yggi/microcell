@@ -82,7 +82,7 @@ Mood, scale, volume and light are kept across restarts.
 
 Still to come: grains, shimmer, the pulse and MIDI (step 4).
 
-`src/instrument.h` (the field, the gestures, the scoring and voice allocation, moods, scales, scenes), `src/rings.h` (the corners), `src/engine.h` (the targets played by the pad and reverb), `src/look.h` (the colours) are pure; `src/play.h` hosts them on the board. `tools/play_session.cpp` plays a scripted minute on the computer to a WAV, with frames of the field:
+`src/instrument.h` (the field, the gestures, the scoring and voice allocation, moods, scales, scenes), `src/rings.h` (the corners), `src/engine.h` (the targets played by the pad and reverb), `src/look.h` (the colours) are pure; `src/play.h` hosts them on the board. `tools/play_session.cpp` plays a scripted minute on the computer to a WAV, with frames of the field (three are `screenshots/`, the homepage's gallery):
 
 ```bash
 g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/play_session.cpp -o /tmp/play_session && /tmp/play_session /tmp

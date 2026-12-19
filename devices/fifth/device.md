@@ -37,6 +37,23 @@ links:
     href: README.md
   - label: The proposal
     href: https://claude.ai/artifact/Yau6GC9yAj77bWMFyjKqbq
+screenshots:
+  - src: screenshots/play.png
+    caption: Play. The track's keys and its steps, the transport along the top.
+  - src: screenshots/steps.png
+    caption: Steps. A step's gate, tie and note from a drag.
+  - src: screenshots/euclid.png
+    caption: Euclid. Eight lanes of pulses spread over their steps.
+  - src: screenshots/sound.png
+    caption: Sound. A track's program, by bank and family.
+  - src: screenshots/mixer.png
+    caption: Mixer. Eight tracks' levels, pans, mutes and solos.
+  - src: screenshots/fx.png
+    caption: FX. The voice's reverb and chorus, and the effects a touch plays.
+  - src: screenshots/cells.png
+    caption: Cells. The loop's bars, the one playing lit.
+  - src: screenshots/sets.png
+    caption: Sets. Everything the brain plays as one file on the card.
 ---
 
 fifth grows out of companion: the Launchkey stays the hands, the Tab5 adds a screen, a USB host with room for a hub, a USB MIDI port to cell-universe, a stereo codec and a 6 to 24 V input. One image holds two modes: **the brain** and **the hardware test**.

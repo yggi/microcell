@@ -39,6 +39,13 @@ facts:
 links:
   - label: README
     href: README.md
+screenshots:
+  - src: screenshots/field-9.png
+    caption: The field 9 s into a scripted minute of touches. Newborn cells pluck notes, colonies glow where fingers were.
+  - src: screenshots/field-24.png
+    caption: The field at 24 s.
+  - src: screenshots/field-58.png
+    caption: The field at 58 s, as the minute ends.
 ---
 
 The calm end of the family, the opposite of the cell-phone: a meditation device with long, shimmering pads, a minimal beat and playful ways to touch it. Behind it runs a coloured Game of Life, as on the cell-overview pages, whose newborn cells pluck notes and whose colonies glow where fingers have been.

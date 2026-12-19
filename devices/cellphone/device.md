@@ -41,6 +41,23 @@ links:
     href: ../../docs/cell-phone.md
   - label: Tracking issue
     href: https://github.com/yggi/microcell/issues/42
+screenshots:
+  - src: screenshots/home.png
+    caption: Home is the mixer, a card an app; a tap opens it, a drag sets its level.
+  - src: screenshots/phone.png
+    caption: Phone, the bass. Each digit its DTMF pair; CALL loops the number as 16 steps.
+  - src: screenshots/arcade.png
+    caption: Arcade, the chords. Dig under the city; a flag makes a bar the chord of its spot.
+  - src: screenshots/lab.png
+    caption: Lab, the drums. The mad scientist's cellar, its machines the kit.
+  - src: screenshots/dance.png
+    caption: Dance, the melody. Steps caught on the mat become the tune.
+  - src: screenshots/jets.png
+    caption: Jets, the arps. The squadron is the arpeggio.
+  - src: screenshots/modem.png
+    caption: Modem, the noise. A dial-up session typed in AT commands.
+  - src: screenshots/office.png
+    caption: Office, the percussion. Bin, stapler, stamp and shredder on a four-week calendar.
 ---
 
 An NES as the operating system of a 90s feature phone, in neon blocks on black, on a classic **Cheap Yellow Display** (ESP32-2432S028R). Every app is a game first and the music is its byproduct: you dial numbers, dig tunnels, kick a mad scientist's machine, and a groove comes out.

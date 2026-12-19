@@ -5,7 +5,7 @@ import { readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { colour, pixelText, readFont, readPalette } from '../src/chip.mjs';
-import { check, readDevices, splitPage } from '../src/read.mjs';
+import { check, pictureSize, readDevices, splitPage } from '../src/read.mjs';
 import { facts, renderDevice, renderHome } from '../src/render.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -68,4 +68,24 @@ test('the facts join the builds and the manifest with the page\'s own', () => {
   assert.equal(f.Engines, 'chip_melody, chip_rhythm');
   assert.equal(Number(f.Controls), chip.manifest.controls.length);
   assert.ok(f.Sound, 'a fact the page adds');
+});
+
+test('screenshots sit beside the page, are sized, and turn on the home and in a gallery', () => {
+  const p = check({ screenshots: [{ src: '../x.png' }, { src: 'a.jpg' }] }, 'x', pal);
+  assert.ok(p.includes('screenshot ../x.png must sit beside the page'));
+  assert.ok(p.includes('screenshot a.jpg must be a .png or a .gif'));
+  assert.equal(pictureSize(Buffer.from('GIF89a\x10\x00\x20\x00', 'latin1')).height, 32);
+  const devices = readDevices(root, pal, { manifests: false });
+  const phone = devices.find((d) => d.device === 'cellphone');
+  assert.ok(phone.screenshots.length > 1);
+  assert.deepEqual([phone.screenshots[0].width, phone.screenshots[0].height], [240, 320]);
+  const ctx = { font, pal, devices, repo: 'https://github.com/yggi/microcell', branch: 'main', cssHash: 'x' };
+  const home = renderHome(ctx);
+  assert.ok(home.includes(`src="devices/cellphone/${phone.screenshots[1].src}"`), 'the card holds every screenshot');
+  assert.match(home, /\.card \.screen/, 'the home turns them');
+  const { html, pictures } = renderDevice(ctx, phone);
+  assert.equal((html.match(/<figure /g) ?? []).length, phone.screenshots.length);
+  assert.ok(phone.screenshots.every((s) => pictures.includes(s.src)), 'every screenshot is copied');
+  const bare = devices.find((d) => !d.screenshots.length);
+  if (bare) assert.ok(!renderDevice(ctx, bare).html.includes('class="gallery"'), 'no gallery without screenshots');
 });
