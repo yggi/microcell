@@ -108,7 +108,15 @@ struct Events {
 };
 
 // What a gesture just did, for the device to say on screen
-enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw };
+enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw, Clear };
+// Each one's gesture and its effect, as the screen and the README name them
+struct DidName {
+  const char *gesture, *effect;
+};
+inline constexpr DidName DID_NAMES[] = {
+    {"", ""}, {"double tap", "spawn"}, {"hold", "paint"}, {"spread", "tempo"}, {"twist", "key"},
+    {"swipe", "exhale"}, {"palm", "freeze"}, {"palm", "thaw"}, {"double swipe", "clear"},
+};
 
 // A finger on the field as the instrument reads it, for the device to draw: where, in which colour,
 // whether it holds (a living brush) and how hard, and whether it is part of a hand's gesture
@@ -172,14 +180,17 @@ public:
     lastNow = now;
     bool touched = fingers(f, n, now);
     bool changed = touched;
-    if (now - lastGen >= generationMs) {
-      lastGen += generationMs;
+    const uint32_t gen = period();
+    if (now - lastGen >= gen) {
+      lastGen += gen;
       ++steps;
-      if (now - lastGen > 4 * generationMs) lastGen = now;  // a long stall: no catching up
+      if (now - lastGen > 4 * gen) lastGen = now;  // a long stall: no catching up
       if (!frozen) generation(), changed = true;
     }
     if (!frozen) scan(now);
     sparkle *= 0.97f;  // a stroke's brightness fades over about a second at 50 loops a second
+    hurry *= 0.985f;   // and its hurry over about two
+    spring(now);
     if (changed) score(now, touched);
     return changed;
   }
@@ -259,6 +270,14 @@ public:
   Did did = Did::None;  // the latest gesture's doing
   int didVersion = 0;   // changes with each
   int16_t didX = 0, didY = 0;  // where: the finger's, or the hand's middle
+  int16_t didDX = 0, didDY = 0;  // a swipe's way (pixels the hand travelled)
+  // A pinch's elastic bend of every pitch (semitones): pulled with the span while two fingers spread or close,
+  // springing back (past zero and back) once they lift
+  float bend = 0;
+  // How much a drag hurries the generations along (0 to 1): fast strokes quicken the pulse, which slows back after
+  float hurry = 0;
+  // A generation's length now: generationMs, quickened by a drag
+  uint32_t period() const { return static_cast<uint32_t>(static_cast<float>(generationMs) / (1.0f + 0.8f * hurry)); }
   void told(Did d) {
     int x = 0, y = 0;
     centroid(x, y);
@@ -277,7 +296,7 @@ public:
   }
   // Where the breath is, 0 to 1: its first generation (the thump) at 0, its last ending at 1
   float breath(uint32_t now) const {
-    float within = generationMs ? static_cast<float>(now - lastGen) / generationMs : 0;
+    float within = static_cast<float>(now - lastGen) / static_cast<float>(period());
     within = within < 0 ? 0 : within > 1 ? 1 : within;
     return (static_cast<float>(steps % BREATH) + within) / BREATH;
   }
@@ -382,7 +401,7 @@ public:
   // thumping while it lives
   int scanColumn() const { return scanCol; }
   void scan(uint32_t now) {
-    float within = generationMs ? static_cast<float>(now - lastGen) / static_cast<float>(generationMs) : 0;
+    float within = static_cast<float>(now - lastGen) / static_cast<float>(period());
     within = within < 0 ? 0 : within > 0.999f ? 0.999f : within;
     const int col = static_cast<int>((static_cast<float>(steps % SWEEP) + within) / SWEEP * COLS);
     if (scanCol < 0) scanCol = col;
@@ -441,7 +460,7 @@ private:
     }
     // a few births ring out, a crowd of them each softer
     const float each = md.grain / std::sqrt(static_cast<float>(k > 2 ? k : 2) / 2.0f);
-    const uint32_t spread = generationMs * 2 / 3;
+    const uint32_t spread = period() * 2 / 3;
     for (int g = 0; g < k && events.grains < MAX_GRAINS; ++g) {  // (events not yet taken: never past the end)
       const int i = pick[g];
       const int band = bandOf(i / COLS);
@@ -496,6 +515,7 @@ private:
         if (t.dragging) {
           const float speed = std::sqrt(static_cast<float>(dx * dx + dy * dy));  // pixels a loop
           sparkle = std::fmin(1.0f, sparkle + speed / 400.0f);
+          hurry = std::fmin(1.0f, hurry + speed / 600.0f);
         }
       }
       t.x = f[k].x, t.y = f[k].y;
@@ -580,6 +600,7 @@ private:
         float ms = rate0 * span / span0;
         ms = ms < MIN_GENERATION_MS ? MIN_GENERATION_MS : ms > MAX_GENERATION_MS ? MAX_GENERATION_MS : ms;
         if (static_cast<uint32_t>(ms) != generationMs) generationMs = static_cast<uint32_t>(ms), told(Did::Rate);
+        bendPull = std::fmax(-BEND_MOST, std::fmin(BEND_MOST, BEND_PER_OCTAVE * std::log2(span / span0)));
         // a turn of 30 degrees is a fifth
         float turn = angle - angle0;
         while (turn > 180) turn -= 360;
@@ -593,7 +614,19 @@ private:
       int x, y;
       centroid(x, y);
       const int moved = std::abs(x - cx0) + std::abs(y - cy0);
-      if (!swiped && moved > SWIPE) swiped = true, exhaling = BREATH, told(Did::Exhale);
+      if (!swiped && moved > SWIPE) {
+        swiped = true;
+        didDX = static_cast<int16_t>(x - cx0), didDY = static_cast<int16_t>(y - cy0);
+        if (lastSwipeAt && now - lastSwipeAt < DOUBLE_SWIPE_MS) {  // the second swipe soon after: every cell gone
+          std::memset(life.state, 0, sizeof(life.state));
+          std::memset(age, 0, sizeof(age));
+          exhaling = 0, lastSwipeAt = 0, any = true;
+          told(Did::Clear, cx0, cy0);
+        } else {
+          exhaling = BREATH, lastSwipeAt = now;
+          told(Did::Exhale, cx0, cy0);
+        }
+      }
       if (count == 5 && !froze && !swiped && moved < SWIPE / 2 && now - gestureAt >= FREEZE_MS)
         froze = true, frozen = !frozen, any = true, told(frozen ? Did::Freeze : Did::Thaw);
     }
@@ -776,6 +809,27 @@ private:
   uint32_t gestureAt = 0;
   float span0 = 0, angle0 = 0, rate0 = GENERATION_MS;
   int exhaling = 0;
+  uint32_t lastSwipeAt = 0;
+  static constexpr uint32_t DOUBLE_SWIPE_MS = 1500;  // a second swipe this soon after the first clears the field
+  static constexpr float BEND_PER_OCTAVE = 2.0f, BEND_MOST = 3.0f;  // semitones a pinch bends, by its span's doubling
+  float bendPull = 0, bendSpeed = 0;
+  uint32_t springAt = 0;
+  // The bend follows its pull while a pinch holds it, and springs back to rest (a little past) once it lets go
+  void spring(uint32_t now) {
+    const float dt = springAt ? std::fmin(0.1f, static_cast<float>(now - springAt) / 1000.0f) : 0.0f;
+    springAt = now;
+    const bool pinching = gesture && gestureCount == 2 && downCount() == 2;
+    if (!pinching) bendPull = 0;
+    if (pinching) {
+      bend += (bendPull - bend) * std::fmin(1.0f, dt * 25.0f), bendSpeed = 0;
+      return;
+    }
+    // (a spring of about 2.5 Hz, damped to settle within a second)
+    const float k = 250.0f, c = 9.0f;
+    bendSpeed += (-k * bend - c * bendSpeed) * dt;
+    bend += bendSpeed * dt;
+    if (std::fabs(bend) < 0.002f && std::fabs(bendSpeed) < 0.01f) bend = 0, bendSpeed = 0;
+  }
   uint32_t rng = 1, lastGen = 0, lastNow = 0;
   bool started = false;
 };

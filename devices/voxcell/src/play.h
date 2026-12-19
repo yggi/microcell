@@ -67,6 +67,7 @@ struct Play {
   float macrosSent[living::MACROS] = {-1, -1, -1, -1, -1};
   Engine::Macros macroShared;
   volatile bool macroFresh = false;
+  volatile float bendShared = 0;  // the pinch's bend, for the sound task
   uint32_t lastLoop = 0;
   uint32_t idleSince = 0;  // the last touch: hints and demos wait for a quiet field after it
   uint16_t scaleColour[12] = {};  // the wheel's colour of each semitone over the key
@@ -158,6 +159,7 @@ struct Play {
     if (in.fieldVersion != fieldSeen) fieldSeen = in.fieldVersion, macros.field(in.field, instrument::CELLS);
     macros.update(static_cast<float>(dt), static_cast<float>(in.generationMs) * Inst::BREATH, in.breath(now));
     publishMacros();
+    bendShared = in.bend;
     const uint32_t rate = 256u * dt / (in.generationMs * 45 / 100 + 1);
     in.life.fade(static_cast<uint8_t>(rate < 6 ? 6 : rate > 160 ? 160 : rate));
     hints(now, fingerCount > 0);
@@ -457,15 +459,15 @@ private:
     int16_t x0, y0, x1, y1, span0, span1, turn0, turn1;
   };
   static constexpr Demo DEMOS[] = {
-      {"tap", 1, 1, 240, 260, 240, 260, 0, 0, 0, 0},
-      {"drag", 1, 0, 120, 300, 360, 220, 0, 0, 0, 0},
-      {"hold", 1, 0, 240, 300, 240, 300, 0, 0, 0, 0},
-      {"double tap", 1, 2, 300, 200, 300, 200, 0, 0, 0, 0},
-      {"spread", 2, 0, 240, 260, 240, 260, 80, 220, 0, 0},
-      {"turn", 2, 0, 240, 260, 240, 260, 160, 160, 0, 60},
-      {"swipe", 3, 0, 240, 160, 240, 360, 160, 160, 0, 0},
-      {"palm", 5, 0, 240, 260, 240, 260, 240, 240, 0, 0},
-      {"corner", 1, 0, 36, 444, 36, 444, 0, 0, 0, 0},
+      {"tap - seed", 1, 1, 240, 260, 240, 260, 0, 0, 0, 0},
+      {"drag - draw, hurry", 1, 0, 120, 300, 360, 220, 0, 0, 0, 0},
+      {"hold - paint", 1, 0, 240, 300, 240, 300, 0, 0, 0, 0},
+      {"double tap - spawn", 1, 2, 300, 200, 300, 200, 0, 0, 0, 0},
+      {"spread - tempo, bend", 2, 0, 240, 260, 240, 260, 80, 220, 0, 0},
+      {"twist - key", 2, 0, 240, 260, 240, 260, 160, 160, 0, 60},
+      {"swipe - exhale (twice: clear)", 3, 0, 240, 160, 240, 360, 160, 160, 0, 0},
+      {"palm - freeze", 5, 0, 240, 260, 240, 260, 240, 240, 0, 0},
+      {"corner - settings", 1, 0, 36, 444, 36, 444, 0, 0, 0, 0},
   };
   static constexpr int DEMO_COUNT = sizeof(DEMOS) / sizeof(DEMOS[0]);
 
@@ -555,8 +557,9 @@ private:
   // A gesture the field recognised, shown on the ground: a pattern of its own in a colour of its own, from where it
   // happened, fading over GESTURE_MS. A dot it lights is wantDot's 0x80 | kind << 3 | level.
   static constexpr uint32_t GESTURE_MS = 1400;
-  static constexpr int GESTURES = 8;  // instrument::Did's
-  static constexpr uint32_t GESTURE_RGB[GESTURES] = {0, 0x7CF29A, 0xF2B45A, 0x5AD6F2, 0xB98CF2, 0xDCE8FF, 0x9CD8FF, 0xFF9C6A};
+  static constexpr int GESTURES = 9;  // instrument::Did's
+  static constexpr uint32_t GESTURE_RGB[GESTURES] = {0, 0x7CF29A, 0xF2B45A, 0x5AD6F2, 0xB98CF2, 0xDCE8FF, 0x9CD8FF, 0xFF9C6A, 0xFF5A78};
+  int gestureDX = 0, gestureDY = 0;
   uint16_t gestureColour[GESTURES][DOT_LEVELS] = {};
   int gestureSeen = 0;
   uint32_t gestureAt = 0;
@@ -808,9 +811,20 @@ private:
         if (static_cast<int>(a * 16) % 2 == 0) k = band(dist, 220);
         break;
       }
-      case instrument::Did::Exhale:  // a wide wave across the field
-        k = band(static_cast<float>(c * C), 200);
+      case instrument::Did::Exhale: {  // a wide wave across the field, the way the hand swept
+        const float len = std::sqrt(static_cast<float>(gestureDX * gestureDX + gestureDY * gestureDY));
+        const float ux = len > 0 ? gestureDX / len : 1.0f, uy = len > 0 ? gestureDY / len : 0.0f;
+        // (its front from behind the hand, across the whole field: 480 px back to 480 px ahead)
+        const float b = age * 1200.0f - (x * ux + y * uy + 480.0f);
+        k = b < 0 || b > 260.0f ? 0.0f : 1.0f - b / 260.0f;
+        if ((c + r) % 2) k *= 0.5f;
         break;
+      }
+      case instrument::Did::Clear: {  // the field drained: a red ring closing in on the hand from the edges
+        const float edge = 680.0f * (1.0f - age);
+        k = dist <= edge && dist > edge - 140.0f ? 1.0f - (edge - dist) / 140.0f : 0.0f;
+        break;
+      }
       case instrument::Did::Freeze:
       case instrument::Did::Thaw:  // the whole field's grid, at once
         if (c % 2 == 0 && r % 2 == 0) k = 1;
@@ -825,6 +839,7 @@ private:
     const bool dim = slide > 0;
     if (in.didVersion != gestureSeen) {
       gestureSeen = in.didVersion, gestureAt = now, gestureKind = in.did, gestureX = in.didX, gestureY = in.didY;
+      gestureDX = in.didDX, gestureDY = in.didDY;
     }
     const float gestureAge = gestureKind != instrument::Did::None && now - gestureAt < GESTURE_MS
                                  ? static_cast<float>(now - gestureAt) / GESTURE_MS : -1.0f;
@@ -909,7 +924,7 @@ private:
         const int i = (v * CPT + r) * instrument::COLS + t * CPT + c;
         const int x = c * C, y = r * C, s = wantSize[i];
         if (s) g.fillRect(x + (C - s) / 2, y + (C - s) / 2, s, s, wantColour[i]);
-        else if (wantDot[i] & 0x80) g.fillRect(x + C / 2 - 2, y + C / 2 - 2, 4, 4, gestureColour[(wantDot[i] >> 3) & 7][wantDot[i] & 7]);
+        else if (wantDot[i] & 0x80) g.fillRect(x + C / 2 - 2, y + C / 2 - 2, 4, 4, gestureColour[(wantDot[i] >> 3) & 15][wantDot[i] & 7]);
         else if (wantDot[i]) g.fillRect(x + C / 2 - 1, y + C / 2 - 1, 2, 2, dotColour[wantDot[i]]);
         shownSize[i] = wantSize[i], shownColour[i] = wantColour[i], shownDot[i] = wantDot[i];
       }
@@ -1063,6 +1078,7 @@ private:
         portEXIT_CRITICAL(&p.lock);
         p.engine->macros(m);
       }
+      p.engine->bend(p.bendShared);
       if (p.voiceNotesWanted >= 0) p.engine->setVoiceNotes(p.voiceNotesWanted), p.voiceNotesWanted = -1;
       const uint32_t presses = p.engine->presses;
       const int64_t t0 = esp_timer_get_time();

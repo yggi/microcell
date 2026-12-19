@@ -942,6 +942,16 @@ class Synth {
     }
   }
 
+  // Every note's pitch bent by `semitones` from the next block (a host's pitch wheel; its tables stay the notes' own).
+  // MC_CELLS_FAST alone; elsewhere nothing.
+  void bend(double semitones) {
+#if MC_CELLS_FAST
+    bendRatio_ = static_cast<float>(std::exp2(semitones / 12));
+#else
+    (void)semitones;
+#endif
+  }
+
   // The notes sounding now (held, or ringing out)
   size_t sounding() const { return notes_.size(); }
 
@@ -1441,7 +1451,7 @@ class Synth {
       if (!n.table && n.tableHz < 0) n.table = tableFor(wave, n.freq, rate_), n.tableHz = n.freq;
       const TableSample* table = n.table;
       use(table);
-      const uint32_t step = n.inc32;
+      const uint32_t step = bendRatio_ == 1.0f ? n.inc32 : static_cast<uint32_t>(static_cast<float>(n.inc32) * bendRatio_);
       if (!table) phase += step * static_cast<uint32_t>(b - a);
       else if (!r)
         for (long f = a; f < b; f++) l[f] += static_cast<real>(sample(table)), phase += step, amp += dA;
@@ -1456,7 +1466,7 @@ class Synth {
       const float up = std::exp2(sa * (1 / 12.0f));
       const TableSample* table = fastTable(wave, static_cast<float>(n.freq) * up);
       use(table);
-      float inc = n.inc * up;
+      float inc = n.inc * up * bendRatio_;
       const float ratio = one ? 1.0f : std::exp2((sb - sa) * (1 / 12.0f) * perFrame);
       for (long f = a; f < b; f++) {
         if (table) {
@@ -1593,6 +1603,7 @@ class Synth {
   bool holding_ = false, started_ = false;
   int keys_ = 0;
   long position_ = 0;
+  float bendRatio_ = 1;
   std::map<std::string, std::vector<Turn>> turned_;
   std::map<std::string, std::vector<std::shared_ptr<Laid>>> laid_;
 };

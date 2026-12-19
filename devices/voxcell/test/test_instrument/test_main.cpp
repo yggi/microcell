@@ -201,6 +201,49 @@ void test_three_fingers_swiped_exhale_the_field() {
   TEST_ASSERT_EQUAL_INT(0, alive(in));
 }
 
+// two swipes close together: every cell gone at once, the swipe's way kept for the screen
+void test_two_swipes_clear_the_field() {
+  static Inst in;
+  in.begin(3, 30);
+  const int three[3][2] = {{150, 200}, {240, 180}, {330, 200}};
+  uint32_t t = hand(in, 1000, 300, 3, three, 150, 0);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(instrument::Did::Exhale), static_cast<int>(in.did));
+  TEST_ASSERT_TRUE(in.didDX > 80 && std::abs(in.didDY) < 20);
+  TEST_ASSERT_TRUE(alive(in) > 0);
+  hand(in, t + 200, 300, 3, three, -150, 0);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(instrument::Did::Clear), static_cast<int>(in.did));
+  TEST_ASSERT_EQUAL_INT(0, alive(in));
+}
+
+// a pinch bends every pitch with its span, and springs back past rest and home once it lets go
+void test_a_pinch_bends_and_springs_back() {
+  static Inst in;
+  in.begin(1, 10);
+  for (uint32_t e = 0; e <= 400; e += 20) {
+    const int w = 40 + static_cast<int>(e) / 10;
+    Finger f[2] = {{0, static_cast<int16_t>(240 - w), 240, 30}, {1, static_cast<int16_t>(240 + w), 240, 30}};
+    in.update(f, 2, 1000 + e);
+  }
+  TEST_ASSERT_FLOAT_WITHIN(0.3f, 2.0f, in.bend);  // twice the span: two semitones
+  float least = 0;
+  for (uint32_t e = 20; e <= 2000; e += 20) in.update(nullptr, 0, 1400 + e), least = std::fmin(least, in.bend);
+  TEST_ASSERT_TRUE(least < -0.1f);  // past rest: elastic
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, in.bend);
+}
+
+// a fast drag hurries the generations, which slow back once it stops
+void test_a_drag_hurries_the_pulse() {
+  static Inst in;
+  in.begin(1, 10);
+  for (uint32_t e = 0; e <= 400; e += 20) {
+    Finger f{0, static_cast<int16_t>(60 + e), 240, 30};
+    in.update(&f, 1, 1000 + e);
+  }
+  TEST_ASSERT_TRUE(in.period() < in.generationMs * 3 / 4);
+  for (uint32_t e = 20; e <= 6000; e += 20) in.update(nullptr, 0, 1400 + e);
+  TEST_ASSERT_UINT32_WITHIN(5, in.generationMs, in.period());
+}
+
 void test_a_palm_held_freezes_the_field() {
   static Inst in;
   in.begin(3, 30);
@@ -707,6 +750,9 @@ int main() {
   RUN_TEST(test_a_hold_keeps_cells_alive_and_swells_its_note);
   RUN_TEST(test_a_pinch_sets_the_rate_and_a_turn_the_key);
   RUN_TEST(test_three_fingers_swiped_exhale_the_field);
+  RUN_TEST(test_two_swipes_clear_the_field);
+  RUN_TEST(test_a_pinch_bends_and_springs_back);
+  RUN_TEST(test_a_drag_hurries_the_pulse);
   RUN_TEST(test_a_palm_held_freezes_the_field);
   RUN_TEST(test_a_mood_sets_the_rule_and_its_sound);
   RUN_TEST(test_a_scene_comes_back_as_it_was_kept);

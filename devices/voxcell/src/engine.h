@@ -90,7 +90,7 @@ public:
     for (int v = 0; v < instrument::VOICES; ++v) {
       auto& pv = pad.voice[v];
       // a new note, or the same note in a new key or scale: retuned in place
-      if (t[v].note >= 0 && t[v].pitch != pitch[v]) pv.setNote(t[v].pitch), pitch[v] = t[v].pitch;
+      if (t[v].note >= 0 && t[v].pitch != pitch[v]) pv.setNote(t[v].pitch + bent), pitch[v] = t[v].pitch;
       pv.setLevel(t[v].note >= 0 && !onVoice[v] ? t[v].level * GAIN : 0, onVoice[v] ? PAD_HANDOVER : t[v].tau);
       pv.setPan(t[v].pan);
       if (std::fabs(t[v].cutoff - cutoff[v]) > 0.005f) pv.setFilter(t[v].cutoff, 0.2f), cutoff[v] = t[v].cutoff;
@@ -98,6 +98,15 @@ public:
   }
 
   // The macros: the voice's knobs from the next block, air on the reverb around the mood's
+  // Every pitch bent by `semitones` (a pinch's elastic bend): the pads retuned, the voice's notes bent
+  void bend(float semitones) {
+    if (std::fabs(semitones - bent) < 0.01f) return;
+    bent = semitones;
+    for (int v = 0; v < instrument::VOICES; ++v)
+      if (pitch[v] >= 0) pad.voice[v].setNote(pitch[v] + bent);
+    for (auto& l : layer) l.bend(bent);
+  }
+
   // (the knobs turned at the next block, one at a time: see turnKnobs)
   void macros(const Macros& m) {
     macro = m;
@@ -279,6 +288,7 @@ private:
   int voiceNotes = 4;
   instrument::Mood moodNow{};
   Macros macro;
+  float bent = 0;
   static constexpr int TAILS = 2;  // notes let go a layer keeps ringing beside its held ones
   static constexpr int KNOBS = 3;
   static constexpr int KNOB_LAYER[KNOBS] = {0, 0, 2};
