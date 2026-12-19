@@ -233,6 +233,14 @@ private:
         return static_cast<uint8_t>(g + (to - g) * t);
       };
       dotColour[k] = lgfx::color565(mix(16, 0x70), mix(8, 0x88), mix(0, 0xA8));
+      for (int g = 1; g < GESTURES; ++g) {  // a gesture's: from the ground to its colour
+        const float u = 0.25f + 0.75f * k / (DOT_LEVELS - 1);
+        const auto to = [&](int shift) {
+          const int a = (look::GROUND >> shift) & 0xFF, b = (GESTURE_RGB[g] >> shift) & 0xFF;
+          return static_cast<uint8_t>(a + (b - a) * u);
+        };
+        gestureColour[g][k] = lgfx::color565(to(16), to(8), to(0));
+      }
     }
     for (int d = 0; d < instrument::MAX_DEGREES; ++d)
       for (int b = 0; b < instrument::BANDS; ++b)
@@ -533,6 +541,16 @@ private:
   static constexpr uint32_t DRIFT_MS = 24000, SLIDE_MS = 220;
   static constexpr int DOT_LEVELS = 8;
   uint16_t dotColour[DOT_LEVELS] = {};
+  // A gesture the field recognised, shown on the ground: a pattern of its own in a colour of its own, from where it
+  // happened, fading over GESTURE_MS. A dot it lights is wantDot's 0x80 | kind << 3 | level.
+  static constexpr uint32_t GESTURE_MS = 1400;
+  static constexpr int GESTURES = 8;  // instrument::Did's
+  static constexpr uint32_t GESTURE_RGB[GESTURES] = {0, 0x7CF29A, 0xF2B45A, 0x5AD6F2, 0xB98CF2, 0xDCE8FF, 0x9CD8FF, 0xFF9C6A};
+  uint16_t gestureColour[GESTURES][DOT_LEVELS] = {};
+  int gestureSeen = 0;
+  uint32_t gestureAt = 0;
+  instrument::Did gestureKind = instrument::Did::None;
+  int gestureX = 0, gestureY = 0;
   uint8_t wantSize[instrument::CELLS] = {}, shownSize[instrument::CELLS] = {};
   uint16_t wantColour[instrument::CELLS] = {}, shownColour[instrument::CELLS] = {};
   uint8_t wantDot[instrument::CELLS] = {}, shownDot[instrument::CELLS] = {};
@@ -563,6 +581,20 @@ private:
         case Thumb: x0 = x - instrument::COLS, x1 = x + instrument::COLS, y0 = y - instrument::ROWS, y1 = y + instrument::ROWS; return;
         default: x0 = x - r - 2, x1 = x + r + 2, y0 = y - r - 2, y1 = y + r + 2; return;
       }
+    }
+    // Whether it reaches the square of `size` at (ox, oy): its bounds, and for a ray or a line its own stroke (a ray
+    // from a corner crosses a few of the tiles its bounds span)
+    bool meets(int ox, int oy, int size) const {
+      int x0, y0, x1, y1;
+      bounds(x0, y0, x1, y1);
+      if (x1 < ox || y1 < oy || x0 >= ox + size || y0 >= oy + size) return false;
+      if (kind != Ray && kind != Line) return true;
+      const float h = size * 0.5f, px = ox + h - x, py = oy + h - y, dx = x2 - x, dy = y2 - y;
+      const float len = dx * dx + dy * dy;
+      float u = len > 0 ? (px * dx + py * dy) / len : 0;
+      u = u < 0 ? 0 : u > 1 ? 1 : u;
+      const float ex = px - u * dx, ey = py - u * dy, reach = h * 1.4143f + w * 0.5f + 2;
+      return ex * ex + ey * ey <= reach * reach;
     }
   };
   static constexpr int SHAPES = 72;
@@ -705,9 +737,21 @@ private:
   }
 
   // This frame's overlay
-  void overlay(lgfx::LGFX_Device& d) {
+  void overlay(lgfx::LGFX_Device& d, uint32_t now) {
     shapeCount = 0;
     ringShapes();
+    // a finger resting in a corner: the corner swells toward its ring, full as it opens
+    if (const rings::Corner c = rings.opening(); c != rings::Corner::None && slide <= 0) {
+      const float p = rings.openingProgress(now), e = 1.0f - (1.0f - p) * (1.0f - p);
+      const int cx = c == rings::Corner::Scale || c == rings::Corner::Scenes ? board::W - 1 : 0;
+      const int cy = c == rings::Corner::Sound || c == rings::Corner::Scenes ? board::H - 1 : 0;
+      const int hue = static_cast<int>(c) * 3 % in.scale.count;
+      const int16_t r = static_cast<int16_t>(10 + (rings::Rings<board::W>::ZONE + 36) * e);
+      Shape& glow = add(Shape::Disc, colour565[hue][2][2 + static_cast<int>(3 * e)]);
+      glow.x = static_cast<int16_t>(cx), glow.y = static_cast<int16_t>(cy), glow.r = r;
+      Shape& rim = add(Shape::Ring, colour565[hue][2][9 + static_cast<int>(6 * e)]);
+      rim.x = static_cast<int16_t>(cx), rim.y = static_cast<int16_t>(cy), rim.r = r;
+    }
     if (hint) {
       Shape& t = add(Shape::Text, 0xE71C);
       d.setFont(&fonts::Roboto_Thin_24);
@@ -728,8 +772,51 @@ private:
   }
 
   // What the ground and the field want of each cell: its square (size and colour) or its dot
+  // How a gesture lights the dot of column c, row r, `age` (0 to 1) after it: a level, 0 for none
+  int gestureLevel(int c, int r, float age) const {
+    const int C = Inst::CELL;
+    const float x = c * C + C / 2 - gestureX, y = r * C + C / 2 - gestureY, dist = std::sqrt(x * x + y * y);
+    const float fade = 1.0f - age, front = age * 560.0f;
+    const auto band = [&](float d, float width) {  // 1 on the front, falling behind it
+      const float b = front - d;
+      return b < 0 || b > width ? 0.0f : 1.0f - b / width;
+    };
+    float k = 0;
+    switch (gestureKind) {
+      case instrument::Did::Glider:  // diagonal stripes running out
+        if ((c + r) % 3 == 0) k = band(dist, 160);
+        break;
+      case instrument::Did::Brush:  // a disc under the finger, swelling once
+        k = dist < 40 + 60 * age ? 1.0f - dist / (100 + 60 * age) : 0;
+        break;
+      case instrument::Did::Rate:  // rings, out from the hand
+        if (static_cast<int>(dist / 24) % 2 == 0) k = band(dist, 240);
+        break;
+      case instrument::Did::Key: {  // spokes turning round the hand
+        const float a = std::atan2(y, x) / 6.2831853f + 0.5f + age * 0.25f;
+        if (static_cast<int>(a * 16) % 2 == 0) k = band(dist, 220);
+        break;
+      }
+      case instrument::Did::Exhale:  // a wide wave across the field
+        k = band(static_cast<float>(c * C), 200);
+        break;
+      case instrument::Did::Freeze:
+      case instrument::Did::Thaw:  // the whole field's grid, at once
+        if (c % 2 == 0 && r % 2 == 0) k = 1;
+        break;
+      default: break;
+    }
+    const int level = static_cast<int>(k * fade * (DOT_LEVELS - 1) + 0.5f);
+    return level < 0 ? 0 : level > DOT_LEVELS - 1 ? DOT_LEVELS - 1 : level;
+  }
+
   void want(uint32_t now) {
     const bool dim = slide > 0;
+    if (in.didVersion != gestureSeen) {
+      gestureSeen = in.didVersion, gestureAt = now, gestureKind = in.did, gestureX = in.didX, gestureY = in.didY;
+    }
+    const float gestureAge = gestureKind != instrument::Did::None && now - gestureAt < GESTURE_MS
+                                 ? static_cast<float>(now - gestureAt) / GESTURE_MS : -1.0f;
     const float breath = in.breath(now), drift = static_cast<float>(now % DRIFT_MS) / DRIFT_MS;
     const int line = in.percussion && perc::KITS[in.moodIndex % 5].level > 0 && !dim ? in.scanColumn() : -1;
     const int C = Inst::CELL;
@@ -760,6 +847,8 @@ private:
           if (behind < 3) dot += 3 - behind;
         }
         if (dim) dot = 1;
+        else if (gestureAge >= 0)
+          if (const int k = gestureLevel(c, r, gestureAge)) dot = 0x80 | static_cast<int>(gestureKind) << 3 | k;
       }
       wantDot[i] = static_cast<uint8_t>(dot);
     }
@@ -773,6 +862,18 @@ private:
       for (int t = t0; t <= t1; ++t) dirty[v * TILES + t] = true;
   }
 
+  // The tiles a shape reaches
+  void markShape(const Shape& s) {
+    int x0, y0, x1, y1;
+    s.bounds(x0, y0, x1, y1);
+    if (x1 < 0 || y1 < 0) return;
+    const int t0 = std::max(0, x0 / TILE), t1 = std::min(TILES - 1, x1 / TILE);
+    const int u0 = std::max(0, y0 / TILE), u1 = std::min(TILES - 1, y1 / TILE);
+    for (int v = u0; v <= u1; ++v)
+      for (int t = t0; t <= t1; ++t)
+        if (!dirty[v * TILES + t] && s.meets(t * TILE, v * TILE, TILE)) dirty[v * TILES + t] = true;
+  }
+
   // One tile, its three layers, pushed whole
   void compose(lgfx::LGFX_Device& d, int t, int v) {
     auto& g = *tile;
@@ -783,14 +884,13 @@ private:
         const int i = (v * CPT + r) * instrument::COLS + t * CPT + c;
         const int x = c * C, y = r * C, s = wantSize[i];
         if (s) g.fillRect(x + (C - s) / 2, y + (C - s) / 2, s, s, wantColour[i]);
+        else if (wantDot[i] & 0x80) g.fillRect(x + C / 2 - 2, y + C / 2 - 2, 4, 4, gestureColour[(wantDot[i] >> 3) & 7][wantDot[i] & 7]);
         else if (wantDot[i]) g.fillRect(x + C / 2 - 1, y + C / 2 - 1, 2, 2, dotColour[wantDot[i]]);
         shownSize[i] = wantSize[i], shownColour[i] = wantColour[i], shownDot[i] = wantDot[i];
       }
     for (int k = 0; k < shapeCount; ++k) {
       const Shape& s = shapes[k];
-      int x0, y0, x1, y1;
-      s.bounds(x0, y0, x1, y1);
-      if (x1 < ox || y1 < oy || x0 >= ox + TILE || y0 >= oy + TILE) continue;
+      if (!s.meets(ox, oy, TILE)) continue;
       const int x = s.x - ox, y = s.y - oy;
       switch (s.kind) {
         case Shape::Ring: g.drawCircle(x, y, s.r, s.colour), g.drawCircle(x, y, s.r - 1, s.colour); break;
@@ -829,7 +929,7 @@ private:
     slideRing(dt);
     markUp(now);
     want(now);
-    overlay(d);
+    overlay(d, now);
     std::memset(dirty, all, sizeof(dirty));
     const int C = Inst::CELL;
     for (int i = 0; i < instrument::CELLS; ++i)
@@ -840,9 +940,8 @@ private:
     const int most = std::max(shapeCount, shownCount);
     for (int k = 0; k < most; ++k) {
       if (k < shapeCount && k < shownCount && shapes[k] == shown[k]) continue;
-      int x0, y0, x1, y1;
-      if (k < shapeCount) shapes[k].bounds(x0, y0, x1, y1), markDirty(x0, y0, x1, y1);
-      if (k < shownCount) shown[k].bounds(x0, y0, x1, y1), markDirty(x0, y0, x1, y1);
+      if (k < shapeCount) markShape(shapes[k]);
+      if (k < shownCount) markShape(shown[k]);
     }
     d.startWrite();
     for (int v = 0; v < TILES; ++v)

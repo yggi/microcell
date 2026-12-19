@@ -66,7 +66,8 @@ The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch cont
 - **Tap**: plants five to seven cells around the finger in the colour of the nearest living cell (or the next of the scale on an empty spot), and sounds at once.
 - **Drag**: paints the cells the finger crosses in one colour; a fast stroke sparkles (opens the filters for a second).
 
-- **Double tap**: a glider, heading away from the field's centre: a melody walking through the scale.
+- **Double tap**: a glider, heading away from the field's centre: a melody walking through the scale. The second tap may land up to 0.45 s after the first lifted, 64 px from it, and slide 20 px.
+- **What a gesture did** shows on the ground for 1.4 s, from where it happened, in a pattern and colour of its own: a glider green diagonal stripes running out, a brush an amber disc under the finger, the rate cyan rings, the key violet spokes turning, an exhale a pale wave across the field, freeze an ice-blue grid (thaw a warm one).
 - **Hold** (still for 0.3 s): a living brush; the cells under the finger stay alive, its note swells and opens the harder it presses (the GT911's contact size against its first; the range is a guess until read on the board). Moved up or down while held, it paints a scale step higher or lower a cell of travel.
 - **Two fingers**: spread apart, the generations slow (0.25 to 4 s); turned, the field transposes, 30 degrees a fifth (the colours follow).
 - **Three or more fingers swiped** 80 px: the exhale, every cell gone over one breath (six generations).
@@ -74,7 +75,7 @@ The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch cont
 
 Once a second finger lands, the contact is a gesture of the hand until every finger lifts: no taps, strokes or holds.
 
-**The corners** (step 3): a finger held 1 s in a corner opens its ring, which slides out of the corner (0.22 s, and back in as it closes), an arc of items drawn over the field (which lives on beneath, at half light); lifting on one picks it, lifting elsewhere picks nothing. A quick touch in a corner still reaches the field as a tap.
+**The corners** (step 3): a finger held 1 s in a corner opens its ring (the corner swells under it as it rests, full when the ring opens), which slides out of the corner (0.22 s, and back in as it closes), an arc of items drawn over the field (which lives on beneath, at half light); lifting on one picks it, lifting elsewhere picks nothing. A quick touch in a corner still reaches the field as a tap.
 
 | Corner | Ring |
 | --- | --- |

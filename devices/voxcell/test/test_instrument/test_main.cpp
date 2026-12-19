@@ -137,6 +137,19 @@ void test_a_double_tap_launches_a_glider() {
   TEST_ASSERT_EQUAL_INT(before, alive(in));  // a glider keeps its five cells as it walks
 }
 
+// a loose double tap as fingers make it: the second a little apart, a little slow, sliding a little
+void test_a_loose_double_tap_still_launches_a_glider() {
+  static Inst in;
+  in.begin(1, 0);
+  const int first[1][2] = {{100, 100}}, second[1][2] = {{140, 130}};
+  uint32_t t = hand(in, 1000, 120, 1, first);
+  const int seen = in.didVersion;
+  hand(in, t + 380, 200, 1, second, 15, 0);
+  TEST_ASSERT_EQUAL_INT(seen + 1, in.didVersion);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(instrument::Did::Glider), static_cast<int>(in.did));
+  TEST_ASSERT_EQUAL_INT(140, in.didX);
+}
+
 void test_a_hold_keeps_cells_alive_and_swells_its_note() {
   static Inst in;
   in.begin(1, 0);
@@ -690,6 +703,7 @@ int main() {
   RUN_TEST(test_a_gone_note_frees_its_voice_after_fading);
   RUN_TEST(test_the_engine_plays_the_targets);
   RUN_TEST(test_a_double_tap_launches_a_glider);
+  RUN_TEST(test_a_loose_double_tap_still_launches_a_glider);
   RUN_TEST(test_a_hold_keeps_cells_alive_and_swells_its_note);
   RUN_TEST(test_a_pinch_sets_the_rate_and_a_turn_the_key);
   RUN_TEST(test_three_fingers_swiped_exhale_the_field);
