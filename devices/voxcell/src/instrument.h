@@ -102,6 +102,9 @@ struct Events {
   float pulse = 0, pulsePitch = 0;
 };
 
+// What a gesture just did, for the device to say on screen
+enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw };
+
 // One finger as the touch controller reports it, in screen pixels
 struct Finger {
   uint8_t id;
@@ -194,10 +197,7 @@ public:
     score(lastNow, true);
   }
   // MIDI in: CC 1, the rate: 0 the slowest generation, 127 the fastest (on a log scale; the default near 68)
-  void rateIn(int value) {
-    const float t = static_cast<float>(value < 0 ? 0 : value > 127 ? 127 : value) / 127.0f;
-    generationMs = static_cast<uint32_t>(MAX_GENERATION_MS * std::pow(static_cast<float>(MIN_GENERATION_MS) / MAX_GENERATION_MS, t) + 0.5f);
-  }
+  void rateIn(int value) { setRate(static_cast<float>(value < 0 ? 0 : value > 127 ? 127 : value) / 127.0f); }
   const Mood& mood() const { return MOODS[moodIndex]; }
 
   void setMood(int m) {
@@ -239,6 +239,17 @@ public:
     return true;
   }
   int moodVersion = 0;  // changes with the mood: the engine's reverb follows
+  Did did = Did::None;  // the latest gesture's doing
+  int didVersion = 0;   // changes with each
+  void told(Did d) { did = d, ++didVersion; }
+  // The rate as 0 (the slowest) to 1 (the fastest), as a fader shows it, and set from one
+  float rate() const {
+    return std::log(static_cast<float>(MAX_GENERATION_MS) / generationMs) / std::log(static_cast<float>(MAX_GENERATION_MS) / MIN_GENERATION_MS);
+  }
+  void setRate(float v) {
+    v = v < 0 ? 0 : v > 1 ? 1 : v;
+    generationMs = static_cast<uint32_t>(MAX_GENERATION_MS * std::pow(static_cast<float>(MIN_GENERATION_MS) / MAX_GENERATION_MS, v) + 0.5f);
+  }
 
   // A note's MIDI pitch: its degree in its band
   float pitchOf(int note) const {
@@ -359,7 +370,7 @@ private:
       const int dx = f[k].x - t.x, dy = f[k].y - t.y;
       const bool far = std::abs(f[k].x - t.x0) > TAP_SLOP || std::abs(f[k].y - t.y0) > TAP_SLOP;
       if (!t.holding && !t.dragging && !far && now - t.at >= HOLD_MS) {
-        t.holding = true, t.hx = f[k].x, t.hy = f[k].y;
+        t.holding = true, t.hx = f[k].x, t.hy = f[k].y, told(Did::Brush);
         any |= stroke(t, f[k].x, f[k].y);
       }
       if (!t.holding && !t.dragging && far) t.dragging = true;
@@ -423,6 +434,7 @@ private:
     if (twice) {
       glider(t.x0, t.y0, t.colour);
       lastTapAt = 0;
+      told(Did::Glider);
     } else {
       plant(t.x0, t.y0, t.colour);
       lastTapAt = now, lastTapX = t.x0, lastTapY = t.y0;
@@ -457,23 +469,23 @@ private:
         // apart is slower (time stretched), together faster
         float ms = rate0 * span / span0;
         ms = ms < MIN_GENERATION_MS ? MIN_GENERATION_MS : ms > MAX_GENERATION_MS ? MAX_GENERATION_MS : ms;
-        generationMs = static_cast<uint32_t>(ms);
+        if (static_cast<uint32_t>(ms) != generationMs) generationMs = static_cast<uint32_t>(ms), told(Did::Rate);
         // a turn of 30 degrees is a fifth
         float turn = angle - angle0;
         while (turn > 180) turn -= 360;
         while (turn < -180) turn += 360;
         const int fifths = static_cast<int>(std::lround(turn / 30.0f));
         const int k = ((key0 + 7 * fifths) % 12 + 12) % 12;
-        if (k != key) key = k, ++keyVersion, retune(), any = true;
+        if (k != key) key = k, ++keyVersion, retune(), any = true, told(Did::Key);
       }
     }
     if (gestureCount >= 3 && count >= 3) {
       int x, y;
       centroid(x, y);
       const int moved = std::abs(x - cx0) + std::abs(y - cy0);
-      if (!swiped && moved > SWIPE) swiped = true, exhaling = BREATH;
+      if (!swiped && moved > SWIPE) swiped = true, exhaling = BREATH, told(Did::Exhale);
       if (count == 5 && !froze && !swiped && moved < SWIPE / 2 && now - gestureAt >= FREEZE_MS)
-        froze = true, frozen = !frozen, any = true;
+        froze = true, frozen = !frozen, any = true, told(frozen ? Did::Freeze : Did::Thaw);
     }
     return any;
   }

@@ -161,7 +161,7 @@ void loop() {
     const int n = touch.read(pts, 5);
     pollCommands();
     player->loop(display, pts, n, millis());
-    delay(15);
+    delay(4);  // about 60 frames a second: the cells grow and shrink smoothly
     return;
   }
   // every finger the GT911 has; the first one taps and drags the test
