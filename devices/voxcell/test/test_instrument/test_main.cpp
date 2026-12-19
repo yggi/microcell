@@ -2,6 +2,7 @@
 // get the twelve voices, a note that goes leaves its voice free once faded.
 #include <unity.h>
 
+#include <cmath>
 #include <cstring>
 
 #include "../../src/engine.h"
@@ -288,6 +289,173 @@ void test_resting_on_a_scene_slot_keeps_the_field_there() {
   TEST_ASSERT_EQUAL_INT(5, p.index);
 }
 
+
+// a generation from `in` (with no fingers), its events
+static Events generationOf(Inst& in, uint32_t& now) {
+  now += in.generationMs;
+  in.update(nullptr, 0, now);
+  return in.takeEvents();
+}
+
+void test_births_ring_as_grains_eight_at_most() {
+  static Inst in;
+  in.begin(7, 30);  // a busy soup: many births
+  uint32_t now = 0;
+  in.update(nullptr, 0, now);
+  int most = 0, total = 0;
+  for (int g = 0; g < 12; ++g) {
+    const int before = in.generations;
+    const Events e = generationOf(in, now);
+    TEST_ASSERT_EQUAL_INT(before + 1, in.generations);
+    TEST_ASSERT_TRUE(e.grains <= MAX_GRAINS);
+    most = e.grains > most ? e.grains : most, total += e.grains;
+    for (int k = 0; k < e.grains; ++k) {
+      const Grain& gr = e.grain[k];
+      TEST_ASSERT_TRUE(gr.delayMs <= in.generationMs * 2 / 3);
+      TEST_ASSERT_TRUE(gr.level > 0 && gr.level <= in.mood().grain);
+      TEST_ASSERT_TRUE(gr.pan >= -1 && gr.pan <= 1);
+      // an octave over a pad note: a degree of the scale over the root
+      const int pc = (static_cast<int>(gr.pitch) - in.root - in.key + 120) % 12;
+      bool inScale = false;
+      for (int d = 0; d < in.scale.count; ++d) inScale |= in.scale.steps[d] == pc;
+      TEST_ASSERT_TRUE(inScale);
+      TEST_ASSERT_TRUE(gr.pitch >= in.root + 12 && gr.pitch < in.root + 12 * (BANDS + 1) + 12);
+    }
+  }
+  TEST_ASSERT_EQUAL_INT(MAX_GRAINS, most);  // a busy field fills a generation
+  TEST_ASSERT_TRUE(total > 30);
+  TEST_ASSERT_EQUAL_INT(0, in.takeEvents().grains);  // taken: cleared
+}
+
+void test_the_breath_thumps_on_its_first_generation_when_busy() {
+  static Inst in;
+  in.begin(7, 30);
+  uint32_t now = 0;
+  in.update(nullptr, 0, now);
+  int thumps = 0;
+  for (int g = 0; g < 3 * Inst::BREATH; ++g) {
+    const int gen = in.generations;
+    const Events e = generationOf(in, now);
+    if (e.pulse > 0) {
+      ++thumps;
+      TEST_ASSERT_EQUAL_INT(0, gen % Inst::BREATH);
+      TEST_ASSERT_TRUE(e.pulse <= in.mood().pulse);
+      TEST_ASSERT_EQUAL_FLOAT(static_cast<float>(in.root - 12 + in.key % 12), e.pulsePitch);
+    }
+  }
+  TEST_ASSERT_EQUAL_INT(3, thumps);
+  // a sparse field: silent
+  in.begin(7, 0);
+  Finger f{0, 240, 240, 30};
+  in.update(&f, 1, 0);
+  in.update(nullptr, 0, 100);
+  now = 100;
+  for (int g = 0; g < 2 * Inst::BREATH; ++g) TEST_ASSERT_EQUAL_FLOAT(0, generationOf(in, now).pulse);
+}
+
+void test_a_midi_note_plants_its_colour_in_its_register() {
+  static Inst in;
+  in.begin(1, 0);
+  in.update(nullptr, 0, 0);
+  // A3 (57): the root is D2 (38), so a fifth (degree 3 of pentatonic minor) in the second band
+  in.noteIn(57, 100);
+  int n = 0;
+  for (int i = 0; i < CELLS; ++i)
+    if (in.life.state[i]) {
+      ++n;
+      TEST_ASSERT_EQUAL_INT(1 + 3, in.life.state[i]);
+      TEST_ASSERT_EQUAL_INT(1, Inst::bandOf(i / COLS));
+    }
+  TEST_ASSERT_TRUE(n >= 5 && n <= 7);
+  TEST_ASSERT_EQUAL_INT(1, sounding(in));
+  // off the scale: the nearest degree (E, 2 over the root D: the minor third F is 1 away)
+  in.begin(1, 0);
+  in.noteIn(40, 100);
+  for (int i = 0; i < CELLS; ++i)
+    if (in.life.state[i]) TEST_ASSERT_EQUAL_INT(1 + 1, in.life.state[i]);
+  // far beyond the bands: the highest
+  in.begin(1, 0);
+  in.noteIn(120, 100);
+  for (int i = 0; i < CELLS; ++i)
+    if (in.life.state[i]) TEST_ASSERT_EQUAL_INT(BANDS - 1, Inst::bandOf(i / COLS));
+  // a note off (velocity 0) plants nothing
+  in.begin(1, 0);
+  in.noteIn(57, 0);
+  TEST_ASSERT_EQUAL_INT(0, alive(in));
+}
+
+void test_cc1_sets_the_rate_on_a_log_scale() {
+  static Inst in;
+  in.begin(1, 0);
+  in.rateIn(0);
+  TEST_ASSERT_EQUAL_UINT32(Inst::MAX_GENERATION_MS, in.generationMs);
+  in.rateIn(127);
+  TEST_ASSERT_EQUAL_UINT32(Inst::MIN_GENERATION_MS, in.generationMs);
+  in.rateIn(68);
+  TEST_ASSERT_TRUE(in.generationMs > 850 && in.generationMs < 950);  // near the default
+}
+
+void test_the_shimmer_rings_on_and_falls_silent() {
+  // every mood's reverb, a full generation's grains and a thump: the tail falls, never grows
+  for (int m = 0; m < MOOD_COUNT; ++m) {
+    static Engine e;
+    e = Engine{};
+    e.begin();
+    e.mood(MOODS[m]);
+    Events ev;
+    ev.grains = MAX_GRAINS;
+    for (int g = 0; g < MAX_GRAINS; ++g) ev.grain[g] = {static_cast<uint16_t>(g * 60), 62.0f + 5 * g, 1.0f, g % 2 ? 0.5f : -0.5f, grains::Kind::Glass};
+    ev.pulse = 1, ev.pulsePitch = 26;
+    e.ring(ev);
+    static float buf[128];
+    float early = 0, late = 0;
+    for (int b = 0; b < 48000 * 16 / 64; ++b) {
+      e.render(buf, 64);
+      for (float v : buf) {
+        TEST_ASSERT_TRUE(std::isfinite(v));
+        const float a = std::fabs(v);
+        if (b < 48000 / 64) early = a > early ? a : early;
+        else if (b > 48000 * 15 / 64) late = a > late ? a : late;
+      }
+    }
+    TEST_ASSERT_TRUE(early > 0.05f);
+    TEST_ASSERT_TRUE(late < early * 0.01f);
+  }
+}
+
+void test_the_grain_pool_drops_the_quietest() {
+  grains::Grains<2> pool;
+  pool.add(60, 0.5f, 0, grains::Kind::Bell, 0);
+  pool.add(64, 0.4f, 0, grains::Kind::Bell, 0);
+  pool.add(67, 0.1f, 0, grains::Kind::Bell, 0);  // quieter than both: dropped
+  float buf[128] = {};
+  pool.render(buf, 64);
+  TEST_ASSERT_EQUAL_INT(2, pool.sounding());
+  float peak = 0;
+  for (float v : buf) peak = std::fabs(v) > peak ? std::fabs(v) : peak;
+  TEST_ASSERT_TRUE(peak > 0.1f && peak < 1.0f);
+}
+
+void test_the_sound_ring_has_six_items_none_touching() {
+  static R r;
+  rings::Pick p;
+  Finger f{0, 20, 470, 30};
+  ringStep(r, &f, 1, 0, p);
+  ringStep(r, &f, 1, 1000, p);
+  TEST_ASSERT_TRUE(r.open() == rings::Corner::Sound);
+  TEST_ASSERT_EQUAL_INT(6, r.count());
+  TEST_ASSERT_EQUAL_STRING("midi", r.items()[static_cast<int>(rings::Sound::Midi)].label);
+  for (int i = 0; i < r.count(); ++i) {
+    const rings::Item& a = r.items()[i];
+    TEST_ASSERT_TRUE(a.x >= 36 && a.x < 480 - 36 && a.y >= 36 && a.y < 480 - 36);  // on the screen
+    for (int j = i + 1; j < r.count(); ++j) {
+      const rings::Item& b = r.items()[j];
+      const int dx = a.x - b.x, dy = a.y - b.y;
+      TEST_ASSERT_TRUE(dx * dx + dy * dy > 88 * 88);  // two hot items' circles don't meet
+    }
+  }
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_tap_plants_and_sounds_at_once);
@@ -306,5 +474,12 @@ int main() {
   RUN_TEST(test_a_corner_held_opens_its_ring_and_a_lift_picks);
   RUN_TEST(test_a_quick_corner_touch_reaches_the_field_as_a_tap);
   RUN_TEST(test_resting_on_a_scene_slot_keeps_the_field_there);
+  RUN_TEST(test_births_ring_as_grains_eight_at_most);
+  RUN_TEST(test_the_breath_thumps_on_its_first_generation_when_busy);
+  RUN_TEST(test_a_midi_note_plants_its_colour_in_its_register);
+  RUN_TEST(test_cc1_sets_the_rate_on_a_log_scale);
+  RUN_TEST(test_the_shimmer_rings_on_and_falls_silent);
+  RUN_TEST(test_the_grain_pool_drops_the_quietest);
+  RUN_TEST(test_the_sound_ring_has_six_items_none_touching);
   return UNITY_END();
 }

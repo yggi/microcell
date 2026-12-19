@@ -5,8 +5,10 @@
 // steady sound, microSD, DIN MIDI on UART0 and Wi-Fi.
 //
 // Serial (115200, the CH340 on the USB-C): "test" restarts into the hardware test (so does "test" on
-// the bottom-left corner's ring; the test's header's left comes back), "vol N" (0-100) sets the volume; in the test, the report as checks change, "report"
-// prints it all, "pclk N" (8-16) sets the panel's pixel clock and restarts.
+// the bottom-left corner's ring; the test's header's left comes back), "vol N" (0-100) sets the volume,
+// "load" prints the sound task's load since the last "load"; in the test, the report as checks
+// change, "report" prints it all, "pclk N" (8-16) sets the panel's pixel clock and restarts. With
+// MIDI on (the bottom-left ring's "midi"), UART0 is MIDI's at 31250 and the console is silent.
 #include <Arduino.h>
 #include <Preferences.h>
 #include <Wire.h>
@@ -48,7 +50,7 @@ void font(Gfx& g, mc::hwtest::Role r) {
 }
 
 void pollCommands() {
-  if (hw.midiMode) return;
+  if (hw.midiMode || (player && player->midi)) return;  // UART0 is MIDI's
   static char line[24];
   static size_t len = 0;
   while (Serial.available()) {
@@ -65,6 +67,11 @@ void pollCommands() {
       Serial.println("voxcell: restarting into the hardware test");
       delay(200);
       ESP.restart();
+    } else if (std::strcmp(line, "load") == 0 && player) {
+      uint32_t mean = 0, worst = 0;
+      player->load(mean, worst);
+      Serial.printf("voxcell load: sound mean %lu us, worst %lu us of %lu (%.1f%% of core 1)\n", static_cast<unsigned long>(mean),
+                    static_cast<unsigned long>(worst), static_cast<unsigned long>(play::Play::BLOCK_US), 100.0f * mean / play::Play::BLOCK_US);
     } else if (std::sscanf(line, "vol %u", &v) == 1 && v <= 100 && player) {
       player->volumePct = static_cast<uint8_t>(v);
       prefs.putUChar("vol", static_cast<uint8_t>(v));
@@ -112,8 +119,8 @@ void setup() {
       delay(100);
       ESP.restart();
     };
-    if (!player->begin(esp_random())) Serial.printf("voxcell: no sound (%s)\n", player->out.error());
-    Serial.printf("voxcell %s: playing; \"test\" for the hardware test\n", VOXCELL_VERSION);
+    Serial.printf("voxcell %s: playing; \"test\" for the hardware test, \"load\" for the sound's load\n", VOXCELL_VERSION);
+    if (!player->begin(esp_random()) && !player->midi) Serial.printf("voxcell: no sound (%s)\n", player->out.error());
     return;
   }
   hw.display = &display;
