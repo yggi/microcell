@@ -134,10 +134,10 @@ public:
   static constexpr uint32_t MIN_GENERATION_MS = 250, MAX_GENERATION_MS = 4000;  // a pinch's range
   static constexpr int BREATH = 6;                 // generations a breath
   static constexpr int SWEEP = BREATH / 2;         // generations the scan line takes across the field
-  static constexpr uint32_t TAP_MS = 300;          // a touch shorter than this that hardly moved is a tap
-  static constexpr uint32_t DOUBLE_TAP_MS = 400;   // a second tap this soon, this near, launches a glider
-  static constexpr int DOUBLE_TAP_SLOP = 40;
-  static constexpr int TAP_SLOP = 12;              // pixels a tap may move
+  static constexpr uint32_t TAP_MS = 350;          // a touch shorter than this that hardly moved is a tap
+  static constexpr uint32_t DOUBLE_TAP_MS = 450;   // a second tap landing this soon after the first lifted, this near: a glider
+  static constexpr int DOUBLE_TAP_SLOP = 64;
+  static constexpr int TAP_SLOP = 20;              // pixels a tap may move (the GT911 reads a quick tap a little apart)
   static constexpr uint32_t HOLD_MS = 300;         // still this long: a hold
   static constexpr uint32_t FREEZE_MS = 2000;      // five fingers held this long freeze the field
   static constexpr int SWIPE = 80;                 // pixels three fingers travel to exhale
@@ -258,7 +258,13 @@ public:
   int moodVersion = 0;  // changes with the mood: the engine's reverb follows
   Did did = Did::None;  // the latest gesture's doing
   int didVersion = 0;   // changes with each
-  void told(Did d) { did = d, ++didVersion; }
+  int16_t didX = 0, didY = 0;  // where: the finger's, or the hand's middle
+  void told(Did d) {
+    int x = 0, y = 0;
+    centroid(x, y);
+    told(d, x, y);
+  }
+  void told(Did d, int x, int y) { did = d, didX = static_cast<int16_t>(x), didY = static_cast<int16_t>(y), ++didVersion; }
   // The latest tap (a seed planted, or a glider launched): where and in which colour, and a count
   int tapVersion = 0, tapX = 0, tapY = 0;
   uint8_t tapColour = 0;
@@ -473,7 +479,7 @@ private:
       const int dx = f[k].x - t.x, dy = f[k].y - t.y;
       const bool far = std::abs(f[k].x - t.x0) > TAP_SLOP || std::abs(f[k].y - t.y0) > TAP_SLOP;
       if (!t.holding && !t.dragging && !far && now - t.at >= HOLD_MS) {
-        t.holding = true, t.hx = f[k].x, t.hy = f[k].y, told(Did::Brush);
+        t.holding = true, t.hx = f[k].x, t.hy = f[k].y, told(Did::Brush, f[k].x, f[k].y);
         any |= stroke(t, f[k].x, f[k].y);
       }
       if (!t.holding && !t.dragging && far) t.dragging = true;
@@ -532,13 +538,13 @@ private:
   }
 
   bool tap(const Touch& t, uint32_t now) {
-    const bool twice = now - lastTapAt < DOUBLE_TAP_MS && std::abs(t.x0 - lastTapX) < DOUBLE_TAP_SLOP &&
+    const bool twice = lastTapAt && t.at - lastTapAt < DOUBLE_TAP_MS && std::abs(t.x0 - lastTapX) < DOUBLE_TAP_SLOP &&
                        std::abs(t.y0 - lastTapY) < DOUBLE_TAP_SLOP;
     tapX = t.x0, tapY = t.y0, tapColour = t.colour, ++tapVersion;
     if (twice) {
       glider(t.x0, t.y0, t.colour);
       lastTapAt = 0;
-      told(Did::Glider);
+      told(Did::Glider, t.x0, t.y0);
     } else {
       plant(t.x0, t.y0, t.colour);
       lastTapAt = now, lastTapX = t.x0, lastTapY = t.y0;

@@ -113,6 +113,13 @@ public:
   }
 
   Corner open() const { return corner_; }
+  // A finger resting in a corner before its ring opens: which, and how far (0 to 1) toward OPEN_MS
+  Corner opening() const { return pending ? pendingCorner : Corner::None; }
+  float openingProgress(uint32_t now) const {
+    if (!pending) return 0;
+    const float p = static_cast<float>(now - pendingAt) / OPEN_MS;
+    return p < 0 ? 0 : p > 1 ? 1 : p;
+  }
   int count() const { return count_; }
   const Item* items() const { return items_; }
   int hotItem() const { return hot; }
