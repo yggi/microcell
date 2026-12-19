@@ -27,19 +27,40 @@ static constexpr float PI_F = 3.14159265358979f;
 class PadVoice {
 public:
   void start(float midiNote, float pan, uint32_t seed) {
+    setNote(midiNote);
+    for (int i = 0; i < 3; ++i) {
+      seed = seed * 1664525u + 1013904223u;
+      phase[i] = static_cast<float>(seed >> 8) / 16777216.0f;
+    }
+    setPan(pan);
+    gate = true;
+  }
+  // Retuned in place: the saws keep their phases (the instrument retunes a voice only once it is silent).
+  void setNote(float midiNote) {
     const float f = 440.0f * std::pow(2.0f, (midiNote - 69.0f) / 12.0f);
     static constexpr float CENTS[3] = {-9.0f, 0.0f, 7.0f};
     for (int i = 0; i < 3; ++i) {
       dt[i] = f * std::pow(2.0f, CENTS[i] / 1200.0f) / VRATE;
       inv[i] = 1.0f / dt[i];
-      seed = seed * 1664525u + 1013904223u;
-      phase[i] = static_cast<float>(seed >> 8) / 16777216.0f;
     }
+  }
+  // pan -1 (left) to 1 (right), equal power
+  void setPan(float pan) {
     const float a = (pan * 0.5f + 0.5f) * PI_F * 0.5f;
     gl = std::cos(a);
     gr = std::sin(a);
-    gate = true;
   }
+  // The envelope's times, in seconds (2 in, 4 out by default)
+  void setTimes(float attackS, float releaseS) {
+    att = 1.0f / (attackS * VRATE);
+    rel = 1.0f / (releaseS * VRATE);
+  }
+  // A level (0 to 1) the voice glides to, `tau` seconds a step of 1/e (ramped within each block)
+  void setLevel(float target, float tauS) {
+    lvlTarget = target;
+    tau = tauS > 0.001f ? tauS : 0.001f;
+  }
+  float level() const { return lvl; }
   void release() { gate = false; }
   bool sounding() const { return gate || env > 0.0005f; }
 
@@ -55,7 +76,6 @@ public:
   // can't tell they don't alias. The envelope moves by one step a block (its turn at the top
   // clamped once a block), so the loop has no branch but the saws' resets.
   VOX_HOT void render(float* __restrict out, size_t n) {
-    const float att = 1.0f / (2.0f * VRATE), rel = 1.0f / (4.0f * VRATE);  // 2 s in, 4 s out
     const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
     float p0 = phase[0], p1 = phase[1], p2 = phase[2];
     const float d0 = dt[0], d1 = dt[1], d2 = dt[2];
@@ -63,6 +83,14 @@ public:
     float s1 = ic1, s2 = ic2, e = env;
     const float step = gate ? (e < 1.0f ? att : 0.0f) : (e > 0.0f ? -rel : 0.0f);
     const float l = gl * (1.0f / 3.0f), r = gr * (1.0f / 3.0f);
+    // the level's glide over this block, as a ramp: one exp a block, only while it moves
+    float lv = lvl, dl = 0.0f;
+    if (lvlTarget != lvl) {
+      const float to = lvl + (lvlTarget - lvl) * (1.0f - std::exp(-static_cast<float>(n) / (tau * VRATE)));
+      const float end = std::fabs(lvlTarget - to) < 1e-4f ? lvlTarget : to;
+      dl = (end - lvl) / static_cast<float>(n);
+      lvl = end;
+    }
     for (size_t i = 0; i < n; ++i) {
       const float s = saw(p0, d0, i0) + saw(p1, d1, i1) + saw(p2, d2, i2);
       // TPT state-variable filter, low-pass out (Zavalishin)
@@ -72,7 +100,8 @@ public:
       s1 = 2.0f * v1 - s1;
       s2 = 2.0f * v2 - s2;
       e += step;
-      const float v = v2 * e;
+      lv += dl;
+      const float v = v2 * e * lv;
       out[2 * i] += v * l;
       out[2 * i + 1] += v * r;
     }
@@ -97,6 +126,8 @@ private:
     return v;
   }
   float phase[3] = {}, dt[3] = {}, inv[3] = {};
+  float att = 1.0f / (2.0f * VRATE), rel = 1.0f / (4.0f * VRATE);  // 2 s in, 4 s out
+  float lvl = 1.0f, lvlTarget = 1.0f, tau = 0.5f;
   float g = 0.2f, k = 1.4f, ic1 = 0.0f, ic2 = 0.0f;
   float env = 0.0f, gl = 0.7f, gr = 0.7f;
   bool gate = false;

@@ -1,6 +1,6 @@
 # vox-cell
 
-An ambient synth on the **Guition ESP32-4848S040C_I**: a 4-inch 480 × 480 IPS panel with capacitive touch on an ESP32-S3. The calm end of the family: shimmering pads, a minimal beat, playful touch, and the coloured Game of Life from cell-overview behind it. For now its firmware is the board's **hardware and capabilities test** (`src/hardware_test.h`, on `mc::hwtest`), the step before the instrument.
+An ambient synth on the **Guition ESP32-4848S040C_I**: a 4-inch 480 × 480 IPS panel with capacitive touch on an ESP32-S3. The calm end of the family: shimmering pads, a minimal beat, playful touch, and the coloured Game of Life from cell-overview behind it. It boots into the **instrument** (below); the board's **hardware and capabilities test** (`src/hardware_test.h`, on `mc::hwtest`) is its other mode.
 
 The board: an ESP32-S3-WROOM-1 N16R8 (16 MB flash, 8 MB octal PSRAM), an ST7701S panel on a 16-bit RGB bus (set up over 3-wire SPI), a GT911 touch controller (five fingers; its INT and RST are not wired, so it is polled), a microSD slot (SPI), an NS4168 I2S amplifier on a speaker plug, an IP5306 battery charger, and a CH340C serial bridge on the USB-C. The S3's own USB pins carry the touch bus and a colour line, so there is **no USB MIDI or USB audio** on this board. Pins in `src/board_4848.h`, from the vendor's schematic as the [4848S040 lab](https://github.com/Figment-Sieve-Industries/esp32-4848s040-lab) reads it (docs/02-pinout.md @ a5be6af). First run on Sebastian's unit 2026-12-18/19: chip, display (16 MHz), backlight, touch, sound (through a CJMCU-1334 on H1), frames, steady sound and Wi-Fi pass.
 
@@ -46,11 +46,30 @@ PLL, DEEM, SF0, SF1 and MUTE stay open (I2S, its clock from WSEL). If it stays s
 nix-shell ../../shell.nix
 pio run -e 4848s040 -t upload
 pio device monitor              # at 115200
-pio test -e native              # the bench, the Game of Life, the GT911's bytes on the computer
+pio test -e native              # the bench, the instrument, the Game of Life, the GT911's bytes on the computer
 g++ -std=c++17 -O2 -I src tools/render_bench.cpp -o /tmp/render_bench && /tmp/render_bench pad.wav 12   # hear the bench
 ```
 
 Or from a browser: the flasher (microcell's Pages, `/flasher/`) lists vox-cell once a build is published. The CH340 resets the board into download mode by itself; if not, hold **BOOT**, tap **RST**.
+
+## Playing
+
+The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch control scheme"), built in four steps; this is the first. The whole screen is a 24 × 24 field of the coloured Game of Life, and the field is the score:
+
+- **A cell's colour is its note**: a degree of the scale (pentatonic minor on D), drawn on the family's pitch wheel (`mc::color::note`). Its row band is its register (four bands of six rows, D2 to D5, low at the bottom), its column its place left to right, its age how bright it sounds.
+- **Each generation** (0.9 s, six to a 5.4 s breath) the living cells are counted into notes (a degree in a band); the twelve heaviest get the pad's voices, each gliding to its note's level (from its cell count), filter (young cells brighter) and pan.
+- **Tap**: plants five to seven cells around the finger in the colour of the nearest living cell (or the next of the scale on an empty spot), and sounds at once.
+- **Drag**: paints the cells the finger crosses in one colour; a fast stroke sparkles (opens the filters for a second).
+
+Still to come: hold with pressure, double-tap gliders, pinch for the rate, rotate to transpose, the exhale and the freeze (step 2); moods, corner rings and scenes (3); grains, shimmer, the pulse and MIDI (4).
+
+`src/instrument.h` (the field, the gestures, the scoring and voice allocation), `src/engine.h` (the targets played by the pad and reverb), `src/look.h` (the colours) are pure; `src/play.h` hosts them on the board. `tools/play_session.cpp` plays a scripted minute on the computer to a WAV, with frames of the field:
+
+```bash
+g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/play_session.cpp -o /tmp/play_session && /tmp/play_session /tmp
+```
+
+Serial: `vol N` (0-100, kept), `test` restarts into the hardware test; so does a finger held 5 s in the top-left corner. The test's header's left plays again.
 
 ## The test
 

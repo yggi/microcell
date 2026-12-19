@@ -1,10 +1,12 @@
 // vox-cell: an ambient synth on the Guition ESP32-4848S040 (a 4-inch 480 x 480 touch panel on an
-// ESP32-S3). For now its firmware is the board's hardware and capabilities test (hardware_test.h, on
-// mc::hwtest): the panel, five-finger touch, I2S sound to the speaker or a DAC on header H1, the
-// synth bench, frames, steady sound, microSD, DIN MIDI on UART0 and Wi-Fi.
+// ESP32-S3). It boots into the instrument (play.h: the field of the Game of Life as its score); the
+// board's hardware and capabilities test (hardware_test.h, on mc::hwtest) is its other mode: the
+// panel, five-finger touch, I2S sound to the speaker or a DAC on header H1, the synth bench, frames,
+// steady sound, microSD, DIN MIDI on UART0 and Wi-Fi.
 //
-// Serial (115200, the CH340 on the USB-C): the report as checks change; "report" prints it all,
-// "pclk N" (8-16) sets the panel's pixel clock and restarts.
+// Serial (115200, the CH340 on the USB-C): "test" restarts into the hardware test (so does a finger
+// held 5 s in the top-left corner; the test's header's left comes back), "vol N" (0-100) sets the volume; in the test, the report as checks change, "report"
+// prints it all, "pclk N" (8-16) sets the panel's pixel clock and restarts.
 #include <Arduino.h>
 #include <Preferences.h>
 #include <Wire.h>
@@ -12,6 +14,7 @@
 #include <microcell/ota/tag.h>
 
 #include "hardware_test.h"
+#include "play.h"
 
 #ifndef VOXCELL_VERSION
 #define VOXCELL_VERSION "0.0.1-test"
@@ -27,6 +30,7 @@ Preferences prefs;
 board::Display display;
 mc::in::Gt911 touch;
 Suite* suite = nullptr;
+play::Play* player = nullptr;  // the instrument; null in the hardware test
 // The open check's panel, drawn off screen and copied onto the frame in one go: drawn straight onto the
 // frame the panel shows, it flickered as each area was cleared and drawn again (the first run)
 lgfx::LGFX_Sprite* panel = nullptr;
@@ -56,7 +60,16 @@ void pollCommands() {
     line[len] = '\0';
     len = 0;
     unsigned v = 0;
-    if (std::strcmp(line, "report") == 0) suite->reportAll();
+    if (std::strcmp(line, "test") == 0 && player) {
+      prefs.putBool("test", true);
+      Serial.println("voxcell: restarting into the hardware test");
+      delay(200);
+      ESP.restart();
+    } else if (std::sscanf(line, "vol %u", &v) == 1 && v <= 100 && player) {
+      player->volumePct = static_cast<uint8_t>(v);
+      prefs.putUChar("vol", static_cast<uint8_t>(v));
+    } else if (!suite) {
+    } else if (std::strcmp(line, "report") == 0) suite->reportAll();
     else if (std::sscanf(line, "pclk %u", &v) == 1 && v >= 6 && v <= 20) {
       prefs.putUChar("pclk", static_cast<uint8_t>(v));
       Serial.printf("voxcell: restarting with a %u MHz pixel clock\n", v);
@@ -64,6 +77,12 @@ void pollCommands() {
       ESP.restart();
     }
   }
+}
+
+void leaveTest() {
+  prefs.putBool("test", false);
+  delay(100);
+  ESP.restart();
 }
 
 }  // namespace
@@ -84,10 +103,17 @@ void setup() {
   }
   display.fillScreen(pal::BG);
   board::backlight(1023);
+  touch.begin(Wire, board::TOUCH_SDA, board::TOUCH_SCL);
+  if (!prefs.getBool("test", false)) {
+    player = new play::Play();
+    player->volumePct = prefs.getUChar("vol", 25);
+    if (!player->begin(esp_random())) Serial.printf("voxcell: no sound (%s)\n", player->out.error());
+    Serial.printf("voxcell %s: playing; \"test\" for the hardware test\n", VOXCELL_VERSION);
+    return;
+  }
   hw.display = &display;
   hw.prefs = &prefs;
   touchCheck.chip = &touch;
-  touch.begin(Wire, board::TOUCH_SDA, board::TOUCH_SCL);
 
   std::snprintf(headline, sizeof(headline), "voxcell hardware test %s, board 4848S040, pixel clock %lu MHz",
                 VOXCELL_VERSION, static_cast<unsigned long>(display.panel.pclkHz / 1000000));
@@ -105,11 +131,33 @@ void setup() {
   host.print = printLine;
   host.font = font;
   host.pushPanel = panel ? pushPanel : nullptr;
+  host.leave = leaveTest;
+  host.leaveHint = "tap here to play";
   suite = new Suite(host, CHECKS, CHECK_COUNT, states, display, panel, board::W, board::H);
   suite->begin(millis());
 }
 
 void loop() {
+  if (player) {
+    mc::in::TouchPoint pts[5];
+    const int n = touch.read(pts, 5);
+    pollCommands();
+    const uint32_t now = millis();
+    player->loop(display, pts, n, now);
+    // a finger held still in the top-left corner for 5 s: the hardware test (until the corner rings come)
+    static uint32_t cornerSince = 0;
+    if (n >= 0) {
+      const bool corner = n == 1 && pts[0].x < 40 && pts[0].y < 40;
+      cornerSince = corner ? (cornerSince ? cornerSince : now) : 0;
+    }
+    if (cornerSince && now - cornerSince > 5000) {
+      prefs.putBool("test", true);
+      delay(100);
+      ESP.restart();
+    }
+    delay(15);
+    return;
+  }
   // every finger the GT911 has; the first one taps and drags the test
   static bool down = false;
   mc::in::TouchPoint pts[5];
