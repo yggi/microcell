@@ -41,6 +41,12 @@
 #define MC_CELLS_FAST 0
 #endif
 
+// MC_CELLS_HOT_CODE: where a board puts the functions a frame runs (an S3 driving an RGB panel: IRAM_ATTR, since code
+// read from flash through the cache waits behind the panel's PSRAM reads). Nothing elsewhere.
+#ifndef MC_CELLS_HOT_CODE
+#define MC_CELLS_HOT_CODE
+#endif
+
 #ifdef MC_CELLS_HOT_MALLOC
 // A board's own place for what a frame reads (wave tables, delay lines): internal RAM where it has room
 void* MC_CELLS_HOT_MALLOC(std::size_t bytes);
@@ -200,7 +206,7 @@ class Auto {
       if (e.at > from && e.at < to) f(e.at);
   }
 
-  double at(double t) {
+  MC_CELLS_HOT_CODE double at(double t) {
     while (j_ + 1 < static_cast<long>(events_.size()) && events_[j_ + 1].at <= t + slack()) {
       const Event& next = events_[j_ + 1];
       const double before = j_ < 0 && next.kind != Set ? initial_ : segment(next.at);
@@ -211,7 +217,7 @@ class Auto {
   }
 
  private:
-  double segment(double t) const {
+  MC_CELLS_HOT_CODE double segment(double t) const {
     const Event* e = j_ >= 0 && j_ < static_cast<long>(events_.size()) ? &events_[j_] : nullptr;
     const Event* n = j_ + 1 < static_cast<long>(events_.size()) ? &events_[j_ + 1] : nullptr;
     const double t0 = e ? e->at : 0;
@@ -447,7 +453,7 @@ class Biquad {
     b2_ = type_ == Bandpass ? -b0_ : b0_;
 #endif
   }
-  real run(real x) {
+  MC_CELLS_HOT_CODE real run(real x) {
     const real y = b0_ * x + z1_;
     z1_ = b1_ * x - a1_ * y + z2_;
     z2_ = b2_ * x - a2_ * y;
@@ -464,7 +470,7 @@ class Biquad {
 class Shaper {
  public:
   explicit Shaper(std::vector<float> curve) : c_(std::move(curve)) {}
-  real run(real x) const {
+  MC_CELLS_HOT_CODE real run(real x) const {
     const real v = (static_cast<real>(c_.size() - 1) / 2) * (x + 1);
     if (!(v > 0)) return c_.front();
     if (v >= static_cast<real>(c_.size() - 1)) return c_.back();
@@ -503,7 +509,7 @@ class Ladder {
     k_ = std::min(8.0, q * 0.13);
     makeup_ = (1 / drive_) * std::min(1.75, 1 + k_);
   }
-  real run(real x) {
+  MC_CELLS_HOT_CODE real run(real x) {
     auto tanh = [](double v) { return (v * (27 + v * v)) / (27 + 9 * v * v); };
     double* p = p_;
     const double out = p[3] * 0.360891 + p[4] * 0.41729 + p[5] * 0.177896 + p[6] * 0.0439725;
@@ -570,7 +576,7 @@ class Echo : public Return {
     frac_ = static_cast<real>(d - static_cast<double>(whole_));
     line_.assign(static_cast<size_t>(whole_ + 2), 0);
   }
-  void run(long from, long to, long blockStart, real* out) override {
+  MC_CELLS_HOT_CODE void run(long from, long to, long blockStart, real* out) override {
     const long size = whole_ + 2;
     for (long f = from; f < to; f++) {
       const long i = f - blockStart;
@@ -600,6 +606,7 @@ class Network {
     for (int k = 0; k < 8; k++) {
       const long l = std::max(1L, std::lround(ms[k] / 1000 * rate));
       lines_[k].assign(static_cast<size_t>(l), 0);
+      line_[k] = lines_[k].data(), size_[k] = lines_[k].size();
       gains_[k] = static_cast<real>(std::exp(-static_cast<double>(l) / (tau * rate)));
     }
     double energy = 0;
@@ -612,30 +619,39 @@ class Network {
     for (auto& a : at_) a = 0;
     scale_ = static_cast<real>(std::sqrt(wet / energy));
   }
-  real step(real x) {
+  // (its lines are read through pointers into its own vectors: never copied)
+  Network(const Network&) = delete;
+  Network& operator=(const Network&) = delete;
+  // A frame through the network: the matrix written out (its three stages of pairs, in render.ts's order), each line
+  // read once through a pointer of its own.
+  MC_CELLS_HOT_CODE real step(real x) {
     static constexpr real HALF_ROOT_HALF = static_cast<real>(1 / 1.4142135623730951 / 2);
-    // (each line read once: its out is both what the matrix mixes and what the sum takes)
-    real o[8], out[8];
-    for (int k = 0; k < 8; k++) out[k] = o[k] = lines_[k][at_[k]] * gains_[k];
-    for (int h = 1; h < 8; h *= 2)
-      for (int i = 0; i < 8; i += 2 * h)
-        for (int j = i; j < i + h; j++) {
-          const real a = o[j], b = o[j + h];
-          o[j] = a + b;
-          o[j + h] = a - b;
-        }
+    real out[8];
+#pragma GCC unroll 8
+    for (int k = 0; k < 8; k++) out[k] = line_[k][at_[k]] * gains_[k];
+    real o0 = out[0], o1 = out[1], o2 = out[2], o3 = out[3], o4 = out[4], o5 = out[5], o6 = out[6], o7 = out[7], a, b;
+#define MC_CELLS_PAIR(i, j) a = o##i, b = o##j, o##i = a + b, o##j = a - b
+    MC_CELLS_PAIR(0, 1), MC_CELLS_PAIR(2, 3), MC_CELLS_PAIR(4, 5), MC_CELLS_PAIR(6, 7);
+    MC_CELLS_PAIR(0, 2), MC_CELLS_PAIR(1, 3), MC_CELLS_PAIR(4, 6), MC_CELLS_PAIR(5, 7);
+    MC_CELLS_PAIR(0, 4), MC_CELLS_PAIR(1, 5), MC_CELLS_PAIR(2, 6), MC_CELLS_PAIR(3, 7);
+#undef MC_CELLS_PAIR
+    const real o[8] = {o0, o1, o2, o3, o4, o5, o6, o7};
     real y = 0;
+#pragma GCC unroll 4
     for (int k = 0; k < 8; k += 2) y += out[k], y -= out[k + 1];
+#pragma GCC unroll 8
     for (int k = 0; k < 8; k++) {
-      auto& line = lines_[k];
-      line[at_[k]] = x + o[k] * HALF_ROOT_HALF;
-      if (++at_[k] == line.size()) at_[k] = 0;
+      size_t at = at_[k];
+      line_[k][at] = x + o[k] * HALF_ROOT_HALF;
+      at_[k] = ++at == size_[k] ? 0 : at;
     }
     return y * scale_;
   }
 
  private:
   HotVector<real> lines_[8];
+  real* line_[8] = {};
+  size_t size_[8] = {};
   size_t at_[8] = {};
   real gains_[8] = {};
   real scale_ = 1;
@@ -647,7 +663,7 @@ class Reverb : public Return {
   explicit Reverb(double rate) : net_(LINES, std::log(2.8 + 1) / std::log(200.0), rate, 2.81 * rate * std::pow(10.0, -5.8) * std::pow(44100 / rate, 2)) {
     pre_.assign(static_cast<size_t>(std::max(1L, std::lround(0.01 * rate))), 0);
   }
-  void run(long from, long to, long blockStart, real* out) override {
+  MC_CELLS_HOT_CODE void run(long from, long to, long blockStart, real* out) override {
     for (long f = from; f < to; f++) {
       const long i = f - blockStart;
       const real x = pre_[n_];
@@ -833,7 +849,7 @@ class Synth {
   }
 
   // The next `frames` frames of the mix's left channel, written to `out`.
-  void render(float* out, long frames) {
+  MC_CELLS_HOT_CODE void render(float* out, long frames) {
     const long end = position_ + frames;
     for (long f = 0; f < frames; f++) out[f] = 0;
     real wet[BLOCK];
@@ -874,6 +890,7 @@ class Synth {
     float inc = 0;
     uint32_t inc32 = 0, phase32 = 0;
     float envOff = 0, envGate = 0, envSlack = 0, envAttack = 0, envTau = 1, envRelTau = 1, envPeak = 0, envSustain = 0, envAtGate = 0;
+    float envRise = 0, envFall = -1, envRelFall = -1;  // (its slopes as factors: a board divides in software)
     bool envDecays = false;
     std::vector<Line> semisLines, levelLines;
     size_t semisAt = 0, levelAt = 0;
@@ -1144,21 +1161,21 @@ class Synth {
   }
 
 #if MC_CELLS_FAST
-  // envelopeAt in float: the S3's FPU has an exp for floats, and none for doubles.
+  // envelopeAt in float (the S3's FPU does floats alone: a double's exp runs far longer in software).
   // envelopeAt in float and in frames: `u` frames after the note's start (render.ts's open), and at frame `f`.
-  static float fastOpen(const Note& n, float u) {
+  MC_CELLS_HOT_CODE static float fastOpen(const Note& n, float u) {
     if (u < -n.envSlack) return 0.0f;
     u = std::max(0.0f, u);
-    if (u < n.envAttack) return n.envPeak * u / n.envAttack;
-    return n.envDecays ? n.envSustain + (n.envPeak - n.envSustain) * std::exp(-(u - n.envAttack) / n.envTau) : n.envSustain;
+    if (u < n.envAttack) return n.envRise * u;
+    return n.envDecays ? n.envSustain + (n.envPeak - n.envSustain) * std::exp((u - n.envAttack) * n.envFall) : n.envSustain;
   }
-  static float fastEnvelopeAt(const Note& n, long f) {
+  MC_CELLS_HOT_CODE static float fastEnvelopeAt(const Note& n, long f) {
     const float since = static_cast<float>(f - n.start);  // (frames since its first: exact in a float for 5 minutes)
     if (since < n.envGate) return fastOpen(n, since - n.envOff);
-    return n.envAtGate * std::exp(-(since - n.envGate) / n.envRelTau);
+    return n.envAtGate * std::exp((since - n.envGate) * n.envRelFall);
   }
   // A line's value at frame `f`: the one of `lines` it falls in (`at`, the one it was in last, moves on).
-  static float lineAt(const std::vector<Line>& lines, size_t* at, long f) {
+  MC_CELLS_HOT_CODE static float lineAt(const std::vector<Line>& lines, size_t* at, long f) {
     while (*at + 1 < lines.size() && lines[*at + 1].frame <= f) ++*at;
     const Line& l = lines[*at];
     return l.value + l.slope * static_cast<float>(f - l.frame);
@@ -1187,6 +1204,9 @@ class Synth {
     n.envTau = static_cast<float>(n.env.decay * r / 3);
     n.envRelTau = static_cast<float>(std::max(n.env.release, 0.005) * r / 3);
     n.envPeak = static_cast<float>(n.peak);
+    n.envRise = n.envAttack > 0 ? n.envPeak / n.envAttack : 0.0f;
+    n.envFall = -1 / n.envTau;
+    n.envRelFall = -1 / n.envRelTau;
     n.envSustain = static_cast<float>(n.peak * n.env.sustain);
     n.envDecays = n.env.decay > 0;
     n.envAtGate = fastOpen(n, n.envGate - n.envOff);
@@ -1213,7 +1233,7 @@ class Synth {
     n.inc32 = static_cast<uint32_t>(static_cast<int64_t>(n.freq / rate_ * 4294967296.0));
   }
   // tableFor in float: the table of the most harmonics under half the rate at `hz` (its octave by the exponent).
-  const float* fastTable(const Wave& w, float hz) const {
+  MC_CELLS_HOT_CODE const float* fastTable(const Wave& w, float hz) const {
     const float allowed = std::floor(static_cast<float>(rate_) * 0.5f / std::fabs(hz));
     if (!(allowed >= 1)) return nullptr;
     int e;
@@ -1221,7 +1241,7 @@ class Synth {
     return w.tables[std::min(static_cast<int>(w.tables.size()) - 1, e - 1)].data();
   }
   // A note's frames [a, b) of a block, split at its corners.
-  void fastNote(Note& n, long a, long b, long blockStart, real* dry, real* dryR) {
+  MC_CELLS_HOT_CODE void fastNote(Note& n, long a, long b, long blockStart, real* dry, real* dryR) {
     if (a >= b) return;
     if (a == n.start) n.phase32 = 0;
     long from = a;
@@ -1233,22 +1253,28 @@ class Synth {
   }
   // Frames [a, b) of a note: its pitch and level read at its first frame and its last (never past it, where a turn
   // may lay events yet), drawn straight between, in float.
-  void fastSpan(Note& n, long a, long b, long blockStart, real* dry, real* dryR) {
+  MC_CELLS_HOT_CODE void fastSpan(Note& n, long a, long b, long blockStart, real* dry, real* dryR) {
     auto level = [&](long f) { return fastEnvelopeAt(n, f) * (n.levelLines.empty() ? 1.0f : lineAt(n.levelLines, &n.levelAt, f)); };
     const bool one = b - a <= 1;
     const float frames = one ? 1.0f : static_cast<float>(b - 1 - a);
     float amp = level(a);
-    const float dAmp = one ? 0.0f : (level(b - 1) - amp) / frames;
+    const float perFrame = one ? 1.0f : 1 / frames;
+    const float dAmp = one ? 0.0f : (level(b - 1) - amp) * perFrame;
+    // (the right channel only where it is read, `dryR` set: the left is what the voice plays, its pan's gain drawn
+    // into the level where it is alone)
     const float left = static_cast<float>(n.left), right = static_cast<float>(n.right);
+    const float gain = dryR ? 1.0f : left, toLeft = dryR ? left : 1.0f;
+    amp *= gain;
+    const float dA = dAmp * gain;
     if (noise_) {
       const size_t size = noise_->size();
       size_t k = static_cast<size_t>(n.grain + (a - n.start)) % size;
       const float* d = noise_->data();
       for (long f = a; f < b; f++) {
         const float y = d[k] * amp;
-        dry[f - blockStart] += static_cast<real>(y * left);
-        dryR[f - blockStart] += static_cast<real>(y * right);
-        amp += dAmp;
+        dry[f - blockStart] += static_cast<real>(y * toLeft);
+        if (dryR) dryR[f - blockStart] += static_cast<real>(y * right);
+        amp += dA;
         if (++k == size) k = 0;
       }
       return;
@@ -1260,39 +1286,48 @@ class Synth {
     constexpr float UNIT = 1.0f / static_cast<float>(1u << FRAC);
     const Wave& wave = n.wave ? *n.wave : *wave_;
     uint32_t phase = n.phase32;
-    const float* table;
-    auto frame = [&](long f, uint32_t step) {
-      float y = 0;
-      if (table) {
-        const uint32_t i = phase >> FRAC;
-        const float frac = static_cast<float>(phase & ((1u << FRAC) - 1)) * UNIT;
-        const float s0 = table[i], s1 = table[(i + 1) & (TABLE - 1)];
-        y = (s0 + (s1 - s0) * frac) * amp;
-      }
-      dry[f - blockStart] += static_cast<real>(y * left);
-      dryR[f - blockStart] += static_cast<real>(y * right);
-      phase += step;
-      amp += dAmp;
+    real* const l = dry - blockStart;
+    real* const r = dryR ? dryR - blockStart : nullptr;
+    auto sample = [&](const float* table) {
+      const uint32_t i = phase >> FRAC;
+      const float frac = static_cast<float>(phase & ((1u << FRAC) - 1)) * UNIT;
+      const float s0 = table[i], s1 = table[(i + 1) & (TABLE - 1)];
+      return (s0 + (s1 - s0) * frac) * amp;
     };
     if (n.semisLines.empty()) {
       // (its pitch holds: the step is the note's own, its table found once)
       if (!n.table && n.tableHz < 0) n.table = tableFor(wave, n.freq, rate_), n.tableHz = n.freq;
-      table = n.table;
-      for (long f = a; f < b; f++) frame(f, n.inc32);
+      const float* table = n.table;
+      const uint32_t step = n.inc32;
+      if (!table) phase += step * static_cast<uint32_t>(b - a);
+      else if (!r)
+        for (long f = a; f < b; f++) l[f] += static_cast<real>(sample(table)), phase += step, amp += dA;
+      else
+        for (long f = a; f < b; f++) {
+          const float y = sample(table);
+          l[f] += static_cast<real>(y * left), r[f] += static_cast<real>(y * right), phase += step, amp += dA;
+        }
     } else {
       // (a pitch moving by semitones moves its frequency by a constant ratio a frame: drawn so, it is exact between corners)
       const float sa = lineAt(n.semisLines, &n.semisAt, a), sb = one ? sa : lineAt(n.semisLines, &n.semisAt, b - 1);
-      const float up = std::exp2(sa / 12.0f);
-      table = fastTable(wave, static_cast<float>(n.freq) * up);
+      const float up = std::exp2(sa * (1 / 12.0f));
+      const float* table = fastTable(wave, static_cast<float>(n.freq) * up);
       float inc = n.inc * up;
-      const float ratio = one ? 1.0f : std::exp2((sb - sa) / 12.0f / frames);
-      for (long f = a; f < b; f++) frame(f, static_cast<uint32_t>(inc)), inc *= ratio;
+      const float ratio = one ? 1.0f : std::exp2((sb - sa) * (1 / 12.0f) * perFrame);
+      for (long f = a; f < b; f++) {
+        if (table) {
+          const float y = sample(table);
+          l[f] += static_cast<real>(y * toLeft);
+          if (r) r[f] += static_cast<real>(y * right);
+        }
+        phase += static_cast<uint32_t>(inc), inc *= ratio, amp += dA;
+      }
     }
     n.phase32 = phase;
   }
 #endif
 
-  void voiceBlock(float* out, long from, long to, long blockStart) {
+  MC_CELLS_HOT_CODE void voiceBlock(float* out, long from, long to, long blockStart) {
     real sendLevel[2][BLOCK];
     for (size_t s = 0; s < sends_.size() && s < 2; s++) {
 #if MC_CELLS_FAST
@@ -1315,7 +1350,7 @@ class Synth {
 #if MC_CELLS_FAST
       const long last = n.lastFrame;
       if (!n.fm) {
-        fastNote(n, std::max(from, n.start), std::min(to, last), blockStart, dry, dryR);
+        fastNote(n, std::max(from, n.start), std::min(to, last), blockStart, dry, both ? dryR : nullptr);
         continue;
       }
 #else
