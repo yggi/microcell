@@ -19,6 +19,10 @@ if ! diff -q "$work/dictionary.h" "$header" > /dev/null; then
   cp "$work/dictionary.h" "$header"
   echo "dictionary.h is not the one cells $tag writes: run tools/cells_vectors/dictionary.ts (see run.sh)"; exit 1
 fi
+# vox-cell's Cells check plays instruments from these vectors: its header must be the one this tag writes
+if ! python3 "$root/devices/voxcell/tools/cells_instruments.py" "$cells/fixtures/native" | diff -q - "$root/devices/voxcell/src/cells_instruments.h" > /dev/null; then
+  echo "devices/voxcell/src/cells_instruments.h is not the one cells $tag writes: run devices/voxcell/tools/cells_instruments.py"; exit 1
+fi
 g++ -std=c++17 -O2 -Wall -Wextra -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/runner"
 "$work/runner" "$cells/fixtures/native"
 # microcell's own cases (r2.json): the forms no seed instrument uses, rendered by cells at the tag and checked the same way

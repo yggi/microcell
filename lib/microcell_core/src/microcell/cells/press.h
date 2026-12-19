@@ -42,6 +42,9 @@ struct Track {
   std::vector<Point> points;
   double from = 0, peak = 0;
   Adsr env;
+  // The track with each knob written 0 read at 1 (decision 123, #1096): what a turn of that knob scales; none (empty)
+  // where no factor is such a knob.
+  std::vector<Track> unit;
 };
 
 // The note a key starts (realize.ts Played, what a key's note uses of it).
@@ -82,6 +85,27 @@ struct VoiceSpec {
   bool seeded = false;  // seed= written
   Model model = Biquad12;
   std::vector<Modulator> fm;
+  // Its knobs (decision 123): a cell of one number that multiplies a ranged filter's or send's parameter, which a turn
+  // moves live. Each parameter it moves: its range's bottom, its factors (the cells' names), whether a knob written 0
+  // is one (then its notes carry a `unit` track).
+  struct Knobbed {
+    std::string key;
+    double lo;
+    std::vector<std::string> factors;
+    bool unit;
+  };
+  std::vector<Knobbed> knobbed;
+  std::vector<std::pair<std::string, double>> knobs;  // each knob and its number as written
+  const Knobbed* knobbedOf(const std::string& key) const {
+    for (const auto& k : knobbed)
+      if (k.key == key) return &k;
+    return nullptr;
+  }
+  const double* knob(const std::string& cell) const {
+    for (const auto& [k, v] : knobs)
+      if (k == cell) return &v;
+    return nullptr;
+  }
   bool noise() const { return source >= White; }
   const double* number(const std::string& key) const {
     for (const auto& [k, v] : numbers)
@@ -146,7 +170,12 @@ class Press {
     // its moving parameters
     for (const auto& [key, pc] : c->paramCells) {
       Track t;
-      if (!track(pc, at, at + note->dur, &t)) return false;
+      if (!track(pc, at, at + note->dur, &t, false)) return false;
+      if (turnable(*c, key, pc) && zeroKnob(pc)) {
+        Track u;
+        if (!track(pc, at, at + note->dur, &u, true)) return false;
+        t.unit.push_back(std::move(u));
+      }
       note->params.emplace_back(key, t);
     }
     return specOf(*c, spec);
@@ -266,14 +295,14 @@ class Press {
   // series.ts rampedSeries for a ramp of `v` on a steady clock of `rate` steps a second: its value where the note starts,
   // each step's start inside it, and its value just before the note's end.
   static void ramped(const std::vector<double>& v, double rate, bool edge, double from, double to, std::vector<Level>* out) {
-    const double EPS = 1e-9;
+    const double TINY = 1e-9;
     const size_t n = v.size();
     const double period = static_cast<double>(n);
     auto val = [&](size_t i) { return std::max(0.0, v[i]); };
     auto valueAt = [&](double c) {
       const double lap = std::floor(c / period);
       const double local = c - lap * period;
-      size_t i = static_cast<size_t>(std::min(period - 1, std::floor(local + EPS)));
+      size_t i = static_cast<size_t>(std::min(period - 1, std::floor(local + TINY)));
       const double va = val(i);
       const bool last = i == n - 1;
       if (last && edge) return va;
@@ -285,23 +314,24 @@ class Press {
     for (double lap = std::floor(c0 / period); lap * period < c1; lap++)
       for (size_t k = 0; k < n; k++) {
         const double c = lap * period + static_cast<double>(k);
-        if (c > c0 + EPS && c < c1 - EPS) out->push_back({c / rate, val(k), !edge || k != 0});
+        if (c > c0 + TINY && c < c1 - TINY) out->push_back({c / rate, val(k), !edge || k != 0});
       }
     out->push_back({to, valueAt(c1 - 1e-6), true});
   }
 
   // series.ts valueThen
   static double valueThen(const std::vector<Level>& s, double time) {
-    const double EPS = 1e-9;
+    const double TINY = 1e-9;
     size_t i = 0;
     for (size_t k = 0; k < s.size(); k++)
-      if (s[k].at <= time + EPS) i = k;
-    if (i + 1 >= s.size() || !s[i + 1].ramp || std::fabs(s[i].at - time) < EPS) return s[i].level;
-    return s[i].level + (s[i + 1].level - s[i].level) * (time - s[i].at) / std::max(EPS, s[i + 1].at - s[i].at);
+      if (s[k].at <= time + TINY) i = k;
+    if (i + 1 >= s.size() || !s[i + 1].ramp || std::fabs(s[i].at - time) < TINY) return s[i].level;
+    return s[i].level + (s[i + 1].level - s[i].level) * (time - s[i].at) / std::max(TINY, s[i + 1].at - s[i].at);
   }
 
   // series.ts paramTracks: a moving parameter over [from, to).
-  bool track(const ParamCell& pc, double from, double to, Track* t) {
+  // `ones`: each knob written 0 read as 1, for a track's `unit`.
+  bool track(const ParamCell& pc, double from, double to, Track* t, bool ones) {
     std::vector<std::vector<Level>> series;
     const Cell* env = nullptr;
     for (const Ref& r : pc.factors) {
@@ -311,7 +341,7 @@ class Press {
       if (adsr) {
         if (env) return fail("two envelopes in one parameter's product");
         env = adsr;
-      } else series.push_back(std::move(s));
+      } else if (!(ones && r.slot.empty() && knobZero(r.name))) series.push_back(std::move(s));
     }
     auto scaled = [&](double x) { return pc.hasRange ? pc.lo + (pc.hi - pc.lo) * x : x; };
     auto product = [&](double time) {
@@ -342,6 +372,29 @@ class Press {
     return true;
   }
 
+  // ---- knobs (decision 123)
+
+  // series.ts knobNumber: a cell of one number, no voice, no clock (a template's parameter); NaN where it isn't one.
+  double knobNumber(const std::string& name) const {
+    const Cell* c = find(name);
+    if (!c || isVoice(*c) || c->hasStep || c->braid.size() != 1 || c->braid[0].kind != Atom::Note) return NAN;
+    return std::isfinite(c->braid[0].value) ? c->braid[0].value : NAN;
+  }
+  bool knobZero(const std::string& name) const { return knobNumber(name) == 0; }
+  // A parameter a renderer turns a knob on (realize.ts KNOBBED): a filter's or a send's, with a range.
+  static bool turnable(const Cell&, const std::string& key, const ParamCell& pc) {
+    static const char* KEYS[] = {"lpf", "lpq", "hpf", "hpq", "bpf", "bpq", "delay", "room"};
+    if (!pc.hasRange) return false;
+    for (const char* k : KEYS)
+      if (key == k) return true;
+    return false;
+  }
+  bool zeroKnob(const ParamCell& pc) const {
+    for (const Ref& r : pc.factors)
+      if (r.slot.empty() && knobZero(r.name)) return true;
+    return false;
+  }
+
   // An adsr cell's slots at `at`: each as written, or a moving one read there (series.ts paramAt).
   bool adsrOf(const Ref& r, double at, Adsr* e) {
     const Cell* c = find(r.name);
@@ -353,7 +406,7 @@ class Press {
     for (int i = 0; i < 4; i++)
       if (const ParamCell* pc = c->paramCell(NAMES[i])) {
         Track t;
-        if (!track(*pc, at, at + 1, &t)) return false;
+        if (!track(*pc, at, at + 1, &t, false)) return false;
         if (t.kind != Track::Points) return fail("an envelope's slot moved by an envelope");
         slots[i] = t.points[0].value;
       }
@@ -413,8 +466,20 @@ class Press {
       const double perStep = d->step.whole ? d->step.perSecond * std::max<size_t>(1, d->braid.size()) : d->step.perSecond;
       spec->numbers.emplace_back(k, clock.ratio / perStep);
     }
-    for (const auto& [k, pc] : c.paramCells)
+    for (const auto& [k, pc] : c.paramCells) {
       if (k != "s") spec->moving.emplace_back(k, pc.hasRange ? pc.lo : NAN);
+      if (!turnable(c, k, pc)) continue;
+      VoiceSpec::Knobbed kb{k, pc.lo, {}, zeroKnob(pc)};
+      bool any = false;
+      for (const Ref& r : pc.factors) {
+        kb.factors.push_back(r.name);
+        const double w = r.slot.empty() ? knobNumber(r.name) : NAN;
+        if (std::isnan(w)) continue;
+        any = true;
+        if (!spec->knob(r.name)) spec->knobs.emplace_back(r.name, w);
+      }
+      if (any) spec->knobbed.push_back(std::move(kb));
+    }
     for (const char* k : {"body"})
       if (c.param(k)) return fail(std::string("&") + c.name + " " + k + "= is not profile 0 yet");
     return true;
