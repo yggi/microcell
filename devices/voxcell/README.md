@@ -69,16 +69,16 @@ The touch control scheme Sebastian approved on 2026-12-19 ("vox-cell: touch cont
 
 Once a second finger lands, the contact is a gesture of the hand until every finger lifts: no taps, strokes or holds.
 
-**The corners** (step 3): a finger held 1 s in a corner opens its ring, an arc of items; lifting on one picks it, lifting elsewhere picks nothing. A quick touch in a corner still reaches the field as a tap.
+**The corners** (step 3): a finger held 1 s in a corner opens its ring, an arc of items drawn over the field (which lives on beneath, at half light); lifting on one picks it, lifting elsewhere picks nothing. A quick touch in a corner still reaches the field as a tap.
 
 | Corner | Ring |
 | --- | --- |
 | Top left | The mood: a rule and its sound. **garden** (B3/S23, Conway's: drones, pulses, melodies; glass grains), **tide** (B36/S23, HighLife: replicators, longer echoes, more shimmer), **moss** (B3/S12345, a maze: deep held drones, few bell grains), **rain** (B2/S, Seeds: no pad, bells high and plucks low, no pulse), **coral** (B35678/S5678, Diamoeba: swelling chords) |
 | Top right | The scale: pentatonic minor (the default) or major, dorian, lydian, whole tone; each cell keeps its degree |
-| Bottom left | vol − / vol + (5 % a step), light − / light + (five steps from `BL_FLOOR`), test (the hardware test), midi (MIDI on H1 on or off, below) |
+| Bottom left | Two faders, vol and light (rest on one 0.15 s and it follows the finger, so crossing it on the way elsewhere leaves it be; light runs from `BL_FLOOR` up), test (the hardware test), midi (MIDI on H1 on or off, below) |
 | Bottom right | Eight scenes in Preferences (`scene0`..`scene7`: the cells, mood, scale, key and rate): lift on a slot to load it; rest on it 1.5 s (a ring fills round it) to keep the field there |
 
-Mood, scale, volume, light and MIDI are kept across restarts.
+Mood, scale, volume, light (`bright`, percent) and MIDI are kept across restarts. If the sound can't start, the field's bottom line says why.
 
 **Births, shimmer and the breath** (step 4):
 

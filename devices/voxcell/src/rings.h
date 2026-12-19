@@ -7,19 +7,23 @@
 
 // vox-cell's settings, behind its corners (the touch scheme's corner rings): a finger held 1 s in a
 // corner opens that corner's ring, an arc of items around it; lifting on an item picks it, lifting
-// elsewhere picks nothing. Top left: the mood; top right: the scale; bottom left: the sound (volume,
-// light, the hardware test, MIDI on H1); bottom right: the scenes (lift on a slot to load it, rest on it 1.5 s
-// to keep the field there). A finger in a corner is kept from the field until it is clearly not
+// elsewhere picks nothing. Top left: the mood; top right: the scale; bottom left: the sound (volume
+// and light as faders, the hardware test, MIDI on H1); bottom right: the scenes (lift on a slot to
+// load it, rest on it 1.5 s to keep the field there). A fader follows the finger once it has rested
+// on it ENGAGE_MS, so a finger crossing it on the way elsewhere leaves it be. A finger in a corner is kept from the field until it is clearly not
 // opening a ring: lifted soon (it reaches the field as the tap it was) or moved out of the corner.
 // Pure: the device draws what `open()` and `items()` say and acts on what `update()` returns.
 namespace voxcell::rings {
 
 enum class Corner : uint8_t { None, Mood, Scale, Sound, Scenes };
-enum class Sound : uint8_t { Quieter, Louder, Dimmer, Brighter, Test, Midi };
+enum class Sound : uint8_t { Volume, Light, Test, Midi };
 
+// A button (a circle round x, y), or a fader (w > 0: a bar w by h round x, y, 0 at its bottom)
 struct Item {
   const char* label;
   int16_t x, y;
+  int16_t w = 0, h = 0;
+  bool fader() const { return w > 0; }
 };
 
 // What a lift did
@@ -27,6 +31,8 @@ struct Pick {
   Corner corner = Corner::None;
   int index = -1;
   bool keep = false;  // a scene slot rested on long enough: keep the field there (not load it)
+  int fader = -1;     // a fader the finger holds now (every update while it does), its value 0 to 1
+  float value = 0;
 };
 
 static constexpr int MAX_ITEMS = 8;
@@ -37,6 +43,8 @@ public:
   static constexpr uint32_t OPEN_MS = 1000;  // held this long, the ring opens
   static constexpr uint32_t KEEP_MS = 1500;  // resting on a scene slot this long keeps the field there
   static constexpr int HIT = 44;             // an item's reach, pixels from its centre
+  static constexpr uint32_t ENGAGE_MS = 150; // a finger resting on a fader this long moves it
+  static constexpr int FADER_SLOP = 12;      // pixels beside a fader that still hold it
 
   // The fingers, before the field sees them: what the field gets in `out` (its count returned), and
   // what a lift picked in `pick`.
@@ -51,7 +59,13 @@ public:
       }
       const int was = hot;
       hot = itemAt(mine->x, mine->y);
-      if (hot != was) restSince = now, changed = true, keepProgress = 0;
+      if (hot != was) restSince = now, changed = true, keepProgress = 0, engaged = false;
+      if (hot >= 0 && items_[hot].fader() && (engaged || now - restSince >= ENGAGE_MS)) {
+        engaged = true;
+        const Item& it = items_[hot];
+        const float v = static_cast<float>(it.y + it.h / 2 - mine->y) / it.h;
+        pick.fader = hot, pick.value = v < 0 ? 0 : v > 1 ? 1 : v;
+      }
       if (corner_ == Corner::Scenes && hot >= 0 && !kept) {
         keepProgress = static_cast<float>(now - restSince) / KEEP_MS;
         if (keepProgress >= 1) kept = true, keptIndex = hot, changed = true, keepProgress = 1;
@@ -118,18 +132,26 @@ private:
 
   void open(Corner c) {
     corner_ = c;
-    hot = -1, kept = false, keptIndex = -1, keepProgress = 0, changed = true;
+    hot = -1, kept = false, keptIndex = -1, keepProgress = 0, changed = true, engaged = false;
     static const char* const MOOD[] = {"garden", "tide", "moss", "rain", "coral"};
     static const char* const SCALE[] = {"pent min", "pent maj", "dorian", "lydian", "whole"};
-    static const char* const SOUND[] = {"vol -", "vol +", "light -", "light +", "test", "midi"};
+    static const char* const SOUND[] = {"vol", "light", "test", "midi"};
     static const char* const SCENE[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
     const char* const* labels = c == Corner::Mood ? MOOD : c == Corner::Scale ? SCALE : c == Corner::Sound ? SOUND : SCENE;
-    count_ = c == Corner::Scenes ? 8 : c == Corner::Sound ? 6 : 5;
+    count_ = c == Corner::Scenes ? 8 : c == Corner::Sound ? 4 : 5;
     int cx, cy;
     cornerPoint(cx, cy);
+    if (c == Corner::Sound) {
+      // two faders standing up from the bottom, the buttons to their right
+      items_[0] = {labels[0], FADER_X0, static_cast<int16_t>(SCREEN - 60 - FADER_H / 2), FADER_W, FADER_H};
+      items_[1] = {labels[1], FADER_X0 + FADER_GAP, static_cast<int16_t>(SCREEN - 60 - FADER_H / 2), FADER_W, FADER_H};
+      items_[2] = {labels[2], static_cast<int16_t>(SCREEN - 110), static_cast<int16_t>(SCREEN - 300)};
+      items_[3] = {labels[3], static_cast<int16_t>(SCREEN - 110), static_cast<int16_t>(SCREEN - 170)};
+      return;
+    }
     const float sx = cx ? -1.0f : 1.0f, sy = cy ? -1.0f : 1.0f;  // into the screen
-    // on a quarter arc, from 12 to 78 degrees off the edge: five on one at 260 px, more on two (the
-    // first half at 190, the rest at 320), so no two items touch
+    // on a quarter arc, from 12 to 78 degrees off the edge: five on one at 260 px, eight on two
+    // (four at 190, four at 320), so no two items touch
     const bool two = count_ > 5;
     const int inner = (count_ + 1) / 2;
     for (int i = 0; i < count_; ++i) {
@@ -139,6 +161,7 @@ private:
       items_[i] = {labels[i], static_cast<int16_t>(cx + sx * r * std::cos(a)), static_cast<int16_t>(cy + sy * r * std::sin(a))};
     }
   }
+  static constexpr int16_t FADER_X0 = 140, FADER_GAP = 110, FADER_W = 56, FADER_H = 300;
   void close() {
     corner_ = Corner::None;
     count_ = 0;
@@ -147,8 +170,13 @@ private:
   }
 
   int itemAt(int x, int y) const {
+    for (int i = 0; i < count_; ++i) {
+      const Item& it = items_[i];
+      if (it.fader() && std::abs(x - it.x) <= it.w / 2 + FADER_SLOP && std::abs(y - it.y) <= it.h / 2 + FADER_SLOP) return i;
+    }
     int best = -1, bestD = HIT * HIT;
     for (int i = 0; i < count_; ++i) {
+      if (items_[i].fader()) continue;
       const int dx = x - items_[i].x, dy = y - items_[i].y, d = dx * dx + dy * dy;
       if (d < bestD) best = i, bestD = d;
     }
@@ -177,7 +205,7 @@ private:
   Corner corner_ = Corner::None, pendingCorner = Corner::None;
   Item items_[MAX_ITEMS] = {};
   int count_ = 0, hot = -1, keptIndex = -1;
-  bool pending = false, wasDown = false, kept = false, changed = false;
+  bool pending = false, wasDown = false, kept = false, changed = false, engaged = false;
   instrument::Finger held{};
   uint32_t pendingAt = 0, restSince = 0;
   float keepProgress = 0;
