@@ -7,7 +7,7 @@
 #include <cstring>
 
 #include "../../src/engine.h"
-#include "../../src/dream.h"
+#include <microcell/screen/dream.h>
 #include "../../src/instrument.h"
 #include "../../src/rings.h"
 
@@ -996,7 +996,7 @@ struct Canvas {
   }
 };
 void test_the_dream_zooms_on_without_a_jump() {
-  static dream::Dream d;
+  static mc::screen::dream::Dream d;
   d.seed(7);
   static Canvas a, b;
   d.update(8999.0f, true);  // (speed rises over the first second: a long step lands near the level's end)
