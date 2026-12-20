@@ -1,0 +1,160 @@
+#pragma once
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#include "bytecode.h"
+#include "parser.h"
+#include "press.h"
+#include "render.h"
+
+// A cells instrument played polyphonically from its bytecode: the device's notes, each pressed on every one of the
+// instrument's layers (a key presses one voice in cells, so a layered instrument is pressed layer by layer, each at
+// its own octave over the first), mixed by a share per layer, its knobs turned from the device's macros. Lifted from
+// vox-cell's engine (devices/voxcell/src/engine.h @ 8c9606e), where it began, for any device that plays a cells voice.
+//
+// What it keeps cheap on a microcontroller, each learnt on vox-cell's S3:
+//   - knobs turned one at a time, the furthest first, at most one each TURN_GAP: a turn relays every note it touches;
+//   - each layer's history let go every FORGET_GAP (Synth::forget: what a turn or a laid note keeps grows otherwise);
+//   - a layer's tails beyond the held notes and `tails` more choked over 40 ms (a key change moves every note at once,
+//     and each tail rings for seconds).
+// begin() builds the interpreter's wave tables: seconds on an S3, so on the core that renders, before the sound starts.
+// Pure: the device calls render() a block at a time, from one thread.
+namespace mc::cells {
+
+template <int LAYERS, int NOTES, int KNOBS, size_t MAX_BLOCK> class Voice {
+public:
+  static constexpr double TURN_GAP = 0.05, FORGET_GAP = 3;
+
+  // The instrument in `code` (`size` bytes), layers named by `names` (`count` of them, LAYERS at most), at `rate`
+  // frames a second. False (with `why`) where it can't be read or a layer doesn't press.
+  bool begin(const uint8_t* code, size_t size, const char* const* names, int count, double rate, const char** why = nullptr) {
+    ready = false;
+    bytecode::Bytecode b;
+    Parser parser;
+    if (!b.read(code, size) || !parser.parse(b)) {
+      if (why) *why = "the voice's bytecode doesn't read";
+      return false;
+    }
+    layers = count < LAYERS ? count : LAYERS;
+    for (int l = 0; l < layers; ++l) {
+      Press press;
+      VoiceSpec spec;
+      if (!press.press(parser.cells, names[l], 0, &note[l], &spec) || !layer[l].begin(spec, rate, 1)) {
+        if (why) *why = "a layer of the voice doesn't press";
+        return false;
+      }
+      share[l] = 1;
+    }
+    this->rate = rate;
+    ready = true;
+    return true;
+  }
+  bool hasVoice() const { return ready; }
+
+  // Knob k: the cell `cell` of layer `l` (a knob the instrument declares), turned toward `value` from the next block
+  void knob(int k, int l, const char* cell) {
+    if (k < 0 || k >= KNOBS) return;
+    knobLayer[k] = l, knobCell[k] = cell, turned[k] = -1, wanted[k] = -1;
+    if (k >= knobs) knobs = k + 1;
+  }
+  void turn(int k, float value) {
+    if (k >= 0 && k < knobs) wanted[k] = value;
+  }
+  // Layer l's share of the mix, from the next block
+  void mix(int l, float gain) {
+    if (l >= 0 && l < layers) share[l] = gain;
+  }
+
+  // Note s (0 to NOTES - 1) pressed at MIDI `pitch`, `level` (cells' level: the device's curve already on it); a note
+  // already sounding there is let go first
+  void press(int s, float pitch, float level) {
+    if (!ready || s < 0 || s >= NOTES) return;
+    release(s);
+    const double at = seconds(), freq = 440.0 * std::pow(2.0, (pitch - 69.0) / 12.0);
+    for (int l = 0; l < layers; ++l) {
+      Pressed n = note[l];
+      n.at = at, n.freq = freq * (note[l].freq / note[0].freq);  // (each layer at its own octave over the first)
+      n.level = level;
+      key[s][l] = layer[l].press(n);
+    }
+    held[s] = true;
+    presses = presses + 1;
+  }
+  void release(int s) {
+    if (s < 0 || s >= NOTES || !held[s]) return;
+    const double at = seconds();
+    for (int l = 0; l < layers; ++l)
+      if (key[s][l]) layer[l].release(key[s][l], at);
+    held[s] = false;
+  }
+  bool holding(int s) const { return s >= 0 && s < NOTES && held[s]; }
+  int holding() const {
+    int n = 0;
+    for (int s = 0; s < NOTES; ++s) n += held[s];
+    return n;
+  }
+  // Each layer's notes past `most` faded out over 40 ms (the oldest tails first)
+  void choke(size_t most) {
+    for (int l = 0; l < layers; ++l) layer[l].choke(most, 0.04);
+  }
+  // Every note bent by `semitones`
+  void bend(float semitones) {
+    for (int l = 0; l < layers; ++l) layer[l].bend(semitones);
+  }
+
+  // m frames (MAX_BLOCK at most), mono, written to `out`; then the knobs' turn and the history's forgetting
+  MC_CELLS_HOT_CODE void render(float* __restrict out, size_t m) {
+    std::memset(out, 0, m * sizeof(float));
+    if (!ready) return;
+    turnKnobs();
+    for (int l = 0; l < layers; ++l) {
+      layer[l].render(scratch, static_cast<long>(m));
+      const float g = share[l];
+      for (size_t i = 0; i < m; ++i) out[i] += g * scratch[i];
+    }
+    frames += m;
+  }
+  double seconds() const { return static_cast<double>(frames) / rate; }
+  volatile uint32_t presses = 0;  // notes pressed so far
+  mc::cells::render::Synth& synth(int l) { return layer[l]; }
+
+private:
+  void turnKnobs() {
+    const double at = seconds();
+    if (at - lastTurn >= TURN_GAP) {
+      int far = -1;
+      for (int k = 0; k < knobs; ++k)
+        if (wanted[k] >= 0 && std::fabs(wanted[k] - turned[k]) >= 0.01f &&
+            (far < 0 || std::fabs(wanted[k] - turned[k]) > std::fabs(wanted[far] - turned[far])))
+          far = k;
+      if (far >= 0) {
+        layer[knobLayer[far]].knob(knobCell[far], wanted[far], at);
+        turned[far] = wanted[far];
+        lastTurn = at;
+      }
+    }
+    if (at - lastForget >= FORGET_GAP) {
+      for (int l = 0; l < layers; ++l) layer[l].forget();
+      lastForget = at;
+    }
+  }
+
+  bool ready = false;
+  int layers = 0, knobs = 0;
+  double rate = 48000;
+  mc::cells::render::Synth layer[LAYERS];
+  Pressed note[LAYERS];
+  float share[LAYERS] = {};
+  int key[NOTES][LAYERS] = {};
+  bool held[NOTES] = {};
+  int knobLayer[KNOBS] = {};
+  const char* knobCell[KNOBS] = {};
+  float wanted[KNOBS] = {}, turned[KNOBS] = {};
+  double lastTurn = -1, lastForget = 0;
+  uint64_t frames = 0;
+  float scratch[MAX_BLOCK];
+};
+
+}  // namespace mc::cells

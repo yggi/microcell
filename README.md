@@ -18,7 +18,7 @@ devices/
   soundpal/         ESP32-S3 Super Mini handheld: touch pads, joystick, encoder; the chip synth and an 8x8 chroma field
   fifth/                  M5Stack Tab5 (ESP32-P4): the DAW-less brain; today its hardware test
   cellphone/              classic Cheap Yellow Display (ESP32): cell-phone, the groove phone; its shell, with the hardware test as test mode (plan: docs/cell-phone.md)
-  voxcell/                Guition ESP32-4848S040 (S3, 4" 480x480 touch): vox-cell, the ambient synth; for now the board's hardware test
+  voxcell/                Guition ESP32-4848S040 (S3, 4" 480x480 touch): vox-cell, the ambient synth: a Game of Life field you play by touch, its hardware test behind a corner
 examples/
   input_monitor/          the input modules on real pins, printed over USB serial (bring-up of a device's controls)
   light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)
@@ -57,6 +57,12 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `surface/launchkey_mk4.h` | `mc::surface::LaunchkeyMk4`: the Novation Launchkey Mini MK4 over a `UsbMidiLink` as a surface: DAW mode, relative encoders, pads, buttons, OLED and pad colours as events |
 | `brain/` | `mc::brain::Brain`: the brain of a DAW-less rig, wired once (`brain.h`): clock, eight tracks, keys, a Cells loop, the gear on three ports (`routes.h`, `tracks.h`), the Launchkey's pages (`surface.h`, `surface_core.h`, `pages/`, `ux/` the grammar and colours) and the controls the config port reaches (`controls.h` rows, `host.h`); companion and fifth run it, `tools/companion_golden/` checks its bytes |
 | `ui/widgets.h` | `mc::ui`: display-agnostic screen widgets (bars, meters, labels) and the dark palette, zero-heap |
+| `cells/bytecode.h`, `cells/dictionary.h`, `cells/parser.h` | a cells text as bytecode (cells' spec, `docs/language/bytecode.md`, pinned by `tools/cells_vectors/pin.txt`): its tokens read, then parsed into the core's tree (profile 0 forms); pure |
+| `cells/press.h`, `cells/render.h` | `mc::cells::render::Synth`: a cells instrument rendered as cells renders it (held within -80 dB of cells' own vectors in CI), knobs turned live, `MC_CELLS_FAST` for MCUs (choke, forget, tables) |
+| `cells/voice.h` | `mc::cells::Voice`: a polyphonic voice from a cells instrument's bytecode, one `Synth` a layer, each layer at its own octave, mixed by share, its knobs turned one at a time, its history forgotten; vox-cell's voice |
+| `screen/compositor.h` | `mc::screen::Compositor`: a screen in square tiles, three layers (the device's ground, a grid of cells, an overlay of shapes), a tile drawn whole into a sprite only where what it wants differs from what it shows |
+| `screen/elements.h` | round touch elements drawn into a tile: a halo, a bevelled button, a knob (segmented track, lit rising arc, pointer, setting tick), a pill, a 565 blend |
+| `screen/dream.h` | `mc::screen::dream::Dream`: an endless zoom into patterned tiles whose pixels become tiles again, for an idle screen; pure, deterministic from its seed |
 | `ui/face.h`, `ui/json.h` | a face as data in cell-universe's DeviceFace shape (areas, keys, parts as panels bound by NRPN), read from JSON, checked as cell-universe checks it, laid out into rectangles; a small JSON reader; pure, they allocate (boot, not the real-time path) |
 | `ui/gesture.h`, `ui/curves.h`, `ui/text.h`, `ui/hues.h` | `mc::ui`: a finger told apart (tap, hold, repeat, drag), the shapes of a filter, an envelope and a vibrato to draw, text fitted to its room, colours by name from the picture chip's palette; shared by fifth's face and cell-phone's shell; pure |
 | `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks (the companion) |

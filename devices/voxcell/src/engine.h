@@ -3,10 +3,7 @@
 #include <cstddef>
 #include <cstring>
 
-#include <microcell/cells/bytecode.h>
-#include <microcell/cells/parser.h>
-#include <microcell/cells/press.h>
-#include <microcell/cells/render.h>
+#include <microcell/cells/voice.h>
 
 #include "bench.h"
 #include "grains.h"
@@ -64,20 +61,8 @@ public:
   // The voice's layers from its bytecode (the first time builds the interpreter's wave tables: seconds on the S3, so on
   // core 1 before the sound starts)
   bool beginVoice(const char** why) {
-    mc::cells::bytecode::Bytecode b;
-    mc::cells::Parser parser;
-    if (!b.read(voice_cells::BYTECODE, sizeof(voice_cells::BYTECODE)) || !parser.parse(b)) {
-      if (why) *why = "the voice's bytecode doesn't read";
-      return false;
-    }
-    for (int l = 0; l < LAYERS; ++l) {
-      mc::cells::Press press;
-      mc::cells::VoiceSpec spec;
-      if (!press.press(parser.cells, voice_cells::LAYERS[l], 0, &note[l], &spec) || !layer[l].begin(spec, bench::VRATE, 1)) {
-        if (why) *why = "a layer of the voice doesn't press";
-        return false;
-      }
-    }
+    if (!cells.begin(voice_cells::BYTECODE, sizeof(voice_cells::BYTECODE), voice_cells::LAYERS, LAYERS, bench::VRATE, why)) return false;
+    for (int k = 0; k < KNOBS; ++k) cells.knob(k, KNOB_LAYER[k], KNOB_CELL[k]);
     voiceReady = true;
     macros(Macros{});
     return true;
@@ -112,7 +97,7 @@ public:
     bent = semitones;
     for (int v = 0; v < instrument::VOICES; ++v)
       if (pitch[v] >= 0) pad.voice[v].setNote(pitch[v] + bent, spread());
-    for (auto& l : layer) l.bend(bent);
+    cells.bend(bent);
   }
 
   // (the knobs turned at the next block, one at a time: see turnKnobs)
@@ -120,6 +105,7 @@ public:
     const bool respread = std::fabs(m.glow - macro.glow) > 0.004f, reweigh = std::fabs(m.weight - macro.weight) > 0.004f;
     macro = m;
     airReverb();
+    cells.turn(0, macro.bloom), cells.turn(1, macro.grit), cells.turn(2, macro.glow);
     for (int v = 0; v < instrument::VOICES; ++v) {
       if (respread && pitch[v] >= 0) pad.voice[v].setNote(pitch[v] + bent, spread());
       if (reweigh && pitch[v] >= 0) pad.voice[v].setLevel(lvl[v] * tilt(v), tau[v]);
@@ -171,7 +157,7 @@ public:
       const uint64_t t0 = clock ? clock() : 0;
       drums.render(half, m);
       if (clock) percUsSum = percUsSum + static_cast<uint32_t>(clock() - t0);
-      if (voiceReady) turnKnobs(), renderVoice(half, m);
+      if (voiceReady) renderVoice(half, m);
     });
   }
 
@@ -179,7 +165,7 @@ public:
   uint64_t (*clock)() = nullptr;
   volatile uint32_t voiceUsSum = 0;  // the voice's time since the host last cleared it
   volatile uint32_t percUsSum = 0;   // the percussion's
-  volatile uint32_t presses = 0;     // the voice's notes pressed so far
+  uint32_t presses() const { return cells.presses; }  // the voice's notes pressed so far
 
   static constexpr int GRAINS = 12;  // sounding at once: a generation's eight, and the last ones' tails
   bench::Pad<instrument::VOICES> pad;
@@ -198,10 +184,7 @@ private:
   struct Slot {
     int target = -1;  // the target it plays (-1: free)
     float pitch = 0;
-    int key[LAYERS] = {};
   };
-
-  double seconds() const { return static_cast<double>(frames) / bench::VRATE; }
 
   // The macros' reach beyond the voice's knobs, each 1 (or 0) at its default
   float glowGain() const { return 0.4f + 2.0f * macro.glow; }                      // the glass's and grains' level
@@ -234,24 +217,15 @@ private:
   void letGo(int s) {
     Slot& sl = slot[s];
     if (sl.target < 0) return;
-    const double at = seconds();
-    for (int l = 0; l < LAYERS; ++l)
-      if (sl.key[l]) layer[l].release(sl.key[l], at);
+    cells.release(s);
     sl.target = -1;
   }
 
   void pressSlot(int s, int v, const instrument::Target& t) {
     Slot& sl = slot[s];
     sl.target = v, sl.pitch = t.pitch;
-    const double at = seconds(), freq = 440.0 * std::pow(2.0, (t.pitch - 69.0) / 12.0);
     const float lv = t.level * (hasMood ? moodNow.level : 1.0f);
-    for (int l = 0; l < LAYERS; ++l) {
-      mc::cells::Pressed n = note[l];
-      n.at = at, n.freq = freq * (note[l].freq / note[0].freq);  // (each layer at its own octave over the body)
-      n.level = lv * lv;
-      sl.key[l] = layer[l].press(n);
-    }
-    presses = presses + 1;
+    cells.press(s, t.pitch, lv * lv);
   }
 
   // The loudest targets on the voice: a slot keeps its target while it sounds at its pitch; a free slot takes the
@@ -279,47 +253,21 @@ private:
       pressSlot(s, best, t[best]);
     }
     // (tails beyond TAILS faded out quickly: a key's change moves every note at once, and each tail rings 5 s)
-    for (auto& l : layer) l.choke(static_cast<size_t>(voiceNotes + TAILS), 0.04);
-  }
-
-  // The knob furthest from its macro turned, at most one each TURN_GAP: a turn relays every note it touches, and a ray
-  // dragged or the field's pull would ask for one a block. Every few seconds, the layers' history let go.
-  void turnKnobs() {
-    const double at = seconds();
-    if (at - lastTurn < TURN_GAP) return;
-    const float want[KNOBS] = {macro.bloom, macro.grit, macro.glow};
-    int far = -1;
-    for (int k = 0; k < KNOBS; ++k)
-      if (std::fabs(want[k] - turned[k]) >= 0.01f && (far < 0 || std::fabs(want[k] - turned[k]) > std::fabs(want[far] - turned[far]))) far = k;
-    if (far >= 0) {
-      layer[KNOB_LAYER[far]].knob(KNOB_CELL[far], want[far], at);
-      turned[far] = want[far];
-      lastTurn = at;
-    }
-    if (at - lastForget >= FORGET_GAP) {
-      for (auto& l : layer) l.forget();
-      lastForget = at;
-    }
+    cells.choke(static_cast<size_t>(voiceNotes + TAILS));
   }
 
   // m frames of the voice at VRATE, mono, onto both channels of `half`
   VOX_HOT void renderVoice(float* __restrict half, size_t m) {
     const uint64_t t0 = clock ? clock() : 0;
-    float* b = scratch;
     const float share[LAYERS] = {BODY, SUB * macro.weight, GLASS * glowGain()};
-    std::memset(sum, 0, m * sizeof(float));
-    for (int l = 0; l < LAYERS; ++l) {
-      layer[l].render(b, static_cast<long>(m));
-      const float g = share[l] * VOICE_GAIN;
-      for (size_t i = 0; i < m; ++i) sum[i] += g * b[i];
-    }
+    for (int l = 0; l < LAYERS; ++l) cells.mix(l, share[l] * VOICE_GAIN);
+    cells.render(sum, m);
     const float d = drive();
     if (d > 0) {  // grit: a soft clip, x (1 + d) / (1 + d |x|), its quiet gain (1 + d)^0.2
       const float pre = 1.0f + d, post = std::pow(pre, -0.8f) / (1.0f + d / 7.0f);  // (and the body's resonance, louder, evened)
       for (size_t i = 0; i < m; ++i) sum[i] = post * pre * sum[i] / (1.0f + d * std::fabs(sum[i]));
     }
     for (size_t i = 0; i < m; ++i) half[2 * i] += sum[i], half[2 * i + 1] += sum[i];
-    frames += m;
     if (clock) voiceUsSum = voiceUsSum + static_cast<uint32_t>(clock() - t0);
   }
 
@@ -332,14 +280,10 @@ private:
   static constexpr int KNOBS = 3;
   static constexpr int KNOB_LAYER[KNOBS] = {0, 0, 2};
   static constexpr const char* KNOB_CELL[KNOBS] = {"bloom", "grit", "glow"};
-  static constexpr double TURN_GAP = 0.05, FORGET_GAP = 3;
-  float turned[KNOBS] = {-1, -1, -1};
-  double lastTurn = -1, lastForget = 0;
-  mc::cells::render::Synth layer[LAYERS];
-  mc::cells::Pressed note[LAYERS];
+  // the voice: vox.cells' three layers, a note for each slot, bloom/grit/glow its knobs (lib microcell/cells/voice.h)
+  mc::cells::Voice<LAYERS, MAX_NOTES, KNOBS, MAX_BLOCK / 2> cells;
   Slot slot[MAX_NOTES];
-  uint64_t frames = 0;
-  float scratch[MAX_BLOCK / 2], sum[MAX_BLOCK / 2];
+  float sum[MAX_BLOCK / 2];
   static constexpr float GRAIN_GAIN = 0.3f, PULSE_GAIN = 0.8f, PERC_GAIN = 0.5f;
   float pitch[instrument::VOICES] = {};
   float cutoff[instrument::VOICES] = {};

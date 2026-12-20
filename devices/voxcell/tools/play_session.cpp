@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
   }
   const double took = static_cast<double>(engine.clock() - began);
   std::printf("%s: %u voice notes pressed (%d at most), the voice %.1f%% of the sound's time on this computer (%.1f ms a second of sound)\n", mood.c_str(),
-              static_cast<unsigned>(engine.presses), engine.notesOfVoice(), 100.0 * engine.voiceUsSum / took, took / 1000.0 / seconds);
+              static_cast<unsigned>(engine.presses()), engine.notesOfVoice(), 100.0 * engine.voiceUsSum / took, took / 1000.0 / seconds);
   const std::string wav = dir + (argc > 4 ? "/session-" + mood + "-" + argv[4] + ".wav" : argc > 2 ? "/session-" + mood + ".wav" : "/session.wav");
   FILE* out = std::fopen(wav.c_str(), "wb");
   if (!out) return 1;

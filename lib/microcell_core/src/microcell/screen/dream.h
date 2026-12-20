@@ -2,14 +2,16 @@
 #include <cmath>
 #include <cstdint>
 
-// vox-cell's dream: what the empty screen shows while nobody plays (and at the boot), never the field's cells, so
-// nothing on it looks as if it should sound. An endless zoom into a field of coloured tiles, each filled with a
-// pattern of its own (checks, stripes, nested squares, diagonals, scattered dots, gradients, crosses) of tiles
-// smaller still: as one tile grows to fill the screen, its pattern's tiles dissolve out of its colour one by one (a ripple from its middle and a scatter, each swinging round the colour wheel on the way), the whole palette turning slowly, and the
-// zoom goes on into one of them, level after level. A touch slows it to a stop at the depth it reached; idle
-// again, it goes on from there. Pure: the host calls update() each frame and paint() for each part of the
-// screen it redraws, into anything with fillRect(x, y, w, h, rgb565).
-namespace voxcell::dream {
+// A dream: what an instrument's empty screen shows while nobody plays (vox-cell's idle screen and boot, where it
+// began), never the instrument's own cells, so nothing on it looks as if it should sound. An endless zoom into a
+// field of coloured tiles, each filled with a pattern of its own (checks, stripes, nested squares, diagonals,
+// scattered dots, gradients, crosses) of tiles smaller still: as one tile grows to fill the screen, its pattern's
+// tiles dissolve out of its colour one by one (a ripple from its middle and a scatter, each swinging round the
+// colour wheel on the way), the whole palette turning slowly, and the zoom goes on into one of them, level after
+// level. A touch slows it to a stop at the depth it reached; idle again, it goes on from there. Pure: the host
+// calls update() each frame and paint() for each part of the screen it redraws, into anything with
+// fillRect(x, y, w, h, rgb565).
+namespace mc::screen::dream {
 
 static constexpr int G = 6;          // tiles a side, at every level
 static constexpr int KINDS = 7;      // the patterns
@@ -177,4 +179,4 @@ public:
   }
 };
 
-}  // namespace voxcell::dream
+}  // namespace mc::screen::dream

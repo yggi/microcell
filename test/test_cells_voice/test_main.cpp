@@ -1,0 +1,102 @@
+#include <unity.h>
+
+#include <cmath>
+#include <vector>
+
+#define MC_CELLS_FAST 1  // as voxcell builds it: choke acts only there
+#include <microcell/cells/voice.h>
+
+#include "vox.h"
+
+void setUp() {}
+void tearDown() {}
+
+using Voice = mc::cells::Voice<3, 4, 2, 64>;
+
+static float rms(Voice& v, double seconds) {
+  float buf[64], sum = 0;
+  long n = 0;
+  for (long f = 0; f < static_cast<long>(seconds * 24000); f += 64, n += 64) {
+    v.render(buf, 64);
+    for (float x : buf) sum += x * x;
+  }
+  return std::sqrt(sum / static_cast<float>(n));
+}
+
+// The rms of the signal's steps: what a lowpass opening raises
+static float edge(Voice& v, double seconds) {
+  float buf[64], last = 0, sum = 0;
+  long n = 0;
+  for (long f = 0; f < static_cast<long>(seconds * 24000); f += 64, n += 64) {
+    v.render(buf, 64);
+    for (float x : buf) sum += (x - last) * (x - last), last = x;
+  }
+  return std::sqrt(sum / static_cast<float>(n));
+}
+
+void test_a_voice_reads_its_bytecode_and_refuses_garbage() {
+  static Voice v;
+  TEST_ASSERT_TRUE(v.begin(vox::BYTECODE, sizeof(vox::BYTECODE), vox::LAYERS, 3, 24000));
+  static Voice bad;
+  const uint8_t junk[] = {1, 2, 3, 4};
+  const char* why = nullptr;
+  TEST_ASSERT_FALSE(bad.begin(junk, sizeof(junk), vox::LAYERS, 3, 24000, &why));
+  TEST_ASSERT_NOT_NULL(why);
+  float buf[64];
+  bad.render(buf, 64);  // silent, not broken
+  TEST_ASSERT_EQUAL_FLOAT(0, buf[0]);
+}
+
+void test_notes_sound_and_fall_silent_when_let_go() {
+  static Voice v;
+  v.begin(vox::BYTECODE, sizeof(vox::BYTECODE), vox::LAYERS, 3, 24000);
+  TEST_ASSERT_TRUE(rms(v, 0.1) == 0);
+  v.press(0, 60, 0.5f), v.press(1, 67, 0.5f);
+  TEST_ASSERT_EQUAL_INT(2, v.holding());
+  TEST_ASSERT_TRUE(rms(v, 1.0) > 0.01f);
+  v.release(0), v.release(1);
+  TEST_ASSERT_EQUAL_INT(0, v.holding());
+  rms(v, 6.0);  // vox's releases: 2 to 2.5 s
+  TEST_ASSERT_TRUE(rms(v, 0.2) < 1e-4f);
+}
+
+void test_a_layers_share_and_a_knob_change_the_sound() {
+  static Voice a, b;
+  for (Voice* v : {&a, &b}) {
+    v->begin(vox::BYTECODE, sizeof(vox::BYTECODE), vox::LAYERS, 3, 24000);
+    v->knob(0, 0, "bloom");
+    v->turn(0, 0.4f);
+    v->press(0, 57, 0.6f);
+  }
+  const float same = rms(a, 0.5), also = rms(b, 0.5);
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, same, also);  // the same, sample for sample
+  b.mix(0, 0);  // the body out (sub waits on weight): in lockstep, since the attack still rises
+  float lessA = 0, lessB = 0;
+  for (int k = 0; k < 20; ++k) lessA += rms(a, 0.025), lessB += rms(b, 0.025);
+  TEST_ASSERT_TRUE(lessB < lessA);
+  b.mix(0, 1);
+  b.turn(0, 1.0f);  // bloom open: the body brighter, louder through its filter
+  rms(a, 0.2), rms(b, 0.2);
+  const float ea = edge(a, 0.5), eb = edge(b, 0.5);
+  TEST_ASSERT_TRUE(eb > 1.2f * ea);  // 0.0059 -> 0.0076 here
+}
+
+void test_tails_past_the_held_notes_are_choked() {
+  static Voice v;
+  v.begin(vox::BYTECODE, sizeof(vox::BYTECODE), vox::LAYERS, 3, 24000);
+  for (int k = 0; k < 4; ++k) v.press(k % 4, 48 + 5 * k, 0.5f), rms(v, 0.1);
+  for (int k = 0; k < 4; ++k) v.release(k);
+  v.choke(0);  // no tails at all
+  rms(v, 0.1);
+  TEST_ASSERT_TRUE(rms(v, 0.1) < 1e-4f);
+  TEST_ASSERT_EQUAL_UINT32(4, v.presses);
+}
+
+int main() {
+  UNITY_BEGIN();
+  RUN_TEST(test_a_voice_reads_its_bytecode_and_refuses_garbage);
+  RUN_TEST(test_notes_sound_and_fall_silent_when_let_go);
+  RUN_TEST(test_a_layers_share_and_a_knob_change_the_sound);
+  RUN_TEST(test_tails_past_the_held_notes_are_choked);
+  return UNITY_END();
+}
