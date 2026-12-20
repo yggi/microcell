@@ -37,6 +37,10 @@ The clock: the RX8130 keeps two BCD digits of the year, and after its backup ran
 
 Not yet: the DIN ins (Port A RX, M5-Bus G7) and the music cable's input do nothing in the brain; the clock pulse on G16 is the test's alone. The brain, its face, sets and the app ran on a Tab5 on 2026-12-15; the Sound and Tone pages, the faders, the performance pads, the keyboard and the Steps, Euclid and Cells pages have not yet.
 
+## Engines
+
+fifth's own sound will come from engines it runs, chip and the cells interpreter, reached by route as the gear on its cables is ([plan](https://claude.ai/artifact/D5VUxiGTG6FwKNf6GAPoGX)). The library's `engine/` holds what they share: an engine's interface, a port the voices send to (each message stamped with the frame it is due at and queued for the audio task), and the stage that renders up to four engines, applies each message at its frame and mixes them to stereo. `src/audio.h` runs the stage on core 1 and streams it through M5Unified's speaker. Only the hardware test plays it so far; the brain's routes to chip and cells come next.
+
 ## Build and flash
 
 ```bash
@@ -74,6 +78,7 @@ Tap a check on the left to open it. Checks marked *yours* wait for your **Pass**
 | MIDI in (UART) | messages on Port A (Unit MIDI) or the M5-Bus in, counted, the last shown | auto: one message; *Swap Port A* |
 | MIDI out (UART) | a C4 note on bus A, B and C at once | yours; *Send note* |
 | Timing under load | a 1 ms tick's worst and mean lateness while the screen redraws every frame; 24 ppqn pulses at 120 bpm on G16 | auto after 10 s: pass under 500 µs, otherwise fail |
+| Engines' audio | the library's engine stage (`microcell/engine/`) on its own task on core 1, the test engine in its first slot played through a port, a chord changed every 2 s, streamed at 48 kHz in blocks of 128 frames to the ES8388 while the screen redraws every frame; gaps, late messages, clipped samples and the render's load | auto after 60 s: pass with no gap, nothing late and the worst block under half its time; *Restart* |
 
 ### The USB-A host and hubs
 
