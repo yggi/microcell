@@ -52,6 +52,7 @@ struct Mood {
   grains::Kind kind;  // what they ring like (a pluck in the lower two bands where it is Bell: see births())
   float shimmer;      // the reverb's octave-up feedback
   float pulse;        // the breath's thump at its loudest, 0 to 1
+  bool carve;         // a rule that settles into a still maze: a hold digs round the finger, a spawn blasts a hole
 };
 static constexpr uint16_t B(int a, int b = -1, int c = -1, int d = -1, int e = -1) {
   return static_cast<uint16_t>((a >= 0 ? 1u << a : 0) | (b >= 0 ? 1u << b : 0) | (c >= 0 ? 1u << c : 0) | (d >= 0 ? 1u << d : 0) |
@@ -59,15 +60,15 @@ static constexpr uint16_t B(int a, int b = -1, int c = -1, int d = -1, int e = -
 }
 static constexpr Mood MOODS[] = {
     // Conway's Life: drones, pulses, melodies; glass grains
-    {"garden", B(3), B(2, 3), 0.0f, 1.0f, 1.0f, 0.90f, 0.50f, 0.45f, grains::Kind::Glass, 0.2f, 0.6f},
+    {"garden", B(3), B(2, 3), 0.0f, 1.0f, 1.0f, 0.90f, 0.50f, 0.45f, grains::Kind::Glass, 0.2f, 0.6f, false},
     // HighLife: replicators, longer echoes
-    {"tide", B(3, 6), B(2, 3), -0.05f, 0.9f, 1.5f, 0.93f, 0.60f, 0.35f, grains::Kind::Glass, 0.3f, 0.5f},
+    {"tide", B(3, 6), B(2, 3), -0.05f, 0.9f, 1.5f, 0.93f, 0.60f, 0.35f, grains::Kind::Glass, 0.3f, 0.5f, false},
     // a maze: deep held drones, few grains
-    {"moss", B(3), B(1, 2, 3, 4, 5), -0.15f, 0.8f, 2.5f, 0.92f, 0.45f, 0.15f, grains::Kind::Bell, 0.1f, 0.7f},
+    {"moss", B(3), B(1, 2, 3, 4, 5), -0.15f, 0.8f, 2.5f, 0.92f, 0.45f, 0.15f, grains::Kind::Bell, 0.1f, 0.7f, true},
     // Seeds: no pad, bells and plucks only
-    {"rain", B(2), 0, 0.25f, 0.0f, 0.25f, 0.88f, 0.65f, 0.6f, grains::Kind::Bell, 0.25f, 0.0f},
+    {"rain", B(2), 0, 0.25f, 0.0f, 0.25f, 0.88f, 0.65f, 0.6f, grains::Kind::Bell, 0.25f, 0.0f, false},
     // Diamoeba: swelling chords
-    {"coral", B(3, 5, 6, 7, 8), B(5, 6, 7, 8), 0.05f, 0.85f, 1.8f, 0.91f, 0.55f, 0.3f, grains::Kind::Glass, 0.15f, 0.6f},
+    {"coral", B(3, 5, 6, 7, 8), B(5, 6, 7, 8), 0.05f, 0.85f, 1.8f, 0.91f, 0.55f, 0.3f, grains::Kind::Glass, 0.15f, 0.6f, false},
 };
 static constexpr int MOOD_COUNT = sizeof(MOODS) / sizeof(MOODS[0]);
 
@@ -108,15 +109,17 @@ struct Events {
 };
 
 // What a gesture just did, for the device to say on screen
-enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw, Clear, Drums };
+enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw, Clear, Drums, Seed, Draw };
 // Each one's gesture and its effect, as the screen and the README name them
 struct DidName {
   const char *gesture, *effect;
 };
 inline constexpr DidName DID_NAMES[] = {
-    {"", ""}, {"double tap", "spawn"}, {"hold", "paint"}, {"spread", "tempo"}, {"twist", "key"},
-    {"swipe", "exhale"}, {"palm", "freeze"}, {"palm", "thaw"}, {"double swipe", "clear"}, {"rhythm", "drums"},
+    {"", ""},           {"Double Tap", "Spawn"},  {"Hold", "Paint"},   {"Spread", "Tempo"},
+    {"Twist", "Key"},   {"Swipe", "Exhale"},      {"Palm", "Freeze"},  {"Palm", "Thaw"},
+    {"Double Swipe", "Clear"}, {"Tap a Beat", "Drums"}, {"Tap", "Seed"}, {"Drag", "Draw"},
 };
+static constexpr int DIDS = sizeof(DID_NAMES) / sizeof(DID_NAMES[0]);
 
 // A finger on the field as the instrument reads it, for the device to draw: where, in which colour,
 // whether it holds (a living brush) and how hard, and whether it is part of a hand's gesture
@@ -147,7 +150,8 @@ public:
   static constexpr int DOUBLE_TAP_SLOP = 64;
   static constexpr int TAP_SLOP = 20;              // pixels a tap may move (the GT911 reads a quick tap a little apart)
   static constexpr uint32_t HOLD_MS = 300;         // still this long: a hold
-  static constexpr uint32_t FREEZE_MS = 2000;      // five fingers held this long freeze the field
+  static constexpr uint32_t FREEZE_MS = 1200;      // four fingers or more held this long freeze the field (a palm)
+  static constexpr int PALM = 4;
   static constexpr int SWIPE = 80;                 // pixels three fingers travel to exhale
   // Finger drumming: three taps whose gaps agree within BEAT_AGREE, BEAT_MIN_MS to BEAT_MAX_MS apart, start it
   static constexpr uint32_t BEAT_MIN_MS = 150, BEAT_MAX_MS = 1500;
@@ -381,6 +385,8 @@ public:
     generationMs = static_cast<uint32_t>(MAX_GENERATION_MS * std::pow(static_cast<float>(MIN_GENERATION_MS) / MAX_GENERATION_MS, v) + 0.5f);
   }
 
+  // A cell alive in a colour (a degree), as it was drawn: the boot's icon
+  void place(int col, int row, uint8_t degree) { set((col % COLS + COLS) % COLS, (row % ROWS + ROWS) % ROWS, degree % scale.count); }
   // A note's MIDI pitch: its degree in its band
   float pitchOf(int note) const {
     const int degree = note / BANDS, band = note % BANDS;
@@ -427,6 +433,10 @@ private:
         const int c = cellAt(t.x, t.y);
         if (c < 0) continue;
         static constexpr int PLUS[5][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        if (MOODS[moodIndex].carve)  // in a maze, the finger digs: the 5 x 5 round it (but its corners) cleared
+          for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx)
+              if (std::abs(dx) + std::abs(dy) < 4) life.state[cellOf(c % COLS + dx, c / COLS + dy)] = 0;
         for (auto& d : PLUS) set((c % COLS + d[0] + COLS) % COLS, (c / COLS + d[1] + ROWS) % ROWS, t.colour, false);
       }
     for (int i = 0; i < CELLS; ++i)
@@ -568,7 +578,7 @@ private:
         t.holding = true, t.hx = f[k].x, t.hy = f[k].y, told(Did::Brush, f[k].x, f[k].y);
         any |= stroke(t, f[k].x, f[k].y);
       }
-      if (!t.holding && !t.dragging && far) t.dragging = true;
+      if (!t.holding && !t.dragging && far) t.dragging = true, told(Did::Draw, f[k].x, f[k].y);
       if (t.holding) {
         // a held finger moved up or down steps its colour, a scale step a cell of travel
         const int steps = (t.hy - f[k].y) / CELL;
@@ -646,6 +656,7 @@ private:
     } else {
       plant(t.x0, t.y0, t.colour);
       lastTapAt = now, lastTapX = t.x0, lastTapY = t.y0;
+      told(Did::Seed, t.x0, t.y0);
     }
     return true;
   }
@@ -912,7 +923,7 @@ private:
           told(Did::Exhale, cx0, cy0);
         }
       }
-      if (count == 5 && !froze && !swiped && moved < SWIPE / 2 && now - gestureAt >= FREEZE_MS)
+      if (count >= PALM && !froze && !swiped && moved < SWIPE / 2 && now - gestureAt >= FREEZE_MS)
         froze = true, frozen = !frozen, any = true, told(frozen ? Did::Freeze : Did::Thaw);
     }
     return any;
@@ -944,8 +955,9 @@ private:
     const int sx = cx < COLS / 2 ? -1 : 1, sy = cy < ROWS / 2 ? -1 : 1;  // its heading
     // the glider heading down and right: .#. / ..# / ###; mirrored for the other headings
     static constexpr int CELLS_OF[5][2] = {{0, -1}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}};
-    for (int dy = -1; dy <= 1; ++dy)
-      for (int dx = -1; dx <= 1; ++dx) life.state[((cy + dy + ROWS) % ROWS) * COLS + (cx + dx + COLS) % COLS] = 0;
+    const int hole = MOODS[moodIndex].carve ? 3 : 1;  // a maze's spawn blasts a 7 x 7 hole for it
+    for (int dy = -hole; dy <= hole; ++dy)
+      for (int dx = -hole; dx <= hole; ++dx) life.state[((cy + dy + ROWS) % ROWS) * COLS + (cx + dx + COLS) % COLS] = 0;
     for (auto& d : CELLS_OF) set((cx + sx * d[0] + COLS) % COLS, (cy + sy * d[1] + ROWS) % ROWS, colour);
   }
 

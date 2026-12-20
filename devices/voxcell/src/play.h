@@ -153,6 +153,7 @@ struct Play {
     }
     doing = IDLE;
     if (midi) midiIn();
+    boot(now, k > 0);
     if (in.update(field, k, now)) publish();
     ring(in.takeEvents(), now);
     if (midi) midiDue(now);
@@ -478,12 +479,31 @@ private:
   static constexpr uint32_t IDLE_MS = 12000, DEMO_MS = 2600, DEMO_GAP_MS = 1000;
   static constexpr int QUIET = 40;
   const char* hint = nullptr;
+  // A gesture the field recognised is named while it plays out (CAPTION_MS): its gesture and its effect
+  static constexpr uint32_t CAPTION_MS = 1400;
+  char caption[40] = {};
+  int captionSeen = 0;
+  uint32_t captionAt = 0;
   void hints(uint32_t now, bool touching) {
     if (touching) idleSince = now;  // 0 until the first touch: the start is idle
-    if (rings.open() != rings::Corner::None) {
+    if (booting()) {
+      hint = nullptr;
+      return;
+    }
+    if (rings.open() != rings::Corner::None) {  // the item under the finger, else what the corner holds
+      static const char* const HOLDS[] = {"", "Voice", "Scale - Drums", "Sound", "Scenes"};
       const int h = rings.hotItem();
-      hint = h >= 0 ? rings.items()[h].label : nullptr;
+      hint = h >= 0 ? rings.items()[h].label : HOLDS[static_cast<int>(rings.open())];
       demoAt = 0;
+      return;
+    }
+    if (in.didVersion != captionSeen) {
+      captionSeen = in.didVersion, captionAt = now;
+      const instrument::DidName& dn = instrument::DID_NAMES[static_cast<int>(in.did)];
+      std::snprintf(caption, sizeof(caption), "%s - %s", dn.gesture, dn.effect);
+    }
+    if (in.did != instrument::Did::None && now - captionAt < CAPTION_MS) {
+      demoAt = 0, hint = caption;
       return;
     }
     const bool idle = !touching && (!idleSince || now - idleSince >= IDLE_MS) && in.field.alive < QUIET;
@@ -495,6 +515,48 @@ private:
     hint = now - demoAt < DEMO_MS ? DEMOS[demo].word : nullptr;
   }
 
+  // The boot: the device's icon (devices/voxcell/device.md's) grows on the field cell by cell from its middle
+  // (BOOT_GROW_MS) under the title and "a microcell", held still; at BOOT_LIVE_MS the field comes alive and
+  // the icon plays out as Life; the title fades by BOOT_MS. A touch ends it at once.
+  static constexpr uint32_t BOOT_GROW_MS = 1500, BOOT_LIVE_MS = 2600, BOOT_MS = 3600;
+  static constexpr const char* ICON[16] = {
+      "################", "#xxxxxxxxxxxxxx#", "#x++xxxxxxxooxx#", "#x++xxxxxxxooxx#", "#xxxxx--xxxxxxx#", "#xxxx----xxxxxx#",
+      "#xxxxx--xxxx++x#", "#xxxxxxxxxxx++x#", "#xoox++xxxxxxxx#", "#xooxx++xxx--xx#", "#xxxxxx++xx--xx#", "#xxxxxxxxxxxxxx#",
+      "#xx--xxxxoo++xx#", "#xx--xxxxoo++xx#", "#xxxxxxxxxxxxxx#", "################"};
+  struct BootCell {
+    uint8_t col, row, degree;
+  };
+  BootCell bootCells[256];
+  int bootCount = 0, bootShown = 0;
+  uint32_t bootAt = 0;
+  bool bootDone = false;
+  bool booting() const { return !bootDone; }
+  void bootIcon() {
+    bootCount = 0;
+    for (int r = 0; r < 16; ++r)
+      for (int c = 0; c < 16; ++c) {
+        const char ch = ICON[r][c];
+        if (ch == 'x' || ch == '.') continue;  // the icon's ground: empty field
+        const uint8_t degree = ch == '#' ? 0 : ch == '+' ? 2 : ch == 'o' ? 4 : 1;
+        bootCells[bootCount++] = {static_cast<uint8_t>(c + 4), static_cast<uint8_t>(r + 2), degree};
+      }
+    const auto dist = [](const BootCell& b) {
+      const float dx = b.col - 11.5f, dy = b.row - 9.5f;
+      return dx * dx + dy * dy;
+    };
+    for (int i = 1; i < bootCount; ++i)  // nearest the middle first
+      for (int j = i; j > 0 && dist(bootCells[j]) < dist(bootCells[j - 1]); --j) std::swap(bootCells[j], bootCells[j - 1]);
+  }
+  void boot(uint32_t now, bool touched) {
+    if (bootDone) return;
+    if (!bootAt) bootAt = now, in.frozen = true, bootIcon();
+    const uint32_t t = now - bootAt;
+    const int want = touched || t >= BOOT_GROW_MS ? bootCount : static_cast<int>(static_cast<int64_t>(bootCount) * t / BOOT_GROW_MS);
+    for (; bootShown < want; ++bootShown) in.place(bootCells[bootShown].col, bootCells[bootShown].row, bootCells[bootShown].degree);
+    if (touched || t >= BOOT_LIVE_MS) in.frozen = false;
+    if (touched || t >= BOOT_MS) bootDone = true;
+  }
+
   // A demo: a ghost hand of n fingers moving from one place to another (two or more on a line `span`
   // apart, turned `turn` degrees), each finger a ring; `taps` quick touches instead of a held one
   struct Demo {
@@ -503,16 +565,19 @@ private:
     int16_t x0, y0, x1, y1, span0, span1, turn0, turn1;
   };
   static constexpr Demo DEMOS[] = {
-      {"tap - seed", 1, 1, 240, 260, 240, 260, 0, 0, 0, 0},
-      {"drag - draw, hurry", 1, 0, 120, 300, 360, 220, 0, 0, 0, 0},
-      {"hold - paint", 1, 0, 240, 300, 240, 300, 0, 0, 0, 0},
-      {"double tap - spawn", 1, 2, 300, 200, 300, 200, 0, 0, 0, 0},
-      {"spread - tempo, bend", 2, 0, 240, 260, 240, 260, 80, 220, 0, 0},
-      {"twist - key", 2, 0, 240, 260, 240, 260, 160, 160, 0, 60},
-      {"swipe - exhale (twice: clear)", 3, 0, 240, 160, 240, 360, 160, 160, 0, 0},
-      {"palm - freeze", 5, 0, 240, 260, 240, 260, 240, 240, 0, 0},
-      {"corner - settings", 1, 0, 36, 444, 36, 444, 0, 0, 0, 0},
-      {"tap a beat - drums", 1, 3, 120, 360, 120, 360, 0, 0, 0, 0},
+      {"Tap - Seed", 1, 1, 240, 260, 240, 260, 0, 0, 0, 0},
+      {"Drag - Draw, Hurry", 1, 0, 120, 300, 360, 220, 0, 0, 0, 0},
+      {"Hold - Paint", 1, 0, 240, 300, 240, 300, 0, 0, 0, 0},
+      {"Double Tap - Spawn", 1, 2, 300, 200, 300, 200, 0, 0, 0, 0},
+      {"Spread - Tempo, Bend", 2, 0, 240, 260, 240, 260, 80, 220, 0, 0},
+      {"Twist - Key", 2, 0, 240, 260, 240, 260, 160, 160, 0, 60},
+      {"Swipe - Exhale (twice: Clear)", 3, 0, 240, 160, 240, 360, 160, 160, 0, 0},
+      {"Palm - Freeze", 4, 0, 240, 260, 240, 260, 220, 220, 0, 0},
+      {"Tap a Beat - Drums", 1, 3, 120, 360, 120, 360, 0, 0, 0, 0},
+      {"Corners - Voice", 1, 0, 36, 36, 36, 36, 0, 0, 0, 0},
+      {"Corners - Scale, Drums", 1, 0, 444, 36, 444, 36, 0, 0, 0, 0},
+      {"Corners - Sound", 1, 0, 36, 444, 36, 444, 0, 0, 0, 0},
+      {"Corners - Scenes", 1, 0, 444, 444, 444, 444, 0, 0, 0, 0},
   };
   static constexpr int DEMO_COUNT = sizeof(DEMOS) / sizeof(DEMOS[0]);
 
@@ -556,8 +621,8 @@ private:
     const bool hold = dm.n == 1 && dm.x0 == dm.x1 && dm.y0 == dm.y1;
     for (int i = 0; i < dm.n && markCount < MARKS; ++i) {
       float px = x, py = y;
-      if (dm.n == 5) {  // a palm: five round the middle
-        const float a = (i * 50 - 190) / 57.2957795f;
+      if (dm.n >= 4) {  // a palm: four round the middle
+        const float a = (i * 60 - 180) / 57.2957795f;
         px += span / 2 * std::cos(a), py += span / 2 * std::sin(a) * 0.8f;
       } else if (dm.n > 1) {
         const float along = span * (static_cast<float>(i) / (dm.n - 1) - 0.5f);
@@ -608,9 +673,9 @@ private:
   // happened, fading over GESTURE_MS. A dot it lights is wantDot's 0x80 | kind << 3 | level.
   static constexpr uint32_t GESTURE_MS = 1400;
   // A drum's wave lights dots in its corner's colour (the kinds after the gestures')
-  static constexpr int DIDS = 10, GESTURES = DIDS + 4;  // instrument::Did's, then perc::Corner's
-  static constexpr uint32_t GESTURE_RGB[GESTURES] = {0,        0x7CF29A, 0xF2B45A, 0x5AD6F2, 0xB98CF2, 0xDCE8FF, 0x9CD8FF,
-                                                     0xFF9C6A, 0xFF5A78, 0xFFD25A, 0xFF6A5A, 0xF2E6C8, 0x7CE0FF, 0xB0F27C};
+  static constexpr int DIDS = instrument::DIDS, GESTURES = DIDS + 4;  // instrument::Did's, then perc::Corner's
+  static constexpr uint32_t GESTURE_RGB[GESTURES] = {0,        0x7CF29A, 0xF2B45A, 0x5AD6F2, 0xB98CF2, 0xDCE8FF, 0x9CD8FF, 0xFF9C6A,
+                                                     0xFF5A78, 0xFFD25A, 0x9CF2C8, 0x7CB8F2, 0xFF6A5A, 0xF2E6C8, 0x7CE0FF, 0xB0F27C};
   int gestureDX = 0, gestureDY = 0;
   uint16_t gestureColour[GESTURES][DOT_LEVELS] = {};
   int gestureSeen = 0;
@@ -643,7 +708,7 @@ private:
           x0 = std::min(x, x2) - m, x1 = std::max(x, x2) + m, y0 = std::min(y, y2) - m, y1 = std::max(y, y2) + m;
           return;
         }
-        case Text: x0 = x - r - 2, x1 = x + r + 2, y0 = y - 16, y1 = y + 16; return;
+        case Text: x0 = x - r - 2, x1 = x + r + 2, y0 = y - 20, y1 = y + 20; return;
         case Thumb: x0 = x - instrument::COLS, x1 = x + instrument::COLS, y0 = y - instrument::ROWS, y1 = y + instrument::ROWS; return;
         default: x0 = x - r - 2, x1 = x + r + 2, y0 = y - r - 2, y1 = y + r + 2; return;
       }
@@ -805,6 +870,28 @@ private:
   void overlay(lgfx::LGFX_Device& d, uint32_t now) {
     shapeCount = 0;
     ringShapes();
+    if (booting()) {  // the title under the icon, fading in and out
+      const uint32_t t = now - bootAt;
+      const float in0 = std::min(1.0f, std::max(0.0f, (static_cast<float>(t) - 300.0f) / 600.0f));
+      const float out = std::min(1.0f, std::max(0.0f, static_cast<float>(BOOT_MS - t) / 800.0f));
+      const auto grey = [&](float k, int to) {
+        const auto ch = [&](int shift) {
+          const int g = (look::GROUND >> shift) & 0xFF;
+          return static_cast<uint8_t>(g + (to - g) * k);
+        };
+        return lgfx::color565(ch(16), ch(8), ch(0));
+      };
+      const float k = in0 * out;
+      if (k > 0) {
+        Shape& title = add(Shape::Text, grey(k, 0xF0));
+        d.setFont(&fonts::Orbitron_Light_32);
+        title.x = board::W / 2, title.y = 404, title.r = static_cast<int16_t>(d.textWidth("Vox-Cell") / 2 + 1), title.text = "Vox-Cell", title.index = 2;
+        const float k2 = std::min(1.0f, std::max(0.0f, (static_cast<float>(t) - 700.0f) / 600.0f)) * out;
+        Shape& sub = add(Shape::Text, grey(k2, 0xA8));
+        d.setFont(&fonts::Roboto_Thin_24);
+        sub.x = board::W / 2, sub.y = 446, sub.r = static_cast<int16_t>(d.textWidth("a microcell") / 2 + 1), sub.text = "a microcell";
+      }
+    }
     // a finger resting in a corner: the corner swells toward its ring, full as it opens
     if (const rings::Corner c = rings.opening(); c != rings::Corner::None && slide <= 0) {
       const float p = rings.openingProgress(now), e = 1.0f - (1.0f - p) * (1.0f - p);
@@ -876,6 +963,9 @@ private:
         k = dist <= edge && dist > edge - 140.0f ? 1.0f - (edge - dist) / 140.0f : 0.0f;
         break;
       }
+      case instrument::Did::Seed:  // a small ripple round the seed
+        k = band(dist, 50) * (dist < 140 ? 1.0f : 0.0f);
+        break;
       case instrument::Did::Drums:  // a checkered ripple from the third tap
         if ((c / 2 + r / 2) % 2 == 0) k = band(dist, 200);
         break;
@@ -1011,7 +1101,9 @@ private:
           if (scenes) thumbnail(g, scenes[s.index], x, y);
           break;
         case Shape::Text:
-          if (s.index)
+          if (s.index == 2)
+            g.setFont(&fonts::Orbitron_Light_32);
+          else if (s.index)
             g.setFont(&fonts::Font2);
           else
             g.setFont(&fonts::Roboto_Thin_24);
