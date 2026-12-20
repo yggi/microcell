@@ -3,7 +3,7 @@
 // mapping before it is flashed.
 //   g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/play_session.cpp -o /tmp/play_session
 //   /tmp/play_session out/ [mood] [voice notes, 0-8]   (session.wav or session-<mood>.wav, field-<s>.ppm; mood a name of
-//   instrument::MOODS, garden by default)
+//   instrument::MOODS, garden by default) [macros "bloom,air,glow,weight,grit" in percent: session-<mood>-<macros>.wav]
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -99,6 +99,11 @@ int main(int argc, char** argv) {
   const uint64_t began = engine.clock();
   engine.mood(in.mood());
   static living::Macros macros;  // the voice's, moved by the field as on the board
+  if (argc > 4) {  // the macros' settings, "bloom,air,glow,weight,grit" in percent
+    float v[living::MACROS];
+    if (std::sscanf(argv[4], "%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4]) == living::MACROS)
+      for (int i = 0; i < living::MACROS; ++i) macros.set[i] = macros.now[i] = v[i] / 100.0f;
+  }
   uint32_t fieldSeen = 0;
   size_t nextMidi = 0;
   int grains = 0, pulses = 0, hits = 0;
@@ -155,7 +160,7 @@ int main(int argc, char** argv) {
   const double took = static_cast<double>(engine.clock() - began);
   std::printf("%s: %u voice notes pressed (%d at most), the voice %.1f%% of the sound's time on this computer (%.1f ms a second of sound)\n", mood.c_str(),
               static_cast<unsigned>(engine.presses), engine.notesOfVoice(), 100.0 * engine.voiceUsSum / took, took / 1000.0 / seconds);
-  const std::string wav = dir + (argc > 2 ? "/session-" + mood + ".wav" : "/session.wav");
+  const std::string wav = dir + (argc > 4 ? "/session-" + mood + "-" + argv[4] + ".wav" : argc > 2 ? "/session-" + mood + ".wav" : "/session.wav");
   FILE* out = std::fopen(wav.c_str(), "wb");
   if (!out) return 1;
   const uint32_t dataBytes = static_cast<uint32_t>(pcm.size() * 2), rate = 48000;

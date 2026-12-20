@@ -937,31 +937,50 @@ static int loopHits(Inst& in, uint32_t t0, uint32_t t1, const uint32_t* taps, in
   return found;
 }
 
-// A pattern played twice keeps playing once the player stops: the same steps, a bar after the last hit
-void test_a_played_pattern_plays_on_when_you_stop() {
+// A pattern keeps playing the moment the player stops, wherever that is: its next step a moment late, then on
+void test_a_played_pattern_plays_on_the_moment_you_stop() {
   static Inst in;
   in.begin(1, 0);
   in.percussion = false;
   in.drumKnob[4] = 0;  // evolve: none, the loop as played
-  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);  // a beat of 500 ms: steps of 125, a loop of 4 s
+  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);  // a beat of 500 ms: steps of 125
   TEST_ASSERT_TRUE(in.drumming);
   const uint32_t bar0 = in.loopAt;
   uint32_t taps[16];
   int n = 0;
-  for (int pass = 1; pass <= 2; ++pass)  // two passes of: steps 0, 6, 16, 22 (a kick's lub-dub, twice a loop)
-    for (int k : {0, 6, 16, 22}) taps[n++] = bar0 + 4000 * pass + 125 * k;
-  // (the clock moves a little with each hit near a beat; the taps fall on its steps within a few ms)
-  TEST_ASSERT_EQUAL_INT(0, loopHits(in, bar0 + 3000, bar0 + 12500, taps, n, 60, 420));  // while played (and a bar on): no echo
-  // left alone: a bar of quiet, then the loop plays on, four hits a loop
+  for (int k : {0, 6, 16, 22, 32, 38, 48}) taps[n++] = bar0 + 4000 + 125 * k;  // a lub-dub, stopped after the 3rd
+  TEST_ASSERT_EQUAL_INT(0, loopHits(in, bar0 + 3000, bar0 + 4000 + 125 * 54, taps, n, 60, 420));  // while played: no echo
+  // stopped: step 54 a third of a step late, then steps 64, 70, 80, ...
   uint32_t at[16];
-  const int played = loopHits(in, bar0 + 12500, bar0 + 20500, nullptr, 0, 60, 420, at, 16);
-  TEST_ASSERT_EQUAL_INT(8, played);
-  TEST_ASSERT_UINT32_WITHIN(40, 2000, at[2] - at[0]);  // steps 0 and 16, or 6 and 22: a bar apart
-  TEST_ASSERT_UINT32_WITHIN(40, 4000, at[4] - at[0]);  // a loop later, again
+  const int played = loopHits(in, bar0 + 4000 + 125 * 54, bar0 + 4000 + 125 * 120, nullptr, 0, 60, 420, at, 16);
+  TEST_ASSERT_EQUAL_INT(9, played);  // 54 64 70 80 86 96 102 112 118
+  TEST_ASSERT_UINT32_WITHIN(30, bar0 + 4000 + 125 * 54 + 50, at[0]);
+  TEST_ASSERT_UINT32_WITHIN(20, bar0 + 4000 + 125 * 64, at[1]);
+  TEST_ASSERT_UINT32_WITHIN(20, 125 * 16, at[3] - at[1]);  // a repeat later, again
+  TEST_ASSERT_UINT32_WITHIN(20, 125 * 6, at[2] - at[1]);
 }
 
-// A hit not repeated fades from the loop; the repeated ones stay
-void test_an_unrepeated_hit_fades_from_the_loop() {
+// A steady beat stopped mid-bar plays on, on the beat
+void test_a_beat_stopped_mid_bar_plays_on() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  in.drumKnob[4] = 0;
+  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 420, 420);
+  const uint32_t bar0 = in.loopAt;
+  uint32_t taps[16];
+  int n = 0;
+  for (int k = 1; k <= 5; ++k) taps[n++] = bar0 + 500 * k;  // five more beats, then nothing
+  loopHits(in, bar0 + 10, bar0 + 2900, taps, n, 420, 420);
+  uint32_t at[8];
+  const int played = loopHits(in, bar0 + 2900, bar0 + 5000, nullptr, 0, 420, 420, at, 8);
+  TEST_ASSERT_TRUE(played >= 4);
+  TEST_ASSERT_UINT32_WITHIN(70, bar0 + 3000, at[0]);
+  TEST_ASSERT_UINT32_WITHIN(20, 500, at[2] - at[1]);
+}
+
+// Holding a quadrant while drumming mutes its loops, and holding it again unmutes them
+void test_a_hold_while_drumming_mutes_its_quadrant() {
   static Inst in;
   in.begin(1, 0);
   in.percussion = false;
@@ -970,17 +989,20 @@ void test_an_unrepeated_hit_fades_from_the_loop() {
   const uint32_t bar0 = in.loopAt;
   uint32_t taps[16];
   int n = 0;
-  taps[n++] = bar0 + 4000 + 125 * 10;  // step 10, once
-  for (int pass = 1; pass <= 3; ++pass)
-    for (int k : {0, 16}) taps[n++] = bar0 + 4000 * pass + 125 * k;
-  std::sort(taps, taps + n);
-  loopHits(in, bar0 + 3000, bar0 + 16200, taps, n, 60, 420);
-  const Inst::Part* part = nullptr;
-  for (const auto& p : in.parts)
-    if (p.last) part = &p;
-  TEST_ASSERT_NOT_NULL(part);
-  TEST_ASSERT_TRUE(part->weight[0] >= Inst::LOOP_ON && part->weight[16] >= Inst::LOOP_ON);
-  TEST_ASSERT_TRUE(part->weight[10] < Inst::LOOP_ON);
+  for (int k = 1; k <= 6; ++k) taps[n++] = bar0 + 500 * k;
+  loopHits(in, bar0 + 10, bar0 + 3400, taps, n, 60, 420);
+  TEST_ASSERT_TRUE(loopHits(in, bar0 + 3400, bar0 + 5000, nullptr, 0, 0, 0) >= 3);  // playing on
+  const int at[1][2] = {{80, 400}};
+  hand(in, bar0 + 5000, 600, 1, at);  // held: muted
+  in.takeEvents();
+  TEST_ASSERT_TRUE(in.did == Did::Mute);
+  TEST_ASSERT_TRUE(in.muted[perc::KICK]);
+  TEST_ASSERT_EQUAL_INT(0, loopHits(in, bar0 + 5700, bar0 + 7500, nullptr, 0, 0, 0));
+  hand(in, bar0 + 7500, 600, 1, at);  // and again: unmuted
+  in.takeEvents();
+  TEST_ASSERT_TRUE(in.did == Did::Unmute);
+  TEST_ASSERT_TRUE(loopHits(in, bar0 + 8200, bar0 + 10000, nullptr, 0, 0, 0) >= 3);
+  TEST_ASSERT_TRUE(alive(in) == 0);  // no brush painted
 }
 
 // Evolve: the loop varies and slowly fades; a swipe halves every loop, a double swipe clears them
@@ -995,7 +1017,7 @@ void test_evolve_varies_a_loop_and_a_swipe_exhales_it() {
   int n = 0;
   for (int pass = 1; pass <= 2; ++pass)
     for (int k : {0, 4, 8, 12, 16, 20, 24, 28}) taps[n++] = bar0 + 4000 * pass + 125 * k;
-  loopHits(in, bar0 + 3000, bar0 + 12000, taps, n, 60, 420);
+  loopHits(in, bar0 + 3000, bar0 + 11900, taps, n, 60, 420);
   int per[6] = {};
   for (int pass = 0; pass < 6; ++pass) per[pass] = loopHits(in, bar0 + 12000 + 4000 * pass, bar0 + 16000 + 4000 * pass, nullptr, 0, 0, 0);
   bool varied = false;
@@ -1101,8 +1123,9 @@ int main() {
   RUN_TEST(test_hits_pull_the_beat_and_drumming_ends);
   RUN_TEST(test_every_doing_has_a_gesture_and_an_effect);
   RUN_TEST(test_moss_lets_a_hold_dig_and_a_spawn_blast);
-  RUN_TEST(test_a_played_pattern_plays_on_when_you_stop);
-  RUN_TEST(test_an_unrepeated_hit_fades_from_the_loop);
+  RUN_TEST(test_a_played_pattern_plays_on_the_moment_you_stop);
+  RUN_TEST(test_a_beat_stopped_mid_bar_plays_on);
+  RUN_TEST(test_a_hold_while_drumming_mutes_its_quadrant);
   RUN_TEST(test_evolve_varies_a_loop_and_a_swipe_exhales_it);
   return UNITY_END();
 }

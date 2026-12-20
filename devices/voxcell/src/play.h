@@ -675,7 +675,8 @@ private:
   // A drum's wave lights dots in its corner's colour (the kinds after the gestures')
   static constexpr int DIDS = instrument::DIDS, GESTURES = DIDS + 4;  // instrument::Did's, then perc::Corner's
   static constexpr uint32_t GESTURE_RGB[GESTURES] = {0,        0x7CF29A, 0xF2B45A, 0x5AD6F2, 0xB98CF2, 0xDCE8FF, 0x9CD8FF, 0xFF9C6A,
-                                                     0xFF5A78, 0xFFD25A, 0x9CF2C8, 0x7CB8F2, 0xFF6A5A, 0xF2E6C8, 0x7CE0FF, 0xB0F27C};
+                                                     0xFF5A78, 0xFFD25A, 0x9CF2C8, 0x7CB8F2, 0x5A6A8C, 0xF2F2DC,
+                                                     0xFF6A5A, 0xF2E6C8, 0x7CE0FF, 0xB0F27C};
   int gestureDX = 0, gestureDY = 0;
   uint16_t gestureColour[GESTURES][DOT_LEVELS] = {};
   int gestureSeen = 0;
@@ -969,6 +970,13 @@ private:
       case instrument::Did::Drums:  // a checkered ripple from the third tap
         if ((c / 2 + r / 2) % 2 == 0) k = band(dist, 200);
         break;
+      case instrument::Did::Mute:
+      case instrument::Did::Unmute: {  // the held quadrant's grid: fading out (mute) or swelling in (unmute)
+        const int h = instrument::COLS / 2, gc = gestureX / C >= h, gr = gestureY / C >= h;
+        if ((c >= h) == gc && (r >= h) == gr && (c + r) % 2 == 0)
+          k = gestureKind == instrument::Did::Mute ? 1.0f : age < 0.3f ? age / 0.3f : 1.0f;
+        break;
+      }
       case instrument::Did::Freeze:
       case instrument::Did::Thaw:  // the whole field's grid, at once
         if (c % 2 == 0 && r % 2 == 0) k = 1;
