@@ -497,7 +497,7 @@ void test_the_voice_takes_the_loudest_notes() {
   for (int v = 0; v < 4; ++v) t[v].note = static_cast<int8_t>(v), t[v].pitch = 50.0f + 4 * v, t[v].level = 0.2f + 0.2f * v;
   e.set(t);
   TEST_ASSERT_EQUAL(2, e.voiceSounding());
-  TEST_ASSERT_EQUAL_UINT32(2, e.presses);
+  TEST_ASSERT_EQUAL_UINT32(2, e.presses());
   static float buf[128];
   float peak = 0;
   for (int b = 0; b < 48000 / 64; ++b) {
@@ -512,11 +512,11 @@ void test_the_voice_takes_the_loudest_notes() {
   TEST_ASSERT_TRUE(e.pad.voice[3].level() < e.pad.voice[0].level());
   t[3].pitch = 61;  // a new note: let go and pressed again
   e.set(t);
-  TEST_ASSERT_EQUAL_UINT32(3, e.presses);
+  TEST_ASSERT_EQUAL_UINT32(3, e.presses());
   t[2].level = 0;  // silent: let go, the next loudest taken
   e.set(t);
   TEST_ASSERT_EQUAL(2, e.voiceSounding());
-  TEST_ASSERT_EQUAL_UINT32(4, e.presses);
+  TEST_ASSERT_EQUAL_UINT32(4, e.presses());
   e.setVoiceNotes(0);
   TEST_ASSERT_EQUAL(0, e.voiceSounding());
   Engine::Macros m;

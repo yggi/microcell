@@ -1190,13 +1190,13 @@ private:
       }
       p.engine->bend(p.bendShared);
       if (p.voiceNotesWanted >= 0) p.engine->setVoiceNotes(p.voiceNotesWanted), p.voiceNotesWanted = -1;
-      const uint32_t presses = p.engine->presses;
+      const uint32_t presses = p.engine->presses();
       const int64_t t0 = esp_timer_get_time();
       p.engine->render(mix, BLOCK);
       bench::toPcm(mix, pcm, BLOCK, p.volumePct / 100.0f);
       const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - t0);
       p.loadSumUs = p.loadSumUs + us, p.loadBlocks = p.loadBlocks + 1;
-      if (us > p.loadWorstUs) p.loadWorstUs = us, p.worstDoing = p.doing, p.worstPressed = p.engine->presses != presses;
+      if (us > p.loadWorstUs) p.loadWorstUs = us, p.worstDoing = p.doing, p.worstPressed = p.engine->presses() != presses;
       p.out.write(pcm, BLOCK);
     }
   }
