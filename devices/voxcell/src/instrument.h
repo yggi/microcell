@@ -195,6 +195,7 @@ public:
     }
     if (!frozen) scan(now);
     if (drumming && now - lastDrumAt > QUIET_BEATS * beatMs) drumming = false;
+    if (beatMs) loops(now);
     sparkle *= 0.97f;  // a stroke's brightness fades over about a second at 50 loops a second
     hurry *= 0.985f;   // and its hurry over about two
     spring(now);
@@ -320,14 +321,38 @@ public:
   uint32_t beatMs = 0;
   static constexpr int PARTS = 4, GAPS = 6;
   static constexpr int PART_PX = 120;
+  // A part learns a loop of STEPS steps (two bars of four beats, four steps a beat): a hit raises its step's
+  // weight, a pass the player plays without hitting a step lowers it, so what repeats stays and what doesn't
+  // fades. A bar after the player leaves a part, its loop plays on by itself: the steps of weight LOOP_ON
+  // and over, or with evolve (a drum knob) each step as likely as its weight, now and then lending some of
+  // it to a neighbour, the whole loop slowly fading.
+  static constexpr int STEPS = 32, STEPS_A_BEAT = 4;
+  static constexpr uint8_t LOOP_ON = 115;  // 0.45 of 255
   struct Part {
     float x = 0, y = 0;
     uint32_t last = 0;  // its latest hit (0: none)
     uint16_t gap[GAPS] = {};
     int gaps = 0;
     float heavy = 0, light = 0;
+    uint8_t weight[STEPS] = {};
+    int16_t sx[STEPS] = {}, sy[STEPS] = {};  // where each step was last struck, and in which colour
+    uint8_t colour[STEPS] = {};
+    uint32_t hit = 0;  // the steps struck since the clock last passed them
+    int strength() const {
+      int w = 0;
+      for (uint8_t v : weight) w += v;
+      return w;
+    }
   };
   Part parts[PARTS];
+  // The drums' knobs (rings::Drum), 0 to 1: level, tone (an octave either way), decay, snap (noise), evolve
+  float drumKnob[5] = {0.5f, 0.5f, 0.5f, 0.5f, 0.3f};
+  // The loop clock: when step 0 began, the last step played (-1: none yet)
+  uint32_t loopAt = 0;
+  int loopStep = -1;
+  uint32_t stepMs() const { return beatMs / STEPS_A_BEAT ? beatMs / STEPS_A_BEAT : 1; }
+  // whether a part is the player's now: hit within a bar
+  bool playing(const Part& p, uint32_t now) const { return p.last && now - p.last < STEPS / 2 * stepMs(); }
   // The corners' weights at (x, y): bilinear, eased so each quadrant is mostly its own corner
   static void cornerWeights(int x, int y, float (&w)[4]) {
     const auto ease = [](float t) {
@@ -668,7 +693,8 @@ private:
     followBeat();
     lastGen = t.at;  // the third tap is the generation's first beat
     lastHitAt = 0;
-    for (auto& p : parts) p = Part{};
+    for (auto& p : parts) p.gaps = 0;
+    loopAt = t.at, loopStep = -1;  // the third tap is a bar's first step
     told(Did::Drums, t.x0, t.y0);
     drum(t.x0, t.y0, t.colour, now);
   }
@@ -687,13 +713,34 @@ private:
         followBeat();
       }
     }
-    if (beatMs) {  // and its phase: the generations' start moves a tenth of the way to the nearest beat
-      int32_t off = static_cast<int32_t>((now - lastGen) % beatMs);
-      if (off > static_cast<int32_t>(beatMs / 2)) off -= static_cast<int32_t>(beatMs);
-      lastGen += static_cast<uint32_t>(static_cast<int32_t>(BEAT_PULL * static_cast<float>(off)));
+    if (beatMs) {  // and its phase: the generations' and the loops' start move a tenth of the way to the nearest beat
+      pull(lastGen, now);
+      pull(loopAt, now);
     }
     lastHitAt = lastDrumAt = now;
     Part& p = partOf(x, y, now);
+    // learnt: the hit's step (the nearest), raised
+    const uint32_t step = stepMs();
+    const int k = static_cast<int>(((now - loopAt) + step / 2) / step) % STEPS;
+    p.weight[k] = static_cast<uint8_t>(p.weight[k] + (255 - p.weight[k]) * 6 / 10);
+    p.sx[k] = static_cast<int16_t>(x), p.sy[k] = static_cast<int16_t>(y), p.colour[k] = colour;
+    p.hit |= 1u << k;
+    perc::Strike s = strikeAt(x, y, colour, p, 1.0f);
+    addHit(s);
+  }
+  uint32_t lastHitAt = 0, lastDrumAt = 0;
+  // A clock's start (at or before now) moved BEAT_PULL of the way to put a beat at now, never past now: only
+  // for a hit near a beat (within BEAT_AGREE of it), so hits between the beats leave the clock be
+  void pull(uint32_t& start, uint32_t now) const {
+    int32_t off = static_cast<int32_t>((now - start) % beatMs);
+    if (off > static_cast<int32_t>(beatMs / 2)) off -= static_cast<int32_t>(beatMs);
+    if (std::abs(off) > static_cast<int32_t>(BEAT_AGREE * static_cast<float>(beatMs))) return;
+    const int32_t by = static_cast<int32_t>(BEAT_PULL * static_cast<float>(off));
+    if (static_cast<int32_t>(now - start) >= by) start += static_cast<uint32_t>(by);
+  }
+  // A drum at (x, y) in `colour` for part p: the four corners blended by where, shaped by how p is played and
+  // by the drums' knobs, `level` of a played hit
+  perc::Strike strikeAt(int x, int y, uint8_t colour, const Part& p, float level) const {
     // the corners: kick and snare in the key, the metal high, the mood's body in the colour under the finger
     const int tonic = root + key;
     const auto within = [](int lo, int pc) { return static_cast<float>(lo + ((pc - lo) % 12 + 12) % 12); };
@@ -711,15 +758,64 @@ private:
     s.finger = true;
     s.cell = static_cast<int16_t>(cellAt(x, y));
     s.shape = perc::blend(v, w, p.heavy, p.light, s.pitch);
-    s.level = DRUM_LEVEL * (1.0f + 0.2f * p.heavy - 0.4f * p.light);
+    // the knobs: tone shifts the pitch, decay stretches every partial and the noise, snap is the noise's share
+    s.pitch += 24.0f * (drumKnob[1] - 0.5f);
+    const float stretch = std::exp2(2.6f * (drumKnob[2] - 0.5f));
+    for (auto& m : s.shape.mode) m.decayS *= stretch;
+    s.shape.noiseS *= stretch;
+    s.shape.noise *= 2.0f * drumKnob[3];
+    s.shape.dark = clamp01(s.shape.dark * (1.6f - 1.2f * drumKnob[3]));
+    s.level = level * 2.0f * drumKnob[0] * DRUM_LEVEL * (1.0f + 0.2f * p.heavy - 0.4f * p.light);
     s.pan = 0.5f * (static_cast<float>(x) / (SCREEN / 2) - 1.0f);
     // its General MIDI note: by how it is played, else by its nearest corner
     static constexpr uint8_t GM[4] = {36, 38, 42, 0};
-    const int corner = cornerAt(x, y);
-    s.gm = p.heavy > 0.5f ? 36 : p.light > 0.5f ? (s.shape.noiseS > 0.1f ? 46 : 42) : GM[corner];
-    addHit(s);
+    s.gm = p.heavy > 0.5f ? 36 : p.light > 0.5f ? (s.shape.noiseS > 0.1f ? 46 : 42) : GM[cornerAt(x, y)];
+    return s;
   }
-  uint32_t lastHitAt = 0, lastDrumAt = 0;
+  // The loop clock: each step it reaches forgets, in the parts the player plays, the step two behind if it went
+  // unstruck this pass, and plays, in the parts left to themselves, what they learnt
+  void loops(uint32_t now) {
+    const uint32_t step = stepMs(), bar = STEPS * step;
+    for (int guard = 0; now - loopAt >= bar && guard < 8; ++guard) loopAt += bar;
+    if (now - loopAt >= bar) loopAt = now;  // a long stall
+    const int at = static_cast<int>((now - loopAt) / step);
+    if (loopStep < 0) loopStep = at;
+    for (int guard = 0; loopStep != at && guard < 4; ++guard) {
+      loopStep = (loopStep + 1) % STEPS;
+      for (auto& p : parts) {
+        if (!p.last) continue;
+        if (playing(p, now)) {
+          const int old = (loopStep + STEPS - 2) % STEPS;
+          if (!(p.hit >> old & 1u)) p.weight[old] = static_cast<uint8_t>(p.weight[old] * 6 / 10);
+          p.hit &= ~(1u << old);
+          continue;
+        }
+        const int k = loopStep;
+        if (!p.weight[k]) continue;
+        const float w = p.weight[k] / 255.0f, evolve = drumKnob[4];
+        const float chance = (1.0f - evolve) * (p.weight[k] >= LOOP_ON ? 1.0f : 0.0f) + evolve * w;
+        if (static_cast<float>(Life<COLS, ROWS>::next(rng) % 1000) >= 1000.0f * chance) continue;
+        addHit(strikeAt(p.sx[k], p.sy[k], p.colour[k], p, 0.7f + 0.3f * w));
+        if (evolve > 0) {  // evolving: a little of it to a neighbour now and then, the whole slowly fading
+          if (static_cast<float>(Life<COLS, ROWS>::next(rng) % 1000) < 80.0f * evolve) {
+            static constexpr int NEAR[4] = {-1, 1, 2, -2};
+            const int to = (k + NEAR[Life<COLS, ROWS>::next(rng) % 4] + STEPS) % STEPS;
+            p.weight[to] = static_cast<uint8_t>(std::min(255, p.weight[to] + p.weight[k] * 3 / 10));
+            p.sx[to] = p.sx[k], p.sy[to] = p.sy[k], p.colour[to] = p.colour[k];
+          }
+          p.weight[k] = static_cast<uint8_t>(p.weight[k] * (1.0f - 0.01f * evolve));
+        }
+      }
+    }
+  }
+  // Loops exhaled (halved) or cleared with the field
+  void exhaleLoops(bool clear) {
+    for (auto& p : parts) {
+      if (clear) p = Part{};
+      else
+        for (auto& w : p.weight) w >>= 1;
+    }
+  }
   // The part a hit at (x, y) joins (the nearest within PART_PX, else the longest quiet one, anew), its
   // character updated from its gaps against the beat
   Part& partOf(int x, int y, uint32_t now) {
@@ -730,10 +826,10 @@ private:
         const float d = std::hypot(p.x - x, p.y - y);
         if (d < nearest) nearest = d, best = &p;
       }
-    if (!best) {
+    if (!best) {  // a new part: in place of the weakest loop the player isn't playing
       best = &parts[0];
       for (auto& p : parts)
-        if (p.last < best->last) best = &p;
+        if (!playing(p, now) && (playing(*best, now) || p.strength() < best->strength())) best = &p;
       *best = Part{};
       best->x = static_cast<float>(x), best->y = static_cast<float>(y);
     }
@@ -808,9 +904,11 @@ private:
           std::memset(life.state, 0, sizeof(life.state));
           std::memset(age, 0, sizeof(age));
           exhaling = 0, lastSwipeAt = 0, any = true;
+          exhaleLoops(true);
           told(Did::Clear, cx0, cy0);
         } else {
           exhaling = BREATH, lastSwipeAt = now;
+          exhaleLoops(false);
           told(Did::Exhale, cx0, cy0);
         }
       }

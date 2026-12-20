@@ -60,8 +60,8 @@ struct Play {
   Preferences* prefs = nullptr;
   void (*enterTest)() = nullptr;
   uint8_t light = 100;  // the backlight, percent above BL_FLOOR
-  bool soundDirty = false;  // a fader moved: kept in Preferences once the ring closes
-  bool voiceDirty = false;  // a macro's ray moved: the same
+  bool soundDirty = false;  // a sound knob turned: kept in Preferences once the ring closes
+  bool voiceDirty = false;  // a macro's knob turned: the same
   living::Macros macros;    // the voice's: yours, and the field's pull on them
   uint32_t fieldSeen = 0;
   float macrosSent[living::MACROS] = {-1, -1, -1, -1, -1};
@@ -107,6 +107,9 @@ struct Play {
         for (int i = 0; i < living::MACROS; ++i) macros.set[i] = macros.now[i] = (m[i] > 100 ? 100 : m[i]) / 100.0f;
         macros.life = (m[living::MACROS] > 100 ? 100 : m[living::MACROS]) / 100.0f;
       }
+      uint8_t dk[rings::DRUM_KNOBS];
+      if (prefs->isKey("drums") && prefs->getBytesLength("drums") == sizeof(dk) && prefs->getBytes("drums", dk, sizeof(dk)))
+        for (int i = 0; i < rings::DRUM_KNOBS; ++i) in.drumKnob[i] = (dk[i] > 100 ? 100 : dk[i]) / 100.0f;
     }
     board::backlight(duty());
     colours();
@@ -133,10 +136,7 @@ struct Play {
     instrument::Finger field[5];
     rings::Pick pick;
     const int k = rings.update(fingers, fingerCount, now, field, pick);
-    if (pick.fader >= 0) {
-      if (rings.open() == rings::Corner::Voice) voiceFade(pick.fader, pick.value);
-      else fade(static_cast<rings::Sound>(pick.fader), pick.value);
-    }
+    if (pick.knob >= 0 && pick.delta != 0) turn(rings.open(), pick.knob, pick.delta);
     doing = SAVING;
     if (pick.corner != rings::Corner::None && pick.index >= 0) act(pick);
     if (soundDirty && rings.open() == rings::Corner::None) {
@@ -146,6 +146,10 @@ struct Play {
     if (voiceDirty && rings.open() == rings::Corner::None) {
       voiceDirty = false;
       saveMacros();
+    }
+    if (drumsDirty && rings.open() == rings::Corner::None) {
+      drumsDirty = false;
+      saveDrums();
     }
     doing = IDLE;
     if (midi) midiIn();
@@ -272,11 +276,12 @@ private:
   void act(const rings::Pick& p) {
     switch (p.corner) {
       case rings::Corner::Voice:
-        if (p.index < rings::VOICE_RAYS) break;  // the rays: set as they moved
-        in.setMood(p.index - rings::VOICE_RAYS);
-        if (prefs) prefs->putUChar("mood", static_cast<uint8_t>(p.index - rings::VOICE_RAYS));
+        if (p.index < rings::VOICE_KNOBS) break;  // the knobs: set as they turned
+        in.setMood(p.index - rings::VOICE_KNOBS);
+        if (prefs) prefs->putUChar("mood", static_cast<uint8_t>(p.index - rings::VOICE_KNOBS));
         break;
       case rings::Corner::Scale:
+        if (p.index >= rings::SCALES) break;  // the drums' knobs: set as they turned
         in.setScale(p.index);
         if (prefs) prefs->putUChar("scale", static_cast<uint8_t>(p.index));
         break;
@@ -286,7 +291,7 @@ private:
             if (enterTest) enterTest();
             break;
           case rings::Sound::Midi: setMidi(!midi); break;
-          default: break;  // the faders: set as they moved
+          default: break;  // the knobs: set as they turned
         }
         break;
       case rings::Corner::Scenes: {
@@ -422,14 +427,44 @@ private:
     macroFresh = true;
     portEXIT_CRITICAL(&lock);
   }
-  // A voice ray moved: a macro's setting, or life
-  void voiceFade(int ray, float v) {
-    if (ray < living::MACROS) macros.set[ray] = v;
-    else if (ray == static_cast<int>(rings::Macro::Life)) macros.life = v;
-    voiceDirty = true;
+  // A knob turned by `delta` of its range: a voice macro's setting or life, the drums' knobs, or the sound's
+  void turn(rings::Corner c, int knob, float delta) {
+    const auto by = [delta](float v) {
+      v += delta;
+      return v < 0 ? 0.0f : v > 1 ? 1.0f : v;
+    };
+    switch (c) {
+      case rings::Corner::Voice:
+        if (knob < living::MACROS) macros.set[knob] = by(macros.set[knob]);
+        else if (knob == static_cast<int>(rings::Macro::Life)) macros.life = by(macros.life);
+        voiceDirty = true;
+        break;
+      case rings::Corner::Scale:
+        if (knob >= rings::SCALES && knob < rings::SCALES + rings::DRUM_KNOBS) {
+          float& k = in.drumKnob[knob - rings::SCALES];
+          k = by(k);
+          drumsDirty = true;
+        }
+        break;
+      case rings::Corner::Sound: {
+        const auto f = static_cast<rings::Sound>(knob);
+        const float now = f == rings::Sound::Volume ? volumePct / 100.0f : f == rings::Sound::Light ? light / 100.0f : in.rate();
+        fade(f, by(now));
+        break;
+      }
+      default: break;
+    }
+  }
+  // The drums' knobs, kept in prefs "drums" (five percents)
+  bool drumsDirty = false;
+  void saveDrums() {
+    if (!prefs) return;
+    uint8_t m[rings::DRUM_KNOBS];
+    for (int i = 0; i < rings::DRUM_KNOBS; ++i) m[i] = static_cast<uint8_t>(in.drumKnob[i] * 100.0f + 0.5f);
+    prefs->putBytes("drums", m, sizeof(m));
   }
 
-  // A fader's value set: the volume, the light or the speed, at once
+  // A sound knob's value set: the volume, the light or the speed, at once
   void fade(rings::Sound f, float v) {
     const uint8_t pct = static_cast<uint8_t>(v * 100.0f + 0.5f);
     if (f == rings::Sound::Volume && pct != volumePct) volumePct = pct, soundDirty = true;
@@ -591,7 +626,7 @@ private:
 
   // The overlay's shapes, this frame's and the shown ones
   struct Shape {
-    enum Kind : uint8_t { Ring, Disc, Ray, Line, Icon, Text, Arc, Thumb };
+    enum Kind : uint8_t { Ring, Disc, Ray, Line, Icon, Text, Arc, Thumb, Dial };  // Dial: an arc x2 to y2 degrees, w thick
     uint8_t kind = Ring, corner = 0, index = 0, w = 0;  // w: a ray's width; index: an icon's, a scene's, a text's font
     int16_t x = 0, y = 0, x2 = 0, y2 = 0, r = 0;      // r: a radius, a text's half width
     uint16_t colour = 0;
@@ -673,13 +708,8 @@ private:
     }
   }
 
-  // A ray's segment, `from` to `to` pixels out from its corner
-  static void rayEnds(const rings::Item& it, float from, float to, int& x0, int& y0, int& x1, int& y1) {
-    const float a = it.a / 57.2957795f, ux = std::cos(a), uy = -std::sin(a);
-    x0 = it.x + static_cast<int>(from * ux), y0 = it.y + static_cast<int>(from * uy);
-    x1 = it.x + static_cast<int>(to * ux), y1 = it.y + static_cast<int>(to * uy);
-  }
-  static constexpr int ICON_OUT = 34;  // a ray's icon, this far beyond its tip
+  // a knob's arc: from KNOB_FROM degrees (0: to the right, clockwise), KNOB_SWEEP round, as rings turns it
+  static constexpr int KNOB_FROM = 120, KNOB_SWEEP = static_cast<int>(rings::Rings<board::W>::KNOB_SWEEP);
 
   // The ring's shapes, `e` of the way out of its corner (eased)
   void ringShapes() {
@@ -696,40 +726,44 @@ private:
         values[f] = static_cast<int>(macros.now[f] * 100.0f + 0.5f), ticks[f] = static_cast<int>(macros.set[f] * 100.0f + 0.5f);
       values[living::MACROS] = static_cast<int>(macros.life * 100.0f + 0.5f);
     }
+    if (c == rings::Corner::Scale)
+      for (int k = 0; k < rings::DRUM_KNOBS; ++k) values[rings::SCALES + k] = static_cast<int>(in.drumKnob[k] * 100.0f + 0.5f);
     int current = -1;
-    if (c == rings::Corner::Voice) current = in.moodIndex + rings::VOICE_RAYS;
+    if (c == rings::Corner::Voice) current = in.moodIndex + rings::VOICE_KNOBS;
     if (c == rings::Corner::Scale) current = in.scaleIndex;
     if (c == rings::Corner::Sound && midi) current = static_cast<int>(rings::Sound::Midi);
     for (int i = 0; i < slidCount; ++i) {
       const rings::Item& it = slidItems[i];
       const bool hot = i == slidHot;
-      if (it.fader()) {  // a ray: dark its whole length, bright to its value, your tick, its icon beyond
-        const int hue = c == rings::Corner::Voice ? i : i * 2;
-        const uint16_t col = colour565[hue % in.scale.count][2][hot ? 15 : 12], dark = colour565[hue % in.scale.count][2][3];
-        const float from = it.from * e, to = it.h * e, split = from + (to - from) * std::max(0, values[i]) / 100.0f;
-        int x0, y0, x1, y1;
-        rayEnds(it, from, to, x0, y0, x1, y1);
-        Shape& r = add(Shape::Ray, dark);
-        r.x = x0, r.y = y0, r.x2 = x1, r.y2 = y1, r.w = it.w;
-        if (values[i] > 0) {
-          rayEnds(it, from, split, x0, y0, x1, y1);
-          Shape& b = add(Shape::Ray, col);
-          b.x = x0, b.y = y0, b.x2 = x1, b.y2 = y1, b.w = it.w;
+      if (it.knob) {  // a knob: a disc, its range a dim arc round it, its value bright to a dot, your setting a tick
+        const int16_t x = static_cast<int16_t>(cx + (it.x - cx) * e), y = static_cast<int16_t>(cy + (it.y - cy) * e);
+        const int16_t r = static_cast<int16_t>(std::max(4.0f, (hot ? it.r + 4 : it.r) * e));
+        const int hue = (c == rings::Corner::Voice ? i : i * 2) % in.scale.count;
+        const uint16_t col = colour565[hue][2][hot ? 15 : 12];
+        Shape& disc = add(Shape::Disc, colour565[hue][2][hot ? 4 : 2]);
+        disc.x = x, disc.y = y, disc.r = r;
+        Shape& track = add(Shape::Dial, colour565[hue][2][6]);
+        track.x = x, track.y = y, track.r = r, track.x2 = KNOB_FROM, track.y2 = KNOB_FROM + KNOB_SWEEP, track.w = 4;
+        const int v = std::max(0, values[i]);
+        const int16_t to = static_cast<int16_t>(KNOB_FROM + KNOB_SWEEP * v / 100);
+        if (v > 0) {
+          Shape& arc = add(Shape::Dial, col);
+          arc.x = x, arc.y = y, arc.r = r, arc.x2 = KNOB_FROM, arc.y2 = to, arc.w = 6;
         }
-        if (ticks[i] >= 0) {
-          const float at = from + (to - from) * ticks[i] / 100.0f, a = it.a / 57.2957795f;
-          const float px = std::sin(a) * (it.w / 2 + 3), py = std::cos(a) * (it.w / 2 + 3);
-          int tx, ty, u0, u1;
-          rayEnds(it, at, at, tx, ty, u0, u1);
-          Shape& t = add(Shape::Line, 0xFFFF);
-          t.x = static_cast<int16_t>(tx - px), t.y = static_cast<int16_t>(ty - py), t.x2 = static_cast<int16_t>(tx + px), t.y2 = static_cast<int16_t>(ty + py), t.w = 3;
+        const auto rim = [&](int deg, float out, int16_t size, uint16_t colour) {
+          const float a = deg / 57.2957795f;
+          Shape& dot = add(Shape::Disc, colour);
+          dot.x = static_cast<int16_t>(x + out * std::cos(a)), dot.y = static_cast<int16_t>(y + out * std::sin(a)), dot.r = size;
+        };
+        rim(to, r - 3, static_cast<int16_t>(5 * e), 0xFFFF);
+        if (ticks[i] >= 0) rim(KNOB_FROM + KNOB_SWEEP * ticks[i] / 100, r + 7, static_cast<int16_t>(3 * e), 0xC618);
+        if (c == rings::Corner::Scale) {  // the drums' knobs say their names
+          Shape& t = add(Shape::Text, hot ? 0xFFFF : 0xB596);
+          t.x = x, t.y = y, t.r = static_cast<int16_t>(r - 6), t.text = it.label, t.index = 1;
+        } else {
+          Shape& ic = add(Shape::Icon, hot ? 0xFFFF : 0xB596);
+          ic.x = x, ic.y = y, ic.r = static_cast<int16_t>(r * 1.1f), ic.corner = static_cast<uint8_t>(c), ic.index = static_cast<uint8_t>(i);
         }
-        int ix, iy, u0, u1;
-        rayEnds(it, to + ICON_OUT * e, to + ICON_OUT * e, ix, iy, u0, u1);
-        Shape& plate = add(Shape::Disc, ground);
-        plate.x = ix, plate.y = iy, plate.r = static_cast<int16_t>(22 * e);
-        Shape& ic = add(Shape::Icon, hot ? 0xFFFF : 0xB596);
-        ic.x = ix, ic.y = iy, ic.r = static_cast<int16_t>(40 * e), ic.corner = static_cast<uint8_t>(c), ic.index = static_cast<uint8_t>(i);
         continue;
       }
       const int16_t x = static_cast<int16_t>(cx + (it.x - cx) * e), y = static_cast<int16_t>(cy + (it.y - cy) * e);
@@ -967,7 +1001,8 @@ private:
       const int x = s.x - ox, y = s.y - oy;
       switch (s.kind) {
         case Shape::Ring: g.drawCircle(x, y, s.r, s.colour), g.drawCircle(x, y, s.r - 1, s.colour); break;
-        case Shape::Disc: g.fillCircle(x, y, s.r, s.colour); break;
+        case Shape::Disc: g.fillSmoothCircle(x, y, s.r, s.colour); break;
+        case Shape::Dial: g.fillArc(x, y, s.r, s.r - s.w, s.x2, s.y2, s.colour); break;
         case Shape::Ray:
         case Shape::Line: band(g, x, y, s.x2 - ox, s.y2 - oy, s.w, s.colour); break;
         case Shape::Icon: icon(g, static_cast<rings::Corner>(s.corner), s.index, x, y, s.r, s.colour); break;
@@ -1037,7 +1072,7 @@ private:
           case rings::Macro::Grit: return icons::grit(d, x, y, r, col);
           case rings::Macro::Life: return icons::life(d, x, y, r, col);
         }
-        switch (i - rings::VOICE_RAYS) {
+        switch (i - rings::VOICE_KNOBS) {
           case 0: icons::garden(d, x, y, r, col, scaleColour[0]); break;
           case 1: icons::tide(d, x, y, r, col); break;
           case 2: icons::moss(d, x, y, r, col); break;

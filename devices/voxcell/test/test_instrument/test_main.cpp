@@ -2,6 +2,7 @@
 // get the twelve voices, a note that goes leaves its voice free once faded.
 #include <unity.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -305,13 +306,42 @@ void test_a_corner_held_opens_its_ring_and_a_lift_picks() {
   TEST_ASSERT_TRUE(r.open() == rings::Corner::None);
   ringStep(r, &f, 1, 1000, p);
   TEST_ASSERT_TRUE(r.open() == rings::Corner::Voice);
-  const rings::Item it = r.items()[rings::VOICE_RAYS + 3];  // the fourth mood
+  const rings::Item it = r.items()[rings::VOICE_KNOBS + 3];  // the fourth mood
   Finger on{0, it.x, it.y, 30};
   ringStep(r, &on, 1, 1100, p);
   ringStep(r, nullptr, 0, 1200, p);
   TEST_ASSERT_TRUE(p.corner == rings::Corner::Voice);
-  TEST_ASSERT_EQUAL_INT(rings::VOICE_RAYS + 3, p.index);
+  TEST_ASSERT_EQUAL_INT(rings::VOICE_KNOBS + 3, p.index);
+  // it lingers: another lift on a button picks again, at once
+  TEST_ASSERT_TRUE(r.open() == rings::Corner::Voice && r.lingering());
+  const rings::Item other = r.items()[rings::VOICE_KNOBS + 1];
+  Finger again{1, other.x, other.y, 30};
+  ringStep(r, &again, 1, 1800, p);
+  ringStep(r, nullptr, 0, 1850, p);
+  TEST_ASSERT_EQUAL_INT(rings::VOICE_KNOBS + 1, p.index);
+  // then goes in once nothing touches it for LINGER_MS
+  ringStep(r, nullptr, 0, 1850 + R::LINGER_MS - 10, p);
+  TEST_ASSERT_TRUE(r.open() == rings::Corner::Voice);
+  ringStep(r, nullptr, 0, 1850 + R::LINGER_MS + 10, p);
   TEST_ASSERT_TRUE(r.open() == rings::Corner::None);
+}
+
+// A touch away from a lingering ring closes it, and the field never sees that touch
+void test_a_touch_away_from_a_lingering_ring_closes_it() {
+  static R r;
+  rings::Pick p;
+  Finger f{0, 20, 20, 30};
+  ringStep(r, &f, 1, 0, p);
+  ringStep(r, &f, 1, 1000, p);
+  ringStep(r, nullptr, 0, 1100, p);
+  TEST_ASSERT_TRUE(r.lingering());
+  Finger away{1, 300, 300, 30};
+  TEST_ASSERT_EQUAL_INT(0, ringStep(r, &away, 1, 1300, p));
+  TEST_ASSERT_TRUE(r.open() == rings::Corner::None);
+  TEST_ASSERT_EQUAL_INT(0, ringStep(r, &away, 1, 1350, p));  // still kept from the field
+  ringStep(r, nullptr, 0, 1400, p);
+  Finger next{2, 300, 300, 30};
+  TEST_ASSERT_EQUAL_INT(1, ringStep(r, &next, 1, 1500, p));  // a new touch is the field's
 }
 
 void test_a_quick_corner_touch_reaches_the_field_as_a_tap() {
@@ -537,7 +567,15 @@ void test_the_grain_pool_drops_the_quietest() {
   TEST_ASSERT_TRUE(peak > 0.1f && peak < 1.0f);
 }
 
-void test_the_sound_ring_has_sunray_faders_that_a_crossing_finger_leaves_be() {
+// a finger `deg` degrees round a knob's middle (0: to its right, clockwise on the screen), `out` pixels from it
+static Finger roundKnob(const rings::Item& k, float deg, float out = 24, uint8_t id = 0) {
+  const float a = deg / 57.2957795f;
+  return Finger{id, static_cast<int16_t>(k.x + out * std::cos(a)), static_cast<int16_t>(k.y + out * std::sin(a)), 30};
+}
+
+// The sound corner: three knobs and two buttons, none touching another, all on the screen. A finger crossing a
+// knob leaves it be; one resting on it grabs it, and turning round its middle turns it, wherever the finger goes
+void test_the_sound_ring_has_knobs_a_crossing_finger_leaves_be() {
   static R r;
   rings::Pick p;
   Finger f{0, 20, 470, 30};
@@ -545,83 +583,91 @@ void test_the_sound_ring_has_sunray_faders_that_a_crossing_finger_leaves_be() {
   ringStep(r, &f, 1, 1000, p);
   TEST_ASSERT_TRUE(r.open() == rings::Corner::Sound);
   TEST_ASSERT_EQUAL_INT(5, r.count());
-  for (int i = 0; i < rings::FADERS; ++i) TEST_ASSERT_TRUE(r.items()[i].fader());
+  for (int i = 0; i < rings::SOUND_KNOBS; ++i) TEST_ASSERT_TRUE(r.items()[i].knob);
   TEST_ASSERT_EQUAL_STRING("speed", r.items()[static_cast<int>(rings::Sound::Speed)].label);
   TEST_ASSERT_EQUAL_STRING("midi", r.items()[static_cast<int>(rings::Sound::Midi)].label);
   const rings::Item vol = r.items()[static_cast<int>(rings::Sound::Volume)];
   const rings::Item light = r.items()[static_cast<int>(rings::Sound::Light)];
-  // a point `v` of the way along a ray (0 its foot, 1 its tip), `side` pixels off it
-  auto at = [](const rings::Item& it, float v, float side = 0) {
-    const float a = it.a / 57.2957795f, out = rings::RAY_FROM + v * (it.h - rings::RAY_FROM);
-    return Finger{0, static_cast<int16_t>(it.x + out * std::cos(a) - side * std::sin(a)),
-                  static_cast<int16_t>(it.y - out * std::sin(a) - side * std::cos(a)), 30};
-  };
-  // crossing the volume ray on the way to the light's: untouched
-  Finger cross = at(vol, 0.5f);
+  // crossing the volume knob on the way to the light's: untouched
+  Finger cross{0, vol.x, vol.y, 30};
   ringStep(r, &cross, 1, 1050, p);
-  TEST_ASSERT_EQUAL_INT(-1, p.fader);
-  // resting on the light's ray 0.9 of the way out: it follows
-  Finger rest = at(light, 0.9f);
+  TEST_ASSERT_EQUAL_INT(-1, p.knob);
+  // resting on the light's: grabbed, then turned a quarter round clockwise
+  Finger rest = roundKnob(light, 0);
   ringStep(r, &rest, 1, 1100, p);
-  TEST_ASSERT_EQUAL_INT(-1, p.fader);
+  TEST_ASSERT_EQUAL_INT(-1, p.knob);
   ringStep(r, &rest, 1, 1300, p);
-  TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Sound::Light), p.fader);
-  TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.9f, p.value);
-  // in to its foot, a little to the side: still held, at 0
-  Finger low = at(light, 0.0f, light.w / 2 + 4);
-  ringStep(r, &low, 1, 1320, p);
-  TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Sound::Light), p.fader);
-  TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.0f, p.value);
-  ringStep(r, nullptr, 0, 1400, p);
-  TEST_ASSERT_TRUE(p.corner == rings::Corner::Sound);
-  // the buttons on the screen and clear of the rays
-  ringStep(r, &f, 1, 2000, p);
-  ringStep(r, &f, 1, 3000, p);
-  for (int i = rings::FADERS; i < r.count(); ++i) {
-    const rings::Item& b = r.items()[i];
-    TEST_ASSERT_TRUE(b.x - 44 >= 0 && b.x + 44 <= 480 && b.y - 44 >= 0 && b.y + 44 <= 480);
-    for (int k = 0; k < rings::FADERS; ++k) {
-      float along, across;
-      R::onRay(r.items()[k], b.x, b.y, along, across);
-      TEST_ASSERT_TRUE(std::fabs(across) > 44 + r.items()[k].w / 2 || along > r.items()[k].h + 44);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Sound::Light), p.knob);
+  float turned = 0;
+  for (int deg = 10; deg <= 90; deg += 10) {
+    Finger t = roundKnob(light, static_cast<float>(deg), 60);  // far out of it: still the light's
+    ringStep(r, &t, 1, 1300 + deg, p);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Sound::Light), p.knob);
+    turned += p.delta;
+  }
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 90.0f / R::KNOB_SWEEP, turned);
+  // and back, anticlockwise
+  Finger back = roundKnob(light, 45, 60);
+  ringStep(r, &back, 1, 1500, p);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, -45.0f / R::KNOB_SWEEP, p.delta);
+  ringStep(r, nullptr, 0, 1600, p);
+  TEST_ASSERT_TRUE(p.corner == rings::Corner::None || p.index < 0);  // a knob's lift picks nothing
+  // lingering: a finger landing on the volume knob grabs it at once
+  Finger land = roundKnob(vol, 180, 20, 3);
+  ringStep(r, &land, 1, 1900, p);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Sound::Volume), p.knob);
+  for (int i = 0; i < r.count(); ++i) {
+    const rings::Item& a = r.items()[i];
+    TEST_ASSERT_TRUE(a.x - a.r >= 0 && a.x + a.r <= 480 && a.y - a.r >= 0 && a.y + a.r <= 480);
+    for (int k = 0; k < i; ++k) {
+      const rings::Item& b = r.items()[k];
+      const float d = std::hypot(static_cast<float>(a.x - b.x), static_cast<float>(a.y - b.y));
+      TEST_ASSERT_TRUE(d > a.r + b.r + 2 * R::HIT);
     }
   }
 }
 
-// The voice corner: six rays down from the top left, none touching another, each on the screen with its
-// icon; the moods inside their feet, clear of them; a finger resting on a ray sets it
-void test_the_voice_corner_has_rays_and_moods() {
+// The voice corner and the scale corner: knobs and buttons, all on the screen, none touching another
+void test_the_voice_and_scale_corners_have_knobs_and_buttons() {
+  struct {
+    int x, y;
+    rings::Corner c;
+    int count, knobsFrom, knobs;
+  } corners[] = {{10, 10, rings::Corner::Voice, rings::VOICE_KNOBS + rings::MOODS, 0, rings::VOICE_KNOBS},
+                 {470, 10, rings::Corner::Scale, rings::SCALES + rings::DRUM_KNOBS, rings::SCALES, rings::DRUM_KNOBS}};
+  for (const auto& c : corners) {
+    static R r;
+    r = R{};
+    rings::Pick p;
+    Finger f{0, static_cast<int16_t>(c.x), static_cast<int16_t>(c.y), 30};
+    ringStep(r, &f, 1, 0, p);
+    ringStep(r, &f, 1, 1000, p);
+    TEST_ASSERT_TRUE(r.open() == c.c);
+    TEST_ASSERT_EQUAL_INT(c.count, r.count());
+    for (int i = 0; i < r.count(); ++i) {
+      const rings::Item& a = r.items()[i];
+      TEST_ASSERT_EQUAL(i >= c.knobsFrom && i < c.knobsFrom + c.knobs, a.knob);
+      TEST_ASSERT_TRUE(a.x - a.r >= 0 && a.x + a.r <= 480 && a.y - a.r >= 0 && a.y + a.r <= 480);
+      const float fromCorner = std::hypot(static_cast<float>(a.x - (c.x > 240 ? 480 : 0)), static_cast<float>(a.y));
+      TEST_ASSERT_TRUE(fromCorner - a.r > R::ZONE);  // clear of the finger that opened it
+      for (int k = 0; k < i; ++k) {
+        const rings::Item& b = r.items()[k];
+        TEST_ASSERT_TRUE(std::hypot(static_cast<float>(a.x - b.x), static_cast<float>(a.y - b.y)) > a.r + b.r + 2 * R::HIT);
+      }
+    }
+  }
   static R r;
+  r = R{};
   rings::Pick p;
   Finger f{0, 10, 10, 30};
   ringStep(r, &f, 1, 0, p);
   ringStep(r, &f, 1, 1000, p);
-  TEST_ASSERT_TRUE(r.open() == rings::Corner::Voice);
-  TEST_ASSERT_EQUAL_INT(rings::VOICE_RAYS + rings::MOODS, r.count());
-  for (int i = 0; i < rings::VOICE_RAYS; ++i) {
-    const rings::Item& it = r.items()[i];
-    TEST_ASSERT_TRUE(it.fader());
-    const float a = it.a / 57.2957795f, tip = it.h + 34 + 22;
-    TEST_ASSERT_TRUE(tip * std::cos(a) <= 480 && -tip * std::sin(a) <= 480);  // the icon on the screen
-    if (i) {  // feet apart: the gap between neighbours wider than both slops
-      const float gap = it.from * std::sin((r.items()[i - 1].a - it.a) / 57.2957795f) - it.w;
-      TEST_ASSERT_TRUE(gap > 2 * 12 - it.w / 2);
-    }
-  }
-  for (int i = rings::VOICE_RAYS; i < r.count(); ++i) {
-    const rings::Item& b = r.items()[i];
-    TEST_ASSERT_TRUE(b.x - b.r >= 0 && b.y - b.r >= 0);
-    TEST_ASSERT_TRUE(std::sqrt(static_cast<float>(b.x * b.x + b.y * b.y)) + b.r + 8 < r.items()[0].from - 12);
-  }
   TEST_ASSERT_EQUAL_STRING("life", r.items()[static_cast<int>(rings::Macro::Life)].label);
-  // resting 0.75 of the way along glow's ray
   const rings::Item& g = r.items()[static_cast<int>(rings::Macro::Glow)];
-  const float a = g.a / 57.2957795f, out = g.from + 0.75f * (g.h - g.from);
-  Finger on{0, static_cast<int16_t>(out * std::cos(a)), static_cast<int16_t>(-out * std::sin(a)), 30};
+  Finger on = roundKnob(g, 90);
   ringStep(r, &on, 1, 1100, p);
   ringStep(r, &on, 1, 1300, p);
-  TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Macro::Glow), p.fader);
-  TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.75f, p.value);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(rings::Macro::Glow), p.knob);
 }
 
 // The living macros: a sparse field pulls nothing; a crowded, young, churning field opens bloom and grit,
@@ -866,6 +912,107 @@ void test_hits_pull_the_beat_and_drumming_ends() {
   TEST_ASSERT_TRUE(alive(in) > 0);  // the drag drew
 }
 
+// From t0 to t1 in 10 ms loops, a finger tapping (60 ms down) at each of `taps` (ms, at x, y): the drum
+// strikes rung that no finger struck (the loops'), their times into `at` (n of them at most); returns how many
+static int loopHits(Inst& in, uint32_t t0, uint32_t t1, const uint32_t* taps, int count, int x, int y, uint32_t* at = nullptr, int n = 0) {
+  int found = 0, next = 0;
+  uint32_t down = 0;
+  for (uint32_t t = t0; t < t1; t += 10) {
+    while (next < count && taps[next] < t) ++next;
+    Finger f{0, static_cast<int16_t>(x), static_cast<int16_t>(y), 30};
+    bool touching = false;
+    if (next < count && taps[next] == t) down = t;
+    if (down && t - down < 60) touching = true;
+    else down = 0;
+    const bool landing = touching && t == down;
+    in.update(touching ? &f : nullptr, touching ? 1 : 0, t);
+    const Events e = in.takeEvents();
+    for (int h = 0; h < e.hits; ++h)
+      if (e.hit[h].finger && !landing) {
+        if (at && found < n) at[found] = t;
+        ++found;
+      }
+  }
+  return found;
+}
+
+// A pattern played twice keeps playing once the player stops: the same steps, a bar after the last hit
+void test_a_played_pattern_plays_on_when_you_stop() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  in.drumKnob[4] = 0;  // evolve: none, the loop as played
+  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);  // a beat of 500 ms: steps of 125, a loop of 4 s
+  TEST_ASSERT_TRUE(in.drumming);
+  const uint32_t bar0 = in.loopAt;
+  uint32_t taps[16];
+  int n = 0;
+  for (int pass = 1; pass <= 2; ++pass)  // two passes of: steps 0, 6, 16, 22 (a kick's lub-dub, twice a loop)
+    for (int k : {0, 6, 16, 22}) taps[n++] = bar0 + 4000 * pass + 125 * k;
+  // (the clock moves a little with each hit near a beat; the taps fall on its steps within a few ms)
+  TEST_ASSERT_EQUAL_INT(0, loopHits(in, bar0 + 3000, bar0 + 12500, taps, n, 60, 420));  // while played (and a bar on): no echo
+  // left alone: a bar of quiet, then the loop plays on, four hits a loop
+  uint32_t at[16];
+  const int played = loopHits(in, bar0 + 12500, bar0 + 20500, nullptr, 0, 60, 420, at, 16);
+  TEST_ASSERT_EQUAL_INT(8, played);
+  TEST_ASSERT_UINT32_WITHIN(40, 2000, at[2] - at[0]);  // steps 0 and 16, or 6 and 22: a bar apart
+  TEST_ASSERT_UINT32_WITHIN(40, 4000, at[4] - at[0]);  // a loop later, again
+}
+
+// A hit not repeated fades from the loop; the repeated ones stay
+void test_an_unrepeated_hit_fades_from_the_loop() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  in.drumKnob[4] = 0;
+  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);
+  const uint32_t bar0 = in.loopAt;
+  uint32_t taps[16];
+  int n = 0;
+  taps[n++] = bar0 + 4000 + 125 * 10;  // step 10, once
+  for (int pass = 1; pass <= 3; ++pass)
+    for (int k : {0, 16}) taps[n++] = bar0 + 4000 * pass + 125 * k;
+  std::sort(taps, taps + n);
+  loopHits(in, bar0 + 3000, bar0 + 16200, taps, n, 60, 420);
+  const Inst::Part* part = nullptr;
+  for (const auto& p : in.parts)
+    if (p.last) part = &p;
+  TEST_ASSERT_NOT_NULL(part);
+  TEST_ASSERT_TRUE(part->weight[0] >= Inst::LOOP_ON && part->weight[16] >= Inst::LOOP_ON);
+  TEST_ASSERT_TRUE(part->weight[10] < Inst::LOOP_ON);
+}
+
+// Evolve: the loop varies and slowly fades; a swipe halves every loop, a double swipe clears them
+void test_evolve_varies_a_loop_and_a_swipe_exhales_it() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  in.drumKnob[4] = 1;
+  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);
+  const uint32_t bar0 = in.loopAt;
+  uint32_t taps[16];
+  int n = 0;
+  for (int pass = 1; pass <= 2; ++pass)
+    for (int k : {0, 4, 8, 12, 16, 20, 24, 28}) taps[n++] = bar0 + 4000 * pass + 125 * k;
+  loopHits(in, bar0 + 3000, bar0 + 12000, taps, n, 60, 420);
+  int per[6] = {};
+  for (int pass = 0; pass < 6; ++pass) per[pass] = loopHits(in, bar0 + 12000 + 4000 * pass, bar0 + 16000 + 4000 * pass, nullptr, 0, 0, 0);
+  bool varied = false;
+  for (int pass = 1; pass < 6; ++pass) varied |= per[pass] != per[0];
+  TEST_ASSERT_TRUE(varied);
+  TEST_ASSERT_TRUE(per[0] > 3);
+  int before = 0, after = 0;
+  for (const auto& p : in.parts) before += p.strength();
+  const int at[3][2] = {{200, 160}, {240, 160}, {280, 160}};
+  hand(in, bar0 + 40000, 300, 3, at, 0, 200);
+  for (const auto& p : in.parts) after += p.strength();
+  TEST_ASSERT_TRUE(after <= before / 2 + 32);
+  hand(in, bar0 + 40500, 300, 3, at, 0, 200);  // and again soon: cleared
+  after = 0;
+  for (const auto& p : in.parts) after += p.strength();
+  TEST_ASSERT_EQUAL_INT(0, after);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_tap_plants_and_sounds_at_once);
@@ -886,6 +1033,7 @@ int main() {
   RUN_TEST(test_a_scene_comes_back_as_it_was_kept);
   RUN_TEST(test_a_scale_change_keeps_each_cell_in_the_scale);
   RUN_TEST(test_a_corner_held_opens_its_ring_and_a_lift_picks);
+  RUN_TEST(test_a_touch_away_from_a_lingering_ring_closes_it);
   RUN_TEST(test_a_quick_corner_touch_reaches_the_field_as_a_tap);
   RUN_TEST(test_resting_on_a_scene_slot_keeps_the_field_there);
   RUN_TEST(test_births_ring_as_grains_eight_at_most);
@@ -894,11 +1042,11 @@ int main() {
   RUN_TEST(test_cc1_sets_the_rate_on_a_log_scale);
   RUN_TEST(test_the_shimmer_rings_on_and_falls_silent);
   RUN_TEST(test_the_grain_pool_drops_the_quietest);
-  RUN_TEST(test_the_sound_ring_has_sunray_faders_that_a_crossing_finger_leaves_be);
+  RUN_TEST(test_the_sound_ring_has_knobs_a_crossing_finger_leaves_be);
   RUN_TEST(test_a_fader_sets_the_rate_as_cc1_does);
   RUN_TEST(test_gestures_say_what_they_did);
   RUN_TEST(test_the_voice_takes_the_loudest_notes);
-  RUN_TEST(test_the_voice_corner_has_rays_and_moods);
+  RUN_TEST(test_the_voice_and_scale_corners_have_knobs_and_buttons);
   RUN_TEST(test_the_field_moves_the_macros);
   RUN_TEST(test_the_scan_line_strikes_births_and_thumps);
   RUN_TEST(test_every_body_rings_and_falls_silent);
@@ -907,5 +1055,8 @@ int main() {
   RUN_TEST(test_a_drum_hit_blends_the_corners_by_where_it_lands);
   RUN_TEST(test_how_a_part_is_played_gives_its_role);
   RUN_TEST(test_hits_pull_the_beat_and_drumming_ends);
+  RUN_TEST(test_a_played_pattern_plays_on_when_you_stop);
+  RUN_TEST(test_an_unrepeated_hit_fades_from_the_loop);
+  RUN_TEST(test_evolve_varies_a_loop_and_a_swipe_exhales_it);
   return UNITY_END();
 }
