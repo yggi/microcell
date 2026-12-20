@@ -18,8 +18,10 @@
 #include <microcell/in/gt911.h>
 #include <microcell/midi.h>
 #include <microcell/out/audio_i2s.h>
+#include <cctype>
 #include <microcell/screen/compositor.h>
 #include <microcell/screen/dream.h>
+#include <microcell/screen/elements.h>
 
 #include "board_4848.h"
 #include "display_4848.h"
@@ -629,6 +631,9 @@ private:
       const int band = Inst::bandOf(std::min(instrument::ROWS - 1, std::max(0, in.tapY / Inst::CELL)));
       marks[markCount++] = {static_cast<int16_t>(in.tapX), static_cast<int16_t>(in.tapY), static_cast<int16_t>(12 + k / 8),
                             colour565[in.tapColour % instrument::MAX_DEGREES][band][15 - k / 30]};
+      if (k > 110 && markCount < MARKS)  // and a second, after it
+        marks[markCount++] = {static_cast<int16_t>(in.tapX), static_cast<int16_t>(in.tapY), static_cast<int16_t>(10 + (k - 110) / 7),
+                              colour565[in.tapColour % instrument::MAX_DEGREES][band][std::max(2, 12 - (k - 110) / 25)]};
     }
     if (n || !demoAt) return;
     const uint32_t t = now - demoAt;
@@ -720,9 +725,19 @@ private:
 
   // The overlay's shapes and the cells' looks, composed tile by tile (lib microcell/screen/compositor.h)
   using Shape = mc::screen::Shape;
-  enum Custom : uint8_t { CUSTOM_ICON, CUSTOM_THUMB };  // a Custom shape's kinds: an item's icon (tag its corner, w its item), a scene's
+  // A Custom shape's kinds: an item's icon (tag its corner, w its item), a scene's thumbnail (w its slot), a knob (w its
+  // hue, x2 its value and y2 its setting in thousandths, tag 1 when hot; r its reach, KNOB_REACH past the knob), a
+  // button (colour its body, tag 1 hot, 2 current; r its reach, BUTTON_REACH past it), a halo (x2 the circle it is
+  // round, w its width)
+  enum Custom : uint8_t { CUSTOM_ICON, CUSTOM_THUMB, CUSTOM_KNOB, CUSTOM_BUTTON, CUSTOM_HALO };
+  static constexpr int KNOB_REACH = 10, BUTTON_REACH = 12;
   mc::screen::Compositor<board::W, board::H, TILE, Inst::CELL, 72> screen;
   Shape& add(Shape::Kind k, uint16_t colour) { return screen.add(k, colour); }
+  Shape& custom(Custom kind, int16_t x, int16_t y, int16_t reach) {
+    Shape& s = add(Shape::Custom, 0);
+    s.index = kind, s.x = x, s.y = y, s.r = reach;
+    return s;
+  }
   Shape& icon(int corner, int item, uint16_t colour) {
     Shape& s = add(Shape::Custom, colour);
     s.index = CUSTOM_ICON, s.tag = static_cast<uint8_t>(corner), s.w = static_cast<uint8_t>(item);
@@ -789,28 +804,21 @@ private:
     for (int i = 0; i < slidCount; ++i) {
       const rings::Item& it = slidItems[i];
       const bool hot = i == slidHot;
-      if (it.knob) {  // a knob: a disc, its range a dim arc round it, its value bright to a dot, your setting a tick
+      if (it.knob) {  // a knob: a bevelled disc, its range a segmented track, its value lit rising to a pointer, your
+                      // setting a tick; hot, a halo and its value in figures in the middle
         const int16_t x = static_cast<int16_t>(cx + (it.x - cx) * e), y = static_cast<int16_t>(cy + (it.y - cy) * e);
         const int16_t r = static_cast<int16_t>(std::max(4.0f, (hot ? it.r + 4 : it.r) * e));
         const int hue = (c == rings::Corner::Voice ? i : i * 2) % in.scale.count;
-        const uint16_t col = colour565[hue][2][hot ? 15 : 12];
-        Shape& disc = add(Shape::Disc, colour565[hue][2][hot ? 4 : 2]);
-        disc.x = x, disc.y = y, disc.r = r;
-        Shape& track = add(Shape::Arc, colour565[hue][2][6]);
-        track.x = x, track.y = y, track.r = r, track.x2 = KNOB_FROM, track.y2 = KNOB_FROM + KNOB_SWEEP, track.w = 4;
-        const int v = std::max(0, values[i]);
-        const int16_t to = static_cast<int16_t>(KNOB_FROM + KNOB_SWEEP * v / 100);
-        if (v > 0) {
-          Shape& arc = add(Shape::Arc, col);
-          arc.x = x, arc.y = y, arc.r = r, arc.x2 = KNOB_FROM, arc.y2 = to, arc.w = 6;
+        Shape& k = custom(CUSTOM_KNOB, x, y, static_cast<int16_t>(r + KNOB_REACH));
+        k.w = static_cast<uint8_t>(hue), k.tag = hot ? 1 : 0;
+        k.x2 = static_cast<int16_t>(10 * std::max(0, values[i])), k.y2 = static_cast<int16_t>(ticks[i] >= 0 ? 10 * ticks[i] : -1);
+        if (hot && e > 0.9f && values[i] >= 0) {  // turning: its value where its icon was
+          static char figures[rings::MAX_ITEMS][5];
+          std::snprintf(figures[i], sizeof(figures[i]), "%d", values[i]);
+          Shape& t = add(Shape::Text, 0xFFFF);
+          t.x = x, t.y = y, t.r = static_cast<int16_t>(r - 8), t.text = figures[i], t.index = 1;
+          continue;
         }
-        const auto rim = [&](int deg, float out, int16_t size, uint16_t colour) {
-          const float a = deg / 57.2957795f;
-          Shape& dot = add(Shape::Disc, colour);
-          dot.x = static_cast<int16_t>(x + out * std::cos(a)), dot.y = static_cast<int16_t>(y + out * std::sin(a)), dot.r = size;
-        };
-        rim(to, r - 3, static_cast<int16_t>(5 * e), 0xFFFF);
-        if (ticks[i] >= 0) rim(KNOB_FROM + KNOB_SWEEP * ticks[i] / 100, r + 7, static_cast<int16_t>(3 * e), 0xC618);
         if (c == rings::Corner::Scale) {  // the drums' knobs say their names
           Shape& t = add(Shape::Text, hot ? 0xFFFF : 0xB596);
           t.x = x, t.y = y, t.r = static_cast<int16_t>(r - 6), t.text = it.label, t.index = 1;
@@ -844,12 +852,8 @@ private:
         }
         continue;
       }
-      Shape& disc = add(Shape::Disc, c == rings::Corner::Scale ? 0x18E3 : col);
-      disc.x = x, disc.y = y, disc.r = r;
-      if (i == current) {
-        Shape& now = add(Shape::Ring, 0xFFFF);
-        now.x = x, now.y = y, now.r = static_cast<int16_t>(r + 5);
-      }
+      Shape& b = custom(CUSTOM_BUTTON, x, y, static_cast<int16_t>(r + BUTTON_REACH));
+      b.colour = c == rings::Corner::Scale ? 0x18E3 : col, b.tag = (hot ? 1 : 0) | (i == current ? 2 : 0);
       Shape& ic = icon(static_cast<int>(c), i, 0xFFFF);
       ic.x = x, ic.y = y, ic.r = r;
     }
@@ -892,15 +896,35 @@ private:
       glow.x = static_cast<int16_t>(cx), glow.y = static_cast<int16_t>(cy), glow.r = r;
       Shape& rim = add(Shape::Ring, colour565[hue][2][9 + static_cast<int>(6 * e)]);
       rim.x = static_cast<int16_t>(cx), rim.y = static_cast<int16_t>(cy), rim.r = r;
+      Shape& light = custom(CUSTOM_HALO, static_cast<int16_t>(cx), static_cast<int16_t>(cy), static_cast<int16_t>(r + 14));
+      light.x2 = r, light.w = 12, light.colour = colour565[hue][2][9 + static_cast<int>(6 * e)];
+      for (int w = 1; w <= 2; ++w) {  // the rings it has yet to fill, faint, ahead of it
+        const int16_t ahead = static_cast<int16_t>(r + (rings::Rings<board::W>::ZONE + 36) * (1 - e) * w / 2);
+        if (ahead <= r + 6) continue;
+        Shape& next = add(Shape::Ring, colour565[hue][2][3 + w]);
+        next.x = static_cast<int16_t>(cx), next.y = static_cast<int16_t>(cy), next.r = ahead;
+      }
     }
-    if (hint) {  // on a dark band, so it reads over the dream too
+    const char* line = hint;
+    if (slide >= 1 && slidHot >= 0 && slidHot < slidCount && slidItems[slidHot].knob) {  // a knob turned: its name
+      static char name[24];
+      std::snprintf(name, sizeof(name), "%s", slidItems[slidHot].label);
+      name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+      line = name;
+    }
+    if (line) {  // on a dark pill, so it reads over the dream too
       d.setFont(&fonts::Roboto_Thin_24);
-      const int16_t half = static_cast<int16_t>(d.textWidth(hint) / 2 + 1), y = Inst::CELL + 2;
+      const bool low = line != hint && (slid == rings::Corner::Voice || slid == rings::Corner::Scale);  // away from its ring
+      const int16_t half = static_cast<int16_t>(d.textWidth(line) / 2 + 1), y = low ? board::H - Inst::CELL - 2 : Inst::CELL + 2;
       Shape& back = add(Shape::Band, 0x0841);
       back.x = static_cast<int16_t>(board::W / 2 - half - 12), back.y = y, back.x2 = static_cast<int16_t>(board::W / 2 + half + 12), back.y2 = y;
       back.w = 34;
+      for (int end : {-1, 1}) {  // its ends round: a pill
+        Shape& cap = add(Shape::Disc, 0x0841);
+        cap.x = static_cast<int16_t>(board::W / 2 + end * (half + 12)), cap.y = y, cap.r = 17;
+      }
       Shape& t = add(Shape::Text, 0xFFFF);
-      t.x = board::W / 2, t.y = y, t.r = half, t.text = hint;
+      t.x = board::W / 2, t.y = y, t.r = half, t.text = line;
     }
     const char* error = !out.running() ? "no sound" : voiceWhy ? "no voice" : nullptr;
     if (error) {
@@ -910,7 +934,9 @@ private:
       d.setFont(&fonts::Font2);
       t.x = board::W / 2, t.y = board::H - 10, t.r = static_cast<int16_t>(d.textWidth(line) / 2 + 1), t.text = line, t.index = 1;
     }
-    for (int m = 0; m < markCount; ++m) {
+    for (int m = 0; m < markCount; ++m) {  // each with a soft light round it
+      Shape& h = custom(CUSTOM_HALO, marks[m].x, marks[m].y, static_cast<int16_t>(marks[m].r + 8));
+      h.x2 = marks[m].r, h.w = 7, h.colour = marks[m].colour;
       Shape& s = add(Shape::Ring, marks[m].colour);
       s.x = marks[m].x, s.y = marks[m].y, s.r = marks[m].r;
     }
@@ -1076,6 +1102,24 @@ private:
     void custom(lgfx::LGFX_Sprite& g, const Shape& s, int x, int y) {
       if (s.index == CUSTOM_ICON) p.icon(g, static_cast<rings::Corner>(s.tag), s.w, x, y, s.r, s.colour);
       else if (s.index == CUSTOM_THUMB && p.scenes) p.thumbnail(g, p.scenes[s.w], x, y);
+      else if (s.index == CUSTOM_HALO) mc::screen::halo(g, x, y, s.x2, s.w, s.colour, p.ground, 0.6f);
+      else if (s.index == CUSTOM_KNOB) {
+        const int r = s.r - KNOB_REACH, hue = s.w % instrument::MAX_DEGREES;
+        const uint16_t* c = p.colour565[hue][2];
+        if (s.tag & 1) mc::screen::halo(g, x, y, r + 1, 8, c[11], p.ground, 0.8f);
+        mc::screen::KnobLook look{c[s.tag & 1 ? 3 : 2], c[s.tag & 1 ? 8 : 6], c[4], c[8], c[15]};
+        look.from = KNOB_FROM, look.sweep = KNOB_SWEEP;
+        mc::screen::knob(g, x, y, r, s.x2 / 1000.0f, s.y2 < 0 ? -1.0f : s.y2 / 1000.0f, look);
+      } else if (s.index == CUSTOM_BUTTON) {
+        const int r = s.r - BUTTON_REACH;
+        const uint16_t light = mc::screen::blend565(s.colour, 0xFFFF, 0.45f);
+        if (s.tag & 1) mc::screen::halo(g, x, y, r + 1, 10, light, p.ground, 0.9f);
+        if (s.tag & 2) {  // the one in use: a white rim round it, a gap between
+          mc::screen::halo(g, x, y, r + 7, 4, 0xFFFF, p.ground, 0.5f);
+          g.drawCircle(x, y, r + 5, 0xFFFF), g.drawCircle(x, y, r + 6, 0xFFFF);
+        }
+        mc::screen::button(g, x, y, r, {s.colour, light});
+      }
     }
     void push(lgfx::LGFX_Sprite& g, int ox, int oy) { g.pushSprite(&d, ox, oy); }
   };

@@ -1,10 +1,12 @@
 #include <unity.h>
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
 #include <microcell/screen/compositor.h>
 #include <microcell/screen/dream.h>
+#include <microcell/screen/elements.h>
 
 using mc::screen::Compositor;
 using mc::screen::Shape;
@@ -144,6 +146,40 @@ void test_the_dream_is_its_seed_and_has_no_jump() {
   TEST_ASSERT_TRUE(same > 240 * 240 * 8 / 10);
 }
 
+void test_a_blend_goes_from_one_colour_to_the_other() {
+  using mc::screen::blend565;
+  TEST_ASSERT_EQUAL_HEX16(0x0841, blend565(0x0841, 0xFFFF, 0));
+  TEST_ASSERT_EQUAL_HEX16(0xFFFF, blend565(0x0841, 0xFFFF, 1));
+  TEST_ASSERT_EQUAL_HEX16(0xFFFF, blend565(0x0841, 0xFFFF, 7));  // clamped
+  TEST_ASSERT_EQUAL_HEX16(0x8000, blend565(0x0000, 0xF800, 0.5f));  // red alone moves
+}
+
+// A sprite that keeps the box every call could touch: what an element reaches
+struct Reach {
+  int x0 = 1 << 20, y0 = 1 << 20, x1 = -(1 << 20), y1 = -(1 << 20), arcs = 0;
+  void grow(int ax, int ay, int bx, int by) { x0 = std::min(x0, ax), y0 = std::min(y0, ay), x1 = std::max(x1, bx), y1 = std::max(y1, by); }
+  void fillSmoothCircle(int x, int y, int r, uint16_t) { grow(x - r, y - r, x + r, y + r); }
+  void fillArc(int x, int y, int r0, int r1, float, float, uint16_t) {
+    const int r = std::max(r0, r1);
+    grow(x - r, y - r, x + r, y + r), ++arcs;
+  }
+  void fillRect(int x, int y, int w, int h, uint16_t) { grow(x, y, x + w - 1, y + h - 1); }
+};
+
+void test_a_knob_stays_within_its_reach() {
+  for (float v : {0.0f, 0.37f, 1.0f}) {
+    Reach g;
+    mc::screen::KnobLook look{1, 2, 3, 4, 5};
+    mc::screen::knob(g, 100, 100, 30, v, 0.5f, look);
+    TEST_ASSERT_TRUE(g.x0 >= 100 - 30 - 9 && g.x1 <= 100 + 30 + 9 && g.y0 >= 100 - 30 - 9 && g.y1 <= 100 + 30 + 9);
+    TEST_ASSERT_TRUE(g.arcs >= look.segments && g.arcs <= look.segments + 1);  // one segment split at the value
+  }
+  Reach h;
+  mc::screen::halo(h, 50, 50, 20, 8, 0xFFFF, 0);
+  TEST_ASSERT_EQUAL_INT(50 - 28, h.x0);
+  TEST_ASSERT_EQUAL_INT(4, h.arcs);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_the_first_frame_draws_every_tile_then_none);
@@ -152,5 +188,7 @@ int main() {
   RUN_TEST(test_a_long_band_draws_only_the_tiles_it_crosses);
   RUN_TEST(test_shapes_past_the_list_are_never_drawn);
   RUN_TEST(test_the_dream_is_its_seed_and_has_no_jump);
+  RUN_TEST(test_a_blend_goes_from_one_colour_to_the_other);
+  RUN_TEST(test_a_knob_stays_within_its_reach);
   return UNITY_END();
 }
