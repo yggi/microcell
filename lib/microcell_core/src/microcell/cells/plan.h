@@ -65,7 +65,7 @@ struct Note {
 
 constexpr double DEFAULT_FREQ = 261.63;  // a voice of no pitch of its own (program.ts)
 constexpr double DRONE_SECONDS = 600;
-constexpr double EPS = 1e-9;
+constexpr double TIME_SLACK = 1e-9;  // (not EPS: Arduino's xtensa headers define it)
 constexpr double SECTION_HORIZON = 3600;  // a section's stretches laid over the plan's first hour where it has no end
 
 class Planner {
@@ -572,7 +572,7 @@ class Planner {
   // Where a clock is at time t, in its steps; false where it isn't running then.
   static bool stepAt(const Clock& c, double t, double* s) {
     for (const Seg& g : c)
-      if (t >= g.t0 - EPS && t < g.t1 - EPS) return *s = g.s0 + (t - g.t0) * g.rate, true;
+      if (t >= g.t0 - TIME_SLACK && t < g.t1 - TIME_SLACK) return *s = g.s0 + (t - g.t0) * g.rate, true;
     return false;
   }
 
@@ -585,9 +585,9 @@ class Planner {
     const Line& l = *lp;
     double s;
     if (!stepAt(*ck, t, &s)) return true;
-    s -= std::floor(s / l.length + EPS) * l.length;
+    s -= std::floor(s / l.length + TIME_SLACK) * l.length;
     for (const Step& x : l.steps)
-      if (!x.rest && x.at <= s + EPS && s < x.at + x.len - EPS) out->push_back(x);
+      if (!x.rest && x.at <= s + TIME_SLACK && s < x.at + x.len - TIME_SLACK) out->push_back(x);
     return true;
   }
 
@@ -714,9 +714,9 @@ class Planner {
       const double sLo = g.s0 + (lo - g.t0) * g.rate, sEnd = g.s0 + (hi - g.t0) * g.rate;
       for (long k = static_cast<long>(std::floor(sLo / l.length)) - 1; k * l.length < sEnd; k++)
         for (const Step& s : l.steps) {
-          if (s.rest || k * l.length + s.at < g.s0 - EPS) continue;
+          if (s.rest || k * l.length + s.at < g.s0 - TIME_SLACK) continue;
           const double at = g.t0 + (k * l.length + s.at - g.s0) / g.rate;
-          if (at < lo - EPS || at >= hi - EPS) continue;
+          if (at < lo - TIME_SLACK || at >= hi - TIME_SLACK) continue;
           note(t, s, at, g.rate, out);
         }
     }
