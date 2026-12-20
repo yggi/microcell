@@ -11,11 +11,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "parser.h"
+#include "wave.h"
 
 namespace mc::cells {
 
@@ -83,6 +85,10 @@ struct VoiceSpec {
   std::vector<std::pair<std::string, double>> moving;   // its parameters moved by cells, each its range's bottom (NaN: no range)
   long seed = 0;
   bool seeded = false;  // seed= written
+  std::string place;    // a noise of no seed=: where its grains are thrown from (drawkey.h noisePlaces)
+  // a voice of no s=: its braid is its waveform (wave.h), these its cosine and sine terms by harmonic
+  bool braided = false;
+  std::vector<double> real, imag;
   Model model = Biquad12;
   std::vector<Modulator> fm;
   // Its knobs (decision 123): a cell of one number that multiplies a ranged filter's or send's parameter, which a turn
@@ -183,6 +189,10 @@ class Press {
 
   const std::string& error() const { return error_; }
 
+  // The places of a piece's noise voices of no seed= (drawkey.h noisePlaces), which a voice's spec then carries; null:
+  // such a voice is refused, as an instrument pressed alone has no piece to be keyed in.
+  void places(const std::map<std::string, std::string>* p) { places_ = p; }
+
   // A note's name in concert pitch, A4 440 (program.ts noteFrequency): C4, F#2, Bb-1.
   static bool noteFrequency(const std::string& name, double* hz) {
     static const int LETTERS[7] = {0, 2, -9, -7, -5, -4, -2};  // A B C D E F G, from A
@@ -212,7 +222,8 @@ class Press {
       if (c.name == name) return &c;
     return nullptr;
   }
-  static bool isVoice(const Cell& c) { return c.param("s") || c.paramCell("s"); }
+  // (a cell with s=, or a cell looped at audio rate, loop=: its braid its waveform)
+  static bool isVoice(const Cell& c) { return c.param("s") || c.paramCell("s") || (c.map.empty() && c.hasStep && c.step.whole && c.step.kind == Step::Rate); }
   bool ok() const { return error_.empty(); }
   bool fail(const std::string& why) {
     if (error_.empty()) error_ = why;
@@ -422,8 +433,14 @@ class Press {
     spec->seed = c.hasSeed ? c.seed : 0;
     spec->seeded = c.hasSeed;
     const Value* s = c.param("s");
-    if (!s || s->isNumber || !sourceOf(s->text, &spec->source)) return fail("&" + c.name + " s=" + (s ? s->text : std::string()) + " is not profile 0");
-    if (spec->noise() && !spec->seeded)
+    if (!s && !c.paramCell("s")) {
+      std::string why;
+      if (!wave::harmonics(c, &spec->real, &spec->imag, &why)) return fail("&" + c.name + " as its own waveform: " + why);
+      spec->braided = true;
+    } else if (!s || s->isNumber || !sourceOf(s->text, &spec->source)) return fail("&" + c.name + " s=" + (s ? s->text : std::string()) + " is not profile 0");
+    if (spec->noise() && !spec->seeded && places_)
+      if (auto p = places_->find(c.name); p != places_->end()) spec->place = p->second;
+    if (spec->noise() && !spec->seeded && spec->place.empty())
       return fail("&" + c.name + " s=" + s->text + " with no seed=: where its noise starts comes from the cell's identity (noise.ts noisePlaces), not read yet: write seed=");
     if (const ParamCell* blend = c.paramCell("s")) {
       if (!sourceOf(blend->to, &spec->to) || spec->to >= VoiceSpec::White || spec->noise()) return fail("&" + c.name + ": a blend of noises");
@@ -499,6 +516,7 @@ class Press {
   }
 
   const std::vector<Cell>* cells_ = nullptr;
+  const std::map<std::string, std::string>* places_ = nullptr;
   std::string error_;
 };
 

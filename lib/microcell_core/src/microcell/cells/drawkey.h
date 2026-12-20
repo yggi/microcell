@@ -1,0 +1,205 @@
+// What a draw is keyed on (cells' decision 031, amended by yggi/cells#481): what its cell plays, not its name. For now,
+// microcell needs this only for the noise voices that write no seed=: the place in the noise a note's grain is thrown
+// from (`noisePlaces`), keyed on the cell's draw key. A cell's key hashes its seed, its steps flattened, its sound's
+// parameters, and its envelope's key in turn. A text renamed or respelled keeps its noise where it was.
+//
+// Read here for the cells a noise voice is made of: a voice with no braid (it holds its grid, 0 to 11), or a braid of
+// plain numbers (an adsr cell). Any other form returns false, and the voice stays refused.
+//
+// Written from yggi/cells src/engine/drawkey.ts (hashOf, drawKeyOf) and noise.ts (noisePlaces) @ v0.38.0; cells is MIT.
+#pragma once
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "parser.h"
+
+namespace mc::cells::drawkey {
+
+// cyrb53, written in base 36 (drawkey.ts hashOf). Each byte is one UTF-16 unit, which holds for ASCII text.
+inline std::string hashOf(const std::string& text) {
+  uint32_t h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (unsigned char ch : text) {
+    h1 = (h1 ^ ch) * 2654435761u;
+    h2 = (h2 ^ ch) * 1597334677u;
+  }
+  h1 = ((h1 ^ (h1 >> 16)) * 2246822507u) ^ ((h2 ^ (h2 >> 13)) * 3266489909u);
+  h2 = ((h2 ^ (h2 >> 16)) * 2246822507u) ^ ((h1 ^ (h1 >> 13)) * 3266489909u);
+  uint64_t n = static_cast<uint64_t>(h2) * (1ull << 21) + (h1 >> 11);
+  if (!n) return "0";
+  std::string out;
+  while (n) {
+    const int d = static_cast<int>(n % 36);
+    out.insert(out.begin(), static_cast<char>(d < 10 ? '0' + d : 'a' + d - 10));
+    n /= 36;
+  }
+  return out;
+}
+
+// A number as JavaScript writes it (Number.prototype.toString): the shortest digits that read back as it.
+inline std::string jsNumber(double x) {
+  if (x == 0) return "0";
+  if (std::isnan(x)) return "null";
+  std::string sign = x < 0 ? "-" : "";
+  x = std::fabs(x);
+  char buf[40];
+  int p = 1;
+  for (; p <= 17; p++) {
+    std::snprintf(buf, sizeof buf, "%.*e", p - 1, x);
+    if (std::strtod(buf, nullptr) == x) break;
+  }
+  // digits and exponent from d.ddde±x
+  std::string digits;
+  const char* s = buf;
+  for (; *s && *s != 'e'; s++)
+    if (*s != '.') digits += *s;
+  const int e = std::atoi(s + 1);
+  while (digits.size() > 1 && digits.back() == '0') digits.pop_back();
+  const int k = static_cast<int>(digits.size()), n = e + 1;
+  if (k <= n && n <= 21) return sign + digits + std::string(static_cast<size_t>(n - k), '0');
+  if (0 < n && n <= 21) return sign + digits.substr(0, static_cast<size_t>(n)) + "." + digits.substr(static_cast<size_t>(n));
+  if (-6 < n && n <= 0) return sign + "0." + std::string(static_cast<size_t>(-n), '0') + digits;
+  std::string m = digits.substr(0, 1) + (k > 1 ? "." + digits.substr(1) : "");
+  return sign + m + "e" + (n - 1 >= 0 ? "+" : "-") + std::to_string(std::abs(n - 1));
+}
+
+// A number to 9 significant digits, as the key reads it (so a sum in another order keys alike).
+inline double nine(double x) {
+  char buf[40];
+  std::snprintf(buf, sizeof buf, "%.8e", x);
+  return std::strtod(buf, nullptr);
+}
+
+inline std::string jsString(const std::string& s) {
+  std::string out = "\"";
+  for (char c : s) {
+    if (c == '"' || c == '\\') out += '\\';
+    out += c;
+  }
+  return out + "\"";
+}
+
+class Keys {
+ public:
+  explicit Keys(const std::vector<Cell>& cells) {
+    for (const Cell& c : cells) cells_[c.name] = &c;
+  }
+
+  // The cell's draw key (drawKeyOf). False where it holds a form read nowhere here.
+  bool key(const std::string& name, std::string* out) {
+    std::set<std::string> seen;
+    return keyOf(name, seen, out);
+  }
+
+ private:
+  bool keyOf(const std::string& name, const std::set<std::string>& seen, std::string* out) {
+    if (auto m = memo_.find(name); m != memo_.end()) return *out = m->second, true;
+    auto it = cells_.find(name);
+    if (it == cells_.end()) return *out = name, true;
+    const Cell& c = *it->second;
+    if (c.hasSeed) return *out = base36(c.seed), true;
+    if (seen.count(name)) return *out = "\xe2\x86\xba", false;  // (a cycle: '↺', two UTF-16 units apart in cells; not read)
+    std::set<std::string> inner = seen;
+    inner.insert(name);
+    if (!c.paramClocks.empty() || c.hasStep || c.hasOver) return false;
+    // its steps, flattened: a voice of no braid holds its grid, 0 to 11; a braid of plain numbers, a step each
+    std::vector<double> values;
+    if (c.blank)
+      for (int k = 0; k < 12; k++) values.push_back(k);
+    else
+      for (const Atom& a : c.braid) {
+        if (a.kind != Atom::Note || a.repeat != 1 || a.elongate != 1 || a.alter != 0) return false;
+        values.push_back(a.value);
+      }
+    std::string steps = "[";
+    for (size_t k = 0; k < values.size(); k++) {
+      if (k) steps += ",";
+      steps += "[" + jsNumber(nine(static_cast<double>(k))) + ",1," + jsNumber(nine(values[k])) + ",null,null,null,null]";
+    }
+    steps += "]";
+    // its sound's parameters, sorted as localeCompare sorts plain keys, a cell named by one read as its key
+    static const std::set<std::string> CELL_PARAMS = {"fm", "couple", "excite", "bend", "write", "play", "read"};
+    static const std::set<std::string> NOT_HEARD = {"label", "show", "size", "about", "tags", "range", "part", "role", "chance"};
+    std::vector<std::pair<std::string, std::string>> params;
+    for (const auto& [k, v] : c.params) {
+      if (NOT_HEARD.count(k)) continue;
+      std::string w;
+      if (v.isNumber) w = jsNumber(v.number);
+      else if (CELL_PARAMS.count(k)) {
+        std::string inner_key;
+        if (!keyOf(v.text, inner, &inner_key)) return false;
+        w = jsString(inner_key);
+      } else w = jsString(v.text);
+      params.emplace_back(k, w);
+    }
+    std::sort(params.begin(), params.end(), [](const auto& a, const auto& b) { return locale(a.first, b.first); });
+    std::string ps = "[";
+    for (size_t k = 0; k < params.size(); k++) ps += (k ? ",[" : "[") + jsString(params[k].first) + "," + params[k].second + "]";
+    ps += "]";
+    std::string env = "null";
+    if (c.hasEnv) {
+      std::string e;
+      if (!keyOf(c.env.name, inner, &e)) return false;
+      env = jsString(e);
+    }
+    *out = hashOf("[" + jsNumber(static_cast<double>(c.seed)) + "," + std::to_string(values.size()) + "," + steps + "," + ps + "," + env + "]");
+    if (seen.empty()) memo_[name] = *out;
+    return true;
+  }
+
+  // localeCompare on plain ASCII keys: letters alike whatever their case, then the lower case first
+  static bool locale(const std::string& a, const std::string& b) {
+    for (size_t i = 0; i < a.size() && i < b.size(); i++) {
+      const char x = static_cast<char>(std::tolower(static_cast<unsigned char>(a[i]))), y = static_cast<char>(std::tolower(static_cast<unsigned char>(b[i])));
+      if (x != y) return x < y;
+    }
+    if (a.size() != b.size()) return a.size() < b.size();
+    for (size_t i = 0; i < a.size(); i++)
+      if (a[i] != b[i]) return std::islower(static_cast<unsigned char>(a[i])) != 0;
+    return false;
+  }
+
+  static std::string base36(long n) {
+    if (n == 0) return "0";
+    const bool neg = n < 0;
+    unsigned long u = neg ? static_cast<unsigned long>(-n) : static_cast<unsigned long>(n);
+    std::string s;
+    while (u) {
+      const int d = static_cast<int>(u % 36);
+      s.insert(s.begin(), static_cast<char>(d < 10 ? '0' + d : 'a' + d - 10));
+      u /= 36;
+    }
+    return neg ? "-" + s : s;
+  }
+
+  std::map<std::string, const Cell*> cells_;
+  std::map<std::string, std::string> memo_;
+};
+
+// Each noise voice that writes no seed=, and the place its grains are thrown from: `noise#<its key>`, or where an
+// earlier one keys alike, `noise#<hash of key|k>` (noise.ts noisePlaces). A voice whose key isn't read here is left out.
+inline std::map<std::string, std::string> noisePlaces(const std::vector<Cell>& cells) {
+  Keys keys(cells);
+  std::map<std::string, int> taken;
+  std::map<std::string, std::string> out;
+  for (const Cell& c : cells) {
+    const Value* s = c.param("s");
+    if (!s || s->isNumber || (s->text != "white" && s->text != "pink" && s->text != "brown") || c.hasSeed) continue;
+    std::string h;
+    const bool read = keys.key(c.name, &h);
+    const int k = taken[h]++;
+    if (read) out[c.name] = "noise#" + (k ? hashOf(h + "|" + std::to_string(k)) : h);
+  }
+  return out;
+}
+
+}  // namespace mc::cells::drawkey

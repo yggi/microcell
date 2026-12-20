@@ -290,10 +290,12 @@ inline const std::vector<double>& sines() {
   return s;
 }
 
-// From sine terms alone (`imag`, by harmonic; the cosine terms are all 0 for these waves).
-inline Wave waveOf(const std::vector<double>& imag) {
+// From cosine and sine terms (`real`, `imag`, by harmonic): a braid's own waveform (wave.h), or a built-in's, whose
+// cosine terms are all 0. `whole`: every level a whole table, on a board too (a braid's steps put much of its sound in
+// its upper harmonics, which a shorter table's straight lines between its samples blur to -60 dB).
+inline Wave waveOf(const std::vector<double>& real, const std::vector<double>& imag, bool whole = false) {
   const auto& S = sines();
-  const int top = std::max(1, std::min(MOST_HARMONICS, static_cast<int>(imag.size()) - 1));
+  const int top = std::max(1, std::min(MOST_HARMONICS, static_cast<int>(std::max(real.size(), imag.size())) - 1));
   const int levels = static_cast<int>(std::ceil(std::log2(static_cast<double>(top)))) + 1;
   std::vector<std::vector<double>> raw;
   for (int l = 0; l < levels; l++) {
@@ -301,12 +303,13 @@ inline Wave waveOf(const std::vector<double>& imag) {
     // (each level the last one's sums carried on: the same additions in the same order, half the work)
     std::vector<double> t = l ? raw.back() : std::vector<double>(TABLE, 0.0);
     for (int k = l ? std::min(top, 1 << (l - 1)) + 1 : 1; k <= most; k++) {
+      const double a = k < static_cast<int>(real.size()) ? real[k] : 0;
       const double b = k < static_cast<int>(imag.size()) ? imag[k] : 0;
-      if (!b) continue;
+      if (!a && !b) continue;
       for (int i = 0; i < TABLE; i++) {
         const int p = static_cast<int>((static_cast<long>(k) * i) % TABLE);
-        // (a's cos term is 0: a + 0 * cos, as cells sums it)
-        t[i] += 0 * S[(p + TABLE / 4) % TABLE] + b * S[p];
+        // (cos is sin a quarter on; a + b summed first, as cells sums it)
+        t[i] += a * S[(p + TABLE / 4) % TABLE] + b * S[p];
       }
     }
     raw.push_back(std::move(t));
@@ -318,7 +321,7 @@ inline Wave waveOf(const std::vector<double>& imag) {
   for (size_t l = 0; l < raw.size(); l++) {
     // (a board's: a level of 2^l harmonics in 32 samples to its highest, 256 at least, every (TABLE / size)th of the
     // full table's, so the lower levels take a fraction of the memory (a sine, one level, whole: FM reads it closely); ahead of its samples, its size's bits)
-    const int size = MC_CELLS_FAST && raw.size() > 1 ? std::min(TABLE, std::max(256, 32 << l)) : TABLE;
+    const int size = MC_CELLS_FAST && raw.size() > 1 && !whole ? std::min(TABLE, std::max(256, 32 << l)) : TABLE;
     int bits = 0;
     while ((1 << bits) < size) bits++;
     HotVector<TableSample> f(size + 1);
@@ -328,6 +331,8 @@ inline Wave waveOf(const std::vector<double>& imag) {
   }
   return w;
 }
+
+inline Wave waveOf(const std::vector<double>& imag) { return waveOf(std::vector<double>(), imag); }
 
 enum class Builtin : uint8_t { Sine, Triangle, Sawtooth, Square };
 
@@ -745,7 +750,10 @@ class Synth {
     position_ = 0;
     started_ = false;
     if (spec.noise()) noise_ = &noise(spec.source - VoiceSpec::White, rate);
-    else wave_ = &builtinWave(builtin(spec.source));
+    else if (spec.braided) {
+      own_ = waveOf(spec.real, spec.imag, true);
+      wave_ = &own_;
+    } else wave_ = &builtinWave(builtin(spec.source));
     // its grit: fewer bits, then distortion
     if (const double* c = spec.number("crush"); c && *c >= 1 && *c < 16) grit_.push_back(Shaper::crusher(*c));
     if (const double* d = spec.number("distort"); d && *d > 0) grit_.push_back(Shaper::distortion(*d));
@@ -840,7 +848,7 @@ class Synth {
     for (auto& sd : sends_)
       if (const Track* t = e.param(sd.key)) opened(e.held, e.at, sd.level, *t, [&] { scheduled(sd.level, sd.key, false, *t, e.at, dur, by); });
     if (noise_) {
-      const std::string place = spec_.seeded ? "noise#" + std::to_string(spec_.seed) : spec_.name;
+      const std::string place = spec_.seeded ? "noise#" + std::to_string(spec_.seed) : !spec_.place.empty() ? spec_.place : spec_.name;
       n.grain = static_cast<long>(std::floor(grainOffset(spec_.seeded ? 0 : spec_.seed, place, e.at) * rate_));
     }
     Auto::by() = 0;
@@ -1021,6 +1029,7 @@ class Synth {
     long lastFrame = 0;
     float inc = 0;
     uint32_t inc32 = 0, phase32 = 0;
+    uint32_t incLow = 0, phaseLow = 0;  // (the step's and the phase's next 32 bits, carried once a span: a held note keeps its pitch for minutes)
     float envOff = 0, envGate = 0, envSlack = 0, envAttack = 0, envTau = 1, envRelTau = 1, envPeak = 0, envSustain = 0, envAtGate = 0;
     float envRise = 0, envFall = -1, envRelFall = -1;  // (its slopes as factors: a board divides in software)
     long chokeAt = -1, chokeFrames = 0;                // (choke: faded out from this frame over these)
@@ -1315,7 +1324,7 @@ class Synth {
   }
   MC_CELLS_HOT_CODE static float fastEnvelopeAt(const Note& n, long f) {
     const float since = static_cast<float>(f - n.start);  // (frames since its first: exact in a float for 5 minutes)
-    if (since < n.envGate) return fastOpen(n, since - n.envOff);
+    if (since < n.envGate) return fastOpen(n, since + n.envOff);
     return n.envAtGate * std::exp((since - n.envGate) * n.envRelFall);
   }
   // A line's value at frame `f`: the one of `lines` it falls in (`at`, the one it was in last, moves on).
@@ -1342,6 +1351,7 @@ class Synth {
     n.lastFrame = static_cast<long>(std::ceil(std::min(n.end, n.gateEnd + n.env.release * FAST_TAIL + 0.05) * rate_));
     // (its envelope in frames from its first, in float: a span reads it with no double)
     const double r = rate_;
+    // (the note's first frame past its start, in frames: what its envelope has run by then)
     n.envOff = static_cast<float>(static_cast<double>(n.start) - n.at * r);
     n.envGate = static_cast<float>(n.gateEnd * r - static_cast<double>(n.start));
     n.envSlack = static_cast<float>(Auto::slack() * r);
@@ -1354,7 +1364,7 @@ class Synth {
     n.envRelFall = -1 / n.envRelTau;
     n.envSustain = static_cast<float>(n.peak * n.env.sustain);
     n.envDecays = n.env.decay > 0;
-    n.envAtGate = fastOpen(n, n.envGate - n.envOff);
+    n.envAtGate = fastOpen(n, n.envGate + n.envOff);
     if (n.chokeAt >= 0) applyChoke(n);
     // (its pitch and level as straight lines between its corners, read from copies of their tracks, so the tracks'
     // own reading moves on as it did)
@@ -1376,7 +1386,9 @@ class Synth {
     lines(n.level.get(), &n.levelLines);
     n.semisAt = n.levelAt = 0;
     n.inc = static_cast<float>(n.freq / rate_ * 4294967296.0);
-    n.inc32 = static_cast<uint32_t>(static_cast<int64_t>(n.freq / rate_ * 4294967296.0));
+    const uint64_t inc64 = static_cast<uint64_t>(std::llround(std::ldexp(std::max(0.0, std::min(n.freq / rate_, 0.5)), 63))) << 1;
+    n.inc32 = static_cast<uint32_t>(inc64 >> 32);
+    n.incLow = static_cast<uint32_t>(inc64);
   }
   // tableFor in float: the table of the most harmonics under half the rate at `hz` (its octave by the exponent).
   MC_CELLS_HOT_CODE const TableSample* fastTable(const Wave& w, float hz) const {
@@ -1389,7 +1401,7 @@ class Synth {
   // A note's frames [a, b) of a block, split at its corners.
   MC_CELLS_HOT_CODE void fastNote(Note& n, long a, long b, long blockStart, real* dry, real* dryR) {
     if (a >= b) return;
-    if (a == n.start) n.phase32 = 0;
+    if (a == n.start) n.phase32 = 0, n.phaseLow = 0;
     long from = a;
     for (long c : n.corners) {
       if (c >= b) break;
@@ -1460,6 +1472,12 @@ class Synth {
           const float y = sample(table);
           l[f] += static_cast<real>(y * left), r[f] += static_cast<real>(y * right), phase += step, amp += dA;
         }
+      if (bendRatio_ == 1.0f) {
+        // (what the step's lower bits add up to over the span, carried into the phase)
+        const uint64_t low = n.phaseLow + static_cast<uint64_t>(n.incLow) * static_cast<uint64_t>(b - a);
+        phase += static_cast<uint32_t>(low >> 32);
+        n.phaseLow = static_cast<uint32_t>(low);
+      }
     } else {
       // (a pitch moving by semitones moves its frequency by a constant ratio a frame: drawn so, it is exact between corners)
       const float sa = lineAt(n.semisLines, &n.semisAt, a), sb = one ? sa : lineAt(n.semisLines, &n.semisAt, b - 1);
@@ -1590,6 +1608,7 @@ class Synth {
   VoiceSpec spec_;
   double rate_ = 48000, master_ = BUILTIN_POSTGAIN;
   const Wave* wave_ = nullptr;
+  Wave own_;  // a braid's own waveform (spec.braided)
   const std::vector<float>* noise_ = nullptr;
   std::vector<Shaper> grit_;
   std::vector<Filter> filters_;
