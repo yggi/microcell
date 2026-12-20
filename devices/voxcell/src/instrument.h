@@ -339,12 +339,17 @@ public:
   // fading; a heavy part (slow and steady) stays as it was. Births add ghost notes between a light part's hits.
   static constexpr int STEPS = 32, STEPS_A_BEAT = 4, HISTORY = 64;
   static constexpr uint8_t LOOP_ON = 115;  // 0.45 of 255
-  static constexpr float PLAYS = 0.3f;     // the ensemble's confidence a step of a loop needs at all
+  static constexpr float PLAYS = 0.5f;     // the ensemble's confidence a step of a loop needs at all
   static constexpr int PERIODS[] = {4, 8, 12, 16, 24, 32};
   static constexpr int PREDICTORS = 6, SLOTS = 96;  // the predictors, and their steps together
   static constexpr int SLOT_AT[PREDICTORS] = {0, 4, 12, 24, 40, 64};
   static constexpr float HIT_RAISE = 0.6f, MATCH_RAISE = 0.8f, MISS_KEEP = 0.7f, SCORE_RATE = 0.2f;
   static constexpr float TRUST = 0.65f;  // a predictor's score from which the ensemble's wants stop the player
+  // Sure of a step (a predictor scoring SURE_SCORE, the ensemble SURE there), the part plays it on the step itself,
+  // before the player's hit: a hit of the player's within ABSORB of a step after it is that hit (counted, not
+  // sounded twice), and when none comes the loop has already begun, in time
+  static constexpr float SURE_SCORE = 0.8f, SURE = 0.75f, ABSORB = 0.5f;
+  static constexpr uint32_t ABSORB_MS = 80;
   static constexpr int TRUST_HITS = 6;   // and the hits it must have learnt first
   struct Part {
     float x = 0, y = 0;
@@ -361,6 +366,7 @@ public:
     uint8_t hc[HISTORY] = {};
     uint32_t stopAt = 0;  // a missed hit's deadline (0: none)
     uint32_t closedAt = 0;  // the clock's step when its loop took over
+    uint32_t spokeAt = 0;   // when it last played a step ahead of the player (0: not this step)
     // the predictors: a confidence and where it was struck for each step of each period, and each one's score
     float conf[SLOTS] = {};
     int16_t px[SLOTS] = {}, py[SLOTS] = {};
@@ -384,7 +390,8 @@ public:
   // The drums' knobs (rings::Drum), 0 to 1: level, tone (an octave either way), decay, snap (noise), evolve
   float drumKnob[5] = {0.5f, 0.5f, 0.5f, 0.5f, 0.3f};
   // The loop clock: when its bar began (STEPS steps), the step within it, and the steps since it started
-  uint32_t loopAt = 0;
+  uint32_t loopAt = 0;                 // (where it began: the third tap)
+  uint32_t stepAt = 0, nextStepAt = 0;  // this step's start, and the next one's
   int loopStep = -1;
   uint32_t clock = 0;
   uint32_t stepMs() const { return beatMs / STEPS_A_BEAT ? beatMs / STEPS_A_BEAT : 1; }
@@ -749,7 +756,7 @@ private:
     lastGen = t.at;  // the third tap is the generation's first beat
     lastHitAt = 0;
     for (auto& p : parts) p.gaps = 0;
-    loopAt = t.at, loopStep = -1, undo.part = -1;  // the third tap is a bar's first step
+    loopAt = stepAt = t.at, nextStepAt = t.at + stepMs(), loopStep = 0, undo.part = -1;  // the third tap is a bar's first step
     told(Did::Drums, t.x0, t.y0);
     drum(t.x0, t.y0, t.colour, now);
   }
@@ -770,7 +777,7 @@ private:
     }
     if (beatMs) {  // and its phase: the generations' and the loops' start move a tenth of the way to the nearest beat
       pull(lastGen, now);
-      pull(loopAt, now);
+      pullSteps(now);
       loops(now);  // the clock at its step now, before the hit is counted in it
     }
     lastHitAt = lastDrumAt = now;
@@ -783,16 +790,41 @@ private:
     }
     // the hit's step: this one, or the next when it is past this one's middle
     const uint32_t step = stepMs();
-    const bool ahead = loopStep >= 0 && (now - loopAt) % step > step / 2;
+    bool ahead = loopStep >= 0 && static_cast<int32_t>(now - stepAt) > static_cast<int32_t>(step / 2);
+    // (a part that knows its pattern takes a hit near a boundary for the step it expects: a late hit is this
+    // step's when this one wants a hit and the next doesn't)
+    if (ahead && trusted(p) && now - stepAt < step * 9 / 10 && predict(p, clock) > predict(p, clock + 1) + 0.3f) ahead = false;
     const uint32_t k = clock + (ahead ? 1 : 0);
     if (ahead) p.early = true;
     else p.seen |= 1;
     p.lastStep = k, p.stopAt = 0;
     p.hx[k % HISTORY] = static_cast<int16_t>(x), p.hy[k % HISTORY] = static_cast<int16_t>(y), p.hc[k % HISTORY] = colour;
+    if (p.spokeAt && !ahead && now - p.spokeAt < std::max(ABSORB_MS, static_cast<uint32_t>(ABSORB * static_cast<float>(step)))) {
+      p.spokeAt = 0;  // the hit the part played for it: counted, not sounded again
+      return;
+    }
     perc::Strike s = strikeAt(x, y, colour, p, 1.0f);
     addHit(s);
   }
+  // Part p's step at clock step `at`, struck where it was learnt
+  void sound(Part& p, uint32_t at, uint32_t, float level) {
+    if (muted[p.quadrant(SCREEN / 2)]) return;
+    const int k = best(p), i = SLOT_AT[k] + static_cast<int>(at % static_cast<uint32_t>(PERIODS[k]));
+    addHit(strikeAt(p.px[i], p.py[i], p.pc[i], p, level));
+  }
   uint32_t lastHitAt = 0, lastDrumAt = 0;
+  // The loop clock's phase moved PHASE_PULL of the way to put a beat at now, for a hit within PHASE_WITHIN of a beat:
+  // the steps follow where the player feels the beat, so a hit lands near its step's start, not across a boundary
+  static constexpr float PHASE_PULL = 0.3f, PHASE_WITHIN = 0.25f;
+  void pullSteps(uint32_t now) {
+    if (loopStep < 0) return;
+    const int32_t step = static_cast<int32_t>(stepMs()), beat = STEPS_A_BEAT * step;
+    int32_t off = static_cast<int32_t>(loopStep % STEPS_A_BEAT) * step + static_cast<int32_t>(now - stepAt);  // since this beat
+    if (off > beat / 2) off -= beat;
+    if (std::abs(off) > static_cast<int32_t>(PHASE_WITHIN * static_cast<float>(beat))) return;
+    const int32_t by = static_cast<int32_t>(PHASE_PULL * static_cast<float>(off));
+    stepAt += static_cast<uint32_t>(by), nextStepAt += static_cast<uint32_t>(by);
+  }
   // A clock's start (at or before now) moved BEAT_PULL of the way to put a beat at now, never past now: only
   // for a hit near a beat (within BEAT_AGREE of it), so hits between the beats leave the clock be
   void pull(uint32_t& start, uint32_t now) const {
@@ -856,13 +888,12 @@ private:
   // The loop clock: each step it reaches, the parts the player plays listen (and notice a missed hit), the
   // parts left to themselves play their loops
   void loops(uint32_t now) {
-    const uint32_t step = stepMs(), bar = STEPS * step;
-    if (static_cast<int32_t>(now - loopAt) < 0) return;
-    for (int guard = 0; now - loopAt >= bar && guard < 8; ++guard) loopAt += bar;
-    if (now - loopAt >= bar) loopAt = now;  // a long stall
-    const int at = static_cast<int>((now - loopAt) / step);
-    if (loopStep < 0) loopStep = at;
-    for (int guard = 0; loopStep != at && guard < 4; ++guard) {
+    // (each step as long as the beat is when it begins: a nudged tempo moves the next step, never the clock's count)
+    // (a stall's steps passed one by one, two bars of them at most)
+    if (static_cast<int32_t>(now - nextStepAt) >= static_cast<int32_t>(2 * STEPS * stepMs())) nextStepAt = now;
+    for (int guard = 0; static_cast<int32_t>(now - nextStepAt) >= 0 && guard < 2 * STEPS; ++guard) {
+      const uint32_t step = stepMs();
+      stepAt = nextStepAt, nextStepAt += step;
       loopStep = (loopStep + 1) % STEPS;
       ++clock;
       for (auto& p : parts) tick(p, now, step);
@@ -870,7 +901,8 @@ private:
     for (auto& p : parts)  // a missed hit's deadline passed: the player stopped, the loop plays on from this step
       if (p.live && p.stopAt && static_cast<int32_t>(now - p.stopAt) >= 0) {
         p.stopAt = 0;
-        if (close(p)) play(p, now);
+        const bool spoke = p.spokeAt != 0;
+        if (close(p) && !spoke) play(p, now);
       }
   }
   void tick(Part& p, uint32_t now, uint32_t step) {
@@ -882,9 +914,14 @@ private:
       // where its rhythm wants a hit now: where the ensemble predicts one, once it trusts a period; else the
       // last hit plus the longest gap it played lately
       const int gap = longestGap(p);
-      const bool trusted = p.learnt >= TRUST_HITS && p.score[best(p)] >= TRUST;
+      const bool trusted = this->trusted(p);
       const bool wanted = trusted ? predict(p, clock) > 0.5f : gap > 0 && clock == p.lastStep + static_cast<uint32_t>(gap);
       if (wanted && !(p.seen & 1) && !p.stopAt) p.stopAt = now + step / 3;
+      p.spokeAt = 0;
+      if (wanted && trusted && !(p.seen & 1) && p.score[best(p)] >= SURE_SCORE && predict(p, clock) >= SURE) {
+        sound(p, clock, now, 1.0f);  // on the step, ahead of the player
+        p.spokeAt = now ? now : 1;
+      }
       if (gap <= 0 && clock - p.lastStep > static_cast<uint32_t>(STEPS)) p.live = false;  // a lone hit: no loop
       return;
     }
@@ -910,6 +947,7 @@ private:
     }
     return weights > 0 ? sum / weights : 0;
   }
+  static bool trusted(const Part& p) { return p.learnt >= TRUST_HITS && p.score[best(p)] >= TRUST; }
   // The predictor scoring best (the shorter on a tie)
   static int best(const Part& p) {
     int b = 0;

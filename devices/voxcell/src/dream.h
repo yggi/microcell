@@ -5,7 +5,7 @@
 // vox-cell's dream: what the empty screen shows while nobody plays (and at the boot), never the field's cells, so
 // nothing on it looks as if it should sound. An endless zoom into a field of coloured tiles, each filled with a
 // pattern of its own (checks, stripes, nested squares, diagonals, scattered dots, gradients, crosses) of tiles
-// smaller still: as one tile grows to fill the screen, its pattern's tiles emerge from its colour, and the
+// smaller still: as one tile grows to fill the screen, its pattern's tiles dissolve out of its colour one by one (a ripple from its middle and a scatter, each swinging round the colour wheel on the way), the whole palette turning slowly, and the
 // zoom goes on into one of them, level after level. A touch slows it to a stop at the depth it reached; idle
 // again, it goes on from there. Pure: the host calls update() each frame and paint() for each part of the
 // screen it redraws, into anything with fillRect(x, y, w, h, rgb565).
@@ -13,7 +13,8 @@ namespace voxcell::dream {
 
 static constexpr int G = 6;          // tiles a side, at every level
 static constexpr int KINDS = 7;      // the patterns
-static constexpr float LEVEL_MS = 9000.0f;  // a level's zoom at full speed
+static constexpr float LEVEL_MS = 16000.0f;  // a level's zoom at full speed
+static constexpr float SPIN_MS = 120000.0f;  // the colours' slow turn round the wheel, at full speed
 
 // A tile: who it is (its children follow from it), its colour and its pattern
 struct Node {
@@ -54,8 +55,9 @@ inline Node child(const Node& n, int i, int j) {
   float neighbour = 60.0f + static_cast<float>(n.id >> 12 & 127);  // the parent's second hue, 60 to 187 degrees on
   c.hue = n.hue + (t == 1 ? neighbour : SHIFT[t]) + 0.4f * wander;
   c.hue -= 360.0f * std::floor(c.hue / 360.0f);
-  static constexpr float VAL[4] = {0.82f, 0.72f, 0.32f, 0.95f};
-  static constexpr float SAT[4] = {0.72f, 0.8f, 0.6f, 0.45f};
+  // (muted: the dream is a background)
+  static constexpr float VAL[4] = {0.56f, 0.48f, 0.24f, 0.66f};
+  static constexpr float SAT[4] = {0.42f, 0.5f, 0.34f, 0.26f};
   c.val = VAL[t], c.sat = SAT[t];
   c.kind = static_cast<uint8_t>(c.id % KINDS);
   return c;
@@ -67,8 +69,10 @@ inline int focusOf(const Node& n) {
   return static_cast<int>(1 + h % (G - 2)) * G + static_cast<int>(1 + (h >> 8) % (G - 2));  // i * G + j
 }
 
-inline uint32_t rgb(const Node& n) {
-  const float h = n.hue / 60.0f, c = n.val * n.sat, x = c * (1.0f - std::fabs(std::fmod(h, 2.0f) - 1.0f)), m = n.val - c;
+inline uint32_t rgb(const Node& n, float shift = 0) {
+  float deg = n.hue + shift;
+  deg -= 360.0f * std::floor(deg / 360.0f);
+  const float h = deg / 60.0f, c = n.val * n.sat, x = c * (1.0f - std::fabs(std::fmod(h, 2.0f) - 1.0f)), m = n.val - c;
   float r = 0, g = 0, b = 0;
   switch (static_cast<int>(h) % 6) {
     case 0: r = c, g = x; break;
@@ -99,10 +103,12 @@ public:
   float f = 0;        // the way into its focused child, 0 to 1
   uint32_t depth = 0;  // levels gone in
   float speed = 0;    // 0 still, 1 at full speed
+  float spin = 0;     // degrees the colours have turned
 
   void seed(uint32_t s) {
     at = Node{};
     at.id = mix32(s | 1u), at.hue = static_cast<float>(mix32(s) % 360u), at.kind = static_cast<uint8_t>(at.id % KINDS);
+    at.sat = 0.42f, at.val = 0.56f;
     f = 0, depth = 0;
   }
   // dt ms on; `run`: zooming, else slowing to a stop (over about 1.2 s)
@@ -111,6 +117,8 @@ public:
     speed += (want - speed) * (1.0f - std::exp(-dtMs / (run ? 1500.0f : 400.0f)));
     if (!run && speed < 0.002f) speed = 0;
     f += speed * dtMs / LEVEL_MS;
+    spin += speed * dtMs * 360.0f / SPIN_MS;
+    spin -= 360.0f * std::floor(spin / 360.0f);
     while (f >= 1.0f) {
       const int k = focusOf(at);
       at = child(at, k / G, k % G);
@@ -125,7 +133,9 @@ public:
     const float qx = static_cast<float>(k % G) / (G - 1), qy = static_cast<float>(k / G) / (G - 1);  // the still point
     const float bx = screen * qx - S * qx, by = screen * qy - S * qy;  // the tile's corner on screen
     const float cs = S / G, gs = cs / G;
-    const float u = f * 1.5f > 1.0f ? 1.0f : f * 1.5f, e = u * u * (3.0f - 2.0f * u);  // the grandchildren's emergence
+    // the grandchildren's emergence: each dissolves in at a moment of its own, a ripple out from its tile's middle
+    // and a scatter, its colour swinging round the wheel on the way
+    const float u = f * 1.25f > 1.0f ? 1.0f : f * 1.25f;
     const auto span = [](float base, float size, int from, int to, int& a, int& b) {
       a = static_cast<int>(std::floor((static_cast<float>(from) - base) / size));
       b = static_cast<int>(std::floor((static_cast<float>(to) - base) / size));
@@ -143,17 +153,24 @@ public:
     for (int i = i0; i <= i1; ++i)
       for (int j = j0; j <= j1; ++j) {
         const Node c = child(at, i, j);
-        const uint32_t cc = rgb(c);
+        const uint32_t cc = rgb(c, spin);
         const float cx = bx + j * cs, cy = by + i * cs;
         box(cx, cy, cs, 0, to565(blend(ground, cc, light)));
-        if (e <= 0.001f) continue;
+        if (u <= 0.001f) continue;
         int a0, a1, b0, b1;
         span(cx, gs, ox, ox + w - 1, b0, b1);
         span(cy, gs, oy, oy + h - 1, a0, a1);
-        const int inset = static_cast<int>(e * (1.0f - e) * gs * 0.3f);  // a seam while they emerge, gone at both ends
         for (int a = a0; a <= a1; ++a)
           for (int b = b0; b <= b1; ++b) {
-            const uint32_t gc = blend(cc, rgb(child(c, a, b)), e);
+            const Node gk = child(c, a, b);
+            const float da = a - (G - 1) * 0.5f, db = b - (G - 1) * 0.5f;
+            const float from = 0.4f * static_cast<float>(gk.id >> 20 & 1023) / 1023.0f + 0.3f * std::sqrt(da * da + db * db) / 3.6f;
+            float k = (u - from) / 0.3f;
+            k = k < 0 ? 0 : k > 1 ? 1 : k * k * (3.0f - 2.0f * k);
+            if (k <= 0.001f) continue;  // still its parent's colour
+            const float swing = 110.0f * std::sin(3.14159265f * k);
+            const uint32_t gc = blend(cc, rgb(gk, spin + swing), k);
+            const int inset = static_cast<int>(k * (1.0f - k) * gs * 0.5f);  // a gap while it dissolves in
             box(cx + b * gs, cy + a * gs, gs, inset, to565(blend(ground, gc, light)));
           }
       }
