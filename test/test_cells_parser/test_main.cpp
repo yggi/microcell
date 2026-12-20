@@ -1,5 +1,5 @@
 // The core grammar's parser on bytecode (yggi/microcell#62). Every vector of yggi/cells is parsed and its tree compared
-// with cells' own by tools/cells_vectors/run.sh; these are two cores written out by cells' `encode` at v0.37.2.
+// with cells' own by tools/cells_vectors/run.sh; these are cores written out by cells' `encode` at v0.37.2 and v0.38.0.
 #include <unity.h>
 #include <string>
 #include <vector>
@@ -19,10 +19,24 @@ const std::vector<uint8_t> KICK = {
     0xbe, 0x56, 0xd7, 0x23, 0x01, 0x1b, 0xa9, 0x01, 0x23, 0x02, 0x1b, 0xa8, 0x02, 0x23, 0x03, 0x1b, 0xad, 0x23, 0x04, 0x1b, 0x29,
     0x05};
 
-// &a 0 2!2 4 (a step repeated: profile 1)
-const std::vector<uint8_t> REPEAT = {
-    0x43, 0x45, 0x4c, 0x42, 0x01, 0xdd, 0xf9, 0xeb, 0xeb, 0x05, 0x01, 0x00, 0x01, 0x01, 0x61, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd,
-    0xad, 0x2f, 0x10, 0xaf, 0x31};
+// &a meter("*-+-") step=&b laps=2
+// &b step=2
+// &c scale(even(7, 12, 2), D)
+// &d over=&c step=pulse*2 [0,2,4#]@2 0!2 3 _ ~ &a[::-1] &bd:0:.5
+// &e [.9 + &a * -.3, &b]
+// (profile 1's forms)
+const std::vector<uint8_t> STEPPED = {
+    0x43, 0x45, 0x4c, 0x42, 0x01, 0xdd, 0xf9, 0xeb, 0xeb, 0x05, 0x01, 0x00, 0x06, 0x01, 0x61, 0x01, 0x62, 0x01, 0x63, 0x01, 0x64,
+    0x02, 0x62, 0x64, 0x01, 0x65, 0x02, 0x01, 0x44, 0x01, 0x5f, 0x00, 0x01, 0x04, 0x2a, 0x2d, 0x2b, 0x2d, 0x00, 0x00, 0xbd, 0x69,
+    0x08, 0x26, 0x00, 0x89, 0x55, 0xbe, 0x22, 0x0d, 0x2f, 0x01, 0xbe, 0x55, 0x2f, 0x01, 0xbf, 0x7a, 0x08, 0x78, 0x08, 0x34, 0x8a,
+    0x39, 0x8a, 0x2f, 0x09, 0x8a, 0x23, 0x00, 0x09, 0x01, 0xc0, 0x5c, 0xbf, 0x55, 0x5d, 0x0b, 0xaf, 0x06, 0x2d, 0x0a, 0x2f, 0x0a,
+    0x31, 0x1e, 0x07, 0x0f, 0xaf, 0x2d, 0x10, 0xaf, 0xb0, 0xa3, 0x01, 0x99, 0x3d, 0x06, 0x17, 0x17, 0x0d, 0x2e, 0x87, 0x41, 0x17,
+    0x2d, 0x17, 0x28, 0x05, 0x01, 0xc2, 0x06, 0xa8, 0x09, 0x8c, 0xbd, 0x8b, 0x0d, 0x28, 0x03, 0x8a, 0x3e, 0x07};
+
+// &a 0 [2|4] (a choice: profile 2)
+const std::vector<uint8_t> CHOICE = {
+    0x43, 0x45, 0x4c, 0x42, 0x01, 0xdd, 0xf9, 0xeb, 0xeb, 0x05, 0x02, 0x00, 0x01, 0x01, 0x61, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd,
+    0xad, 0x06, 0x2f, 0x14, 0x31, 0x07};
 
 bool parse(const std::vector<uint8_t>& bytes, bytecode::Bytecode& b, Parser& p) {
   return b.read(bytes.data(), bytes.size()) && p.parse(b);
@@ -76,18 +90,48 @@ void test_an_envelope_by_its_slots() {
   TEST_ASSERT_EQUAL(0, a.params.size());  // the slots are its braid, not parameters
 }
 
-void test_refuses_a_form_past_profile_0() {
+void test_profile_1s_forms() {
   bytecode::Bytecode b;
   Parser p;
-  TEST_ASSERT_FALSE(parse(REPEAT, b, p));
+  TEST_ASSERT_TRUE_MESSAGE(parse(STEPPED, b, p), p.error().c_str());
+  TEST_ASSERT_EQUAL(6, p.cells.size());  // a b c, c's key, d e
+  const Cell& a = p.cells[0];
+  TEST_ASSERT_EQUAL(4, a.braid.size());  // meter("*-+-"): 0 2 1 2, a beat a step
+  TEST_ASSERT_TRUE(a.braid[1].value == 2 && a.braid[2].value == 1 && a.perBeat == 1 && a.laps == 2);
+  TEST_ASSERT_TRUE(a.step.kind == Step::Driven && a.step.driver.name == "b");
+  const Cell& c = p.cells[2];
+  const Cell& key = p.cells[3];
+  TEST_ASSERT_TRUE(c.scan && c.hasOver && c.over.name == key.name);
+  const double steps[7] = {2, 1, 2, 2, 1, 2, 2};  // even(7, 12, 2): the major scale's intervals
+  for (int i = 0; i < 7; i++) TEST_ASSERT_TRUE(c.scanSteps[i] == steps[i]);
+  TEST_ASSERT_EQUAL_STRING("key:\xCE\xBB" "3_3", key.name.c_str());
+  TEST_ASSERT_TRUE(key.hasShift && key.shift == 2);  // D
+  const Cell& d = p.cells[4];
+  TEST_ASSERT_TRUE(d.step.kind == Step::Tap && d.step.name == "pulse" && d.step.ratio == 2);
+  TEST_ASSERT_EQUAL(6, d.braid.size());
+  TEST_ASSERT_TRUE(d.braid[0].kind == Atom::Chord && d.braid[0].alters[2] == 1 && d.braid[0].elongate == 2);
+  TEST_ASSERT_TRUE(d.braid[1].repeat == 2 && d.braid[2].value == 3 && d.braid[2].elongate == 2);  // 3 _ is 3@2
+  TEST_ASSERT_TRUE(d.braid[4].kind == Atom::Cellref && d.braid[4].slice && d.braid[4].sliceStep == -1);
+  TEST_ASSERT_TRUE(d.braid[5].hasLevel && d.braid[5].level == 0.5);
+  const Atom& mix = p.cells[5].braid[0];
+  TEST_ASSERT_EQUAL(2, mix.terms.size());
+  TEST_ASSERT_TRUE(mix.terms[0].kind == Expr::Sum && mix.terms[0].items[1].kind == Expr::Prod && mix.terms[0].items[1].items[1].value == -0.3);
+  TEST_ASSERT_TRUE(mix.terms[1].kind == Expr::Cellref && mix.terms[1].ref.name == "b");
+}
+
+void test_refuses_a_form_past_what_it_reads() {
+  bytecode::Bytecode b;
+  Parser p;
+  TEST_ASSERT_FALSE(parse(CHOICE, b, p));
   TEST_ASSERT_TRUE(p.error().find("line 1") != std::string::npos);
-  TEST_ASSERT_TRUE(p.error().find("!") != std::string::npos);
+  TEST_ASSERT_TRUE(p.error().find("choice") != std::string::npos);
 }
 
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_voice_its_lambda_and_its_envelope);
   RUN_TEST(test_an_envelope_by_its_slots);
-  RUN_TEST(test_refuses_a_form_past_profile_0);
+  RUN_TEST(test_profile_1s_forms);
+  RUN_TEST(test_refuses_a_form_past_what_it_reads);
   return UNITY_END();
 }

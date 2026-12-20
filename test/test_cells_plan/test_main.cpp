@@ -1,0 +1,94 @@
+// The planner, profile 1 (yggi/microcell#63). Every example of profile 1 or less in yggi/cells' native vectors is laid
+// and its 40 s of events compared with cells' own by tools/cells_vectors/run.sh; these are two cores written out by
+// cells' `encode` at v0.38.0, their notes as cells lays them (eventsOf, run there).
+#include <unity.h>
+#include <algorithm>
+#include <cmath>
+#include <vector>
+#include <microcell/cells/plan.h>
+
+using namespace mc::cells;
+
+namespace {
+
+// &a step=4 0 2 _ ~
+// &b s=sine loop=440
+// &c map=sample [&a * &b * .5]
+const std::vector<uint8_t> STEPS = {
+    0x43, 0x45, 0x4c, 0x42, 0x01, 0xdd, 0xf9, 0xeb, 0xeb, 0x05, 0x01, 0x00, 0x03, 0x01, 0x61, 0x01, 0x62, 0x01, 0x63, 0x01, 0x01,
+    0x5f, 0x00, 0x00, 0x00, 0x00, 0xbd, 0x55, 0xb1, 0xad, 0xaf, 0xa3, 0x00, 0x19, 0x01, 0xbe, 0x58, 0xe5, 0x5a, 0x24, 0xb8, 0x03,
+    0x01, 0xbf, 0x56, 0xeb, 0x06, 0xbd, 0x8b, 0xbe, 0x8b, 0x28, 0x05, 0x07};
+
+// &a meter("*-+-") step=&b
+// &b step=2
+// &parts step=pulse/2 &one &two
+// &plan over=&parts step=pulse/4 0 1
+// &l step=&two*2 0 1
+// &v s=sine loop=220
+// &c map=sample [&l * &v]
+const std::vector<uint8_t> SECTIONS = {
+    0x43, 0x45, 0x4c, 0x42, 0x01, 0xdd, 0xf9, 0xeb, 0xeb, 0x05, 0x01, 0x00, 0x09, 0x01, 0x61, 0x01, 0x62, 0x05, 0x70, 0x61, 0x72,
+    0x74, 0x73, 0x03, 0x6f, 0x6e, 0x65, 0x03, 0x74, 0x77, 0x6f, 0x04, 0x70, 0x6c, 0x61, 0x6e, 0x01, 0x6c, 0x01, 0x76, 0x01, 0x63,
+    0x00, 0x00, 0x01, 0x04, 0x2a, 0x2d, 0x2b, 0x2d, 0x00, 0x00, 0xbd, 0x69, 0x08, 0x26, 0x00, 0x89, 0x55, 0x3e, 0x01, 0xbe, 0x55,
+    0x2f, 0x01, 0xbf, 0x55, 0x5d, 0x0e, 0xaf, 0xc0, 0x41, 0x01, 0xc2, 0x5c, 0xbf, 0x55, 0x5d, 0x0e, 0xb1, 0xad, 0x2e, 0x01, 0xc3,
+    0x55, 0x41, 0x0b, 0xaf, 0xad, 0x2e, 0x01, 0xc4, 0x58, 0xe5, 0x5a, 0x24, 0xdc, 0x01, 0x01, 0xc5, 0x56, 0xeb, 0x06, 0xc3, 0x8b,
+    0x44, 0x07};
+
+bool lay(const std::vector<uint8_t>& bytes, bytecode::Bytecode& b, Parser& p, plan::Planner& pl) {
+  return b.read(bytes.data(), bytes.size()) && p.parse(b) && pl.lay(p.cells);
+}
+
+std::vector<plan::Note> sorted(std::vector<plan::Note> n) {
+  std::sort(n.begin(), n.end(), [](const plan::Note& a, const plan::Note& b) { return a.at < b.at; });
+  return n;
+}
+
+bool near(double a, double b) { return std::fabs(a - b) < 1e-6; }
+
+}  // namespace
+
+void setUp() {}
+void tearDown() {}
+
+void test_a_line_on_a_voice_through_a_card() {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE_MESSAGE(lay(STEPS, b, p, pl), pl.error().c_str());
+  const auto n = sorted(pl.between(0, 2));
+  TEST_ASSERT_EQUAL(4, n.size());  // two a lap, a lap a second
+  TEST_ASSERT_TRUE(near(n[0].at, 0) && near(n[0].dur, 0.25) && near(n[0].freq, 440) && near(n[0].gains[0], 0.5));
+  TEST_ASSERT_TRUE(near(n[1].at, 0.25) && near(n[1].dur, 0.5) && near(n[1].freq, 493.883301));  // 2 _: held two steps
+  TEST_ASSERT_TRUE(near(n[2].at, 1) && n[3].value == 2 && n[3].voice == "b");
+}
+
+void test_a_section_counts_from_its_start() {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE_MESSAGE(lay(SECTIONS, b, p, pl), pl.error().c_str());
+  // &two plays the second bar of every two (2 s a bar), &l on it twice its rate, from its 0 each time
+  const auto n = sorted(pl.between(0, 8));
+  const double at[8] = {2, 2.5, 3, 3.5, 6, 6.5, 7, 7.5};
+  TEST_ASSERT_EQUAL(8, n.size());
+  for (int i = 0; i < 8; i++) TEST_ASSERT_TRUE(near(n[i].at, at[i]) && near(n[i].dur, 0.5) && near(n[i].freq, i % 2 ? 233.081881 : 220));
+}
+
+void test_windows_lay_what_the_whole_lays() {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE(lay(SECTIONS, b, p, pl));
+  size_t whole = pl.between(0, 40).size(), windows = 0;
+  const double w = 2048.0 / 48000;
+  for (double t = 0; t < 40; t += w) windows += pl.between(t, std::min(40.0, t + w)).size();
+  TEST_ASSERT_EQUAL(whole, windows);
+}
+
+int main() {
+  UNITY_BEGIN();
+  RUN_TEST(test_a_line_on_a_voice_through_a_card);
+  RUN_TEST(test_a_section_counts_from_its_start);
+  RUN_TEST(test_windows_lay_what_the_whole_lays);
+  return UNITY_END();
+}
