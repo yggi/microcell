@@ -1,0 +1,783 @@
+// The planner, profile 1 (yggi/microcell#63): a piece's notes as cells' `plan` and `eventsBetween` lay them, for stepped
+// braids on constant clocks. A line (a cell with a braid of steps) on its clock, read through the tables it reads
+// (`over=`: a scale over its key, a cell of numbers), times the voices, gains and levels of the mixes that play it, on a
+// card (`map=sample`), a MIDI card (`map=midi`) or a bare mix (an instrument on a card of its own).
+//
+// What it reads: clocks at a rate, driven by a rate cell or a meter, or tapping the meter's pulse or beat, each times
+// its chain; a meter's laps= (where every line it drives ends); lines with rests, `!n`, `@n`, chords and cells spliced
+// in (sliced, a hit's gain); voices played by a line or lines of voices (a kit, its voices numbered as the mix first
+// meets them); levels from map=amp lines, a hit's gain and sums of a line and numbers (an accent read from a meter).
+// What it doesn't read yet (a clock driven by a line, a line read as a table) it refuses, naming the form.
+//
+// Pure, and laid once a piece: `between(from, to)` gives the notes that start in a window.
+//
+// Written from yggi/cells src/engine/realize.ts (plan, eventsBetween, plainEvents), flatten.ts, clocking.ts and
+// compiler/outputs.ts @ v0.38.0, for these forms; cells is MIT.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "parser.h"
+
+namespace mc::cells::plan {
+
+// A voice's envelope, as a note carries it.
+struct Adsr {
+  double attack = 0, decay = 0, sustain = 0, release = 0;
+};
+
+// A parameter moved by an envelope (`pitch=0..30 * &r`, &r an envelope): from its range's first end to its second.
+struct EnvParam {
+  std::string key;
+  double from = 0, peak = 0;
+  Adsr env;
+};
+
+// A note sent to a MIDI card: the card, its channel, its port and its gain.
+struct Midi {
+  std::string card;
+  int channel = 1, port = 1;
+  double gain = 1;
+};
+
+// A note as cells' `Played` is (realize.ts), for these forms.
+struct Note {
+  double at = 0, dur = 0;
+  std::string voice;
+  double freq = 0;
+  bool hasValue = false;
+  double value = 0;
+  double gains[2] = {1, 1};
+  double level = 1;  // its level at its onset
+  bool hasEnv = false;
+  Adsr env;
+  std::vector<EnvParam> params;
+  std::string instrument;  // the mix between it and its card, where there is one
+  std::vector<Midi> midi;
+  bool held = false;  // a drone
+};
+
+constexpr double DEFAULT_FREQ = 261.63;  // a voice of no pitch of its own (program.ts)
+constexpr double DRONE_SECONDS = 600;
+constexpr double EPS = 1e-9;
+constexpr double SECTION_HORIZON = 3600;  // a section's stretches laid over the plan's first hour where it has no end
+
+class Planner {
+ public:
+  // Lays `cells` (a parsed core). False and `error()` where it holds a form this planner doesn't read.
+  bool lay(const std::vector<Cell>& cells) {
+    cells_.clear();
+    clocks_.clear();
+    lines_.clear();
+    error_.clear();
+    tracks_.clear();
+    drones_.clear();
+    for (const Cell& c : cells) cells_[c.name] = &c;
+    // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
+    static const char* UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "velocity", "chance", "spread"};
+    for (const Cell& c : cells) {
+      for (const char* k : UNREAD)
+        if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + k + "= is not laid by the planner yet");
+      if (c.isLambda || c.map == "adsr" || c.map == "amp" || c.map == "sample" || c.map == "midi" || c.map.empty()) continue;
+      return fail("&" + c.name + ": map=" + c.map + " is not laid by the planner yet");
+    }
+    for (const Cell& c : cells)
+      if (isOutputCell(c)) output(c);
+    if (!ok()) return false;
+    // each line's clock and steps read, or the piece refused
+    for (const Track& t : tracks_) {
+      Clock ck;
+      Line l;
+      if (!clock(*t.line, &ck)) return fail("&" + t.line->name + "'s clock (step=) is not read yet");
+      if (!flatten(*t.line, l, 1, 0)) return fail("&" + t.line->name + ": a step it holds is not read yet");
+      for (const Cell* lc : t.levels) {
+        double v;
+        if (!levelAt(*lc, 0, &v)) return fail("&" + lc->name + " as a level is not read yet");
+      }
+    }
+    if (tracks_.empty()) {
+      // a voice and nothing playing it: it sounds, held (a drone)
+      for (const Cell& c : cells)
+        if (isVoice(c) && !c.hasEnv) drones_.push_back(&c);
+    }
+    return ok();
+  }
+
+  const std::string& error() const { return error_; }
+
+  // The notes that start in [from, to), in no particular order.
+  std::vector<Note> between(double from, double to) const {
+    std::vector<Note> out;
+    for (const Cell* d : drones_) {
+      if (from > 0) continue;
+      Note n;
+      n.at = 0;
+      n.dur = DRONE_SECONDS;
+      n.voice = d->name;
+      n.freq = baseFreq(*d);
+      n.held = true;
+      out.push_back(n);
+    }
+    for (const Track& t : tracks_) notes(t, from, to, out);
+    return out;
+  }
+
+ private:
+  // A step of a line, flattened: where it starts and how long it lasts, in the line's steps; what it plays.
+  struct Step {
+    double at = 0, len = 1;
+    bool rest = false;
+    double value = 0;
+    int alter = 0;
+    bool pitched = false;
+    const Cell* voice = nullptr;  // a voice struck by name (a line of voices)
+    double level = 1;             // a hit's own gain
+  };
+  // A line flattened: its steps over one lap, and how many steps a lap lasts.
+  struct Line {
+    std::vector<Step> steps;
+    double length = 0;
+  };
+  // What a mix's term is, multiplied out: the line it plays, the voice (where the line names none), its gain and the
+  // cells its level is read from.
+  struct Term {
+    const Cell* line = nullptr;
+    const Cell* voice = nullptr;
+    double gain = 1;
+    std::vector<const Cell*> levels;
+    std::string instrument;
+  };
+  // One line on one voice (or a line of voices), as the outputs that play it hear it: on a card, and on MIDI cards.
+  struct Track {
+    const Cell* line = nullptr;
+    const Cell* voice = nullptr;
+    std::vector<const Cell*> levels;
+    bool heard = false;
+    double gain = 1;
+    std::string instrument;
+    std::vector<Midi> midi;
+    std::map<std::string, int> kit;  // a line of voices: each voice's number, as the mix first meets it
+  };
+
+  bool ok() const { return error_.empty(); }
+  bool fail(const std::string& why) {
+    if (error_.empty()) error_ = why;
+    return false;
+  }
+
+  const Cell* find(const std::string& n) const {
+    auto it = cells_.find(n);
+    return it == cells_.end() ? nullptr : it->second;
+  }
+  static bool isVoice(const Cell& c) {
+    return c.blank && c.map.empty() && (c.param("s") || (c.hasStep && c.step.whole) || c.drumNote >= 0 || c.hasEnv);
+  }
+  bool isMix(const Cell& c) const { return !c.blank && c.braid.size() == 1 && c.braid[0].kind == Atom::Mix && !c.hasStep; }
+  // A card or a MIDI card (its braid a mix, or mixes and cells, one a channel), or a bare mix no other mix plays.
+  bool isOutputCell(const Cell& c) const {
+    if (c.blank || c.hasStep) return false;
+    if (c.map == "sample" || c.map == "midi") {
+      for (const Atom& a : c.braid)
+        if (a.kind != Atom::Mix && a.kind != Atom::Cellref) return false;
+      return true;
+    }
+    return isMix(c) && isOutput(c);
+  }
+  // An output: a card, a MIDI card, or a bare mix no other mix plays.
+  bool isOutput(const Cell& c) const {
+    if (c.map == "sample" || c.map == "midi") return true;
+    if (!c.map.empty()) return false;
+    for (const auto& [name, o] : cells_)
+      if (isMix(*o))
+        for (const Expr& e : o->braid[0].terms)
+          if (mentions(e, c.name)) return false;
+    return true;
+  }
+  static bool mentions(const Expr& e, const std::string& n) {
+    if (e.kind == Expr::Cellref) return e.ref.name == n;
+    for (const Expr& x : e.items)
+      if (mentions(x, n)) return true;
+    return false;
+  }
+
+  static double baseFreq(const Cell& v) { return v.hasStep && v.step.whole && v.step.kind == mc::cells::Step::Rate ? v.step.perSecond : DEFAULT_FREQ; }
+
+  // ---- the outputs
+
+  void output(const Cell& o) {
+    std::vector<Term> terms;
+    std::vector<int> channels;
+    // (each of its steps a channel on a MIDI card: a mix's terms, or a cell)
+    for (size_t k = 0; k < o.braid.size(); k++) {
+      std::vector<Expr> written = o.braid[k].terms;
+      if (o.braid[k].kind == Atom::Cellref) {
+        Expr e;
+        e.kind = Expr::Cellref;
+        e.ref = o.braid[k].ref;
+        written.push_back(e);
+      }
+      for (const Expr& w : written) {
+        Term t;
+        std::vector<Term> got;
+        expand(w, t, "", 0, got);
+        for (Term& x : got) {
+          if (o.map.empty()) x.instrument = x.instrument.empty() ? o.name : x.instrument;
+          terms.push_back(x);
+          channels.push_back(static_cast<int>(k) + 1);
+        }
+      }
+    }
+    if (!ok()) return;
+    std::map<std::string, int> kit;
+    for (size_t k = 0; k < terms.size(); k++) {
+      Term& t = terms[k];
+      if (!t.line) {
+        fail("&" + o.name + ": a voice played by no line is not read yet");
+        return;
+      }
+      // (a line of voices: its voices numbered as the mix meets them, over the whole output)
+      if (!t.voice) numberVoices(*t.line, kit, 0);
+      Track* tr = nullptr;
+      for (Track& x : tracks_)
+        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels)) tr = &x;
+      if (!tr) {
+        tracks_.push_back({});
+        tr = &tracks_.back();
+        tr->line = t.line;
+        tr->voice = t.voice;
+        tr->levels = t.levels;
+      }
+      if (!t.voice) tr->kit = kit;
+      if (o.map == "midi") {
+        Midi m;
+        m.card = o.name;
+        m.channel = o.midiChannel ? o.midiChannel : channels[k];
+        m.port = o.midiPort ? o.midiPort : 1;
+        tr->midi.push_back(m);
+        if (!tr->heard) tr->gain = t.gain;
+      } else {
+        tr->heard = true;
+        tr->gain = t.gain;
+        tr->instrument = t.instrument;
+      }
+    }
+  }
+
+  static bool sameLevels(const std::vector<const Cell*>& a, const std::vector<const Cell*>& b) {
+    std::vector<const Cell*> x = a, y = b;
+    std::sort(x.begin(), x.end());
+    std::sort(y.begin(), y.end());
+    return x == y;
+  }
+
+  void numberVoices(const Cell& line, std::map<std::string, int>& kit, int depth) {
+    if (depth > 8) return;
+    for (const Atom& a : line.braid) {
+      if (a.kind != Atom::Cellref) continue;
+      const Cell* c = find(a.ref.name);
+      if (!c) continue;
+      if (isVoice(*c)) {
+        if (!kit.count(c->name)) {
+          const int n = static_cast<int>(kit.size());
+          kit[c->name] = n;
+        }
+      } else numberVoices(*c, kit, depth + 1);
+    }
+  }
+
+  // A term multiplied out into products of one line, one voice, a gain and levels; a mix inside it distributes.
+  void expand(const Expr& e, Term t, const std::string& instrument, int depth, std::vector<Term>& out) {
+    if (depth > 8) return void(fail("mixes nest too deep"));
+    std::vector<const Expr*> factors;
+    if (e.kind == Expr::Prod)
+      for (const Expr& x : e.items) factors.push_back(&x);
+    else if (e.kind == Expr::Sum) return void(fail("a sum in a mix's term is not read yet"));
+    else factors.push_back(&e);
+    std::vector<Term> partial{t};
+    for (const Expr* f : factors) {
+      std::vector<Term> next;
+      for (Term p : partial) {
+        if (f->kind == Expr::Num) {
+          p.gain *= f->value;
+          next.push_back(p);
+          continue;
+        }
+        if (f->kind != Expr::Cellref) return void(fail("a group in a mix is not read yet"));
+        const Cell* c = find(f->ref.name);
+        if (!c) return void(fail("&" + f->ref.name + " is no cell of this piece"));
+        if (isVoice(*c)) {
+          if (p.voice) return void(fail("two voices in one product, &" + p.voice->name + " * &" + c->name));
+          p.voice = c;
+          next.push_back(p);
+        } else if (isMix(*c)) {
+          // a mix inside: each of its terms times what is around it, its name the notes' instrument
+          for (const Expr& inner : c->braid[0].terms) {
+            if (inner.kind == Expr::Sum || (inner.kind == Expr::Num && c->braid[0].terms.size() == 1)) {
+              // (a sum of a line and numbers, or a number: a level)
+              p.levels.push_back(c);
+              next.push_back(p);
+              break;
+            }
+            std::vector<Term> got;
+            Term q = p;
+            if (q.instrument.empty()) q.instrument = c->name;
+            expand(inner, q, c->name, depth + 1, got);
+            next.insert(next.end(), got.begin(), got.end());
+          }
+        } else if (c->map == "amp") {
+          p.levels.push_back(c);
+          next.push_back(p);
+        } else if (!c->blank && c->map.empty()) {
+          if (p.line) return void(fail("two lines in one product, &" + p.line->name + " * &" + c->name + " (a line as a level is not read yet)"));
+          p.line = c;
+          next.push_back(p);
+        } else return void(fail("&" + c->name + " in a mix is not read yet"));
+        if (!ok()) return;
+      }
+      partial.swap(next);
+    }
+    (void)instrument;
+    out.insert(out.end(), partial.begin(), partial.end());
+  }
+
+  // ---- lines and clocks
+
+  // A stretch of a clock: from t0 to t1 (seconds) it counts steps from s0 at `rate` a second. A clock at a rate is one
+  // stretch from 0; a section's clock one a time its section plays, counting from 0 there (decision 016: its lines start
+  // with it); laps= cuts them where its laps end.
+  struct Seg {
+    double t0 = 0, t1 = INFINITY, s0 = 0, rate = 1;
+  };
+  using Clock = std::vector<Seg>;
+
+  static Clock times(Clock c, double ratio) {
+    for (Seg& g : c) g.s0 *= ratio, g.rate *= ratio;
+    return c;
+  }
+
+  // A cell's line and clock as laid once a piece; null where they aren't read.
+  const Line* lineOf(const Cell& c) const {
+    Line l;
+    if (!flatten(c, l, 1, 0)) return nullptr;
+    return &lines_.at(&c).second;
+  }
+  const Clock* clockOf(const Cell& c) const {
+    Clock k;
+    if (!clock(c, &k)) return nullptr;
+    return &clocks_.at(&c).second;
+  }
+
+  // A cell's clock, worked out once a piece.
+  bool clock(const Cell& c, Clock* out, int depth = 0) const {
+    auto it = clocks_.find(&c);
+    if (it == clocks_.end()) {
+      Clock ck;
+      const bool good = computeClock(c, &ck, depth);
+      it = clocks_.emplace(&c, std::make_pair(good, ck)).first;
+    }
+    *out = it->second.second;
+    return it->second.first;
+  }
+
+  // A cell's clock (clocking.ts, for constant clocks and sections). False where it is driven by what isn't read yet.
+  bool computeClock(const Cell& c, Clock* out, int depth) const {
+    out->clear();
+    if (depth > 8) return false;
+    if (!c.hasStep) {
+      // (a cell of no clock read by a clocked one: its steps at one a second)
+      out->push_back({});
+      return true;
+    }
+    const mc::cells::Step& s = c.step;
+    if (s.kind == mc::cells::Step::Rate) out->push_back({0, INFINITY, 0, s.perSecond});
+    else if (s.kind == mc::cells::Step::Driven) {
+      const Cell* d = find(s.driver.name);
+      Clock under;
+      if (!d) {
+        if (!section(s.driver.name, &under, depth + 1)) return false;
+      } else {
+        if (!clock(*d, &under, depth + 1)) return false;
+        if (!d->blank && d->perBeat == 0) return false;  // driven by a line's steps: not read yet
+      }
+      *out = times(under, s.ratio);
+    } else if (s.kind == mc::cells::Step::Tap) {
+      const Cell* m = meter();
+      Clock under;
+      if (!m || !clock(*m, &under, depth + 1)) return false;
+      *out = times(under, (s.name == "beat" ? 1 / m->perBeat : 1) * s.ratio);
+    } else return false;
+    if (c.laps) cut(out, c.laps * flatLength(c));
+    for (const Seg& g : *out)
+      if (!(g.rate > 0)) return false;
+    return true;
+  }
+
+  // Ends a clock where it has counted `steps`.
+  static void cut(Clock* c, double steps) {
+    Clock kept;
+    for (Seg g : *c) {
+      if (g.s0 >= steps) break;
+      const double end = g.t0 + (steps - g.s0) / g.rate;
+      if (end < g.t1) g.t1 = end;
+      kept.push_back(g);
+    }
+    *c = kept;
+  }
+
+  // A section's clock (decision 016): the cell of parts that names it (`&parts step=2n &song &end`) counts it at its own
+  // rate while the plan reading those parts (`&plan over=&parts 0@8 1@2`) is on it, from 0 each time it starts.
+  bool section(const std::string& name, Clock* out, int depth) const {
+    const Cell* parts = nullptr;
+    int index = -1;
+    for (const auto& [n, c] : cells_)
+      for (size_t k = 0; k < c->braid.size(); k++)
+        if (c->braid[k].kind == Atom::Cellref && c->braid[k].ref.name == name && !c->hasOver) parts = c, index = static_cast<int>(k);
+    if (!parts) return false;
+    const Cell* planCell = nullptr;
+    for (const auto& [n, c] : cells_)
+      if (c->hasOver && c->over.name == parts->name) planCell = c;
+    if (!planCell) return false;
+    Clock pc, gc;
+    if (!clock(*parts, &pc, depth + 1) || pc.size() != 1 || !clock(*planCell, &gc, depth + 1)) return false;
+    Line l;
+    if (!flatten(*planCell, l, 1, 0) || l.length <= 0) return false;
+    out->clear();
+    for (const Seg& g : gc) {
+      // (a plan with no end is laid over its first hour: SECTION_HORIZON)
+      const double sEnd = g.s0 + (std::min(g.t1, SECTION_HORIZON) - g.t0) * g.rate;
+      for (long k = static_cast<long>(std::floor(g.s0 / l.length)); k * l.length < sEnd; k++)
+        for (const Step& st : l.steps) {
+          if (st.rest || st.value != index) continue;
+          const double a = k * l.length + st.at, b = a + st.len;
+          if (b <= g.s0 || a >= sEnd) continue;
+          const double t0 = g.t0 + (std::max(a, g.s0) - g.s0) / g.rate, t1 = std::min(g.t1, g.t0 + (b - g.s0) / g.rate);
+          out->push_back({t0, t1, 0, pc[0].rate});
+        }
+    }
+    return true;
+  }
+
+  const Cell* meter() const {
+    for (const auto& [n, c] : cells_)
+      if (c->perBeat > 0) return c;
+    return nullptr;
+  }
+
+  double flatLength(const Cell& c) const {
+    Line l;
+    flatten(c, l, 1, 0);
+    return l.length;
+  }
+
+  // A line's steps over a lap (flatten.ts): each token its repeats, each as long as its @; a cell spliced in plays its
+  // steps in this one's, each one step; a mix of voices strikes them together.
+  bool flatten(const Cell& c, Line& l, double level, int depth) const {
+    if (depth > 8) return false;
+    if (level == 1 && depth == 0) {
+      auto it = lines_.find(&c);
+      if (it == lines_.end()) {
+        Line got;
+        std::vector<const Atom*> atoms;
+        for (const Atom& a : c.braid) atoms.push_back(&a);
+        const bool good = flattenAtoms(atoms, got, 1, 0);
+        it = lines_.emplace(&c, std::make_pair(good, got)).first;
+      }
+      l = it->second.second;
+      return it->second.first;
+    }
+    std::vector<const Atom*> atoms;
+    for (const Atom& a : c.braid) atoms.push_back(&a);
+    return flattenAtoms(atoms, l, level, depth);
+  }
+
+  bool flattenAtoms(const std::vector<const Atom*>& atoms, Line& l, double level, int depth) const {
+    for (const Atom* a : atoms) {
+      for (int r = 0; r < a->repeat; r++) {
+        if (a->kind == Atom::Cellref) {
+          const Cell* c = find(a->ref.name);
+          if (!c) return false;
+          const double lv = level * (a->hasLevel ? a->level : 1);
+          if (isVoice(*c)) {
+            Step s;
+            s.at = l.length;
+            s.len = a->elongate;
+            s.voice = c;
+            s.level = lv;
+            l.steps.push_back(s);
+            l.length += a->elongate;
+            continue;
+          }
+          // spliced: its own steps, read every n-th (from its end where n < 0)
+          std::vector<const Atom*> inner;
+          for (const Atom& x : c->braid) inner.push_back(&x);
+          if (a->slice) {
+            std::vector<const Atom*> picked;
+            const int n = static_cast<int>(inner.size()), st = a->sliceStep;
+            if (st > 0)
+              for (int i = 0; i < n; i += st) picked.push_back(inner[i]);
+            else
+              for (int i = n - 1; i >= 0; i += st) picked.push_back(inner[i]);
+            inner.swap(picked);
+          }
+          if (a->elongate != 1) return false;
+          if (!flattenAtoms(inner, l, lv, depth + 1)) return false;
+          continue;
+        }
+        if (a->kind == Atom::Note || a->kind == Atom::Rest) {
+          Step s;
+          s.at = l.length;
+          s.len = a->elongate;
+          s.rest = a->kind == Atom::Rest;
+          s.value = a->value;
+          s.alter = a->alter;
+          s.pitched = a->pitched;
+          s.level = level;
+          l.steps.push_back(s);
+        } else if (a->kind == Atom::Chord) {
+          for (size_t k = 0; k < a->notes.size(); k++) {
+            Step s;
+            s.at = l.length;
+            s.len = a->elongate;
+            s.value = a->notes[k];
+            s.alter = a->alters[k];
+            s.pitched = a->pitchedNotes[k];
+            s.level = level;
+            l.steps.push_back(s);
+          }
+        } else if (a->kind == Atom::Mix) {
+          // [&bd, &sd]: voices struck together
+          for (const Expr& e : a->terms) {
+            const Cell* v = e.kind == Expr::Cellref ? find(e.ref.name) : nullptr;
+            if (!v || !isVoice(*v)) return false;
+            Step s;
+            s.at = l.length;
+            s.len = a->elongate;
+            s.voice = v;
+            s.level = level;
+            l.steps.push_back(s);
+          }
+        } else return false;
+        l.length += a->elongate;
+      }
+    }
+    return true;
+  }
+
+  // Where a clock is at time t, in its steps; false where it isn't running then.
+  static bool stepAt(const Clock& c, double t, double* s) {
+    for (const Seg& g : c)
+      if (t >= g.t0 - EPS && t < g.t1 - EPS) return *s = g.s0 + (t - g.t0) * g.rate, true;
+    return false;
+  }
+
+  // The steps of a line sounding at time t (a chord's several; none in a rest or while its clock stands).
+  bool stepsAt(const Cell& c, double t, std::vector<Step>* out) const {
+    out->clear();
+    const Clock* ck = clockOf(c);
+    const Line* lp = lineOf(c);
+    if (!ck || !lp || lp->length <= 0) return false;
+    const Line& l = *lp;
+    double s;
+    if (!stepAt(*ck, t, &s)) return true;
+    s -= std::floor(s / l.length + EPS) * l.length;
+    for (const Step& x : l.steps)
+      if (!x.rest && x.at <= s + EPS && s < x.at + x.len - EPS) out->push_back(x);
+    return true;
+  }
+
+  // ---- pitch: a step's value through the tables its line reads, in semitones over its voice's own pitch
+
+  bool semitones(const Cell& line, const Step& s, double at, double* semis, std::string* why) const {
+    if (s.pitched) return *semis = s.value + s.alter, true;
+    if (!line.hasOver) return *semis = s.value + s.alter, true;
+    const Cell* t = find(line.over.name);
+    if (!t) return *why = "&" + line.over.name + " is no cell of this piece", false;
+    double v;
+    if (!through(*t, s.value, at, &v, why)) return false;
+    *semis = v + s.alter;
+    return true;
+  }
+
+  // How many degrees a table has a time round: a scale's or a cell of numbers' units, a line's own table's.
+  int periodOf(const Cell& t) const {
+    if (t.scan) return static_cast<int>(t.scanSteps.size());
+    if (!t.hasStep && !t.blank) return static_cast<int>(t.braid.size());
+    return 12;
+  }
+
+  // A degree read through a table: a scale's intervals over its key, or a cell of numbers over the 12.
+  bool through(const Cell& t, double degree, double at, double* semis, std::string* why) const {
+    std::vector<double> units;
+    double period = 12;
+    if (t.scan) {
+      double sum = 0;
+      for (double x : t.scanSteps) units.push_back(sum), sum += x;
+      period = sum;
+    } else if (!t.hasStep && !t.blank) {
+      for (const Atom& a : t.braid) {
+        if (a.kind != Atom::Note || a.repeat != 1 || a.elongate != 1) return *why = "&" + t.name + " as a table: only numbers are read yet", false;
+        units.push_back(a.value + a.alter);
+      }
+    } else if (!t.blank) {
+      // a line read as a table: the step (a chord's notes) it plays then, over its own table, an octave of that table
+      // a time round (realize.ts, a table that moves)
+      std::vector<Step> st;
+      if (!stepsAt(t, at, &st)) return *why = "&" + t.name + " as a table: its clock is not read yet", false;
+      if (st.empty()) return *why = "", false;  // (nothing to read: no note)
+      if (degree != std::floor(degree)) return *why = "&" + t.name + ": a table read at a whole degree", false;
+      const int n = static_cast<int>(st.size()), d = static_cast<int>(degree);
+      const int idx = ((d % n) + n) % n, oct = (d - idx) / n;
+      const Step& u = st[idx];
+      if (!t.hasOver) return *semis = u.value + u.alter + 12 * oct, true;
+      const Cell* below = find(t.over.name);
+      if (!below) return *why = "&" + t.over.name + " is no cell of this piece", false;
+      double v;
+      if (!through(*below, u.value + oct * periodOf(*below), at, &v, why)) return false;
+      return *semis = v + u.alter, true;
+    } else return *why = "&" + t.name + " as a table is not read yet", false;
+    if (units.empty() || degree != std::floor(degree)) return *why = "&" + t.name + ": a table read at a whole degree", false;
+    const int n = static_cast<int>(units.size());
+    const int d = static_cast<int>(degree);
+    const int idx = ((d % n) + n) % n, oct = (d - idx) / n;
+    double v = units[idx] + oct * period;
+    // its own table, below it: a key's shift
+    if (t.hasOver) {
+      const Cell* k = find(t.over.name);
+      if (!k) return *why = "&" + t.over.name + " is no cell of this piece", false;
+      double shift = k->shift;
+      if (k->hasTonic) {
+        const Cell* tc = find(k->tonic.name);
+        if (!tc || tc->braid.size() != 1 || tc->braid[0].kind != Atom::Note) return *why = "the tonic &" + k->tonic.name + ": a note", false;
+        shift = tc->braid[0].value;
+      }
+      v += shift;
+    }
+    *semis = v;
+    return true;
+  }
+
+  // A level cell's value at time t: an amp line's step, or a sum of a line's value and numbers.
+  bool levelAt(const Cell& c, double t, double* v, int depth = 0) const {
+    if (depth > 8) return false;
+    if (c.map == "amp") return valueAt(c, t, v);
+    if (isMix(c)) {
+      const Expr& e = c.braid[0].terms[0];
+      return exprAt(e, t, v, depth);
+    }
+    return false;
+  }
+
+  bool exprAt(const Expr& e, double t, double* v, int depth) const {
+    if (e.kind == Expr::Num) return *v = e.value, true;
+    if (e.kind == Expr::Cellref) {
+      const Cell* c = find(e.ref.name);
+      if (!c) return false;
+      if (c->map == "amp" || isMix(*c)) return levelAt(*c, t, v, depth + 1);
+      return valueAt(*c, t, v);
+    }
+    double acc = e.kind == Expr::Prod ? 1 : 0;
+    for (size_t i = 0; i < e.items.size(); i++) {
+      double x;
+      if (!exprAt(e.items[i], t, &x, depth + 1)) return false;
+      if (e.kind == Expr::Prod) acc *= x;
+      else acc += e.signs[i] * x;
+    }
+    *v = acc;
+    return true;
+  }
+
+  // A line's value at time t: the step sounding then (0 in a rest).
+  bool valueAt(const Cell& c, double t, double* v) const {
+    std::vector<Step> st;
+    if (!stepsAt(c, t, &st)) return false;
+    *v = st.empty() ? 0 : st[0].value + st[0].alter;
+    return true;
+  }
+
+  // ---- notes
+
+  void notes(const Track& t, double from, double to, std::vector<Note>& out) const {
+    const Clock* ckp = clockOf(*t.line);
+    const Line* lp = lineOf(*t.line);
+    if (!ckp || !lp || lp->length <= 0) return;
+    const Clock& ck = *ckp;
+    const Line& l = *lp;
+    for (const Seg& g : ck) {
+      const double lo = std::max(from, g.t0), hi = std::min(to, g.t1);
+      if (hi <= lo) continue;
+      const double sLo = g.s0 + (lo - g.t0) * g.rate, sEnd = g.s0 + (hi - g.t0) * g.rate;
+      for (long k = static_cast<long>(std::floor(sLo / l.length)) - 1; k * l.length < sEnd; k++)
+        for (const Step& s : l.steps) {
+          if (s.rest || k * l.length + s.at < g.s0 - EPS) continue;
+          const double at = g.t0 + (k * l.length + s.at - g.s0) / g.rate;
+          if (at < lo - EPS || at >= hi - EPS) continue;
+          note(t, s, at, g.rate, out);
+        }
+    }
+  }
+
+  void note(const Track& t, const Step& s, double at, double rate, std::vector<Note>& out) const {
+    {
+      {
+        Note n;
+        n.at = at;
+        n.dur = s.len / rate;
+        const Cell* voice = s.voice ? s.voice : t.voice;
+        if (!voice) return;
+        n.voice = voice->name;
+        n.hasValue = true;
+        if (s.voice) {
+          n.value = t.kit.count(s.voice->name) ? t.kit.at(s.voice->name) : 0;
+          n.freq = baseFreq(*voice);
+        } else {
+          double semis;
+          std::string why;
+          if (!semitones(*t.line, s, at, &semis, &why)) return;
+          n.value = s.value;
+          n.freq = baseFreq(*voice) * std::pow(2.0, semis / 12);
+        }
+        double level = s.level;
+        for (const Cell* lc : t.levels) {
+          double v;
+          if (!levelAt(*lc, at, &v)) v = 1;
+          level *= v;
+        }
+        if (level == 0) return;
+        n.level = level;
+        // (times its voice's own gain=)
+        const Value* vg = voice->param("gain");
+        n.gains[0] = n.gains[1] = t.gain * (vg && vg->isNumber ? vg->number : 1);
+        n.instrument = t.instrument;
+        n.midi = t.midi;
+        for (Midi& m : n.midi) m.gain = 1;
+        if (voice->hasEnv)
+          if (const Cell* e = find(voice->env.name); e && e->map == "adsr" && e->braid.size() == 4) {
+            n.hasEnv = true;
+            n.env = {e->braid[0].value, e->braid[1].value, e->braid[2].value, e->braid[3].value};
+          }
+        for (const auto& [key, pc] : voice->paramCells) {
+          if (!pc.hasRange || pc.factors.size() != 1) continue;
+          const Cell* e = find(pc.factors[0].name);
+          if (!e || e->map != "adsr" || e->braid.size() != 4) continue;
+          n.params.push_back({key, pc.lo, pc.hi, {e->braid[0].value, e->braid[1].value, e->braid[2].value, e->braid[3].value}});
+        }
+        out.push_back(n);
+      }
+    }
+  }
+
+  std::map<std::string, const Cell*> cells_;
+  mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
+  mutable std::map<const Cell*, std::pair<bool, Line>> lines_;
+  std::vector<Track> tracks_;
+  std::vector<const Cell*> drones_;
+  std::string error_;
+};
+
+}  // namespace mc::cells::plan

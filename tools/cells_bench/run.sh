@@ -9,6 +9,9 @@ cells="$("$root/tools/cells_vectors/fetch.sh")"
 if ! python3 "$here/instruments.py" "$cells/fixtures/native" | diff -q - "$here/src/instruments.h" > /dev/null; then
   echo "tools/cells_bench/src/instruments.h is not the one cells at the pin writes: run tools/cells_bench/instruments.py"; exit 1
 fi
+if ! python3 "$here/pieces.py" "$cells/fixtures/native" | diff -q - "$here/src/pieces.h" > /dev/null; then
+  echo "tools/cells_bench/src/pieces.h is not the one cells at the pin writes: run tools/cells_bench/pieces.py"; exit 1
+fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -DMC_CELLS_REAL=float -DMC_CELLS_FAST=1 -I"$root/lib/microcell_core/src" "$here/desktop.cpp" -o "$work/bench"

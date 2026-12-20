@@ -21,5 +21,16 @@ int main() {
   }
   sum.text(l, sizeof(l), "heap");
   std::puts(l);
-  return sum.played > 0 ? 0 : 1;
+  static PieceResult pieces[PIECE_COUNT];
+  PieceSummary ps;
+  std::puts(PIECE_HEAD);
+  for (int i = 0; i < PIECE_COUNT; ++i) {
+    pieces[i] = measurePiece(PIECES[i], clock, [] {});
+    pieceLine(l, sizeof(l), pieces[i]);
+    std::puts(l);
+    ps.add(pieces[i]);
+  }
+  ps.text(l, sizeof(l));
+  std::puts(l);
+  return sum.played > 0 && ps.refused == 0 ? 0 : 1;
 }

@@ -3,7 +3,8 @@
 // back are its core, byte for byte; then the core parser (parser.h) reads the tokens and its cells, written as cells'
 // vectors write a tree (bare, keys sorted, 9 significant digits), are the vector's `tree`. Every instrument must parse;
 // an example with a form the parser doesn't read yet is counted as refused, and every example of
-// profile 1 or less must parse (#63). The events and the renders come with the next steps.
+// profile 1 or less must parse, and its notes laid by the planner (plan.h) over 40 s, whole and a window of 2,048
+// frames at a time, must be its vector's `events` (#63). Each instrument's key is rendered against its render (sound).
 //   runner <fixtures/native> [-v]   (-v: name each refusal and why)
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #include <cmath>
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <string>
@@ -18,6 +20,7 @@
 
 #include <microcell/cells/bytecode.h>
 #include <microcell/cells/parser.h>
+#include <microcell/cells/plan.h>
 #include <microcell/cells/render.h>
 
 namespace {
@@ -293,6 +296,89 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
   return out + "]";
 }
 
+// ---- events: the planner's notes over the vector's 40 s, against cells' (each canonical, compared as a set)
+
+constexpr double EVENT_SECONDS = 40;
+
+// Each element of a JSON array, canonical.
+std::vector<std::string> elements(const std::string& arr) {
+  std::vector<std::string> out;
+  size_t i = 0;
+  while (i < arr.size() && arr[i] != '[') i++;
+  i++;
+  for (;;) {
+    while (i < arr.size() && (arr[i] == ' ' || arr[i] == '\n' || arr[i] == ',')) i++;
+    if (i >= arr.size() || arr[i] == ']') break;
+    out.push_back(canon(arr, i));
+  }
+  return out;
+}
+
+std::string adsr(const mc::cells::plan::Adsr& e) {
+  return "\"attack\":" + num(e.attack) + ",\"decay\":" + num(e.decay) + ",\"sustain\":" + num(e.sustain) + ",\"release\":" + num(e.release);
+}
+
+std::string event(const mc::cells::plan::Note& n) {
+  std::string o = "{\"at\":" + num(n.at) + ",\"dur\":" + num(n.dur) + ",\"voice\":" + quote(n.voice) + ",\"freq\":" + num(n.freq) + ",\"bends\":[]";
+  if (n.hasValue) o += ",\"value\":" + num(n.value);
+  o += ",\"gains\":[" + num(n.gains[0]) + "," + num(n.gains[1]) + "],\"levels\":[{\"at\":" + num(n.at) + ",\"level\":" + num(n.level) + "}]";
+  if (n.hasEnv) o += ",\"env\":{" + adsr(n.env) + "}";
+  if (!n.instrument.empty()) o += ",\"instrument\":" + quote(n.instrument);
+  if (!n.params.empty()) {
+    std::string p;
+    for (const auto& e : n.params)
+      p += (p.empty() ? "" : ",") + quote(e.key) + ":{\"kind\":\"env\",\"from\":" + num(e.from) + ",\"peak\":" + num(e.peak) + "," + adsr(e.env) + "}";
+    o += ",\"params\":{" + p + "}";
+  }
+  if (!n.midi.empty()) {
+    std::string m;
+    for (const auto& x : n.midi)
+      m += std::string(m.empty() ? "" : ",") + "{\"card\":" + quote(x.card) + ",\"mix\":null,\"channel\":" + std::to_string(x.channel) + ",\"port\":" +
+           std::to_string(x.port) + ",\"gain\":" + num(x.gain) + "}";
+    o += ",\"midi\":[" + m + "]";
+  }
+  if (n.held) o += ",\"held\":true";
+  return canon(o + "}");
+}
+
+struct Events {
+  int equal = 0, refused = 0, differ = 0;
+};
+
+// An example's notes laid by the planner against the vector's events. Returns false where they differ.
+bool events(const std::string& id, const std::string& json, const std::vector<mc::cells::Cell>& cells, Events& tally, bool verbose) {
+  mc::cells::plan::Planner p;
+  if (!p.lay(cells)) {
+    tally.refused++;
+    if (verbose) std::printf("  events refused %s: %s\n", id.c_str(), p.error().c_str());
+    return true;
+  }
+  std::vector<std::string> want = elements(value(json, "events")), got;
+  for (const auto& n : p.between(0, EVENT_SECONDS)) got.push_back(event(n));
+  std::sort(want.begin(), want.end());
+  std::sort(got.begin(), got.end());
+  // (and laid a window at a time, as a board lays them: 2,048 frames at 48 kHz, the same notes)
+  std::vector<std::string> windowed;
+  constexpr double WINDOW = 2048.0 / 48000;
+  for (double w = 0; w < EVENT_SECONDS; w += WINDOW)
+    for (const auto& n : p.between(w, std::min(EVENT_SECONDS, w + WINDOW))) windowed.push_back(event(n));
+  std::sort(windowed.begin(), windowed.end());
+  if (windowed != got) {
+    tally.differ++;
+    std::printf("FAIL %s: laid in windows of 2,048 frames, %zu notes, %zu whole\n", id.c_str(), windowed.size(), got.size());
+    return false;
+  }
+  if (want == got) return tally.equal++, true;
+  tally.differ++;
+  std::vector<std::string> missing, extra;
+  std::set_difference(want.begin(), want.end(), got.begin(), got.end(), std::back_inserter(missing));
+  std::set_difference(got.begin(), got.end(), want.begin(), want.end(), std::back_inserter(extra));
+  std::printf("FAIL %s: events differ: %zu of cells' missing, %zu extra (of %zu)\n", id.c_str(), missing.size(), extra.size(), want.size());
+  for (size_t i = 0; i < std::min<size_t>(2, missing.size()); i++) std::printf("  want %s\n", missing[i].substr(0, 400).c_str());
+  for (size_t i = 0; i < std::min<size_t>(2, extra.size()); i++) std::printf("  got  %s\n", extra[i].substr(0, 400).c_str());
+  return false;
+}
+
 // ---- renders: one key pressed at 0 and let go at the vector's release, the left channel against cells' own
 
 // dB: the difference's RMS under the reference's; a board's build (MC_CELLS_FAST, in float) is held to -70
@@ -413,6 +499,7 @@ int main(int argc, char** argv) {
   int failed = 0;
   const bool verbose = argc > 2 && std::string(argv[2]) == "-v";
   int trees[2] = {0, 0}, refused[2] = {0, 0}, steppedTrees = 0;
+  Events plays;
   Renders renders;
   std::map<int, int> profiles[2];
   std::map<int, int> ops;
@@ -451,7 +538,13 @@ int main(int argc, char** argv) {
         failed++;
       } else {
         trees[instrument]++;
-        if (!instrument && b.profile <= 1) steppedTrees++;
+        if (!instrument && b.profile <= 1) {
+          steppedTrees++;
+          if (!events(id, json, parser.cells, plays, verbose)) failed++;
+        } else if (!instrument && verbose) {
+          Events beyond;
+          events(id, json, parser.cells, beyond, verbose);
+        }
       }
       if (instrument) sound(dir, id, json, voices[id], parser.cells, !value(json, "load").empty(), renders, verbose);
     }
@@ -466,7 +559,8 @@ int main(int argc, char** argv) {
     std::printf("\n");
   }
   std::printf("trees as cells parses them: %d instruments, %d examples; refused (a form the parser does not read yet): %d instruments, %d examples\n", trees[1], trees[0], refused[1], refused[0]);
-  std::printf("examples of profile 1 or less (#63): %d of %d parsed as cells parses them\n", steppedTrees, profiles[0][0] + profiles[0][1]);
+  std::printf("examples of profile 1 or less (#63): %d of %d parsed as cells parses them; their events over %g s: %d as cells', %d refused, %d differ\n",
+              steppedTrees, profiles[0][0] + profiles[0][1], EVENT_SECONDS, plays.equal, plays.refused, plays.differ);
   std::printf("renders within %.0f dB of cells': %d of %d instruments; %d refused (a form the renderer doesn't play yet), %d further off, %d not checked (vectors from before cells' PR #1198)\n", WITHIN, renders.within, renders.tried, renders.refused, renders.off, renders.unchecked);
   std::printf("%zu vectors, %d failed; %zu tokens from %zu bytes, %zu opcodes in use\n", vectors.size(), failed, tokens, bytes, ops.size());
   return failed || renders.off ? 1 : 0;

@@ -8,11 +8,16 @@
 // two. The voice's own work (its filters' state, echo, reverb) is what one key costs beyond a note. The fit is the
 // number of notes, played as eight-note voices, that half a core holds: 0.5 / (note + voice / 8), vox-cell's formula.
 //
+// The planner (#63): each example of profile 1 or less read, parsed and laid, then its first 40 s laid a window at a
+// time, 2,048 frames at 48 kHz, as core 0 lays them for the renderer. Its share of a core is that time over the 40 s;
+// #63 asks at most 20 % for the heaviest.
+//
 // Pure: the clock is passed in (esp_timer_get_time on a board, std::chrono on the computer).
 #pragma once
 
 #include <microcell/cells/bytecode.h>
 #include <microcell/cells/parser.h>
+#include <microcell/cells/plan.h>
 #include <microcell/cells/press.h>
 #include <microcell/cells/render.h>
 
@@ -24,6 +29,7 @@
 #include <string>
 
 #include "instruments.h"
+#include "pieces.h"
 
 namespace cells_bench {
 
@@ -113,6 +119,75 @@ struct Summary {
     if (!worst) return std::snprintf(out, n, "%s: nothing played (%d refused)", memory, refused);
     return std::snprintf(out, n, "%s: %d notes of %s, the heaviest of %d played (%d refused); goal %d: %s", memory, worst->fit, worst->in->id, played,
                          refused, GOAL, worst->fit >= GOAL ? "PASS" : "FAIL");
+  }
+};
+
+// ---- the planner
+
+constexpr int WINDOW = 2048;  // frames a window, laid a window ahead (#63)
+constexpr double PIECE_SECONDS = 40;
+constexpr double PLAN_GOAL = 0.2;  // #63: at most 20 % of core 0 for the heaviest
+
+struct PieceResult {
+  const Piece* piece = nullptr;
+  bool ok = false;
+  std::string why;
+  uint32_t layUs = 0, windowsUs = 0, worstWindowUs = 0;
+  size_t notes = 0;
+  float share = 0;  // of a core
+};
+
+template <typename Clock, typename Pause>
+PieceResult measurePiece(const Piece& p, Clock clock, Pause pause) {
+  PieceResult r;
+  r.piece = &p;
+  const int64_t t0 = clock();
+  mc::cells::bytecode::Bytecode b;
+  if (!b.read(p.bytecode, p.size)) return r.why = b.error(), r;
+  mc::cells::Parser parser;
+  if (!parser.parse(b)) return r.why = parser.error(), r;
+  mc::cells::plan::Planner planner;
+  if (!planner.lay(parser.cells)) return r.why = planner.error(), r;
+  const int64_t t1 = clock();
+  r.layUs = static_cast<uint32_t>(t1 - t0);
+  const double w = static_cast<double>(WINDOW) / RATE;
+  int64_t total = 0;
+  int k = 0;
+  for (double at = 0; at < PIECE_SECONDS; at += w, k++) {
+    const int64_t a = clock();
+    r.notes += planner.between(at, std::min(PIECE_SECONDS, at + w)).size();
+    const int64_t us = clock() - a;
+    total += us;
+    r.worstWindowUs = std::max<uint32_t>(r.worstWindowUs, static_cast<uint32_t>(us));
+    if (k % 64 == 63) pause();
+  }
+  r.windowsUs = static_cast<uint32_t>(total);
+  r.share = static_cast<float>(total / (PIECE_SECONDS * 1e6));
+  r.ok = true;
+  return r;
+}
+
+inline int pieceLine(char* out, size_t n, const PieceResult& r) {
+  if (!r.ok) return std::snprintf(out, n, "%-12s refused: %s", r.piece->id, r.why.c_str());
+  return std::snprintf(out, n, "%-12s %6.3f%% of a core  (%4zu notes; laid in %lu us; 40 s of windows %lu us, the worst window %lu us of %lu)", r.piece->id,
+                       r.share * 100, r.notes, static_cast<unsigned long>(r.layUs), static_cast<unsigned long>(r.windowsUs),
+                       static_cast<unsigned long>(r.worstWindowUs), static_cast<unsigned long>(WINDOW * 1000000L / RATE));
+}
+
+inline const char* PIECE_HEAD = "piece        the planner laying 40 s in windows of 2,048 frames, a share of one core";
+
+struct PieceSummary {
+  const PieceResult* worst = nullptr;
+  int laid = 0, refused = 0;
+  void add(const PieceResult& r) {
+    if (!r.ok) return void(++refused);
+    ++laid;
+    if (!worst || r.share > worst->share) worst = &r;
+  }
+  int text(char* out, size_t n) const {
+    if (!worst) return std::snprintf(out, n, "planner: nothing laid (%d refused)", refused);
+    return std::snprintf(out, n, "planner: %.3f%% of a core for %s, the heaviest of %d laid (%d refused); goal %.0f%%: %s", worst->share * 100, worst->piece->id, laid,
+                         refused, PLAN_GOAL * 100, worst->share <= PLAN_GOAL ? "PASS" : "FAIL");
   }
 };
 

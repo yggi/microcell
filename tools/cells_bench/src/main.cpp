@@ -1,5 +1,5 @@
 // The cells bench on a bare ESP32-S3 (README.md): every standalone seed instrument timed on core 1, with nothing else
-// running on the board. No display, no radio, no sound out. The table goes to the serial port, at boot and again for
+// running on the board, then the planner laying the examples of profile 1 or less. No display, no radio, no sound out. The table goes to the serial port, at boot and again for
 // each line sent to it.
 //
 // Where a board has PSRAM (the psram build), each instrument is timed twice: once with its wave tables and delay lines
@@ -85,6 +85,18 @@ void run() {
     sum[m].text(l + n, sizeof(l) - n, memory[m]);
     say(l);
   }
+  // the planner, on this core as core 0 would run it (nothing else runs here)
+  say(PIECE_HEAD);
+  static PieceResult pieces[PIECE_COUNT];
+  PieceSummary ps;
+  for (int i = 0; i < PIECE_COUNT; ++i) {
+    pieces[i] = measurePiece(PIECES[i], clock, pause);
+    pieceLine(l, sizeof(l), pieces[i]);
+    say(l);
+    ps.add(pieces[i]);
+  }
+  ps.text(l, sizeof(l));
+  say(l);
   say("cells bench: done; send any line to run it again");
 }
 
