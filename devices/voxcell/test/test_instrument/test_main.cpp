@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "../../src/engine.h"
+#include "../../src/dream.h"
 #include "../../src/instrument.h"
 #include "../../src/rings.h"
 
@@ -960,6 +961,55 @@ void test_a_played_pattern_plays_on_the_moment_you_stop() {
   TEST_ASSERT_UINT32_WITHIN(20, 125 * 6, at[2] - at[1]);
 }
 
+// The loop is what the predictors trust: a hit played once, never repeated, doesn't play on
+void test_an_unrepeated_hit_is_left_out_of_the_loop() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  in.drumKnob[4] = 0;
+  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);
+  const uint32_t from = in.loopAt + 4000;
+  uint32_t taps[16];
+  int n = 0;
+  for (int k : {0, 6, 10, 16, 22, 32, 38, 48, 54, 64, 70}) taps[n++] = from + 125 * k;  // step 10 once
+  loopHits(in, from - 1000, from + 125 * 80, taps, n, 60, 420);
+  uint32_t at[16];
+  const int played = loopHits(in, from + 125 * 80, from + 125 * 128, nullptr, 0, 60, 420, at, 16);
+  TEST_ASSERT_TRUE(played >= 5);
+  for (int i = 0; i < played && i < 16; ++i) {
+    const int step = static_cast<int>((at[i] - from + 40) / 125) % 16;
+    TEST_ASSERT_TRUE(step == 0 || step == 6);
+  }
+}
+
+// The dream zooms on without a jump: the screen just before a level ends and just after the next begins agree
+struct Canvas {
+  uint16_t p[480 * 480] = {};
+  void fillRect(int x, int y, int w, int h, uint16_t c) {
+    for (int j = y; j < y + h; ++j)
+      for (int i = x; i < x + w; ++i) p[j * 480 + i] = c;
+  }
+};
+void test_the_dream_zooms_on_without_a_jump() {
+  static dream::Dream d;
+  d.seed(7);
+  static Canvas a, b;
+  d.update(8999.0f, true);  // (speed rises over the first second: a long step lands near the level's end)
+  while (d.f < 0.995f && d.depth == 0) d.update(5.0f, true);
+  TEST_ASSERT_EQUAL_UINT32(0, d.depth);
+  d.paint(a, 0, 0, 480, 480, 480, 1.0f, 0x0B0D12);
+  while (d.depth == 0) d.update(5.0f, true);
+  d.paint(b, 0, 0, 480, 480, 480, 1.0f, 0x0B0D12);
+  long same = 0;
+  for (int i = 0; i < 480 * 480; ++i) same += a.p[i] == b.p[i];
+  TEST_ASSERT_TRUE(same > 480 * 480 * 9 / 10);
+  // a touch: it slows to a stop where it is
+  for (int k = 0; k < 200; ++k) d.update(20.0f, false);
+  const float f = d.f;
+  d.update(20.0f, false);
+  TEST_ASSERT_EQUAL_FLOAT(f, d.f);
+}
+
 // A steady beat stopped mid-bar plays on, on the beat
 void test_a_beat_stopped_mid_bar_plays_on() {
   static Inst in;
@@ -971,7 +1021,7 @@ void test_a_beat_stopped_mid_bar_plays_on() {
   uint32_t taps[16];
   int n = 0;
   for (int k = 1; k <= 5; ++k) taps[n++] = bar0 + 500 * k;  // five more beats, then nothing
-  loopHits(in, bar0 + 10, bar0 + 2900, taps, n, 420, 420);
+  loopHits(in, bar0 + 70, bar0 + 2900, taps, n, 420, 420);
   uint32_t at[8];
   const int played = loopHits(in, bar0 + 2900, bar0 + 5000, nullptr, 0, 420, 420, at, 8);
   TEST_ASSERT_TRUE(played >= 4);
@@ -990,7 +1040,7 @@ void test_a_hold_while_drumming_mutes_its_quadrant() {
   uint32_t taps[16];
   int n = 0;
   for (int k = 1; k <= 6; ++k) taps[n++] = bar0 + 500 * k;
-  loopHits(in, bar0 + 10, bar0 + 3400, taps, n, 60, 420);
+  loopHits(in, bar0 + 70, bar0 + 3400, taps, n, 60, 420);
   TEST_ASSERT_TRUE(loopHits(in, bar0 + 3400, bar0 + 5000, nullptr, 0, 0, 0) >= 3);  // playing on
   const int at[1][2] = {{80, 400}};
   hand(in, bar0 + 5000, 600, 1, at);  // held: muted
@@ -1124,7 +1174,9 @@ int main() {
   RUN_TEST(test_every_doing_has_a_gesture_and_an_effect);
   RUN_TEST(test_moss_lets_a_hold_dig_and_a_spawn_blast);
   RUN_TEST(test_a_played_pattern_plays_on_the_moment_you_stop);
+  RUN_TEST(test_an_unrepeated_hit_is_left_out_of_the_loop);
   RUN_TEST(test_a_beat_stopped_mid_bar_plays_on);
+  RUN_TEST(test_the_dream_zooms_on_without_a_jump);
   RUN_TEST(test_a_hold_while_drumming_mutes_its_quadrant);
   RUN_TEST(test_evolve_varies_a_loop_and_a_swipe_exhales_it);
   return UNITY_END();

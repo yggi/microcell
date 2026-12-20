@@ -327,17 +327,25 @@ public:
   uint32_t beatMs = 0;
   static constexpr int PARTS = 4, GAPS = 6;
   static constexpr int PART_PX = 120;
-  // A part keeps what the player struck, step by step (four a beat), the last HISTORY steps. While the player plays
-  // it, it listens; the moment the player stops (a step where the part's rhythm wanted a hit passes a third of a
-  // step without one), it finds the pattern's length in what was played (the shortest of PERIODS whose last two
-  // repeats agree by REPEAT; else what was played, to two bars) and plays it on from that very step, as played.
-  // Playing in it again takes it back. With evolve (a drum knob) a loop varies: each step as likely as its
+  // A part keeps what the player struck, step by step (four a beat), the last HISTORY steps, and predicts the next:
+  // a small ensemble, one predictor for each of PERIODS. Each holds a confidence for every step of its period,
+  // raised by a hit there (more when it was predicted: a match) and lowered by a step passed without one, and the
+  // ensemble trusts each by how often its predictions matched (its score, sharpened). While the player plays the
+  // part it learns; the moment the player stops (a step the ensemble wanted passes a third of a step without a
+  // hit; before it trusts a period, the last hit plus the longest gap), the loop plays on from that very step:
+  // the best predictor's period, each step the ensemble's confidence there. Playing in it again takes it back
+  // and it learns on. With evolve (a drum knob) a loop varies: each step as likely as its
   // weight, now and then lending some of it to a neighbour (more often as the field churns), the whole slowly
   // fading; a heavy part (slow and steady) stays as it was. Births add ghost notes between a light part's hits.
   static constexpr int STEPS = 32, STEPS_A_BEAT = 4, HISTORY = 64;
   static constexpr uint8_t LOOP_ON = 115;  // 0.45 of 255
+  static constexpr float PLAYS = 0.3f;     // the ensemble's confidence a step of a loop needs at all
   static constexpr int PERIODS[] = {4, 8, 12, 16, 24, 32};
-  static constexpr float REPEAT = 0.75f;
+  static constexpr int PREDICTORS = 6, SLOTS = 96;  // the predictors, and their steps together
+  static constexpr int SLOT_AT[PREDICTORS] = {0, 4, 12, 24, 40, 64};
+  static constexpr float HIT_RAISE = 0.6f, MATCH_RAISE = 0.8f, MISS_KEEP = 0.7f, SCORE_RATE = 0.2f;
+  static constexpr float TRUST = 0.65f;  // a predictor's score from which the ensemble's wants stop the player
+  static constexpr int TRUST_HITS = 6;   // and the hits it must have learnt first
   struct Part {
     float x = 0, y = 0;
     uint32_t last = 0;  // its latest hit (0: none)
@@ -353,6 +361,12 @@ public:
     uint8_t hc[HISTORY] = {};
     uint32_t stopAt = 0;  // a missed hit's deadline (0: none)
     uint32_t closedAt = 0;  // the clock's step when its loop took over
+    // the predictors: a confidence and where it was struck for each step of each period, and each one's score
+    float conf[SLOTS] = {};
+    int16_t px[SLOTS] = {}, py[SLOTS] = {};
+    uint8_t pc[SLOTS] = {};
+    float score[PREDICTORS] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+    int learnt = 0;  // hits learnt
     // its loop: `period` steps (0: none), step j sounding at clock steps where step % period == j
     int period = 0;
     uint8_t weight[STEPS] = {};
@@ -862,13 +876,14 @@ private:
   void tick(Part& p, uint32_t now, uint32_t step) {
     if (!p.last) return;
     if (p.live) {
+      learn(p, clock - 1, (p.seen & 1u) != 0);  // the step just passed, struck or not
       p.seen = p.seen << 1 | (p.early ? 1u : 0u);
       p.early = false;
-      // where its rhythm wants a hit now: a repeat's step ago, once it repeats; else the last hit plus the
-      // longest gap it played lately
-      const int P = periodOf(p.seen >> 1);
+      // where its rhythm wants a hit now: where the ensemble predicts one, once it trusts a period; else the
+      // last hit plus the longest gap it played lately
       const int gap = longestGap(p);
-      const bool wanted = P ? (p.seen >> P & 1u) != 0 : gap > 0 && clock == p.lastStep + static_cast<uint32_t>(gap);
+      const bool trusted = p.learnt >= TRUST_HITS && p.score[best(p)] >= TRUST;
+      const bool wanted = trusted ? predict(p, clock) > 0.5f : gap > 0 && clock == p.lastStep + static_cast<uint32_t>(gap);
       if (wanted && !(p.seen & 1) && !p.stopAt) p.stopAt = now + step / 3;
       if (gap <= 0 && clock - p.lastStep > static_cast<uint32_t>(STEPS)) p.live = false;  // a lone hit: no loop
       return;
@@ -885,22 +900,37 @@ private:
       }
     return hits >= 3 ? longest : 0;
   }
-  // The shortest of PERIODS whose last three repeats agree by REPEAT in steps struck `h` (bit i: i steps ago),
-  // played a repeat and a half at least and twice struck in both; 0: none
-  static int periodOf(uint64_t h) {
-    int span = 0;
-    for (int i = 0; i < HISTORY; ++i)
-      if (h >> i & 1u) span = i + 1;
-    for (int P : PERIODS) {
-      if (span < P + P / 2) break;
-      int both = 0, either = 0;
-      for (int i = 0; i < 2 * P && i + P < span; ++i) {
-        const bool a = h >> i & 1u, b = h >> (i + P) & 1u;
-        both += a && b, either += a || b;
-      }
-      if (both >= 2 && both >= REPEAT * either) return P;
+  // The ensemble's confidence of a hit at clock step `at`: each predictor's at its step, trusted by score^4
+  static float predict(const Part& p, uint32_t at) {
+    float sum = 0, weights = 0;
+    for (int k = 0; k < PREDICTORS; ++k) {
+      const float w = p.score[k] * p.score[k] * p.score[k] * p.score[k];
+      sum += w * p.conf[SLOT_AT[k] + static_cast<int>(at % static_cast<uint32_t>(PERIODS[k]))];
+      weights += w;
     }
-    return 0;
+    return weights > 0 ? sum / weights : 0;
+  }
+  // The predictor scoring best (the shorter on a tie)
+  static int best(const Part& p) {
+    int b = 0;
+    for (int k = 1; k < PREDICTORS; ++k)
+      if (p.score[k] > p.score[b] + 0.01f) b = k;
+    return b;
+  }
+  // Step `at` passed, struck or not: each predictor scored on whether it said so, its confidence there moved
+  static void learn(Part& p, uint32_t at, bool hit) {
+    for (int k = 0; k < PREDICTORS; ++k) {
+      const int i = SLOT_AT[k] + static_cast<int>(at % static_cast<uint32_t>(PERIODS[k]));
+      const bool said = p.conf[i] > 0.5f;
+      if (said || hit) p.score[k] += SCORE_RATE * ((said == hit ? 1.0f : 0.0f) - p.score[k]);
+      if (hit) {
+        p.conf[i] += (said ? MATCH_RAISE : HIT_RAISE) * (1.0f - p.conf[i]);
+        p.px[i] = p.hx[at % HISTORY], p.py[i] = p.hy[at % HISTORY], p.pc[i] = p.hc[at % HISTORY];
+      } else {
+        p.conf[i] *= MISS_KEEP;
+      }
+    }
+    if (hit) ++p.learnt;
   }
   // The player stopped: the part's loop from what it played; false when there was no pattern to keep
   bool close(Part& p) {
@@ -911,10 +941,28 @@ private:
     for (int i = 0; i < HISTORY; ++i)
       if (h >> i & 1u) span = i + 1;
     if (span == 0) return false;
-    int period = periodOf(h >> 1);
-    if (!period) period = std::min(STEPS, (span + STEPS_A_BEAT - 1) / STEPS_A_BEAT * STEPS_A_BEAT);
-    p.period = period;
     for (int j = 0; j < STEPS; ++j) p.weight[j] = 0;
+    if (p.learnt >= TRUST_HITS && p.score[best(p)] >= TRUST) {  // the ensemble's loop: the best period, its confidences
+      const int k = best(p), period = PERIODS[k];
+      p.period = period;
+      for (int i = 0; i < period; ++i) {
+        const uint32_t at = clock + static_cast<uint32_t>(i);
+        const int j = static_cast<int>(at % static_cast<uint32_t>(period));
+        const float c = predict(p, at);
+        if (c < PLAYS) continue;
+        p.weight[j] = static_cast<uint8_t>(std::min(255.0f, 255.0f * c + 0.5f));
+        int from = SLOT_AT[k] + j;  // where it was struck: the best predictor's, else the surest that knows
+        if (p.conf[from] <= 0.05f)
+          for (int q = 0; q < PREDICTORS; ++q) {
+            const int o = SLOT_AT[q] + static_cast<int>(at % static_cast<uint32_t>(PERIODS[q]));
+            if (p.conf[o] > p.conf[from]) from = o;
+          }
+        p.sx[j] = p.px[from], p.sy[j] = p.py[from], p.colour[j] = p.pc[from];
+      }
+      return true;
+    }
+    const int period = std::min(STEPS, (span + STEPS_A_BEAT - 1) / STEPS_A_BEAT * STEPS_A_BEAT);
+    p.period = period;
     for (int i = 0; i < period; ++i) {  // the last repeat as played: step (clock - i) is loop step (clock - i) % period
       const uint32_t at = clock - static_cast<uint32_t>(i);
       const int j = static_cast<int>(at % static_cast<uint32_t>(period));
