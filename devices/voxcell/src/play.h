@@ -477,9 +477,10 @@ private:
   // The hint line over the field's top, shown only while nobody plays and the field is quiet (or, in an
   // open corner, the name of the item under the finger): while nothing touches for IDLE_MS (and at the
   // start) and fewer than QUIET cells live, a ghost hand shows the gestures one by one, each with its word
-  static constexpr uint32_t IDLE_MS = 12000, DEMO_MS = 2600, DEMO_GAP_MS = 1000;
+  static constexpr uint32_t IDLE_MS = 12000, DEMO_MS = 2600, DEMO_GAP_MS = 2200;  // the gap says TOUCH
   static constexpr int QUIET = 40;
   const char* hint = nullptr;
+  static constexpr const char* TOUCH = "Touch to Play";
   // A gesture the field recognised is named while it plays out (CAPTION_MS): its gesture and its effect
   static constexpr uint32_t CAPTION_MS = 1400;
   char caption[40] = {};
@@ -514,7 +515,7 @@ private:
       return;
     }
     if (!demoAt || static_cast<int32_t>(now - demoAt) >= static_cast<int32_t>(DEMO_MS + DEMO_GAP_MS)) demoAt = now, demo = (demo + 1) % DEMO_COUNT;
-    hint = now - demoAt < DEMO_MS ? DEMOS[demo].word : nullptr;
+    hint = now - demoAt < DEMO_MS ? DEMOS[demo].word : TOUCH;
   }
 
   // The boot: the device's icon (devices/voxcell/device.md's) grows on the ground square by square from its
@@ -932,10 +933,14 @@ private:
       Shape& rim = add(Shape::Ring, colour565[hue][2][9 + static_cast<int>(6 * e)]);
       rim.x = static_cast<int16_t>(cx), rim.y = static_cast<int16_t>(cy), rim.r = r;
     }
-    if (hint) {
-      Shape& t = add(Shape::Text, 0xE71C);
+    if (hint) {  // on a dark band, so it reads over the dream too
       d.setFont(&fonts::Roboto_Thin_24);
-      t.x = board::W / 2, t.y = Inst::CELL, t.r = static_cast<int16_t>(d.textWidth(hint) / 2 + 1), t.text = hint;
+      const int16_t half = static_cast<int16_t>(d.textWidth(hint) / 2 + 1), y = Inst::CELL + 2;
+      Shape& back = add(Shape::Line, 0x0841);
+      back.x = static_cast<int16_t>(board::W / 2 - half - 12), back.y = y, back.x2 = static_cast<int16_t>(board::W / 2 + half + 12), back.y2 = y;
+      back.w = 34;
+      Shape& t = add(Shape::Text, 0xFFFF);
+      t.x = board::W / 2, t.y = y, t.r = half, t.text = hint;
     }
     const char* error = !out.running() ? "no sound" : voiceWhy ? "no voice" : nullptr;
     if (error) {

@@ -889,9 +889,14 @@ void test_how_a_part_is_played_gives_its_role() {
   Events fast;
   t += 600;
   for (int g : gaps) fast = tapAt(in, t += g, 60, 420);
-  TEST_ASSERT_TRUE(fast.hit[0].gm == 42 || fast.hit[0].gm == 46);
-  TEST_ASSERT_TRUE(fast.hit[0].level < slow.hit[0].level);
-  TEST_ASSERT_TRUE(fast.hit[0].shape.mode[0].decayS < slowDecay);
+  // (the slow part plays on as a loop meanwhile: the hit here is the one struck at the finger)
+  const int here = (420 / Inst::CELL) * COLS + 60 / Inst::CELL;
+  int h = 0;
+  while (h < fast.hits - 1 && fast.hit[h].cell != here) ++h;
+  TEST_ASSERT_EQUAL_INT(here, fast.hit[h].cell);
+  TEST_ASSERT_TRUE(fast.hit[h].gm == 42 || fast.hit[h].gm == 46);
+  TEST_ASSERT_TRUE(fast.hit[h].level < slow.hit[0].level);
+  TEST_ASSERT_TRUE(fast.hit[h].shape.mode[0].decayS < slowDecay);
 }
 
 void test_hits_pull_the_beat_and_drumming_ends() {
@@ -1008,6 +1013,40 @@ void test_the_dream_zooms_on_without_a_jump() {
   const float f = d.f;
   d.update(20.0f, false);
   TEST_ASSERT_EQUAL_FLOAT(f, d.f);
+}
+
+// A steady four on the floor, tapped by a hand (late and loose: 20 ms behind, 18 ms either way), stopped: the loop
+// goes on at the beat, no pause and no double hit, and none while it was played either
+void test_a_loose_steady_kick_plays_on_in_time() {
+  for (int beat : {350, 500, 1000}) {
+    static Inst in;
+    in = Inst{};
+    in.begin(1, 0);
+    in.percussion = false;
+    in.drumKnob[4] = 0;
+    for (int i = 0; i < 3; ++i) tapAt(in, 1000 + beat * i, 60, 420);
+    uint32_t rng = 12345, taps[24];
+    for (int k = 0; k < 24; ++k) {
+      rng = rng * 1664525u + 1013904223u;
+      const int jitter = static_cast<int>(rng >> 16) % 37 - 18;
+      taps[k] = static_cast<uint32_t>(1000 + 2 * beat + beat * (k + 1) + 20 + jitter) / 10 * 10;
+    }
+    int sounded = 0;
+    for (uint32_t t = 1000 + 2 * beat + 70; t < taps[23] + 100; t += 10) {
+      bool touching = false;
+      for (uint32_t tap : taps) touching |= t >= tap && t < tap + 60;
+      Finger f{0, 60, 420, 30};
+      in.update(touching ? &f : nullptr, touching ? 1 : 0, t);
+      const Events e = in.takeEvents();
+      for (int h = 0; h < e.hits; ++h) sounded += e.hit[h].finger;
+    }
+    TEST_ASSERT_EQUAL_INT(24, sounded);
+    uint32_t at[16];
+    const int n = loopHits(in, taps[23] + 100, taps[23] + 100 + 6 * beat, nullptr, 0, 60, 420, at, 16);
+    TEST_ASSERT_EQUAL_INT(6, n);
+    TEST_ASSERT_UINT32_WITHIN(40, static_cast<uint32_t>(beat), at[0] - taps[23]);
+    for (int i = 1; i < n; ++i) TEST_ASSERT_UINT32_WITHIN(25, static_cast<uint32_t>(beat), at[i] - at[i - 1]);
+  }
 }
 
 // A steady beat stopped mid-bar plays on, on the beat
@@ -1176,6 +1215,7 @@ int main() {
   RUN_TEST(test_a_played_pattern_plays_on_the_moment_you_stop);
   RUN_TEST(test_an_unrepeated_hit_is_left_out_of_the_loop);
   RUN_TEST(test_a_beat_stopped_mid_bar_plays_on);
+  RUN_TEST(test_a_loose_steady_kick_plays_on_in_time);
   RUN_TEST(test_the_dream_zooms_on_without_a_jump);
   RUN_TEST(test_a_hold_while_drumming_mutes_its_quadrant);
   RUN_TEST(test_evolve_varies_a_loop_and_a_swipe_exhales_it);
