@@ -2,7 +2,8 @@
 // (yggi/microcell#61). Each vector's bytecode is read (version, dictionary, pools, tables, body) and its tokens written
 // back are its core, byte for byte; then the core parser (parser.h) reads the tokens and its cells, written as cells'
 // vectors write a tree (bare, keys sorted, 9 significant digits), are the vector's `tree`. Every instrument must parse;
-// an example with a form past profile 0 is counted as refused. The events and the renders come with the next steps.
+// an example with a form the parser doesn't read yet is counted as refused, and every example of
+// profile 1 or less must parse (#63). The events and the renders come with the next steps.
 //   runner <fixtures/native> [-v]   (-v: name each refusal and why)
 #include <cstdio>
 #include <cstdlib>
@@ -183,8 +184,29 @@ std::string clock(const mc::cells::Step& st) {
   if (st.whole) out += "\"whole\":true,";
   if (st.kind == Step::Rate) out += "\"kind\":\"rate\",\"perSecond\":" + num(st.perSecond);
   else if (st.kind == Step::Env) out += "\"kind\":\"env\",\"name\":" + quote(st.name);
-  else out += "\"kind\":\"driven\",\"driver\":" + ref(st.driver) + ",\"ratio\":" + num(st.ratio);
+  else {
+    if (st.kind == Step::Driven) out += "\"kind\":\"driven\",\"driver\":" + ref(st.driver);
+    else out += "\"kind\":\"tap\",\"tap\":{\"written\":" + quote(st.name) + ",\"kind\":" + quote(st.name) + "}";
+    out += ",\"ratio\":" + num(st.ratio);
+    if (!st.chain.empty()) {
+      std::string c;
+      for (const auto& [op, n] : st.chain) c += std::string(c.empty() ? "" : ",") + "{\"op\":\"" + (op == '*' ? "\u00d7" : "\u00f7") + "\",\"n\":" + num(n) + "}";
+      out += ",\"chain\":[" + c + "]";
+    }
+  }
   return out + "}";
+}
+
+std::string expr(const mc::cells::Expr& e) {
+  using mc::cells::Expr;
+  if (e.kind == Expr::Num) return "{\"k\":\"num\",\"value\":" + num(e.value) + "}";
+  if (e.kind == Expr::Cellref) return "{\"k\":\"ref\",\"ref\":" + ref(e.ref) + "}";
+  std::string items;
+  for (size_t i = 0; i < e.items.size(); i++) {
+    const std::string x = expr(e.items[i]);
+    items += std::string(items.empty() ? "" : ",") + (e.kind == Expr::Prod ? x : "{\"e\":" + x + ",\"sign\":" + std::to_string(e.signs[i]) + "}");
+  }
+  return e.kind == Expr::Prod ? "{\"k\":\"prod\",\"factors\":[" + items + "]}" : "{\"k\":\"sum\",\"items\":[" + items + "]}";
 }
 
 std::string tree(const std::vector<mc::cells::Cell>& cells) {
@@ -200,7 +222,13 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.hasStep) o += ",\"step\":" + clock(c.step);
     if (c.hasEnv) o += ",\"env\":" + ref(c.env);
     if (c.hasPitch) o += ",\"pitch\":" + ref(c.pitch);
-    if (!c.map.empty()) o += ",\"map\":{\"kind\":" + quote(c.map) + "}";
+    if (!c.map.empty())
+      o += ",\"map\":{\"kind\":" + quote(c.map) + (c.midiPort ? ",\"port\":" + std::to_string(c.midiPort) : "") +
+           (c.midiChannel ? ",\"channel\":" + std::to_string(c.midiChannel) : "") + "}";
+    if (c.hasOver) o += ",\"over\":" + ref(c.over);
+    if (c.laps) o += ",\"laps\":" + std::to_string(c.laps);
+    if (c.hasShift) o += ",\"shift\":" + num(c.shift);
+    if (c.hasTonic) o += ",\"tonic\":" + ref(c.tonic);
     if (c.hasSeed) o += ",\"seed\":" + std::to_string(c.seed);
     if (!c.params.empty()) {
       std::string p;
@@ -227,20 +255,37 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
       std::string t;
       for (const auto& a : c.braid) {
         std::string atom;
-        if (a.kind == Atom::Note) atom = "{\"kind\":\"note\",\"value\":" + num(a.value) + ",\"alter\":0}";
+        if (a.kind == Atom::Note) atom = "{\"kind\":\"note\",\"value\":" + num(a.value) + ",\"alter\":" + std::to_string(a.alter) + (a.pitched ? ",\"pitched\":true" : "") + "}";
         else if (a.kind == Atom::Rest) atom = "{\"kind\":\"rest\"}";
-        else {
-          std::string ex;
-          for (const auto& e : a.exprs) {
-            std::string fs;
-            for (const auto& f : e) fs += (fs.empty() ? "" : ",") + (f.isRef ? "{\"k\":\"ref\",\"ref\":" + ref(f.ref) + "}" : "{\"k\":\"num\",\"value\":" + num(f.value) + "}");
-            ex += std::string(ex.empty() ? "" : ",") + "{\"k\":\"prod\",\"factors\":[" + fs + "]}";
+        else if (a.kind == Atom::Cellref)
+          atom = "{\"kind\":\"ref\",\"name\":" + quote(a.ref.name) + ",\"shift\":0" + (a.ref.slot.empty() ? "" : ",\"slot\":" + quote(a.ref.slot)) +
+                 (a.slice ? ",\"pick\":{\"kind\":\"slice\",\"step\":" + std::to_string(a.sliceStep) + "}" : "") + "}";
+        else if (a.kind == Atom::Chord) {
+          std::string n, al, p;
+          bool pitched = false;
+          for (size_t i = 0; i < a.notes.size(); i++) {
+            n += (i ? "," : "") + num(a.notes[i]);
+            al += (i ? "," : "") + std::to_string(a.alters[i]);
+            p += std::string(i ? "," : "") + (a.pitchedNotes[i] ? "true" : "false");
+            pitched = pitched || a.pitchedNotes[i];
           }
+          atom = "{\"kind\":\"chord\",\"notes\":[" + n + "],\"alters\":[" + al + "]" + (pitched ? ",\"pitched\":[" + p + "]" : "") + "}";
+        } else {
+          std::string ex;
+          for (const auto& e : a.terms) ex += std::string(ex.empty() ? "" : ",") + expr(e);
           atom = "{\"kind\":\"mix\",\"exprs\":[" + ex + "]}";
         }
-        t += std::string(t.empty() ? "" : ",") + "{\"atom\":" + atom + "}";
+        std::string tok = "{\"atom\":" + atom;
+        if (a.repeat != 1) tok += ",\"repeat\":" + std::to_string(a.repeat);
+        if (a.elongate != 1) tok += ",\"elongate\":" + std::to_string(a.elongate);
+        if (a.hasLevel) tok += ",\"level\":" + num(a.level);
+        t += std::string(t.empty() ? "" : ",") + tok + "}";
       }
-      o += ",\"braid\":{\"kind\":\"list\",\"tokens\":[" + t + "]}";
+      if (c.scan) {
+        std::string st;
+        for (double x : c.scanSteps) st += (st.empty() ? "" : ",") + num(x);
+        o += ",\"braid\":{\"kind\":\"scan\",\"steps\":[" + st + "]}";
+      } else o += ",\"braid\":{\"kind\":\"list\",\"tokens\":[" + t + "]" + (c.perBeat ? ",\"perBeat\":" + num(c.perBeat) : "") + "}";
     }
     if (c.isLambda) o += ",\"lambda\":" + quote(c.lambda);
     out += (out.size() > 1 ? "," : "") + o + "}";
@@ -367,7 +412,7 @@ int main(int argc, char** argv) {
   }
   int failed = 0;
   const bool verbose = argc > 2 && std::string(argv[2]) == "-v";
-  int trees[2] = {0, 0}, refused[2] = {0, 0};
+  int trees[2] = {0, 0}, refused[2] = {0, 0}, steppedTrees = 0;
   Renders renders;
   std::map<int, int> profiles[2];
   std::map<int, int> ops;
@@ -393,7 +438,7 @@ int main(int argc, char** argv) {
     mc::cells::Parser parser;
     const bool instrument = kind == "instrument";
     if (!parser.parse(b)) {
-      if (instrument) { std::printf("FAIL %s: %s\n", id.c_str(), parser.error().c_str()); failed++; }
+      if (instrument || b.profile <= 1) { std::printf("FAIL %s: %s\n", id.c_str(), parser.error().c_str()); failed++; }
       else refused[instrument]++;
       if (verbose) std::printf("  refused %s (profile %d): %s\n", id.c_str(), b.profile, parser.error().c_str());
     } else {
@@ -404,7 +449,10 @@ int main(int argc, char** argv) {
         size_t from = i > 60 ? i - 60 : 0;
         std::printf("FAIL %s: its tree differs from byte %zu:\n  got  ...%s\n  want ...%s\n", id.c_str(), i, got.substr(from, 160).c_str(), want.substr(from, 160).c_str());
         failed++;
-      } else trees[instrument]++;
+      } else {
+        trees[instrument]++;
+        if (!instrument && b.profile <= 1) steppedTrees++;
+      }
       if (instrument) sound(dir, id, json, voices[id], parser.cells, !value(json, "load").empty(), renders, verbose);
     }
     profiles[kind == "instrument"][b.profile]++;
@@ -417,7 +465,8 @@ int main(int argc, char** argv) {
     for (auto [p, n] : profiles[k]) std::printf(" %d:%d", p, n);
     std::printf("\n");
   }
-  std::printf("trees as cells parses them: %d instruments, %d examples; refused (a form past profile 0): %d instruments, %d examples\n", trees[1], trees[0], refused[1], refused[0]);
+  std::printf("trees as cells parses them: %d instruments, %d examples; refused (a form the parser does not read yet): %d instruments, %d examples\n", trees[1], trees[0], refused[1], refused[0]);
+  std::printf("examples of profile 1 or less (#63): %d of %d parsed as cells parses them\n", steppedTrees, profiles[0][0] + profiles[0][1]);
   std::printf("renders within %.0f dB of cells': %d of %d instruments; %d refused (a form the renderer doesn't play yet), %d further off, %d not checked (vectors from before cells' PR #1198)\n", WITHIN, renders.within, renders.tried, renders.refused, renders.off, renders.unchecked);
   std::printf("%zu vectors, %d failed; %zu tokens from %zu bytes, %zu opcodes in use\n", vectors.size(), failed, tokens, bytes, ops.size());
   return failed || renders.off ? 1 : 0;

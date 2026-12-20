@@ -1,18 +1,25 @@
-// The core grammar's parser on a bytecode's tokens (yggi/microcell#62): each line of a core becomes a Cell, as cells'
-// parser reads it (`parse(core).cells`). Profile 0's forms, an instrument played by hand: a voice's wave or noise, its
-// rate (`loop=`), its envelope and pitch cells, its parameters (a number, a word, a range moved by cells, a time driven
-// by a cell), an envelope's or a style's slots, a note= and oneshot=, unnamed cells `&( … )`, and braids of numbers,
-// rests and mixes. A form it doesn't read yet is refused, naming it and its line, never guessed.
+// The core grammar's parser on a bytecode's tokens (yggi/microcell#62, #63): each line of a core becomes a Cell, as
+// cells' parser reads it (`parse(core).cells`). Profile 0's forms, an instrument played by hand: a voice's wave or
+// noise, its rate (`loop=`), its envelope and pitch cells, its parameters (a number, a word, a range moved by cells, a
+// time driven by a cell), an envelope's or a style's slots, a note= and oneshot=, unnamed cells `&( … )`, and braids of
+// numbers, rests and mixes. Profile 1's stepped braids (#63): a step's `!n` and `@n` and `_`, accidentals and notes by
+// name, chords of numbers, cells spliced in (sliced `&a[::n]`, a hit's gain `&bd:0:.4`), mixes of sums and products,
+// clocks driven by a cell or the meter's taps times their chain (`step=pulse*4`), `over=`, `laps=`, `map=midi(n)`, and
+// two generators: meter("levels") and scale(even(k, n, p), tonic) with the key it declares. A form it doesn't read yet
+// is refused, naming it and its line, never guessed.
 //
 // The tokens come decoded (bytecode.h): no number is parsed from text here. Each token's column is counted from its
 // spelling only to name an unnamed cell as cells does (`λ<line>_<column>`).
 //
 // Written from yggi/cells src/engine/parser/ @ v0.37.2 (index.ts parse, cell.ts parseBody/readParam/readMoving,
-// values.ts parseStep/rateChain, scanner.ts lambda, braid.ts); cells is MIT.
+// values.ts parseStep/rateChain, scanner.ts lambda, braid.ts), and @ v0.38.0 for profile 1 (braid.ts parseToken/
+// pushStep/parseBracket, mix.ts parseExpr, level.ts parseFields, generators.ts meterBraid/parseScale); cells is MIT.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,15 +42,17 @@ struct ParamCell {
   std::string to;
 };
 
-// A cell's clock: a rate (`loop=440`, `step=2`), a note named as an envelope (`loop=G1`), or driven by a cell.
+// A cell's clock: a rate (`loop=440`, `step=2`), a note named as an envelope (`loop=G1`), driven by a cell
+// (`step=&bar/2`), or a tap of the meter's (`step=pulse*4`, `step=beat`: profile 1), each times its chain.
 struct Step {
-  enum Kind : uint8_t { Rate, Env, Driven };
+  enum Kind : uint8_t { Rate, Env, Driven, Tap };
   bool whole = false;  // loop= (a lap), not step=
   Kind kind = Rate;
   double perSecond = 0;
-  std::string name;  // Env
+  std::string name;  // Env; Tap: the tap, `pulse` or `beat`
   Ref driver;        // Driven
-  double ratio = 1;  // Driven
+  double ratio = 1;  // Driven, Tap: the chain multiplied out
+  std::vector<std::pair<char, double>> chain;  // Driven, Tap: each `*n` or `/n` as written
 };
 
 // A parameter's value as written: a number or a word (`s=saw`, `range=E1..G3`).
@@ -60,12 +69,35 @@ struct Factor {
   double value = 0;
 };
 
-// A step of a braid: a number, a rest, or a mix of products (`[&a * .5, &b * .2]`).
+// A term of a mix as written (mix.ts parseExpr): a number, a cell, a product of factors, or a sum of terms each signed.
+struct Expr {
+  enum Kind : uint8_t { Num, Cellref, Prod, Sum };
+  Kind kind = Num;
+  double value = 0;
+  Ref ref;
+  std::vector<Expr> items;
+  std::vector<int> signs;  // Sum: each item's, 1 or -1
+};
+
+// A step of a braid: a number (with its accidentals; a note's name, pitched), a rest, a mix (`[&a * .5, &b * .2]`), a
+// cell spliced in (`&a`, `&a[::-1]`, `&bd:0:.4`) or a chord of numbers (`[0,2,4]`), each with its `!n` and `@n`.
 struct Atom {
-  enum Kind : uint8_t { Note, Rest, Mix };
+  enum Kind : uint8_t { Note, Rest, Mix, Cellref, Chord };
   Kind kind = Note;
   double value = 0;
-  std::vector<std::vector<Factor>> exprs;
+  int alter = 0;
+  bool pitched = false;
+  std::vector<std::vector<Factor>> exprs;  // Mix: each term a product of factors, where it is one (profile 0's)
+  std::vector<Expr> terms;                 // Mix: each term as written
+  Ref ref;                                 // Cellref
+  bool slice = false;                      // Cellref: `&a[::n]`, read every n-th from its end where n < 0
+  int sliceStep = 1;
+  bool hasLevel = false;  // Cellref: a hit's own gain, `&bd:0:.4`
+  double level = 1;
+  std::vector<double> notes;  // Chord
+  std::vector<int> alters;
+  std::vector<bool> pitchedNotes;
+  int repeat = 1, elongate = 1;
 };
 
 struct Cell {
@@ -85,6 +117,20 @@ struct Cell {
   std::vector<std::pair<std::string, Step>> paramClocks;
   bool blank = true;  // no braid
   std::vector<Atom> braid;
+  // profile 1: a table read (`over=`), a cell's laps (`laps=`), a meter's steps a beat (meter(…)), a scale's
+  // intervals (scale(…): its braid a scan), a key's shift and tonic (the unnamed key a scale declares), a MIDI card's
+  // port and channel (`map=midi(10)`)
+  bool hasOver = false;
+  Ref over;
+  int laps = 0;
+  double perBeat = 0;
+  bool scan = false;
+  std::vector<double> scanSteps;
+  bool hasShift = false;
+  double shift = 0;
+  bool hasTonic = false;
+  Ref tonic;
+  int midiPort = 0, midiChannel = 0;
   bool isLambda = false;
   std::string lambda;  // an unnamed cell's body as written
 
@@ -397,12 +443,34 @@ class Parser {
     }
     if (key == "map") {
       const At* a = peek();
-      if (!a || a->t->kind != Token::Word || !among(a->spelled, {"adsr", "style", "lin", "amp", "sample"})) {
-        fail("map=" + (a ? a->spelled : std::string()) + " is not profile 0");
+      if (!a || a->t->kind != Token::Word || !among(a->spelled, {"adsr", "style", "lin", "amp", "sample", "midi"})) {
+        fail("map=" + (a ? a->spelled : std::string()) + " is not profile 1");
         return;
       }
       c.map = a->spelled;
       i_++;
+      if (c.map == "midi") {
+        // map=midi, map=midi(10): a channel, port 1 (a port and a channel, midi(2, 10), aren't read yet)
+        c.midiPort = 1;
+        if (isMark(peek(), "(") && touching(a, peek())) {
+          i_++;
+          double ch;
+          if (!number(&ch) || !isMark(peek(), ")")) { fail("map=midi(channel): a channel, 1 to 16"); return; }
+          i_++;
+          c.midiChannel = static_cast<int>(ch);
+        }
+      }
+      return;
+    }
+    if (key == "over") {
+      if (!ref(&c.over) || !c.over.slot.empty()) { if (ok()) fail("over= takes a cell (over=scale(…) isn't read yet)"); return; }
+      c.hasOver = true;
+      return;
+    }
+    if (key == "laps") {
+      double v;
+      if (!number(&v) || v != std::floor(v) || v < 1) { fail("laps= takes a whole number"); return; }
+      c.laps = static_cast<int>(v);
       return;
     }
     if (key == "fm") {
@@ -422,9 +490,9 @@ class Parser {
       c.seed = static_cast<long>(v);
       return;
     }
-    if (among(key, {"over", "shift", "stride", "base", "show", "label", "tags", "laps", "helix", "chance", "size", "style", "about",
+    if (among(key, {"shift", "stride", "base", "show", "label", "tags", "helix", "chance", "size", "style", "about",
                     "swing", "bend", "legato", "level", "play", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
-      fail(key + "= is not profile 0 yet");
+      fail(key + "= is not profile 1 yet");
       return;
     }
     param(c, key);
@@ -455,16 +523,23 @@ class Parser {
       st.name = name;
       return;
     }
-    if (a && a->t->kind == Token::Name) {
-      st.kind = Step::Driven;
-      ref(&st.driver);
-      while (isMark(peek(), "*") || isMark(peek(), "/")) {
-        bool mul = peek()->spelled == "*";
+    if (a && (a->t->kind == Token::Name || (a->t->kind == Token::Word && (a->spelled == "pulse" || a->spelled == "beat")))) {
+      // a cell, or the meter's pulse or beat (profile 1), times its chain: step=&bar/2, step=pulse*4
+      if (a->t->kind == Token::Name) {
+        st.kind = Step::Driven;
+        ref(&st.driver);
+      } else {
+        st.kind = Step::Tap;
+        st.name = a->spelled;
+        i_++;
+      }
+      while ((isMark(peek(), "*") || isMark(peek(), "/")) && touching(&line_->tokens[i_ - 1], peek())) {
+        const char op = peek()->spelled[0];
         i_++;
         if (!number(&v) || !(v > 0)) { fail("a positive number after * or /"); return; }
-        st.ratio = mul ? st.ratio * v : st.ratio / v;
+        st.chain.emplace_back(op, v);
+        st.ratio = op == '*' ? st.ratio * v : st.ratio / v;
       }
-      if (st.ratio != 1) { fail("a clock's ratio is profile 1"); return; }
       return;
     }
     fail(std::string(whole ? "loop=" : "step=") + (a ? a->spelled : "") + " is not profile 0");
@@ -554,58 +629,353 @@ class Parser {
     }
   }
 
-  // A step of the braid: a number, a rest, a mix.
+  // A step of the braid (braid.ts parseToken): its atom, then its `!n` and `@n`; a `_` lengthens the step before it.
   void step(Cell& c) {
     const At* a = peek();
-    double v;
-    if (number(&v)) {
-      if (peek() && touching(&line_->tokens[i_ - 1], peek()) && peek()->t->kind == Token::Mark) {
-        fail("a step's modifier " + peek()->spelled + " is not profile 0");
+    // generators (generators.ts): a meter's levels, a scale over its key
+    if (a && a->t->kind == Token::Word && isMark(peek(1), "(") && touching(a, peek(1))) {
+      if (a->spelled == "meter") return meter(c);
+      if (a->spelled == "scale") return scale(c);
+      fail(a->spelled + "(…) is not profile 1 yet");
+      return;
+    }
+    if (isMark(a, "_") || ((a->t->kind == Token::Word || a->t->kind == Token::PoolWord) && a->spelled == "_")) {
+      i_++;
+      if (c.braid.empty()) { fail("_ lengthens the step before it: 0 _ _ is 0@3"); return; }
+      if (c.braid.back().repeat != 1) { fail("_ after x!n would lengthen only the last copy: write the copies out, or x@n"); return; }
+      c.braid.back().elongate++;
+      return;
+    }
+    Atom at;
+    if (!atom(&at)) {
+      if (ok()) fail("'" + (a ? a->spelled : std::string()) + "' in a braid is not profile 1");
+      return;
+    }
+    modifiers(&at);
+    if (!ok()) return;
+    c.braid.push_back(at);
+    c.blank = false;
+  }
+
+  // `!n` and `@n` after a step, each at most once; `*n`, `/n`, `?` and a euclid aren't read yet.
+  void modifiers(Atom* at) {
+    bool seen[2] = {false, false};
+    while (peek() && touching(&line_->tokens[i_ - 1], peek()) && peek()->t->kind == Token::Mark) {
+      const std::string m = peek()->spelled;
+      if (m != "!" && m != "@") {
+        if (m == "*" || m == "/" || m == "?" || m == "(") fail("a step's modifier " + m + " is not read yet");
         return;
       }
-      Atom at;
-      at.value = v;
-      c.braid.push_back(at);
-      c.blank = false;
-      return;
+      const int which = m == "!" ? 0 : 1;
+      if (seen[which]) { fail("'" + m + "' can only appear once per step"); return; }
+      seen[which] = true;
+      i_++;
+      double n;
+      if (!number(&n) || n != std::floor(n) || n < 1) { fail("a count after " + m); return; }
+      (which ? at->elongate : at->repeat) = static_cast<int>(n);
+    }
+  }
+
+  // A step's atom: a number and its accidentals, a note's name, a rest, a cell, a chord or a mix.
+  bool atom(Atom* at) {
+    const At* a = peek();
+    if (!a) return false;
+    double v;
+    if (number(&v)) {
+      at->kind = Atom::Note;
+      at->value = v;
+      // its accidentals, written against it: # or s up, b or f down (`4####`, `6s`)
+      while (peek() && touching(&line_->tokens[i_ - 1], peek())) {
+        const At* x = peek();
+        if (isMark(x, "#")) { at->alter++; i_++; continue; }
+        if ((x->t->kind == Token::Word || x->t->kind == Token::PoolWord) && x->spelled.find_first_not_of("#bsf") == std::string::npos) {
+          for (char ch : x->spelled) at->alter += ch == '#' || ch == 's' ? 1 : -1;
+          i_++;
+          continue;
+        }
+        break;
+      }
+      return true;
     }
     if (isMark(a, "~")) {
       i_++;
-      Atom at;
-      at.kind = Atom::Rest;
-      c.braid.push_back(at);
-      c.blank = false;
-      return;
+      at->kind = Atom::Rest;
+      return true;
     }
-    if (isMark(a, "[")) {
-      // a mix: [&a * .5, &b * .2]
-      i_++;
-      Atom at;
-      at.kind = Atom::Mix;
-      std::vector<Factor> expr;
-      while (ok() && !done() && !isMark(peek(), "]")) {
-        if (isMark(peek(), ",")) { at.exprs.push_back(expr); expr.clear(); i_++; continue; }
-        if (isMark(peek(), "*")) { i_++; continue; }
-        Factor f;
-        if (peek()->t->kind == Token::Name || (peek()->t->kind == Token::Char && peek()->spelled == "&")) {
-          f.isRef = true;
-          ref(&f.ref);
-        } else if (number(&f.value)) {
-        } else { fail("a chord or a subsequence, [" + peek()->spelled + " …], is profile 1"); return; }
-        expr.push_back(f);
+    if (a->t->kind == Token::Name || (a->t->kind == Token::Char && a->spelled == "&")) return cellStep(at);
+    if (isMark(a, "[")) return bracket(at);
+    // a note by name, a pitch: C, F#, Bb3 (its octave 4 left out)
+    double pitch;
+    if (noteName(&pitch)) {
+      at->kind = Atom::Note;
+      at->value = pitch;
+      at->pitched = true;
+      return true;
+    }
+    return false;
+  }
+
+  // A note's name as one token or several written together (`D`, `F#`, `Bb3`): its pitch, C4 at 0 (pitchOfName).
+  bool noteName(double* pitch) {
+    const At* a = peek();
+    if (!a || (a->t->kind != Token::Word && a->t->kind != Token::PoolWord)) return false;
+    size_t k = i_;
+    std::string name = a->spelled;
+    k++;
+    while (k < end_ && touching(&line_->tokens[k - 1], &line_->tokens[k]) &&
+           (isMark(&line_->tokens[k], "#") || isMark(&line_->tokens[k], "-") || isNumber(&line_->tokens[k]) || line_->tokens[k].t->kind == Token::Word ||
+            line_->tokens[k].t->kind == Token::PoolWord))
+      name += line_->tokens[k++].spelled;
+    static const int LETTER[7] = {9, 11, 0, 2, 4, 5, 7};  // A to G
+    if (name.empty() || name[0] < 'A' || name[0] > 'G') return false;
+    size_t j = 1;
+    int p = LETTER[name[0] - 'A'];
+    if (j < name.size() && (name[j] == '#' || name[j] == 'b')) p += name[j++] == '#' ? 1 : -1;
+    int octave = 4;
+    if (j < name.size()) {
+      const std::string rest = name.substr(j);
+      char* e = nullptr;
+      const long o = std::strtol(rest.c_str(), &e, 10);
+      if (rest.empty() || *e) return false;
+      octave = static_cast<int>(o);
+    }
+    *pitch = p + 12 * (octave - 4);
+    i_ = k;
+    return true;
+  }
+
+  // A cell spliced in: `&a`, its slice `&a[::-1]`, a hit's gain `&bd:0:.4`.
+  bool cellStep(Atom* at) {
+    at->kind = Atom::Cellref;
+    const At* a = peek();
+    if (a->t->kind == Token::Name && isMark(peek(1), "[") && touching(a, peek(1)) && isMark(peek(2), ":")) {
+      // &a[::n] (a pick or a slice otherwise is profile 2)
+      at->ref.name = a->spelled.substr(1);
+      i_ += 2;
+      double n = 1;
+      bool sliced = isMark(peek(), ":") && isMark(peek(1), ":");
+      if (sliced) i_ += 2;
+      sliced = sliced && number(&n) && isMark(peek(), "]") && n == std::floor(n) && n != 0;
+      if (!sliced) {
+        fail("a slice of a cell is &" + at->ref.name + "[::n] here; another pick is profile 2");
+        return false;
       }
-      if (!isMark(peek(), "]")) { fail("']' to close a mix"); return; }
       i_++;
-      at.exprs.push_back(expr);
-      bool refs = false;
-      for (const auto& e : at.exprs)
-        for (const auto& f : e) refs = refs || f.isRef;
-      if (!refs) { fail("a chord, […] of numbers, is profile 1"); return; }
-      c.braid.push_back(at);
-      c.blank = false;
-      return;
+      at->slice = true;
+      at->sliceStep = static_cast<int>(n);
+    } else if (!ref(&at->ref)) return false;
+    // its fields: :0, then its gain (level.ts parseFields)
+    if (isMark(peek(), ":") && touching(&line_->tokens[i_ - 1], peek())) {
+      i_++;
+      double n;
+      if (!number(&n) || n != 0) { fail("a hit is &" + at->ref.name + ":0:gain, its number 0"); return false; }
+      if (isMark(peek(), ":") && touching(&line_->tokens[i_ - 1], peek())) {
+        i_++;
+        if (!number(&at->level)) { fail("a hit's gain: a number, &" + at->ref.name + ":0:.3"); return false; }
+        at->hasLevel = true;
+      }
     }
-    fail("'" + (a ? a->spelled : std::string()) + "' in a braid is not profile 0");
+    return true;
+  }
+
+  // `[…]`: a chord of numbers (`[0,2,4]`, its notes with accidentals) or a mix of cells (`[&a * .5, &b]`); a
+  // subsequence, a stack or a choice isn't read yet.
+  bool bracket(Atom* at) {
+    size_t close = 0;
+    bool cells = false, comma = false;
+    int depth = 0;
+    for (size_t k = i_; k < end_; k++) {
+      const At& x = line_->tokens[k];
+      if (isMark(&x, "[") || isMark(&x, "(")) depth++;
+      else if (isMark(&x, "]") || isMark(&x, ")")) {
+        if (--depth == 0) { close = k; break; }
+      } else if (depth == 1 && isMark(&x, ",")) comma = true;
+      else if (depth == 1 && isMark(&x, "|")) { fail("a choice, [a|b], is profile 2"); return false; }
+      if (x.t->kind == Token::Name || (x.t->kind == Token::Char && x.spelled == "&")) cells = true;
+    }
+    if (!close) { fail("']' to close the bracket"); return false; }
+    if (cells) return mix(at, close);
+    // a chord: numbers between commas
+    at->kind = Atom::Chord;
+    i_++;
+    for (;;) {
+      Atom n;
+      if (!atom(&n) || n.kind != Atom::Note) {
+        if (ok()) fail(comma ? "a chord of numbers or names, [0, 2, 4]" : "a subsequence, [0 2], is not read yet");
+        return false;
+      }
+      at->notes.push_back(n.value);
+      at->alters.push_back(n.alter);
+      at->pitchedNotes.push_back(n.pitched);
+      if (isMark(peek(), ",")) { i_++; continue; }
+      if (isMark(peek(), "]")) { i_++; return true; }
+      fail("a subsequence or a stack, [0 2] or [0 2, 4], is not read yet");
+      return false;
+    }
+  }
+
+  // A mix (mix.ts parseMixChord): its terms between commas, each a sum of products of cells and numbers.
+  bool mix(Atom* at, size_t close) {
+    at->kind = Atom::Mix;
+    i_++;
+    for (;;) {
+      Expr e;
+      if (!sum(&e)) return false;
+      at->terms.push_back(e);
+      if (isMark(peek(), ",")) { i_++; continue; }
+      if (i_ == close) { i_++; break; }
+      fail("',' or ']' in the mix");
+      return false;
+    }
+    // each term a product of factors, flat, where it is one (what profile 0 reads)
+    for (const Expr& e : at->terms) {
+      std::vector<Factor> fs;
+      auto factor = [&](const Expr& x) {
+        Factor f;
+        if (x.kind == Expr::Cellref) f.isRef = true, f.ref = x.ref;
+        else f.value = x.value;
+        fs.push_back(f);
+      };
+      if (e.kind == Expr::Prod) {
+        for (const Expr& x : e.items)
+          if (x.kind == Expr::Num || x.kind == Expr::Cellref) factor(x);
+      } else if (e.kind != Expr::Sum) factor(e);
+      at->exprs.push_back(fs);
+    }
+    return true;
+  }
+
+  bool sum(Expr* e) {
+    Expr first;
+    if (!product(&first)) return false;
+    if (!isMark(peek(), "+") && !isMark(peek(), "-")) return *e = first, true;
+    e->kind = Expr::Sum;
+    e->items.push_back(first);
+    e->signs.push_back(1);
+    while (isMark(peek(), "+") || isMark(peek(), "-")) {
+      const int sign = peek()->spelled == "-" ? -1 : 1;
+      i_++;
+      Expr x;
+      if (!product(&x)) return false;
+      e->items.push_back(x);
+      e->signs.push_back(sign);
+    }
+    return true;
+  }
+
+  bool product(Expr* e) {
+    Expr first;
+    if (!factor(&first)) return false;
+    if (!isMark(peek(), "*")) return *e = first, true;
+    e->kind = Expr::Prod;
+    e->items.push_back(first);
+    while (isMark(peek(), "*")) {
+      i_++;
+      Expr x;
+      if (!factor(&x)) return false;
+      e->items.push_back(x);
+    }
+    return true;
+  }
+
+  bool factor(Expr* e) {
+    const At* a = peek();
+    if (a && (a->t->kind == Token::Name || (a->t->kind == Token::Char && a->spelled == "&"))) {
+      e->kind = Expr::Cellref;
+      return ref(&e->ref);
+    }
+    if (number(&e->value)) {
+      e->kind = Expr::Num;
+      return true;
+    }
+    if (isMark(a, "(")) { fail("a group in a mix, ( … ), is not read yet"); return false; }
+    fail("a cell or a number in the mix");
+    return false;
+  }
+
+  // meter("levels"): a bar as levels written out, one a step (generators.ts meterBraid; a signature or sizes, and a
+  // step, aren't read yet): its numbers, and how many steps a beat (every mark but . and , starts one).
+  void meter(Cell& c) {
+    i_ += 2;
+    const At* t = peek();
+    if (!t || t->t->kind != Token::Text || !isMark(peek(1), ")")) { fail("meter(…) with levels written out, \"*.+.\", is read; another is not yet"); return; }
+    std::string sig = t->spelled;
+    if (sig.size() >= 2 && sig.front() == '"') sig = sig.substr(1, sig.size() - 2);
+    i_ += 2;
+    int beats = 0;
+    for (size_t k = 0; k < sig.size(); k++) {
+      const char ch = sig[k];
+      int n;
+      switch (ch) {
+        case '*': n = 0; break;
+        case '+': n = 1; break;
+        case '-': case ':': case ';': n = 2; break;
+        case '.': n = 3; break;
+        case ',': n = 4; break;
+        default: fail("meter(\"" + sig + "\"): a signature or sizes are not read yet, only levels (* + - : ; . ,)"); return;
+      }
+      if (k == 0 || (ch != '.' && ch != ',')) beats++;
+      Atom at;
+      at.value = n;
+      c.braid.push_back(at);
+    }
+    if (sig.empty()) { fail("meter(\"\"): its levels, one a step"); return; }
+    c.blank = false;
+    c.perBeat = static_cast<double>(sig.size()) / std::max(1, beats);
+  }
+
+  // scale(even(k, n, p), tonic): a necklace's intervals over the key it declares (generators.ts parseScale): the key an
+  // unnamed cell, `key:λ<line>_<column>`, its shift the tonic (a note's name, a number or a cell holding one).
+  void scale(Cell& c) {
+    const At* open = peek();
+    const int column = open->col;
+    i_ += 2;
+    if (!isWord(peek(), "even") || !isMark(peek(1), "(")) { fail("scale(even(k, n, p), tonic) is read; a scale by name or scan(…) is not yet"); return; }
+    i_ += 2;
+    double args[3] = {0, 0, 0};
+    int count = 0;
+    for (;;) {
+      if (count == 3 || !number(&args[count])) { fail("even(k, n, p): whole numbers"); return; }
+      count++;
+      if (isMark(peek(), ",")) { i_++; continue; }
+      break;
+    }
+    if (!isMark(peek(), ")") || count < 2) { fail("')' to close even(k, n, p)"); return; }
+    i_++;
+    const int k = static_cast<int>(args[0]), n = static_cast<int>(args[1]), phase = static_cast<int>(args[2]);
+    if (!(k >= 1 && k <= n && phase >= 0 && phase < std::max(1, k))) { fail("even(k, n, p): 1 ≤ k ≤ n, 0 ≤ p < k"); return; }
+    Cell key;
+    key.name = "key:\xCE\xBB" + std::to_string(line_->number) + "_" + std::to_string(column);
+    key.isLambda = true;
+    key.hasShift = true;
+    std::string tonicText = "0";
+    if (isMark(peek(), ",")) {
+      i_++;
+      double pitch;
+      const At* t = peek();
+      if (t && t->t->kind == Token::Name) {
+        ref(&key.tonic);
+        key.hasTonic = true;
+        tonicText = t->spelled;
+      } else if (noteName(&pitch)) {
+        key.shift = ((static_cast<int>(pitch) % 12) + 12) % 12;
+        tonicText = bytecode::Bytecode::jsNumber(key.shift);
+      } else if (number(&key.shift)) {
+        tonicText = bytecode::Bytecode::jsNumber(key.shift);
+      } else { fail("the tonic: a note name, a number or a cell"); return; }
+    }
+    if (!isMark(peek(), ")")) { fail("')' to close scale(…)"); return; }
+    i_++;
+    key.lambda = "shift=" + tonicText;
+    // even's places, floor((j·n + p) / k), as intervals round the n
+    std::vector<int> at;
+    for (int j = 0; j < k; j++) at.push_back((j * n + phase) / k);
+    for (int j = 0; j < k; j++) c.scanSteps.push_back(j + 1 < k ? at[j + 1] - at[j] : n - at[j] + at[0]);
+    c.scan = true;
+    c.blank = false;
+    c.hasOver = true;
+    c.over.name = key.name;
+    lambdas_.push_back(key);
   }
 
   const bytecode::Bytecode* b_ = nullptr;
