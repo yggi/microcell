@@ -74,6 +74,7 @@ jobs:
           node-version: 22
       - run: tools/cells_vectors/run.sh
       - run: devices/voxcell/tools/voice.sh --check  # vox-cell's voice: its bytecode written by cells at the pin, current
+      - run: tools/cells_bench/run.sh  # the bench's instruments current, and its code run on the computer
 
   companion-golden:
     # Companion is being split into components (tools/companion_golden): one scripted session on
@@ -153,6 +154,31 @@ jobs:
           node-version: 22
       # cells' saw bass by cells itself (at cell-universe's pin) and by src/cells_note.h: -80 dB or under
       - run: devices/voxcell/tools/cells_golden/run.sh
+
+  cells-bench:
+    # the cells bench (tools/cells_bench) built for a bare S3, with and without PSRAM; its numbers come from a board
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [s3, s3-psram]
+    name: cells-bench / ${{ matrix.env }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-cells-bench-${{ hashFiles('tools/cells_bench/platformio.ini') }}
+      - run: pip install platformio
+      - run: pio run -d tools/cells_bench -e ${{ matrix.env }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cells-bench-${{ matrix.env }}
+          path: tools/cells_bench/.pio/build/${{ matrix.env }}/firmware.bin
+          retention-days: 14
 
   site:
     # The homepage (web/site): a card a device and a page each, rendered from devices/*/device.md,
