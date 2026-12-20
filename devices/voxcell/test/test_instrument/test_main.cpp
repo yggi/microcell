@@ -248,9 +248,10 @@ void test_a_drag_hurries_the_pulse() {
 void test_a_palm_held_freezes_the_field() {
   static Inst in;
   in.begin(3, 30);
-  const int five[5][2] = {{100, 300}, {170, 220}, {240, 200}, {310, 220}, {380, 300}};
-  hand(in, 1000, 2200, 5, five);
+  const int four[4][2] = {{120, 300}, {190, 220}, {290, 220}, {360, 300}};  // four fingers are a palm
+  hand(in, 1000, 1400, 4, four);
   TEST_ASSERT_TRUE(in.frozen);
+  TEST_ASSERT_TRUE(in.did == Did::Freeze);
   uint8_t snap[CELLS];
   std::memcpy(snap, in.life.state, sizeof(snap));
   for (int g = 0; g < 4; ++g) in.update(nullptr, 0, 4000 + 900 * g);
@@ -1013,6 +1014,49 @@ void test_evolve_varies_a_loop_and_a_swipe_exhales_it() {
   TEST_ASSERT_EQUAL_INT(0, after);
 }
 
+// Every gesture is named twice over: its gesture and its effect, both words, as the screen captions them
+void test_every_doing_has_a_gesture_and_an_effect() {
+  for (int d = 1; d < DIDS; ++d) {
+    TEST_ASSERT_TRUE(std::strlen(DID_NAMES[d].gesture) > 0);
+    TEST_ASSERT_TRUE(std::strlen(DID_NAMES[d].effect) > 0);
+    TEST_ASSERT_TRUE(DID_NAMES[d].gesture[0] >= 'A' && DID_NAMES[d].gesture[0] <= 'Z');  // Title Case
+  }
+  static Inst in;
+  in.begin(1, 0);
+  tapAt(in, 1000, 200, 200);
+  TEST_ASSERT_TRUE(in.did == Did::Seed);
+  const int at[1][2] = {{100, 100}};
+  hand(in, 3000, 300, 1, at, 120, 0);
+  TEST_ASSERT_TRUE(in.did == Did::Draw);
+}
+
+// Moss settles into a still maze: there a hold digs round the finger and a spawn blasts a hole
+void test_moss_lets_a_hold_dig_and_a_spawn_blast() {
+  static Inst in;
+  in.begin(1, 0);
+  for (int m = 0; m < MOOD_COUNT; ++m)
+    if (std::strcmp(MOODS[m].name, "moss") == 0) in.setMood(m);
+  TEST_ASSERT_TRUE(in.mood().carve);
+  for (int i = 0; i < CELLS; ++i) in.life.state[i] = 1;  // a full field
+  // a double tap in the middle: a 7 x 7 hole, a glider in it
+  const int mid[1][2] = {{240, 240}};
+  uint32_t t = hand(in, 1000, 60, 1, mid);
+  hand(in, t + 100, 60, 1, mid);
+  int empty = 0;
+  for (int dy = -3; dy <= 3; ++dy)
+    for (int dx = -3; dx <= 3; ++dx) empty += in.life.state[(12 + dy) * COLS + 12 + dx] ? 0 : 1;
+  TEST_ASSERT_EQUAL_INT(49 - 5, empty);
+  // a hold elsewhere, over a generation: the cells round it cleared but its own plus
+  for (int i = 0; i < CELLS; ++i) in.life.state[i] = 1;
+  Finger f{0, 100, 100, 30};
+  for (uint32_t u = 3000; u < 3000 + 400 + in.generationMs + 100; u += 20) in.update(&f, 1, u);
+  const int c = 100 / Inst::CELL;
+  TEST_ASSERT_EQUAL_INT(0, in.life.state[(c + 2) * COLS + c]);
+  TEST_ASSERT_EQUAL_INT(0, in.life.state[(c + 1) * COLS + c + 1]);
+  TEST_ASSERT_TRUE(in.life.state[c * COLS + c] != 0);
+  TEST_ASSERT_TRUE(in.life.state[(c + 1) * COLS + c] != 0);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_tap_plants_and_sounds_at_once);
@@ -1055,6 +1099,8 @@ int main() {
   RUN_TEST(test_a_drum_hit_blends_the_corners_by_where_it_lands);
   RUN_TEST(test_how_a_part_is_played_gives_its_role);
   RUN_TEST(test_hits_pull_the_beat_and_drumming_ends);
+  RUN_TEST(test_every_doing_has_a_gesture_and_an_effect);
+  RUN_TEST(test_moss_lets_a_hold_dig_and_a_spawn_blast);
   RUN_TEST(test_a_played_pattern_plays_on_when_you_stop);
   RUN_TEST(test_an_unrepeated_hit_fades_from_the_loop);
   RUN_TEST(test_evolve_varies_a_loop_and_a_swipe_exhales_it);
