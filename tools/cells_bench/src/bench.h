@@ -12,16 +12,23 @@
 // time, 2,048 frames at 48 kHz, as core 0 lays them for the renderer. Its share of a core is that time over the 40 s;
 // #63 asks at most 20 % for the heaviest.
 //
+// Live (#63): each piece the renderer plays, played as a board plays it: the planner laying a window ahead on core 0,
+// the renderer on core 1 pressing what arrives through the queue (live.h) and rendering blocks of 64 frames, paced to
+// the clock as a sound card would take them (at most LEAD frames ahead). Core 1's share is its rendering time over the
+// time played; a note whose cue arrives after its first frame has passed is late. #63 asks for none.
+//
 // Pure: the clock is passed in (esp_timer_get_time on a board, std::chrono on the computer).
 #pragma once
 
 #include <microcell/cells/bytecode.h>
+#include <microcell/cells/live.h>
 #include <microcell/cells/parser.h>
 #include <microcell/cells/plan.h>
 #include <microcell/cells/press.h>
 #include <microcell/cells/render.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -188,6 +195,119 @@ struct PieceSummary {
     if (!worst) return std::snprintf(out, n, "planner: nothing laid (%d refused)", refused);
     return std::snprintf(out, n, "planner: %.3f%% of a core for %s, the heaviest of %d laid (%d refused); goal %.0f%%: %s", worst->share * 100, worst->piece->id, laid,
                          refused, PLAN_GOAL * 100, worst->share <= PLAN_GOAL ? "PASS" : "FAIL");
+  }
+};
+
+// ---- live
+
+constexpr long LEAD = 256;  // frames the renderer may be ahead of the clock: a sound card's buffer
+
+struct LiveResult {
+  const Piece* piece = nullptr;
+  bool ok = false;
+  std::string why;
+  double seconds = 0;
+  size_t voices = 0, pressed = 0, late = 0, most = 0, deepest = 0;  // most: notes sounding at once; deepest: cues queued
+  uint64_t renderUs = 0, layUs = 0;
+  uint32_t worstBlockUs = 0;
+  float share = 0, layShare = 0;  // core 1's, core 0's
+};
+
+// One piece played live. Core 0 calls `lay()` until `done()`; core 1 calls `play()`.
+class Live {
+ public:
+  bool begin(const Piece& p, LiveResult* r) {
+    r->piece = &p;
+    if (!b_.read(p.bytecode, p.size)) return r->why = b_.error(), false;
+    if (!parser_.parse(b_)) return r->why = parser_.error(), false;
+    if (!score_.begin(parser_.cells, RATE)) return r->why = score_.error(), false;
+    if (!stage_.begin(parser_.cells, score_.voices(), &score_.keys(), RATE)) return r->why = stage_.error(), false;
+    r->voices = score_.voices().size();
+    at_.store(0);
+    done_.store(false);
+    score_.fill(q_, 0);  // (the first two windows, before the first block)
+    return true;
+  }
+
+  // Core 0: the windows the renderer will reach next, laid. Its time is counted with `clock`.
+  template <typename Clock>
+  void lay(Clock clock) {
+    const int64_t t = clock();
+    score_.fill(q_, at_.load(std::memory_order_acquire));
+    layUs_ += static_cast<uint64_t>(clock() - t);
+    deepest_ = std::max(deepest_, q_.size());
+  }
+  bool done() const { return done_.load(std::memory_order_acquire); }
+
+  // Core 1: `seconds` played, a block at a time, each rendered once the clock is within LEAD frames of it; `wait(us)`
+  // waits that long.
+  template <typename Clock, typename Wait>
+  void play(double seconds, Clock clock, Wait wait, LiveResult* r) {
+    static float out[BLOCK];
+    const long frames = static_cast<long>(seconds * RATE);
+    const int64_t t0 = clock();
+    for (long f = 0; f < frames; f += BLOCK) {
+      const int64_t due = t0 + (f - LEAD) * 1000000LL / RATE;
+      const int64_t now = clock();
+      if (now < due) wait(due - now);
+      const int64_t a = clock();
+      stage_.render(q_, out, BLOCK);
+      const int64_t us = clock() - a;
+      at_.store(stage_.position(), std::memory_order_release);
+      r->renderUs += static_cast<uint64_t>(us);
+      r->worstBlockUs = std::max<uint32_t>(r->worstBlockUs, static_cast<uint32_t>(us));
+      r->most = std::max(r->most, stage_.sounding());
+    }
+    done_.store(true, std::memory_order_release);
+    r->seconds = seconds;
+    r->pressed = stage_.pressed();
+    r->late = stage_.late();
+    r->share = static_cast<float>(r->renderUs / (seconds * 1e6));
+    r->ok = true;
+  }
+
+  // Once core 0 has stopped laying.
+  void finish(LiveResult* r) const {
+    r->layUs = layUs_;
+    r->layShare = static_cast<float>(layUs_ / (r->seconds * 1e6));
+    r->deepest = deepest_;
+  }
+
+ private:
+  mc::cells::bytecode::Bytecode b_;
+  mc::cells::Parser parser_;
+  mc::cells::live::Score score_;
+  mc::cells::live::Stage stage_;
+  mc::cells::live::Cues q_;
+  std::atomic<long> at_{0};
+  std::atomic<bool> done_{false};
+  uint64_t layUs_ = 0;
+  size_t deepest_ = 0;
+};
+
+inline int liveLine(char* out, size_t n, const LiveResult& r) {
+  if (!r.ok) return std::snprintf(out, n, "%-12s refused: %s", r.piece->id, r.why.c_str());
+  return std::snprintf(out, n, "%-12s core 1 %6.2f%%  core 0 %6.3f%%  (%zu voices, %4zu notes, %zu late; %zu sounding at most, %zu cues queued at most; the worst block %lu us of %lu)",
+                       r.piece->id, r.share * 100, r.layShare * 100, r.voices, r.pressed, r.late, r.most, r.deepest, static_cast<unsigned long>(r.worstBlockUs),
+                       static_cast<unsigned long>(BLOCK * 1000000L / RATE));
+}
+
+inline const char* LIVE_HEAD = "piece        played live: the planner on core 0 a window ahead, the renderer on core 1 in blocks of 64, paced to the clock";
+
+struct LiveSummary {
+  const LiveResult* worst = nullptr;
+  int played = 0, refused = 0;
+  size_t late = 0;
+  void add(const LiveResult& r) {
+    if (!r.ok) return void(++refused);
+    ++played;
+    late += r.late;
+    if (!worst || r.share > worst->share) worst = &r;
+  }
+  int text(char* out, size_t n) const {
+    if (!worst) return std::snprintf(out, n, "live: nothing played (%d refused)", refused);
+    return std::snprintf(out, n, "live: %.2f%% of core 1 for %s, the heaviest of %d played (%d refused); %zu notes late: %s", worst->share * 100, worst->piece->id, played,
+                         refused, late, late == 0 ? "PASS" : "FAIL");
   }
 };
 

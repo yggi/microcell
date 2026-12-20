@@ -1,6 +1,7 @@
 // The cells bench on a bare ESP32-S3 (README.md): every standalone seed instrument timed on core 1, with nothing else
-// running on the board, then the planner laying the examples of profile 1 or less. No display, no radio, no sound out. The table goes to the serial port, at boot and again for
-// each line sent to it.
+// running on the board, then the planner laying the examples of profile 1 or less, then each piece the renderer plays
+// played live: the planner on core 0, the renderer on core 1, 20 s each, paced to the clock. No display, no radio, no
+// sound out. The table goes to the serial port, at boot and again for each line sent to it.
 //
 // Where a board has PSRAM (the psram build), each instrument is timed twice: once with its wave tables and delay lines
 // in internal RAM, then once with them in PSRAM. The gap between the two is PSRAM's own cost, with no panel reading it.
@@ -29,6 +30,24 @@ namespace {
 using namespace cells_bench;
 
 volatile bool asked = true;  // the first run, at boot
+
+constexpr double LIVE_SECONDS = 20;
+
+// Core 0's side of a piece played live: the windows laid each millisecond until core 1 is done.
+struct Laying {
+  Live* live;
+  volatile bool stopped;
+};
+void layTask(void* arg) {
+  auto* l = static_cast<Laying*>(arg);
+  auto clock = [] { return esp_timer_get_time(); };
+  while (!l->live->done()) {
+    l->live->lay(clock);
+    vTaskDelay(1);
+  }
+  l->stopped = true;
+  vTaskDelete(nullptr);
+}
 
 // A line to the serial port, and to the UART beside it where Serial is the S3's native USB (a DevKitC has both).
 void say(const char* s) {
@@ -96,6 +115,33 @@ void run() {
     ps.add(pieces[i]);
   }
   ps.text(l, sizeof(l));
+  say(l);
+  // live: the planner on core 0 beside Arduino's loop, the renderer here on core 1, paced to the clock
+  say(LIVE_HEAD);
+  static LiveResult played[PIECE_COUNT];
+  LiveSummary ls;
+  auto wait = [](int64_t us) {
+    const int64_t until = esp_timer_get_time() + us;
+    if (us > 2000) vTaskDelay(pdMS_TO_TICKS(us / 1000 - 1));
+    while (esp_timer_get_time() < until) {
+    }
+  };
+  for (int i = 0; i < PIECE_COUNT; ++i) {
+    played[i] = LiveResult{};
+    auto* live = new Live();
+    if (live->begin(PIECES[i], &played[i])) {
+      Laying laying{live, false};
+      xTaskCreatePinnedToCore(layTask, "lay", 16384, &laying, configMAX_PRIORITIES - 3, nullptr, 0);
+      live->play(LIVE_SECONDS, clock, wait, &played[i]);
+      while (!laying.stopped) vTaskDelay(1);
+      live->finish(&played[i]);
+    }
+    delete live;
+    liveLine(l, sizeof(l), played[i]);
+    say(l);
+    ls.add(played[i]);
+  }
+  ls.text(l, sizeof(l));
   say(l);
   say("cells bench: done; send any line to run it again");
 }

@@ -111,6 +111,25 @@ class Planner {
 
   const std::string& error() const { return error_; }
 
+  // The voices a card hears (render.ts heardVoices), in the order the piece first plays them: what a renderer plays. A
+  // voice heard only on a MIDI card is not one.
+  std::vector<std::string> heardVoices() const {
+    std::vector<std::string> out;
+    auto add = [&](const std::string& n) {
+      if (std::find(out.begin(), out.end(), n) == out.end()) out.push_back(n);
+    };
+    for (const Cell* d : drones_) add(d->name);
+    for (const Track& t : tracks_) {
+      if (!t.heard) continue;
+      if (t.voice) add(t.voice->name);
+      std::vector<std::pair<int, std::string>> kit;
+      for (const auto& [name, k] : t.kit) kit.emplace_back(k, name);
+      std::sort(kit.begin(), kit.end());
+      for (const auto& [k, name] : kit) add(name);
+    }
+    return out;
+  }
+
   // The notes that start in [from, to), in no particular order.
   std::vector<Note> between(double from, double to) const {
     std::vector<Note> out;

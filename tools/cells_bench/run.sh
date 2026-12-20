@@ -14,5 +14,5 @@ if ! python3 "$here/pieces.py" "$cells/fixtures/native" | diff -q - "$here/src/p
 fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-g++ -std=c++17 -O2 -Wall -Wextra -Werror -DMC_CELLS_REAL=float -DMC_CELLS_FAST=1 -I"$root/lib/microcell_core/src" "$here/desktop.cpp" -o "$work/bench"
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -DMC_CELLS_REAL=float -DMC_CELLS_FAST=1 -pthread -I"$root/lib/microcell_core/src" "$here/desktop.cpp" -o "$work/bench"
 "$work/bench"

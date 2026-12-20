@@ -1,6 +1,8 @@
 // The cells bench on the computer (tools/cells_bench/run.sh): the board's code, its clock std::chrono's. The shares are
 // of this computer's core, a reference for the board's numbers, not a measure of them.
 #include <chrono>
+#include <memory>
+#include <thread>
 
 #include "src/bench.h"
 
@@ -32,5 +34,28 @@ int main() {
   }
   ps.text(l, sizeof(l));
   std::puts(l);
-  return sum.played > 0 && ps.refused == 0 ? 0 : 1;
+  // live: core 0 a thread laying every millisecond, core 1 this one, 2 s a piece
+  static LiveResult played[PIECE_COUNT];
+  LiveSummary ls;
+  std::puts(LIVE_HEAD);
+  for (int i = 0; i < PIECE_COUNT; ++i) {
+    auto live = std::make_unique<Live>();
+    if (live->begin(PIECES[i], &played[i])) {
+      std::thread core0([&] {
+        while (!live->done()) {
+          live->lay(clock);
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+      });
+      live->play(2, clock, [](int64_t us) { std::this_thread::sleep_for(std::chrono::microseconds(us)); }, &played[i]);
+      core0.join();
+      live->finish(&played[i]);
+    }
+    liveLine(l, sizeof(l), played[i]);
+    std::puts(l);
+    ls.add(played[i]);
+  }
+  ls.text(l, sizeof(l));
+  std::puts(l);
+  return sum.played > 0 && ps.refused == 0 && ls.played > 0 && ls.late == 0 ? 0 : 1;
 }
