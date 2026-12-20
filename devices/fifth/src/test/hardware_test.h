@@ -27,6 +27,10 @@
 #include <microcell/uart_midi.h>
 #include <microcell/usb_device_midi.h>
 
+#include <microcell/engine/port.h>
+#include <microcell/engine/sine.h>
+
+#include "../audio.h"
 #include "../board_tab5.h"
 #include "../card.h"
 #include "../rtc_clock.h"
@@ -50,7 +54,7 @@ using Suite = mc::hwtest::Suite<Gfx>;
 
 enum CheckId : uint8_t {
   C_CHIP, C_I2C, C_DISPLAY, C_TOUCH, C_SPEAKER, C_HEADPHONES, C_MIC, C_IMU, C_RTC, C_POWER,
-  C_SD, C_WIFI, C_USB_HOST, C_USB_DEVICE, C_MIDI_IN, C_MIDI_OUT, C_TIMING, C_COUNT
+  C_SD, C_WIFI, C_USB_HOST, C_USB_DEVICE, C_MIDI_IN, C_MIDI_OUT, C_TIMING, C_ENGINE, C_COUNT
 };
 
 static const CheckDecl CHECKS[C_COUNT] = {
@@ -71,6 +75,7 @@ static const CheckDecl CHECKS[C_COUNT] = {
     {"midi_in", "MIDI in (UART)", "MIDI arrives on Port A (Unit MIDI) or the M5-Bus in", Verdict::Auto},
     {"midi_out", "MIDI out (UART)", "a note leaves on bus A, B and C", Verdict::Yours},
     {"timing", "Timing under load", "a 1 ms tick keeps time while the screen redraws", Verdict::Auto},
+    {"engine", "Engines' audio", "the test engine plays chords on core 1 for 60 s while the screen redraws, with no gaps", Verdict::Auto},
 };
 
 static CheckState states[C_COUNT];
@@ -486,6 +491,56 @@ static void startWifiScan() {
 }
 
 // ---------------------------------------------------------------------------------------------------
+// Engines' audio: the stage of mc::engine on its task (audio.h), the test engine in its first slot,
+// played through a port as the brain's voices will play chip and cells. Chords change every 2 s.
+
+static mc::engine::Sine testEngine;
+static mc::engine::Port* enginePort = nullptr;
+static int64_t engineStartUs = 0;
+static uint8_t engineChord = 0;
+static uint32_t engineChordMs = 0;
+static constexpr uint32_t ENGINE_SECS = 60;
+static constexpr uint8_t CHORDS[4][3] = {{60, 64, 67}, {65, 69, 72}, {67, 71, 74}, {60, 64, 67}};
+
+static void strikeChord(uint8_t c, bool on) {
+  for (uint8_t n : CHORDS[c % 4])
+    if (on) enginePort->noteOn(1, n, 100);
+    else enginePort->noteOff(1, n);
+}
+
+static void restartEngine() {
+  if (!enginePort) return;
+  enginePort->cc(1, 123, 0);
+  audio::resetLoad();
+  engineChord = 0;
+  engineChordMs = millis();
+  engineStartUs = esp_timer_get_time();
+  strikeChord(engineChord, true);
+}
+
+static void pollEngine() {
+  if (openId() != C_ENGINE || !audio::isRunning()) return;
+  const uint32_t now = millis();
+  if (now - engineChordMs >= 2000) {
+    strikeChord(engineChord, false);
+    strikeChord(++engineChord, true);
+    engineChordMs = now;
+  }
+  const uint32_t secs = static_cast<uint32_t>((esp_timer_get_time() - engineStartUs) / 1000000);
+  const audio::Load l = audio::load();
+  const auto& st = audio::stage.stats();
+  char d[128];
+  std::snprintf(d, sizeof(d), "%lu s: %lu gaps, %lu late, %lu clipped; load mean %lu.%lu %%, worst %lu.%lu %% of a block",
+                (unsigned long)secs, (unsigned long)l.gaps, (unsigned long)st.late, (unsigned long)st.clipped,
+                (unsigned long)(l.meanPermille / 10), (unsigned long)(l.meanPermille % 10),
+                (unsigned long)(l.worstPermille / 10), (unsigned long)(l.worstPermille % 10));
+  if (secs >= ENGINE_SECS && suite->status(C_ENGINE) == Status::Running)
+    set(C_ENGINE, l.gaps == 0 && st.late == 0 && l.worstPermille < 500 ? Status::Pass : Status::Fail, d);
+  else
+    detail(C_ENGINE, "%s", d);
+}
+
+// ---------------------------------------------------------------------------------------------------
 // Audio: the speaker and the mics share one I2S port, so only one runs at a time
 
 // What the speaker path holds, for a silent speaker: whether the I2S started, the ES8388's chip
@@ -503,6 +558,8 @@ static void audioDiag(uint8_t id) {
 static void audioFor(uint8_t id) {
   const bool wantSpeaker = id == C_SPEAKER || id == C_HEADPHONES;
   const bool wantMic = id == C_MIC;
+  const bool wantEngine = id == C_ENGINE;
+  if (!wantEngine && audio::isRunning()) audio::stop();
   if (!wantSpeaker && speakerStarted) {
     M5.Speaker.end();
     speakerStarted = false;
@@ -519,6 +576,14 @@ static void audioFor(uint8_t id) {
   if (wantMic && !micStarted) {
     micStarted = M5.Mic.begin();
     micPeak = 0;
+  }
+  if (wantEngine && !audio::isRunning()) {
+    if (audio::start()) {
+      restartEngine();
+      set(C_ENGINE, Status::Running, nullptr);
+    } else {
+      set(C_ENGINE, Status::Fail, "the speaker did not start");
+    }
   }
 }
 
@@ -572,6 +637,7 @@ static const char* actionLabel(uint8_t id) {
     case C_MIDI_IN: return "Swap Port A";
     case C_MIDI_OUT: return "Send note";
     case C_TIMING: return "Restart";
+    case C_ENGINE: return "Restart";
     case C_I2C: return "Scan again";
     default: return nullptr;
   }
@@ -688,7 +754,8 @@ static void drawView(uint8_t id, uint32_t nowMs) {
     case C_TOUCH: drawTouchView(); break;
     case C_USB_HOST: drawUsbHostView(); break;
     case C_SD: drawLog(200); break;
-    case C_TIMING: drawTimingLoad(nowMs); break;
+    case C_TIMING:
+    case C_ENGINE: drawTimingLoad(nowMs); break;
     case C_HEADPHONES: {
       panel.setFont(&fonts::DejaVu24);
       panel.setTextColor(pal::TEXT, pal::SURFACE);
@@ -730,6 +797,7 @@ static void action(uint8_t id) {
       break;
     case C_MIDI_OUT: sendTestNote(); break;
     case C_TIMING: restartTiming(); set(C_TIMING, Status::Running, nullptr); break;
+    case C_ENGINE: restartEngine(); set(C_ENGINE, Status::Running, nullptr); break;
     case C_I2C: checkI2c(); break;
     default: break;
   }
@@ -765,7 +833,7 @@ public:
     s.buttonsChanged();
   }
   void draw(Suite&, Gfx&, const mc::hwtest::Rect&, uint32_t now) override { drawView(id_, now); }
-  uint16_t frameMs() const override { return id_ == C_TIMING ? 0 : 33; }
+  uint16_t frameMs() const override { return id_ == C_TIMING || id_ == C_ENGINE ? 0 : 33; }
 
 private:
   uint8_t id_;
@@ -814,6 +882,11 @@ inline void setup() {
   esp_timer_create(&targs, &tickTimer);
   restartTiming();
   esp_timer_start_periodic(tickTimer, 1000);
+
+  audio::stage.add(0, testEngine, audio::RATE);
+  audio::stage.setMaster(0.5f);
+  audio::stage.clock().lead = audio::BLOCK;
+  enginePort = new mc::engine::Port(audio::stage.events(0), audio::stage.clock());
 
   uartB.setTxBufferSize(256);
   uartC.setTxBufferSize(256);
@@ -866,6 +939,7 @@ inline void loop() {
     pollSensors();
     pollUsbHost();
     pollTiming();
+    pollEngine();
   }
   suite->loop(now);
 }
