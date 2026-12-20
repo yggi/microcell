@@ -111,8 +111,8 @@ class Planner {
 
   const std::string& error() const { return error_; }
 
-  // The voices a card hears (render.ts heardVoices), in the order the piece first plays them: what a renderer plays. A
-  // voice heard only on a MIDI card is not one.
+  // The voices a renderer plays (render.ts heardVoices), in the order the piece first plays them. A voice sent only to
+  // a MIDI card is one too: cells sounds it on the card at its MIDI gain (realize.ts heardGains).
   std::vector<std::string> heardVoices() const {
     std::vector<std::string> out;
     auto add = [&](const std::string& n) {
@@ -120,7 +120,6 @@ class Planner {
     };
     for (const Cell* d : drones_) add(d->name);
     for (const Track& t : tracks_) {
-      if (!t.heard) continue;
       if (t.voice) add(t.voice->name);
       std::vector<std::pair<int, std::string>> kit;
       for (const auto& [name, k] : t.kit) kit.emplace_back(k, name);

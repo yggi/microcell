@@ -10,8 +10,8 @@
 // the stage counts it. Played this way, a piece sounds exactly as it does with every note pressed before the first
 // block, and as cells' own player plays it (tools/cells_vectors checks both on each piece the stage plays).
 //
-// The stage plays a synth for each voice a card hears (render.h: one channel, the left), summed. MIDI notes are not
-// sent anywhere yet: a voice heard only on a MIDI card is not played.
+// The stage plays a synth for each voice the piece sounds (render.h: one channel, the left), summed; a voice sent only
+// to a MIDI card sounds too, as cells sounds it. MIDI itself is not sent anywhere yet.
 //
 // Written from yggi/cells src/engine/render.ts (createRenderer: add, the card's master) @ v0.38.0; cells is MIT.
 #pragma once
@@ -21,11 +21,13 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "drawkey.h"
 #include "parser.h"
 #include "plan.h"
 #include "press.h"
@@ -149,7 +151,7 @@ class Score {
   const std::vector<std::string>& voices() const { return voices_; }
   // The keys of the cues' moving parameters, fixed once begun.
   const std::vector<std::string>& keys() const { return keys_; }
-  // Notes laid so far; notes dropped (a voice no card hears, more moving parameters than a cue holds).
+  // Notes laid so far; notes dropped (a voice not played, more moving parameters than a cue holds).
   size_t laid() const { return laid_; }
   size_t dropped() const { return dropped_; }
   // The first frame no window covers yet.
@@ -210,8 +212,10 @@ class Stage {
     error_.clear();
     synths_.clear();
     const double master = masterOf(cells);
+    places_ = drawkey::noisePlaces(cells);
     for (const std::string& name : names) {
       Press press;
+      press.places(&places_);
       Pressed note;
       VoiceSpec spec;
       if (!press.press(cells, name, 0, &note, &spec)) return error_ = press.error(), false;
@@ -285,6 +289,7 @@ class Stage {
   long position_ = 0;
   size_t pressed_ = 0, late_ = 0;
   std::vector<std::unique_ptr<render::Synth>> synths_;
+  std::map<std::string, std::string> places_;
   std::vector<float> mixed_;
   std::string error_;
 };

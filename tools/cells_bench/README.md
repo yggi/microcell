@@ -27,10 +27,9 @@ Each of the 40 standalone seed instruments is read from its bytecode, parsed and
 
 Then the planner (#63): each example of profile 1 or less is laid, and its first 40 s laid a window of 2,048 frames at a time, as core 0 lays them for the renderer. Its share of a core is that time over the 40 s; #63 asks at most 20 % for the heaviest.
 
-Then live play (#63): each piece the renderer plays is played for 20 s the way a board plays it.
+Then live play (#63): each of the 10 pieces is played for 20 s the way a board plays it.
 The planner lays each window on core 0, a window ahead, and the renderer on core 1 presses what arrives through the queue (`cells/live.h`) and renders blocks of 64 frames, paced to the clock as a sound card takes them.
 Each line gives core 1's share (rendering over the time played), core 0's (laying), the notes, and how many arrived late, after their first frame had passed. #63 asks for none late.
-4 of the 10 pieces are refused for now: 3 have a noise voice with no `seed=`, and `oscillator` plays its braid as its waveform.
 
 The instruments end with two summary lines: the heaviest of vox-cell's three (`ensemble_kit`, `synthstab`, `clarinet`, listed first), then the heaviest of all 40.
 
