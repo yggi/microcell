@@ -188,8 +188,10 @@ public:
 
   // Every loop: the fingers down now, the time. True when the targets changed.
   bool update(const Finger* f, int n, uint32_t now) {
-    if (!started) started = true, lastGen = now;
+    if (!started) started = true, lastGen = now, lastNow = now;
+    const uint32_t dt = now - lastNow;
     lastNow = now;
+    rest(n > 0, now, dt);
     bool touched = fingers(f, n, now);
     bool changed = touched;
     const uint32_t gen = period();
@@ -234,6 +236,7 @@ public:
     // a row inside the band, so the seed's 3 x 3 stays in it
     const int row = ROWS - 1 - (band * BAND_ROWS + 1 + static_cast<int>(Life<COLS, ROWS>::next(rng) % (BAND_ROWS - 2)));
     plant(col * CELL + CELL / 2, row * CELL + CELL / 2, static_cast<uint8_t>(best));
+    wake(lastNow);
     sparkle = std::fmin(1.0f, sparkle + 0.2f + 0.4f * static_cast<float>(velocity) / 127.0f);
     lastColour = static_cast<uint8_t>(best);
     score(lastNow, true);
@@ -467,6 +470,12 @@ private:
       for (int i = 0; i < CELLS; ++i)
         if (life.state[i] && Life<COLS, ROWS>::next(rng) % exhaling == 0) life.state[i] = 0;
       --exhaling;
+    }
+    // at rest: the field dissolves as an exhale does, over REST_BREATHS breaths
+    if (restLeft > 0) {
+      for (int i = 0; i < CELLS; ++i)
+        if (life.state[i] && Life<COLS, ROWS>::next(rng) % restLeft == 0) life.state[i] = 0;
+      --restLeft;
     }
     // held fingers keep the cells under them alive (a plus of five in their colour)
     for (auto& t : touches)
@@ -808,7 +817,8 @@ private:
   }
   // Part p's step at clock step `at`, struck where it was learnt
   void sound(Part& p, uint32_t at, uint32_t, float level) {
-    if (muted[p.quadrant(SCREEN / 2)]) return;
+    if (muted[p.quadrant(SCREEN / 2)] || loopLevel <= 0) return;
+    level *= loopLevel;
     const int k = best(p), i = SLOT_AT[k] + static_cast<int>(at % static_cast<uint32_t>(PERIODS[k]));
     addHit(strikeAt(p.px[i], p.py[i], p.pc[i], p, level));
   }
@@ -1353,6 +1363,30 @@ private:
   float span0 = 0, angle0 = 0, rate0 = GENERATION_MS;
   int exhaling = 0;
   uint32_t lastSwipeAt = 0;
+
+public:
+  // At rest: nothing touched (nor a note come in) for REST_MS, the device winds down to its idle state. The field
+  // dissolves over REST_BREATHS breaths (an exhale, slower; thawed first), the loops fade over LOOP_FADE_MS and are
+  // let go. A touch wakes it: what is left of the field stays, the loops left play at full level again.
+  static constexpr uint32_t REST_MS = 90000, LOOP_FADE_MS = 12000;
+  static constexpr int REST_BREATHS = 3;
+  bool resting = false;
+  float loopLevel = 1;  // the loops' level, 0 to 1
+  void wake(uint32_t now) {
+    activeAt = now;
+    if (resting) resting = false, restLeft = 0, loopLevel = 1;
+  }
+
+private:
+  uint32_t activeAt = 0;
+  int restLeft = 0;
+  void rest(bool touching, uint32_t now, uint32_t dt) {
+    if (touching || !activeAt) return wake(now);
+    if (!resting && now - activeAt >= REST_MS) resting = true, restLeft = REST_BREATHS * BREATH, frozen = false, exhaling = 0, drumming = false;
+    if (!resting || loopLevel <= 0) return;
+    loopLevel = std::max(0.0f, loopLevel - static_cast<float>(dt) / LOOP_FADE_MS);
+    if (loopLevel <= 0) exhaleLoops(true);
+  }
   static constexpr uint32_t DOUBLE_SWIPE_MS = 1500;  // a second swipe this soon after the first clears the field
   static constexpr float BEND_PER_OCTAVE = 2.0f, BEND_MOST = 3.0f;  // semitones a pinch bends, by its span's doubling
   float bendPull = 0, bendSpeed = 0;

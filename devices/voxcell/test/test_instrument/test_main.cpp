@@ -1168,6 +1168,36 @@ void test_moss_lets_a_hold_dig_and_a_spawn_blast() {
   TEST_ASSERT_TRUE(in.life.state[(c + 1) * COLS + c] != 0);
 }
 
+// Untouched for REST_MS, the device winds down: the field dissolves, the loops fade and are let go; a touch wakes it
+void test_left_alone_the_field_dissolves_and_the_loops_fade() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  in.drumKnob[4] = 0;
+  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);
+  const uint32_t bar0 = in.loopAt;
+  uint32_t taps[16];
+  int n = 0;
+  for (int k : {0, 6, 16, 22, 32, 38, 48}) taps[n++] = bar0 + 4000 + 125 * k;
+  loopHits(in, bar0 + 3000, bar0 + 4000 + 125 * 54, taps, n, 60, 420);
+  for (int b = 0; b < 4; ++b)  // still lifes: blocks, far apart
+    for (int c : {0, 1, COLS, COLS + 1}) in.life.state[(4 + 5 * b) * COLS + 4 + c] = 1;
+  const uint32_t last = bar0 + 4000 + 125 * 48 + 60, rest = last + Inst::REST_MS;
+  TEST_ASSERT_TRUE(loopHits(in, bar0 + 4000 + 125 * 54, rest - 10, nullptr, 0, 60, 420) > 0);  // the loop plays on
+  TEST_ASSERT_TRUE(alive(in) > 0);
+  TEST_ASSERT_FALSE(in.resting);
+  const uint32_t gone = rest + Inst::LOOP_FADE_MS + 100;
+  loopHits(in, rest - 10, gone, nullptr, 0, 60, 420);
+  TEST_ASSERT_TRUE(in.resting);
+  TEST_ASSERT_EQUAL_FLOAT(0, in.loopLevel);
+  TEST_ASSERT_EQUAL_INT(0, loopHits(in, gone, gone + 10000, nullptr, 0, 60, 420));  // the loops let go
+  TEST_ASSERT_EQUAL_INT(0, alive(in));  // the field gone (its breaths: well within the fade and after)
+  tapAt(in, gone + 10000, 240, 240);  // a touch wakes it
+  TEST_ASSERT_FALSE(in.resting);
+  TEST_ASSERT_EQUAL_FLOAT(1, in.loopLevel);
+  TEST_ASSERT_TRUE(alive(in) > 0);  // its seed
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_tap_plants_and_sounds_at_once);
@@ -1212,6 +1242,7 @@ int main() {
   RUN_TEST(test_hits_pull_the_beat_and_drumming_ends);
   RUN_TEST(test_every_doing_has_a_gesture_and_an_effect);
   RUN_TEST(test_moss_lets_a_hold_dig_and_a_spawn_blast);
+  RUN_TEST(test_left_alone_the_field_dissolves_and_the_loops_fade);
   RUN_TEST(test_a_played_pattern_plays_on_the_moment_you_stop);
   RUN_TEST(test_an_unrepeated_hit_is_left_out_of_the_loop);
   RUN_TEST(test_a_beat_stopped_mid_bar_plays_on);

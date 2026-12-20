@@ -479,9 +479,8 @@ private:
 
   // The hint line over the field's top, shown only while nobody plays and the field is quiet (or, in an
   // open corner, the name of the item under the finger): while nothing touches for IDLE_MS (and at the
-  // start) and fewer than QUIET cells live, a ghost hand shows the gestures one by one, each with its word
+  // start) and the field is empty (the instrument's rest empties it), a ghost hand shows the gestures one by one, each with its word
   static constexpr uint32_t IDLE_MS = 12000, DEMO_MS = 2600, DEMO_GAP_MS = 2200;  // the gap says TOUCH
-  static constexpr int QUIET = 40;
   const char* hint = nullptr;
   static constexpr const char* TOUCH = "Touch to Play";
   // A gesture the field recognised is named while it plays out (CAPTION_MS): its gesture and its effect
@@ -491,7 +490,7 @@ private:
   uint32_t captionAt = 0;
   void hints(uint32_t now, bool touching) {
     if (touching) idleSince = now;  // 0 until the first touch: the start is idle
-    quiet = !touching && (!idleSince || now - idleSince >= IDLE_MS) && in.field.alive < QUIET && rings.open() == rings::Corner::None;
+    quiet = !touching && (!idleSince || now - idleSince >= IDLE_MS) && in.field.alive == 0 && rings.open() == rings::Corner::None;
     if (booting()) {
       hint = nullptr;
       return;
@@ -512,7 +511,7 @@ private:
       demoAt = 0, hint = caption;
       return;
     }
-    const bool idle = !touching && (!idleSince || now - idleSince >= IDLE_MS) && in.field.alive < QUIET;
+    const bool idle = !touching && (!idleSince || now - idleSince >= IDLE_MS) && in.field.alive == 0;
     if (!idle) {
       demoAt = 0, hint = nullptr;
       return;
@@ -567,7 +566,7 @@ private:
   float bootFadeDrawn = -1;
 
   // The dream (lib microcell/screen/dream.h) on the empty ground while nobody plays: it rises as the screen goes idle (after the boot,
-  // and IDLE_MS after the last touch while the field is quiet), zooms on, and on a touch slows to a stop where it
+  // and IDLE_MS after the last touch once the field is empty), zooms on, and on a touch slows to a stop where it
   // is and sinks back into the ground. Drawn whole at DREAM_MS a frame at most, only while it moves or fades.
   static constexpr uint32_t DREAM_MS = 33;
   mc::screen::dream::Dream dream, dreamShown;
