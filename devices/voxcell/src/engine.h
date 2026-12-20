@@ -21,8 +21,13 @@
 // or a new key or scale.
 // Beside them, the scan line's percussion (perc.h). Over the pads, the voice: voice/vox.cells, a cells instrument (yggi/cells) played by microcell's bytecode
 // interpreter at the pads' 24 kHz, its three layers (body, sub, glass) pressed for each of the loudest `voiceNotes`
-// targets, its macros (bloom, glow, grit as its knobs; weight as the sub's share of its mix, as vox.cells' mix writes
-// it; air as the reverb's length and wet) set by `macros`.
+// targets. The macros (`macros`) reach every layer, each at its default as the sound was before they did:
+//   bloom   the voice's body brighter and slower to swell (its knob); the pads' filters opened or closed
+//   air     the reverb's length and wet
+//   glow    the voice's glass louder and brighter (its knob, its share); the pads' saws spread; the reverb's
+//           shimmer; the grains louder
+//   weight  the voice's sub (its share of the mix, as vox.cells writes it); the pads tilted to their low notes
+//   grit    the voice's body resonant (its knob) and driven into a soft clip; the pads' filters resonant
 // Pure: the device's audio task and tools/play_session.cpp call it a block at a time.
 namespace voxcell {
 
@@ -50,7 +55,7 @@ public:
       pv.setLevelNow(0);
       pv.start(50, 0, 0x9E3779B9u * static_cast<uint32_t>(v + 1));
       pitch[v] = -1;
-      cutoff[v] = -1;
+      cutoff[v] = want[v] = res[v] = -1;
     }
     pad.count = instrument::VOICES;
     pad.reverb.decay = 0.9f, pad.reverb.mix = 0.5f;
@@ -90,10 +95,13 @@ public:
     for (int v = 0; v < instrument::VOICES; ++v) {
       auto& pv = pad.voice[v];
       // a new note, or the same note in a new key or scale: retuned in place
-      if (t[v].note >= 0 && t[v].pitch != pitch[v]) pv.setNote(t[v].pitch + bent), pitch[v] = t[v].pitch;
-      pv.setLevel(t[v].note >= 0 && !onVoice[v] ? t[v].level * GAIN : 0, onVoice[v] ? PAD_HANDOVER : t[v].tau);
+      if (t[v].note >= 0 && t[v].pitch != pitch[v]) pv.setNote(t[v].pitch + bent, spread()), pitch[v] = t[v].pitch;
+      lvl[v] = t[v].note >= 0 && !onVoice[v] ? t[v].level * GAIN : 0;
+      pv.setLevel(lvl[v] * tilt(v), onVoice[v] ? PAD_HANDOVER : t[v].tau);
+      tau[v] = onVoice[v] ? PAD_HANDOVER : t[v].tau;
       pv.setPan(t[v].pan);
-      if (std::fabs(t[v].cutoff - cutoff[v]) > 0.005f) pv.setFilter(t[v].cutoff, 0.2f), cutoff[v] = t[v].cutoff;
+      want[v] = t[v].cutoff;
+      filter(v);
     }
   }
 
@@ -103,14 +111,20 @@ public:
     if (std::fabs(semitones - bent) < 0.01f) return;
     bent = semitones;
     for (int v = 0; v < instrument::VOICES; ++v)
-      if (pitch[v] >= 0) pad.voice[v].setNote(pitch[v] + bent);
+      if (pitch[v] >= 0) pad.voice[v].setNote(pitch[v] + bent, spread());
     for (auto& l : layer) l.bend(bent);
   }
 
   // (the knobs turned at the next block, one at a time: see turnKnobs)
   void macros(const Macros& m) {
+    const bool respread = std::fabs(m.glow - macro.glow) > 0.004f, reweigh = std::fabs(m.weight - macro.weight) > 0.004f;
     macro = m;
     airReverb();
+    for (int v = 0; v < instrument::VOICES; ++v) {
+      if (respread && pitch[v] >= 0) pad.voice[v].setNote(pitch[v] + bent, spread());
+      if (reweigh && pitch[v] >= 0) pad.voice[v].setLevel(lvl[v] * tilt(v), tau[v]);
+      filter(v);
+    }
   }
   const Macros& macros() const { return macro; }
 
@@ -132,7 +146,6 @@ public:
   void mood(const instrument::Mood& m) {
     moodNow = m;
     hasMood = true;
-    pad.reverb.shimmer = m.shimmer;
     airReverb();
   }
 
@@ -140,7 +153,7 @@ public:
   void ring(const instrument::Events& e) {
     for (int g = 0; g < e.grains; ++g) {
       const auto& gr = e.grain[g];
-      grain.add(gr.pitch, gr.level * GRAIN_GAIN, gr.pan, gr.kind, static_cast<uint32_t>(gr.delayMs) * static_cast<uint32_t>(bench::VRATE) / 1000u);
+      grain.add(gr.pitch, gr.level * GRAIN_GAIN * glowGain(), gr.pan, gr.kind, static_cast<uint32_t>(gr.delayMs) * static_cast<uint32_t>(bench::VRATE) / 1000u);
     }
     if (e.pulse > 0) grain.pulse.start(e.pulsePitch, e.pulse * PULSE_GAIN);
     for (int h = 0; h < e.hits; ++h) {
@@ -190,8 +203,29 @@ private:
 
   double seconds() const { return static_cast<double>(frames) / bench::VRATE; }
 
+  // The macros' reach beyond the voice's knobs, each 1 (or 0) at its default
+  float glowGain() const { return 0.4f + 2.0f * macro.glow; }                      // the glass's and grains' level
+  float spread() const { return 0.25f + 2.5f * macro.glow; }                       // the pads' detune
+  float drive() const { return macro.grit > 0.1f ? 7.0f * (macro.grit - 0.1f) / 0.9f : 0.0f; }  // the voice's clip
+  // weight on the pads: the low notes louder and the high ones softer (C2 +, C6 -), even at its default
+  float tilt(int v) const {
+    if (pitch[v] < 0) return 1.0f;
+    const float side = std::fmin(1.0f, std::fmax(-1.0f, (60.0f - pitch[v]) / 24.0f));
+    return std::fmax(0.2f, 1.0f + 1.6f * (macro.weight - 0.5f) * side);
+  }
+  float bloomCut() const { return 0.5f * (macro.bloom - 0.4f); }                   // the pads' cutoff moved
+  float resonance() const { return 0.2f + 0.45f * (macro.grit - 0.1f) / 0.9f; }    // the pads'
+  // Pad v's filter at its target's cutoff, moved by bloom, resonant by grit (set where either moved)
+  void filter(int v) {
+    if (want[v] < 0) return;
+    const float c = std::fmin(1.0f, std::fmax(0.0f, want[v] + bloomCut())), q = std::fmin(0.9f, std::fmax(0.0f, resonance()));
+    if (std::fabs(c - cutoff[v]) > 0.005f || std::fabs(q - res[v]) > 0.01f) pad.voice[v].setFilter(c, q), cutoff[v] = c, res[v] = q;
+  }
+
   void airReverb() {
     const float decay = hasMood ? moodNow.decay : 0.9f, wet = hasMood ? moodNow.wet : 0.5f;
+    const float shimmer = (hasMood ? moodNow.shimmer : 0.0f) + 0.6f * (macro.glow - 0.3f);
+    pad.reverb.shimmer = std::fmin(0.5f, std::fmax(0.0f, shimmer));
     const float a = macro.air - 0.5f;  // around the mood's own
     pad.reverb.decay = std::fmin(0.96f, std::fmax(0.7f, decay + 0.1f * a));
     pad.reverb.mix = std::fmin(0.85f, std::fmax(0.1f, wet * (1.0f + 1.2f * a)));
@@ -272,12 +306,17 @@ private:
   VOX_HOT void renderVoice(float* __restrict half, size_t m) {
     const uint64_t t0 = clock ? clock() : 0;
     float* b = scratch;
-    const float share[LAYERS] = {BODY, SUB * macro.weight, GLASS};
+    const float share[LAYERS] = {BODY, SUB * macro.weight, GLASS * glowGain()};
     std::memset(sum, 0, m * sizeof(float));
     for (int l = 0; l < LAYERS; ++l) {
       layer[l].render(b, static_cast<long>(m));
       const float g = share[l] * VOICE_GAIN;
       for (size_t i = 0; i < m; ++i) sum[i] += g * b[i];
+    }
+    const float d = drive();
+    if (d > 0) {  // grit: a soft clip, x (1 + d) / (1 + d |x|), its quiet gain (1 + d)^0.2
+      const float pre = 1.0f + d, post = std::pow(pre, -0.8f) / (1.0f + d / 7.0f);  // (and the body's resonance, louder, evened)
+      for (size_t i = 0; i < m; ++i) sum[i] = post * pre * sum[i] / (1.0f + d * std::fabs(sum[i]));
     }
     for (size_t i = 0; i < m; ++i) half[2 * i] += sum[i], half[2 * i + 1] += sum[i];
     frames += m;
@@ -304,6 +343,9 @@ private:
   static constexpr float GRAIN_GAIN = 0.3f, PULSE_GAIN = 0.8f, PERC_GAIN = 0.5f;
   float pitch[instrument::VOICES] = {};
   float cutoff[instrument::VOICES] = {};
+  float want[instrument::VOICES] = {};  // the targets' cutoffs, before bloom
+  float res[instrument::VOICES] = {};
+  float lvl[instrument::VOICES] = {}, tau[instrument::VOICES] = {};  // the pads' levels before weight's tilt
 };
 
 }  // namespace voxcell

@@ -36,11 +36,12 @@ public:
     gate = true;
   }
   // Retuned in place: the saws keep their phases (the instrument retunes a voice only once it is silent).
-  void setNote(float midiNote) {
+  // `spread` scales the saws' detune (1: -9, 0, +7 cents).
+  void setNote(float midiNote, float spread = 1.0f) {
     const float f = 440.0f * std::pow(2.0f, (midiNote - 69.0f) / 12.0f);
     static constexpr float CENTS[3] = {-9.0f, 0.0f, 7.0f};
     for (int i = 0; i < 3; ++i) {
-      dt[i] = f * std::pow(2.0f, CENTS[i] / 1200.0f) / VRATE;
+      dt[i] = f * std::pow(2.0f, spread * CENTS[i] / 1200.0f) / VRATE;
       inv[i] = 1.0f / dt[i];
     }
   }
