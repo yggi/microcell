@@ -3,7 +3,8 @@
 # the bytecode read and written back as its core, and the core parser's tree against cells' own, for every example
 # (those it reads) and seed instrument (all of them), and their renders of a key; then the same for r2.json's cases,
 # rendered by cells at the tag here. Also checks that
-# dictionary.h is the one the tag writes.
+# dictionary.h is the one the tag writes. The examples of profile 1 or less are laid by the planner against their
+# events, and played live against cells' own player (pieces.ts).
 #   tools/cells_vectors/run.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -23,6 +24,9 @@ fi
 if ! python3 "$root/devices/voxcell/tools/cells_instruments.py" "$cells/fixtures/native" | diff -q - "$root/devices/voxcell/src/cells_instruments.h" > /dev/null; then
   echo "devices/voxcell/src/cells_instruments.h is not the one cells $tag writes: run devices/voxcell/tools/cells_instruments.py"; exit 1
 fi
+# the pieces the live stage plays (profile 1 or less), as cells' own player plays them (pieces.ts)
+node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/pieces.ts" "$cells" "$work/pieces" > /dev/null
+export CELLS_PIECES="$work/pieces"
 g++ -std=c++17 -O2 -Wall -Wextra -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/runner"
 "$work/runner" "$cells/fixtures/native"
 # the same as a board builds it (float, its pitch and level drawn per block: render.h MC_CELLS_FAST), to -70 dB

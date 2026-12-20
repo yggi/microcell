@@ -4,7 +4,8 @@
 // vectors write a tree (bare, keys sorted, 9 significant digits), are the vector's `tree`. Every instrument must parse;
 // an example with a form the parser doesn't read yet is counted as refused, and every example of
 // profile 1 or less must parse, and its notes laid by the planner (plan.h) over 40 s, whole and a window of 2,048
-// frames at a time, must be its vector's `events` (#63). Each instrument's key is rendered against its render (sound).
+// frames at a time, must be its vector's `events` (#63), and played live (live.h) must sound as it does pressed whole.
+// Each instrument's key is rendered against its render (sound).
 //   runner <fixtures/native> [-v]   (-v: name each refusal and why)
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +20,7 @@
 #include <vector>
 
 #include <microcell/cells/bytecode.h>
+#include <microcell/cells/live.h>
 #include <microcell/cells/parser.h>
 #include <microcell/cells/plan.h>
 #include <microcell/cells/render.h>
@@ -379,14 +381,76 @@ bool events(const std::string& id, const std::string& json, const std::vector<mc
   return false;
 }
 
-// ---- renders: one key pressed at 0 and let go at the vector's release, the left channel against cells' own
-
 // dB: the difference's RMS under the reference's; a board's build (MC_CELLS_FAST, in float) is held to -70
 #if MC_CELLS_FAST
 constexpr double WITHIN = -70;
 #else
 constexpr double WITHIN = -80;
 #endif
+
+// ---- live: a piece played as a board plays it (live.h), the planner laying each window of 2,048 frames before the
+// renderer reaches it, through the queue, against the same piece with every note pressed before the first block, and
+// against cells' own player
+
+struct Played {
+  int equal = 0, refused = 0, differ = 0, heard = 0, off = 0;
+};
+
+constexpr double LIVE_SECONDS = 10;  // pieces.ts renders as long
+
+bool live(const std::string& id, const std::vector<mc::cells::Cell>& cells, Played& tally, bool verbose) {
+  using namespace mc::cells::live;
+  Score score, whole;
+  Stage stage, all;
+  if (!score.begin(cells) || !whole.begin(cells)) return tally.refused++, true;
+  if (!stage.begin(cells, score.voices(), &score.keys()) || !all.begin(cells, whole.voices(), &whole.keys())) {
+    tally.refused++;
+    if (verbose) std::printf("  live refused %s: %s\n", id.c_str(), stage.error().c_str());
+    return true;
+  }
+  static Cues q, qa;
+  const long frames = static_cast<long>(LIVE_SECONDS * 48000), BLOCK = 64;
+  while (whole.ahead() < frames + WINDOW) {
+    whole.fill(qa, whole.ahead());
+    Cue c;
+    while (qa.pop(&c)) all.press(c);
+  }
+  std::vector<float> a(frames), b(BLOCK);
+  long first = -1;
+  for (long f = 0; f < frames; f += BLOCK) {
+    score.fill(q, stage.position());
+    stage.render(q, a.data() + f, BLOCK);
+    all.render(qa, b.data(), BLOCK);
+    for (long k = 0; k < BLOCK && first < 0; k++)
+      if (a[f + k] != b[k]) first = f + k;
+  }
+  // (and as cells' own player plays it, where run.sh had cells render the pieces: tools/cells_vectors/pieces.ts)
+  if (const char* folder = std::getenv("CELLS_PIECES")) {
+    const std::string raw = slurp(std::string(folder) + "/" + id + ".f32");
+    if (raw.size() != static_cast<size_t>(frames) * 4) {
+      std::printf("FAIL %s: cells' render of the piece is %zu bytes, not %ld seconds\n", id.c_str(), raw.size(), static_cast<long>(LIVE_SECONDS));
+      return tally.off++, false;
+    }
+    std::vector<float> want(static_cast<size_t>(frames));
+    std::memcpy(want.data(), raw.data(), raw.size());
+    double e = 0, r = 0;
+    for (long k = 0; k < frames; k++) {
+      const double d = static_cast<double>(a[k]) - want[k];
+      e += d * d;
+      r += static_cast<double>(want[k]) * want[k];
+    }
+    const double db = r > 0 ? 10 * std::log10(std::max(e, 1e-300) / r) : (e > 0 ? 0 : -300);
+    if (verbose || db > WITHIN) std::printf("  %s %s: played live, %.1f dB of cells' player\n", db <= WITHIN ? "live" : "LIVE OFF", id.c_str(), db);
+    if (db > WITHIN) return tally.off++, false;
+    tally.heard++;
+  }
+  if (first < 0 && stage.late() == 0 && stage.pressed() == all.pressed()) return tally.equal++, true;
+  tally.differ++;
+  std::printf("FAIL %s: played live, %zu notes (%zu late) for %zu; first frame that differs %ld\n", id.c_str(), stage.pressed(), stage.late(), all.pressed(), first);
+  return false;
+}
+
+// ---- renders: one key pressed at 0 and let go at the vector's release, the left channel against cells' own
 
 struct Renders {
   int tried = 0, within = 0, refused = 0, off = 0, unchecked = 0;
@@ -500,6 +564,7 @@ int main(int argc, char** argv) {
   const bool verbose = argc > 2 && std::string(argv[2]) == "-v";
   int trees[2] = {0, 0}, refused[2] = {0, 0}, steppedTrees = 0;
   Events plays;
+  Played played;
   Renders renders;
   std::map<int, int> profiles[2];
   std::map<int, int> ops;
@@ -541,6 +606,7 @@ int main(int argc, char** argv) {
         if (!instrument && b.profile <= 1) {
           steppedTrees++;
           if (!events(id, json, parser.cells, plays, verbose)) failed++;
+          else if (!live(id, parser.cells, played, verbose)) failed++;
         } else if (!instrument && verbose) {
           Events beyond;
           events(id, json, parser.cells, beyond, verbose);
@@ -561,6 +627,8 @@ int main(int argc, char** argv) {
   std::printf("trees as cells parses them: %d instruments, %d examples; refused (a form the parser does not read yet): %d instruments, %d examples\n", trees[1], trees[0], refused[1], refused[0]);
   std::printf("examples of profile 1 or less (#63): %d of %d parsed as cells parses them; their events over %g s: %d as cells', %d refused, %d differ\n",
               steppedTrees, profiles[0][0] + profiles[0][1], EVENT_SECONDS, plays.equal, plays.refused, plays.differ);
+  std::printf("played live (#63), the planner a window ahead of the renderer, over %g s: %d sample for sample as pressed whole, %d refused (a voice the renderer doesn't play yet), %d differ; %d within %.0f dB of cells' player, %d further off%s\n",
+              LIVE_SECONDS, played.equal, played.refused, played.differ, played.heard, WITHIN, played.off, std::getenv("CELLS_PIECES") ? "" : " (not rendered: CELLS_PIECES)");
   std::printf("renders within %.0f dB of cells': %d of %d instruments; %d refused (a form the renderer doesn't play yet), %d further off, %d not checked (vectors from before cells' PR #1198)\n", WITHIN, renders.within, renders.tried, renders.refused, renders.off, renders.unchecked);
   std::printf("%zu vectors, %d failed; %zu tokens from %zu bytes, %zu opcodes in use\n", vectors.size(), failed, tokens, bytes, ops.size());
   return failed || renders.off ? 1 : 0;
