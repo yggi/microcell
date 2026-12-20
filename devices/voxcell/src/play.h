@@ -21,6 +21,7 @@
 
 #include "board_4848.h"
 #include "display_4848.h"
+#include "dream.h"
 #include "engine.h"
 #include "icons.h"
 #include "instrument.h"
@@ -486,6 +487,7 @@ private:
   uint32_t captionAt = 0;
   void hints(uint32_t now, bool touching) {
     if (touching) idleSince = now;  // 0 until the first touch: the start is idle
+    quiet = !touching && (!idleSince || now - idleSince >= IDLE_MS) && in.field.alive < QUIET && rings.open() == rings::Corner::None;
     if (booting()) {
       hint = nullptr;
       return;
@@ -515,9 +517,10 @@ private:
     hint = now - demoAt < DEMO_MS ? DEMOS[demo].word : nullptr;
   }
 
-  // The boot: the device's icon (devices/voxcell/device.md's) grows on the field cell by cell from its middle
-  // (BOOT_GROW_MS) under the title and "a microcell", held still; at BOOT_LIVE_MS the field comes alive and
-  // the icon plays out as Life; the title fades by BOOT_MS. A touch ends it at once.
+  // The boot: the device's icon (devices/voxcell/device.md's) grows on the ground square by square from its
+  // middle (BOOT_GROW_MS) under the title and "a microcell", held still; from BOOT_LIVE_MS the dream rises
+  // under it and the icon and the title fade by BOOT_MS. Never the field's cells (they would sound); the field
+  // starts empty. A touch ends it at once.
   static constexpr uint32_t BOOT_GROW_MS = 1500, BOOT_LIVE_MS = 2600, BOOT_MS = 3600;
   static constexpr const char* ICON[16] = {
       "################", "#xxxxxxxxxxxxxx#", "#x++xxxxxxxooxx#", "#x++xxxxxxxooxx#", "#xxxxx--xxxxxxx#", "#xxxx----xxxxxx#",
@@ -549,12 +552,36 @@ private:
   }
   void boot(uint32_t now, bool touched) {
     if (bootDone) return;
-    if (!bootAt) bootAt = now, in.frozen = true, bootIcon();
+    if (!bootAt) bootAt = now ? now : 1, bootIcon(), dream.seed(static_cast<uint32_t>(esp_timer_get_time()));
     const uint32_t t = now - bootAt;
-    const int want = touched || t >= BOOT_GROW_MS ? bootCount : static_cast<int>(static_cast<int64_t>(bootCount) * t / BOOT_GROW_MS);
-    for (; bootShown < want; ++bootShown) in.place(bootCells[bootShown].col, bootCells[bootShown].row, bootCells[bootShown].degree);
-    if (touched || t >= BOOT_LIVE_MS) in.frozen = false;
-    if (touched || t >= BOOT_MS) bootDone = true;
+    bootShown = touched || t >= BOOT_GROW_MS ? bootCount : static_cast<int>(static_cast<int64_t>(bootCount) * t / BOOT_GROW_MS);
+    bootFade = t <= BOOT_LIVE_MS ? 1.0f : std::max(0.0f, static_cast<float>(BOOT_MS - t) / (BOOT_MS - BOOT_LIVE_MS));
+    if (touched || t >= BOOT_MS) bootDone = true, bootShown = 0;
+  }
+  float bootFade = 1;  // the icon's light
+  int bootDrawn = -1;
+  float bootFadeDrawn = -1;
+
+  // The dream (dream.h) on the empty ground while nobody plays: it rises as the screen goes idle (after the boot,
+  // and IDLE_MS after the last touch while the field is quiet), zooms on, and on a touch slows to a stop where it
+  // is and sinks back into the ground. Drawn whole at DREAM_MS a frame at most, only while it moves or fades.
+  static constexpr uint32_t DREAM_MS = 33;
+  dream::Dream dream, dreamShown;
+  float dreamLight = 0, dreamLightShown = 0;
+  uint32_t dreamAt = 0;
+  bool quiet = false;  // idle by hints()' measure, the rings closed
+  // Whether the whole screen redraws for the dream this frame
+  bool dreamFrame(uint32_t now, uint32_t dt) {
+    const bool run = quiet || (booting() && now - bootAt >= BOOT_LIVE_MS);
+    dream.update(static_cast<float>(dt), run);
+    const float want = run ? 1.0f : 0.0f;
+    dreamLight += (want - dreamLight) * (1.0f - std::exp(-static_cast<float>(dt) / (run ? 1200.0f : 900.0f)));
+    if (!run && dreamLight < 0.01f) dreamLight = 0;
+    const bool moved = dream.f != dreamShown.f || dream.depth != dreamShown.depth || std::fabs(dreamLight - dreamLightShown) > 0.004f ||
+                       (dreamLight == 0 && dreamLightShown != 0);
+    if (!moved || (dreamLight == 0 && dreamLightShown == 0) || now - dreamAt < DREAM_MS) return false;
+    dreamAt = now, dreamShown = dream, dreamLightShown = dreamLight;
+    return true;
   }
 
   // A demo: a ghost hand of n fingers moving from one place to another (two or more on a line `span`
@@ -1083,13 +1110,22 @@ private:
   void compose(lgfx::LGFX_Device& d, int t, int v) {
     auto& g = *tile;
     const int ox = t * TILE, oy = v * TILE, C = Inst::CELL;
-    g.fillScreen(ground);
+    if (dreamLightShown > 0) dreamShown.paint(g, ox, oy, TILE, TILE, board::W, dreamLightShown, look::GROUND);
+    else g.fillScreen(ground);
+    for (int b = 0; b < bootShown; ++b) {  // the boot's icon, on the ground
+      const int x = bootCells[b].col * C - ox, y = bootCells[b].row * C - oy;
+      if (x <= -C || y <= -C || x >= TILE || y >= TILE) continue;
+      const int k = static_cast<int>(13 * bootFade + 0.5f);
+      if (k > 0) g.fillRect(x + 1, y + 1, C - 2, C - 2, colour565[bootCells[b].degree % instrument::MAX_DEGREES][2][k]);
+    }
+    const bool dots = dreamLightShown < 0.3f;  // the ground's dots under the dream: none
     for (int r = 0; r < CPT; ++r)
       for (int c = 0; c < CPT; ++c) {
         const int i = (v * CPT + r) * instrument::COLS + t * CPT + c;
         const int x = c * C, y = r * C, s = wantSize[i];
         if (s) g.fillRect(x + (C - s) / 2, y + (C - s) / 2, s, s, wantColour[i]);
-        else if (wantDot[i] & 0x80) g.fillRect(x + C / 2 - 2, y + C / 2 - 2, 4, 4, gestureColour[(wantDot[i] >> 3) & 15][wantDot[i] & 7]);
+        else if (!dots) {
+        } else if (wantDot[i] & 0x80) g.fillRect(x + C / 2 - 2, y + C / 2 - 2, 4, 4, gestureColour[(wantDot[i] >> 3) & 15][wantDot[i] & 7]);
         else if (wantDot[i]) g.fillRect(x + C / 2 - 1, y + C / 2 - 1, 2, 2, dotColour[wantDot[i]]);
         shownSize[i] = wantSize[i], shownColour[i] = wantColour[i], shownDot[i] = wantDot[i];
       }
@@ -1132,7 +1168,9 @@ private:
       tile->setPsram(false);
       tile->createSprite(TILE, TILE);
     }
-    const bool all = in.keyVersion != keyDrawn || !shownOnce;
+    const bool all = in.keyVersion != keyDrawn || !shownOnce || dreamFrame(now, dt) ||
+                     bootShown != bootDrawn || bootFade != bootFadeDrawn;
+    bootDrawn = bootShown, bootFadeDrawn = bootFade;
     if (in.keyVersion != keyDrawn) colours();
     slideRing(dt);
     markUp(now);
