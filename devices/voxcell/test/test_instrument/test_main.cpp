@@ -590,10 +590,13 @@ void test_the_sound_ring_has_knobs_a_crossing_finger_leaves_be() {
   ringStep(r, &f, 1, 0, p);
   ringStep(r, &f, 1, 1000, p);
   TEST_ASSERT_TRUE(r.open() == rings::Corner::Sound);
-  TEST_ASSERT_EQUAL_INT(5, r.count());
+  TEST_ASSERT_EQUAL_INT(6, r.count());
   for (int i = 0; i < rings::SOUND_KNOBS; ++i) TEST_ASSERT_TRUE(r.items()[i].knob);
   TEST_ASSERT_EQUAL_STRING("speed", r.items()[static_cast<int>(rings::Sound::Speed)].label);
   TEST_ASSERT_EQUAL_STRING("midi", r.items()[static_cast<int>(rings::Sound::Midi)].label);
+  const rings::Item about = r.items()[static_cast<int>(rings::Sound::About)];
+  TEST_ASSERT_EQUAL_STRING("about", about.label);
+  TEST_ASSERT_TRUE(about.x - about.r >= 0 && about.y - about.r >= 0 && !about.knob);
   const rings::Item vol = r.items()[static_cast<int>(rings::Sound::Volume)];
   const rings::Item light = r.items()[static_cast<int>(rings::Sound::Light)];
   // crossing the volume knob on the way to the light's: untouched
@@ -814,6 +817,22 @@ static const perc::Strike* drumIn(const Events& e) {
   for (int h = 0; h < e.hits; ++h)
     if (e.hit[h].finger) return &e.hit[h];
   return nullptr;
+}
+
+// Drums play while drumming and while a loop goes on (the dream waits for both), not once the loops are let go
+void test_drums_play_while_drumming_and_while_loops_go_on() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  TEST_ASSERT_FALSE(in.drumsPlaying());
+  uint32_t t = drumsAt(in, 1000, 500, 100, 380);
+  for (int i = 0; i < 4; ++i) tapAt(in, t += 500, 100, 380);
+  TEST_ASSERT_TRUE(in.drumsPlaying());
+  for (uint32_t end = t + 6000; t < end; t += 10) in.update(nullptr, 0, t);
+  TEST_ASSERT_FALSE(in.drumming);
+  TEST_ASSERT_TRUE(in.drumsPlaying());  // the loop plays on
+  in.loopLevel = 0;                     // faded at rest
+  TEST_ASSERT_FALSE(in.drumsPlaying());
 }
 
 // Taps that are evidently a rhythm start the drums: tap-rhythm locked on them (a steady beat by its 6th or 7th tap,
@@ -1267,6 +1286,7 @@ int main() {
   RUN_TEST(test_the_scan_line_strikes_births_and_thumps);
   RUN_TEST(test_every_body_rings_and_falls_silent);
   RUN_TEST(test_steady_taps_start_the_drums_and_take_back_their_seeds);
+  RUN_TEST(test_drums_play_while_drumming_and_while_loops_go_on);
   RUN_TEST(test_uneven_taps_stay_seeds);
   RUN_TEST(test_a_drum_hit_blends_the_corners_by_where_it_lands);
   RUN_TEST(test_how_a_part_is_played_gives_its_role);

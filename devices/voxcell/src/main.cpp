@@ -326,6 +326,7 @@ void setup() {
     void* mem = heap_caps_malloc(sizeof(play::Play), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     player = mem ? new (mem) play::Play() : new play::Play();
     player->prefs = &prefs;
+    player->version = VOXCELL_VERSION;
     player->arena = soundArena.ready() ? &soundArena : nullptr;
     player->enterTest = [] {
       prefs.putBool("test", true);

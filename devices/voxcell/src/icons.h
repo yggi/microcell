@@ -60,6 +60,15 @@ template <class G> void midi(G& g, int x, int y, int r, uint16_t c) {
   g.fillRect(x - 2, y + s - 5, 5, 4, c);
 }
 
+// about: an i in a ring
+template <class G> void about(G& g, int x, int y, int r, uint16_t c) {
+  const int s = r * 6 / 10;
+  g.drawCircle(x, y, s, c);
+  g.drawCircle(x, y, s - 1, c);
+  g.fillCircle(x, y - s / 2, 2, c);
+  g.fillRect(x - 1, y - s / 5, 3, s * 3 / 4, c);
+}
+
 // The moods
 template <class G> void garden(G& g, int x, int y, int r, uint16_t c, uint16_t heart) {  // a flower
   for (int k = 0; k < 5; ++k) {
