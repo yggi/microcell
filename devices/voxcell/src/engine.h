@@ -173,6 +173,10 @@ public:
       grain.render(half, m);
       grain.pulse.render(half, m);
     }
+    // the melody's level (a two-finger slide), glided over a few blocks: the pads and grains so far, the voice below
+    melodyFrom = melodyTo;
+    melodyTo += (std::fmin(1.0f, std::fmax(0.0f, melody)) - melodyTo) * 0.2f;
+    if (melodyFrom != 1.0f || melodyTo != 1.0f) ramp(half, m, melodyFrom, melodyTo);
     if (on.perc) {
       Scope s(meter_, sec.perc);
       drums.render(half, m);
@@ -188,6 +192,9 @@ public:
     }
     if (noteWait > 0) --noteWait;  // (at the end: an event the loop's hand-off made this block counts as this block's)
   }
+
+  // The melody's level, 0 to 1: the pads, the voice and the grains (not the drums), set from the loop
+  volatile float melody = 1.0f;
 
   // The engine's parts, each on or off (the host's Parts: rt/parts.h); a part off costs nothing and sounds nothing
   struct On {
@@ -372,7 +379,20 @@ private:
       const float pre = 1.0f + d, post = std::pow(pre, -0.8f) / (1.0f + d / 7.0f);  // (and the body's resonance, louder, evened)
       for (size_t i = 0; i < m; ++i) sum[i] = post * pre * sum[i] / (1.0f + d * std::fabs(sum[i]));
     }
+    if (melodyFrom != 1.0f || melodyTo != 1.0f) {
+      const float step = (melodyTo - melodyFrom) / static_cast<float>(m);
+      for (size_t i = 0; i < m; ++i) sum[i] *= melodyFrom + step * static_cast<float>(i);
+    }
     for (size_t i = 0; i < m; ++i) half[2 * i] += sum[i], half[2 * i + 1] += sum[i];
+  }
+  float melodyFrom = 1.0f, melodyTo = 1.0f;
+  // Stereo frames scaled from `a` to `b` across the block
+  static void ramp(float* __restrict half, size_t m, float a, float b) {
+    const float step = (b - a) / static_cast<float>(m);
+    for (size_t i = 0; i < m; ++i) {
+      const float g = a + step * static_cast<float>(i);
+      half[2 * i] *= g, half[2 * i + 1] *= g;
+    }
   }
 
   bool voiceReady = false, hasMood = false;

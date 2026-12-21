@@ -135,7 +135,9 @@ struct Play {
       uint8_t dk[rings::DRUM_KNOBS];
       if (prefs->isKey("drums") && prefs->getBytesLength("drums") == sizeof(dk) && prefs->getBytes("drums", dk, sizeof(dk)))
         for (int i = 0; i < rings::DRUM_KNOBS; ++i) in.drumKnob[i] = (dk[i] > 100 ? 100 : dk[i]) / 100.0f;
+      in.melody = std::min<uint8_t>(100, prefs->getUChar("melody", 100)) / 100.0f;
     }
+    levelsSeen = in.levelsVersion;
     board::backlight(duty());
     colours();
     // internal RAM, as its comment says: a plain new of its size would land in PSRAM, too slow for the sound
@@ -194,10 +196,12 @@ struct Play {
       voiceDirty = false;
       saveMacros();
     }
-    if (drumsDirty && rings.open() == rings::Corner::None) {
+    if (in.levelsVersion != levelsSeen) levelsSeen = in.levelsVersion, drumsDirty = true;  // a two-finger slide
+    if (drumsDirty && rings.open() == rings::Corner::None && !fingerCount) {
       drumsDirty = false;
       saveDrums();
     }
+    if (engine) engine->melody = in.melody;
     sound.doing = "idle";
     const uint64_t fieldFrom = Play::now();
     if (midi) midiIn();
@@ -357,8 +361,10 @@ private:
       const int C = Inst::CELL, x = (s.cell % instrument::COLS) * C + C / 2, y = (s.cell / instrument::COLS) * C + C / 2;
       float length = 70.0f - (s.pitch - 30.0f) * 0.8f;  // low drums ring in long waves, high ones in short
       length = length < 22 ? 22 : length > 70 ? 70 : length;
-      ripples[waveNext++ % WAVES] = {static_cast<int16_t>(x), static_cast<int16_t>(y), now, static_cast<uint8_t>(Inst::cornerAt(x, y)),
-                                  s.finger ? 1.0f : 0.45f, length};
+      const int corner = Inst::cornerAt(x, y);
+      const float level = std::min(1.0f, 2.0f * in.drumKnob[0]);  // the drums' level: their light too
+      ripples[waveNext++ % WAVES] = {static_cast<int16_t>(x), static_cast<int16_t>(y), now, static_cast<uint8_t>(corner),
+                                  (s.finger ? 1.0f : 0.45f) * level, length, in.muted[corner]};
     }
     portENTER_CRITICAL(&lock);
     if (!eventsFresh) eventsShared = instrument::Events{};
@@ -490,14 +496,16 @@ private:
       default: break;
     }
   }
-  // The drums' knobs, kept in prefs "drums" (five percents)
+  // The drums' knobs, kept in prefs "drums" (five percents), and the melody's level ("melody", a percent)
   bool drumsDirty = false;
   void saveDrums() {
     if (!prefs) return;
     uint8_t m[rings::DRUM_KNOBS];
     for (int i = 0; i < rings::DRUM_KNOBS; ++i) m[i] = static_cast<uint8_t>(in.drumKnob[i] * 100.0f + 0.5f);
     prefs->putBytes("drums", m, sizeof(m));
+    prefs->putUChar("melody", static_cast<uint8_t>(in.melody * 100.0f + 0.5f));
   }
+  int levelsSeen = 0;
 
   // A sound knob's value set: the volume, the light or the speed, at once
   void fade(rings::Sound f, float v) {
@@ -625,10 +633,11 @@ private:
     int16_t x0, y0, x1, y1, span0, span1, turn0, turn1;
   };
   static constexpr Demo DEMOS[] = {
-      {"Tap - Seed", 1, 1, 240, 260, 240, 260, 0, 0, 0, 0},
-      {"Drag - Draw, Hurry", 1, 0, 120, 300, 360, 220, 0, 0, 0, 0},
-      {"Hold - Paint", 1, 0, 240, 300, 240, 300, 0, 0, 0, 0},
-      {"Double Tap - Spawn", 1, 2, 300, 200, 300, 200, 0, 0, 0, 0},
+      {"Tap - Drum", 1, 1, 240, 260, 240, 260, 0, 0, 0, 0},
+      {"Hold - Spawn", 1, 0, 300, 200, 300, 200, 0, 0, 0, 0},
+      {"Hold and Drag - Draw, Hurry", 1, 0, 120, 300, 360, 220, 0, 0, 0, 0},
+      {"Two-Finger Slide - Levels", 2, 0, 160, 300, 320, 300, 80, 80, 0, 0},
+      {"Two-Finger Hold - Mute", 2, 0, 120, 360, 120, 360, 60, 60, 0, 0},
       {"Spread - Tempo, Bend", 2, 0, 240, 260, 240, 260, 80, 220, 0, 0},
       {"Twist - Key", 2, 0, 240, 260, 240, 260, 160, 160, 0, 60},
       {"Swipe - Exhale (twice: Clear)", 3, 0, 240, 160, 240, 360, 160, 160, 0, 0},
@@ -705,13 +714,14 @@ private:
     uint32_t at;
     uint8_t corner;
     float amp, length;
+    bool still;  // struck in a muted quadrant: its rings stay where they are, fading
   };
   static constexpr int WAVES = 8;
   Wave ripples[WAVES] = {};
   uint32_t waveNext = 0;
   // A wave's height at a dot `dist` from its middle, `age` ms after its strike
   static float waveAt(const Wave& w, float dist, uint32_t age) {
-    const float front = WAVE_PX * age / 1000.0f, behind = front - dist;
+    const float front = w.still ? 2 * w.length : WAVE_PX * age / 1000.0f, behind = front - dist;
     if (behind < 0 || behind > 2 * w.length) return 0;
     const float envelope = std::sin(3.14159265f * behind / (2 * w.length));
     return w.amp * (1.0f - static_cast<float>(age) / WAVE_MS) * envelope * std::cos(6.2831853f * behind / w.length);
@@ -1038,6 +1048,10 @@ private:
           k = gestureKind == instrument::Did::Mute ? 1.0f : age < 0.3f ? age / 0.3f : 1.0f;
         break;
       }
+      case instrument::Did::Levels:  // a cross through the hand: across the melody's level, up and down the drums'
+        if (std::fabs(y) < C * 0.6f) k = in.melody;
+        else if (std::fabs(x) < C * 0.6f) k = std::min(1.0f, 2.0f * in.drumKnob[0]);
+        break;
       case instrument::Did::Freeze:
       case instrument::Did::Thaw:  // the whole field's grid, at once
         if (c % 2 == 0 && r % 2 == 0) k = 1;
@@ -1075,6 +1089,7 @@ private:
         size = std::min(C - 2, size) & ~1;  // even: centred on the cell
         int k = (g * (in.age[i] >= 8 ? 13 : 16)) >> 8;
         k = 6 + (k > 15 ? 15 : k) * 9 / 15 + static_cast<int>(2.0f * lift + swell);
+        k = static_cast<int>(static_cast<float>(k) * (0.3f + 0.7f * in.melody) + 0.5f);  // the melody's level: its light too
         if (dim) k >>= 1;
         col = colour565[in.life.hue[i] % instrument::MAX_DEGREES][Inst::bandOf(i / instrument::COLS)][k > 15 ? 15 : k];
       }

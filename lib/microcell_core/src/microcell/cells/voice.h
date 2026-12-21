@@ -99,12 +99,18 @@ public:
 
   // The tables its notes from MIDI `lo` to `hi` read, each layer at its own octave, moved to fast memory (Synth::warm):
   // once it has begun, before a note sounds; bytes moved
+  // (a board's build alone: MC_CELLS_FAST; elsewhere nothing to move)
   size_t warm(float lo, float hi, bool (*isFast)(const void*)) {
+#if MC_CELLS_FAST
     if (!ready) return 0;
     size_t moved = 0;
     const double loHz = 440.0 * std::pow(2.0, (lo - 69.0) / 12.0), hiHz = 440.0 * std::pow(2.0, (hi - 69.0) / 12.0);
     for (int l = 0; l < layers; ++l) moved += layer[l].warm(loHz * base[l] / base[0], hiHz * base[l] / base[0], isFast);
     return moved;
+#else
+    (void)lo, (void)hi, (void)isFast;
+    return 0;
+#endif
   }
   bool holding(int s) const { return s >= 0 && s < NOTES && held[s]; }
   int holding() const {

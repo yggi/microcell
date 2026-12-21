@@ -19,7 +19,7 @@ using Inst = instrument::Instrument<480>;
 namespace {
 
 // The script: what the fingers do when (seconds). One finger moves from (x0, y0) to (x1, y1) (a
-// tap when it doesn't move, a hold when it lasts); two or more stand on a line through the point,
+// tap when quick, a hold when it lasts, a drawing when it holds `still` and then moves); two or more stand on a line through the point,
 // `span` apart from first to last, turned `turn0` to `turn1` degrees, spread `span0` to `span1`.
 struct Move {
   float from, to;
@@ -27,20 +27,22 @@ struct Move {
   int x0, y0, x1, y1;
   float span0 = 0, span1 = 0, turn0 = 0, turn1 = 0;
   uint16_t size0 = 30, size1 = 30;  // contact size: pressing harder grows it
+  float still = 0;                   // seconds it stays where it landed before it moves (a hold, then a drag)
 };
 const Move SCRIPT[] = {
-    {4.0f, 4.15f, 1, 120, 400, 120, 400},                 // a tap low left
-    {8.0f, 8.15f, 1, 360, 140, 360, 140},                 // a tap high right
-    {8.4f, 8.55f, 1, 360, 140, 360, 140},                 // tapped again: a glider
-    {12.0f, 15.0f, 1, 40, 300, 440, 260},                 // a slow stroke across the middle
-    {18.0f, 24.0f, 1, 240, 330, 240, 330, 0, 0, 0, 0, 30, 80},  // a hold, pressed harder and harder
-    {26.0f, 26.6f, 1, 60, 460, 420, 340},                 // a fast stroke low
+    {4.0f, 4.15f, 1, 120, 400, 120, 400},                 // a tap low left: a drum
+    {8.0f, 8.5f, 1, 360, 140, 360, 140},                  // a hold high right, let go: a glider
+    {12.0f, 15.0f, 1, 40, 300, 440, 260, 0, 0, 0, 0, 30, 30, 0.4f},  // held, then a slow stroke across the middle
+    {18.0f, 18.5f, 1, 240, 330, 240, 330},                // a hold in the middle: a glider
+    {26.0f, 27.0f, 1, 60, 460, 420, 340, 0, 0, 0, 0, 30, 30, 0.4f},  // held, then a fast stroke low
     {30.0f, 32.0f, 2, 240, 240, 240, 240, 120, 240},      // two fingers spread: slower
     {36.0f, 38.0f, 2, 240, 240, 240, 240, 160, 160, 0, 30},  // turned: a fifth up
     {44.0f, 44.5f, 1, 200, 220, 200, 220},                // taps
     {45.0f, 45.15f, 1, 280, 260, 280, 260},
     {52.0f, 52.4f, 3, 240, 160, 240, 360, 200, 200},      // three fingers swiped down: the exhale
-    {54.0f, 54.1f, 1, 120, 360, 120, 360},                // three taps on a beat of 0.5 s: the drums
+    {53.0f, 53.1f, 1, 120, 360, 120, 360},                // taps on a beat of 0.5 s: the drums
+    {53.5f, 53.6f, 1, 120, 360, 120, 360},
+    {54.0f, 54.1f, 1, 120, 360, 120, 360},
     {54.5f, 54.6f, 1, 120, 360, 120, 360},
     {55.0f, 55.1f, 1, 120, 360, 120, 360},
 #define VOX_DRUM_BAR(t)                                                                               \
@@ -124,7 +126,7 @@ int main(int argc, char** argv) {
       int n = 0;
       for (const Move& m : SCRIPT)
         if (t >= m.from && t < m.to) {
-          const float k = (t - m.from) / (m.to - m.from);
+          const float k = std::max(0.0f, (t - m.from - m.still) / (m.to - m.from - m.still));
           const float x = m.x0 + (m.x1 - m.x0) * k, y = m.y0 + (m.y1 - m.y0) * k;
           const float span = m.span0 + (m.span1 - m.span0) * k, turn = (m.turn0 + (m.turn1 - m.turn0) * k) / 57.2957795f;
           const uint16_t size = static_cast<uint16_t>(m.size0 + (m.size1 - m.size0) * k);
