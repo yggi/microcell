@@ -108,15 +108,24 @@ public:
   MC_CELLS_HOT_CODE void render(float* __restrict out, size_t m) {
     std::memset(out, 0, m * sizeof(float));
     if (!ready) return;
+    const uint64_t t0 = clock ? clock() : 0;
     turnKnobs();
+    if (clock) turnUs = static_cast<uint32_t>(clock() - t0);
     for (int l = 0; l < layers; ++l) {
+      const uint64_t t0 = clock ? clock() : 0;
       layer[l].render(scratch, static_cast<long>(m));
       const float g = share[l];
       for (size_t i = 0; i < m; ++i) out[i] += g * scratch[i];
+      if (clock) layerUs[l] = static_cast<uint32_t>(clock() - t0);
     }
     frames += m;
   }
   double seconds() const { return static_cast<double>(frames) / rate; }
+  // (each layer timed by the host's clock in microseconds, where it gives one: its last render's, in layerUs; rt/meter.h)
+  uint64_t (*clock)() = nullptr;
+  uint32_t layerUs[LAYERS] = {};
+  uint32_t turnUs = 0;  // the knobs' turn and the history's forgetting, its last render's
+  int layerCount() const { return layers; }
   volatile uint32_t presses = 0;  // notes pressed so far
   mc::cells::render::Synth& synth(int l) { return layer[l]; }
 
