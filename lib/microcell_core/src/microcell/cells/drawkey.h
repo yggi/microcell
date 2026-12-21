@@ -45,6 +45,29 @@ inline std::string hashOf(const std::string& text) {
   return out;
 }
 
+// A number in [0, 1) from a text, the same text the same number (realize.ts chanceOf: cyrb53 over 2^53).
+inline double chanceOf(const std::string& text) {
+  uint32_t h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (unsigned char ch : text) {
+    h1 = (h1 ^ ch) * 2654435761u;
+    h2 = (h2 ^ ch) * 1597334677u;
+  }
+  h1 = ((h1 ^ (h1 >> 16)) * 2246822507u) ^ ((h2 ^ (h2 >> 13)) * 3266489909u);
+  h2 = ((h2 ^ (h2 >> 16)) * 2246822507u) ^ ((h1 ^ (h1 >> 13)) * 3266489909u);
+  return static_cast<double>(static_cast<uint64_t>(h2) * (1ull << 21) + (h1 >> 11)) / 9007199254740992.0;
+}
+
+// A whole number as JavaScript writes it in base 36 (Number.prototype.toString(36)).
+inline std::string base36(uint64_t n) {
+  if (!n) return "0";
+  std::string out;
+  for (; n; n /= 36) {
+    const int d = static_cast<int>(n % 36);
+    out.insert(out.begin(), static_cast<char>(d < 10 ? '0' + d : 'a' + d - 10));
+  }
+  return out;
+}
+
 // A number as JavaScript writes it (Number.prototype.toString): the shortest digits that read back as it.
 inline std::string jsNumber(double x) {
   if (x == 0) return "0";

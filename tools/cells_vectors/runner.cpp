@@ -261,6 +261,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.hasShift) o += ",\"shift\":" + num(c.shift);
     if (c.hasTonic) o += ",\"tonic\":" + ref(c.tonic);
     if (c.hasSeed) o += ",\"seed\":" + std::to_string(c.seed);
+    if (c.hasChance) o += ",\"chance\":" + num(c.chance);
     if (!c.params.empty()) {
       std::string p;
       for (const auto& [k, v] : c.params) p += (p.empty() ? "" : ",") + quote(k) + ":" + (v.isNumber ? num(v.number) : quote(v.text));
@@ -293,7 +294,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
                  pickJson(a.pick) +
                  (a.transpose ? ",\"transpose\":" + std::to_string(a.transpose) : "") +
                  (a.degree || a.mul != 1 ? ",\"values\":{\"mul\":" + std::to_string(a.mul) + ",\"add\":" + std::to_string(a.degree) + "}" : "") + "}";
-        else if (a.kind == Atom::Chord) {
+        else if (a.kind == Atom::Chord || a.kind == Atom::Choice) {
           std::string n, al, p;
           bool pitched = false;
           for (size_t i = 0; i < a.notes.size(); i++) {
@@ -302,7 +303,8 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
             p += std::string(i ? "," : "") + (a.pitchedNotes[i] ? "true" : "false");
             pitched = pitched || a.pitchedNotes[i];
           }
-          atom = "{\"kind\":\"chord\",\"notes\":[" + n + "],\"alters\":[" + al + "]" + (pitched ? ",\"pitched\":[" + p + "]" : "") + "}";
+          atom = a.kind == Atom::Choice ? "{\"kind\":\"choice\",\"values\":[" + n + "],\"alters\":[" + al + "]}"
+                                        : "{\"kind\":\"chord\",\"notes\":[" + n + "],\"alters\":[" + al + "]" + (pitched ? ",\"pitched\":[" + p + "]" : "") + "}";
         } else {
           std::string ex;
           for (const auto& e : a.terms) ex += std::string(ex.empty() ? "" : ",") + expr(e);
@@ -312,6 +314,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
         if (a.repeat != 1) tok += ",\"repeat\":" + std::to_string(a.repeat);
         if (a.elongate != 1) tok += ",\"elongate\":" + std::to_string(a.elongate);
         if (a.hasLevel) tok += ",\"level\":" + num(a.level);
+        if (a.chancy && !std::isnan(a.chance)) tok += ",\"chance\":" + num(a.chance);
         t += std::string(t.empty() ? "" : ",") + tok + "}";
       }
       if (c.scan) {
@@ -398,6 +401,11 @@ bool events(const std::string& id, const std::string& json, const std::vector<mc
   }
   std::vector<std::string> want = elements(value(json, "events")), got;
   for (const auto& n : p.between(0, EVENT_SECONDS)) got.push_back(event(n));
+  if (!p.unlaid().empty()) {
+    tally.refused++;
+    if (verbose) std::printf("  events refused %s: %s\n", id.c_str(), p.unlaid().c_str());
+    return true;
+  }
   std::sort(want.begin(), want.end());
   std::sort(got.begin(), got.end());
   // (and laid a window at a time, as a board lays them: 2,048 frames at 48 kHz, the same notes)

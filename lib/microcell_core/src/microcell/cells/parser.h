@@ -17,6 +17,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -109,7 +110,7 @@ struct Expr {
 // A step of a braid: a number (with its accidentals; a note's name, pitched), a rest, a mix (`[&a * .5, &b * .2]`), a
 // cell spliced in (`&a`, `&a[::-1]`, `&bd:0:.4`) or a chord of numbers (`[0,2,4]`), each with its `!n` and `@n`.
 struct Atom {
-  enum Kind : uint8_t { Note, Rest, Mix, Cellref, Chord };
+  enum Kind : uint8_t { Note, Rest, Mix, Cellref, Chord, Choice };
   Kind kind = Note;
   double value = 0;
   int alter = 0;
@@ -126,7 +127,10 @@ struct Atom {
   int degree = 0;     // Cellref: `&a^n`, its values n degrees up the table it is read through (degree(&a, n): the add)
   int mul = 1;        // Cellref: -1 under inverse(&a), its values mirrored round 0 before that (ast.ts ValueMap)
   int transpose = 0;  // Cellref: `&a^$n`, n steps of the grid after its tables (semitones on the 12)
-  std::vector<double> notes;  // Chord
+  bool chancy = false;  // `x?`: dropped by chance, `x?p` with p (`chance`), a bare `?` the cell's chance= (NaN here)
+  double chance = 0;
+  double bare = 0.5;    // (what a bare `?` drops by: its cell's chance=, else .5)
+  std::vector<double> notes;  // Chord; Choice: `[a|b|c]`, one drawn each lap
   std::vector<int> alters;
   std::vector<bool> pitchedNotes;
   int repeat = 1, elongate = 1;
@@ -146,6 +150,8 @@ struct Cell {
   std::string map;  // "" none, "adsr", "style", "lin", "amp", "sample", …
   bool hasSeed = false;
   long seed = 0;
+  bool hasChance = false;  // chance=: what a bare `x?` drops by (cells: else .5)
+  double chance = 0.5;
   std::vector<std::pair<std::string, Value>> params;
   std::vector<std::pair<std::string, ParamCell>> paramCells;
   std::vector<std::pair<std::string, Step>> paramClocks;
@@ -502,6 +508,7 @@ class Parser {
       if (!c.map.empty() && c.map != "amp") { fail("ramp with map=" + c.map); return; }
       c.map = "lin";
     }
+    for (Atom& a : c.braid) a.bare = c.chance;
     // mirror: the braid read out and back (cell.ts, #1030): held steps reflect at its end, each end twice; ramped values
     // reflect at the last one, each end once
     if (c.mirror) {
@@ -588,6 +595,13 @@ class Parser {
         return;
       }
       c.params.emplace_back("fm", Value{false, 0, r.name});
+      return;
+    }
+    if (key == "chance") {
+      double v;
+      if (!number(&v)) { fail("chance= a number written there; one left free or moved is not read yet"); return; }
+      c.hasChance = true;
+      c.chance = v;
       return;
     }
     if (key == "seed") {
@@ -794,6 +808,16 @@ class Parser {
       word += peek()->spelled;
       i_++;
     }
+    // (a time as the meter's tap, `delaytime=8n.`, `=1m`, `=beat`: a parameter's clock, not read yet)
+    {
+      size_t k = 0;
+      while (k < word.size() && std::isdigit(static_cast<unsigned char>(word[k]))) k++;
+      const std::string unit = word.substr(k);
+      if (key != "s" && (word == "pulse" || word == "beat" || (k && (unit == "n" || unit == "n." || unit == "t" || unit == "m")))) {
+        fail(key + "=" + word + ", a time read from the meter, is not read yet");
+        return;
+      }
+    }
     c.params.emplace_back(key, Value{false, 0, word});
   }
 
@@ -849,8 +873,21 @@ class Parser {
     bool seen[2] = {false, false};
     while (peek() && touching(&line_->tokens[i_ - 1], peek()) && peek()->t->kind == Token::Mark) {
       const std::string m = peek()->spelled;
+      if (m == "?") {
+        // x?: dropped by chance (the cell's chance=), x?p: with p
+        if (at->chancy) { fail("'?' can only appear once per step"); return; }
+        i_++;
+        at->chancy = true;
+        at->chance = NAN;
+        if (peek() && touching(&line_->tokens[i_ - 1], peek()) && isNumber(peek())) number(&at->chance);
+        else if (isMark(peek(), "&") || (peek() && peek()->t->kind == Token::Name && touching(&line_->tokens[i_ - 1], peek()))) {
+          fail("x?&p, a chance read from a cell, is not read yet");
+          return;
+        }
+        continue;
+      }
       if (m != "!" && m != "@") {
-        if (m == "*" || m == "/" || m == "?" || m == "(") fail("a step's modifier " + m + " is not read yet");
+        if (m == "*" || m == "/" || m == "(") fail("a step's modifier " + m + " is not read yet");
         return;
       }
       const int which = m == "!" ? 0 : 1;
@@ -1002,7 +1039,7 @@ class Parser {
   // subsequence, a stack or a choice isn't read yet.
   bool bracket(Atom* at) {
     size_t close = 0;
-    bool cells = false, comma = false;
+    bool cells = false, comma = false, choice = false;
     int depth = 0;
     for (size_t k = i_; k < end_; k++) {
       const At& x = line_->tokens[k];
@@ -1010,10 +1047,30 @@ class Parser {
       else if (isMark(&x, "]") || isMark(&x, ")")) {
         if (--depth == 0) { close = k; break; }
       } else if (depth == 1 && isMark(&x, ",")) comma = true;
-      else if (depth == 1 && isMark(&x, "|")) { fail("a choice, [a|b], is profile 2"); return false; }
+      else if (depth == 1 && isMark(&x, "|")) choice = true;
       if (x.t->kind == Token::Name || (x.t->kind == Token::Char && x.spelled == "&")) cells = true;
     }
     if (!close) { fail("']' to close the bracket"); return false; }
+    if (choice) {
+      // [a|b|c]: one of its numbers drawn each lap (braid.ts); a choice of cells or of subsequences isn't read yet
+      if (cells || comma) { fail("a choice of numbers, [0|2|4], is read; of cells or stacks not yet"); return false; }
+      at->kind = Atom::Choice;
+      i_++;
+      for (;;) {
+        Atom n;
+        if (!atom(&n) || n.kind != Atom::Note || n.pitched) {
+          if (ok()) fail("a choice of numbers, [0|2|4]; another is not read yet");
+          return false;
+        }
+        at->notes.push_back(n.value);
+        at->alters.push_back(n.alter);
+        at->pitchedNotes.push_back(false);
+        if (isMark(peek(), "|")) { i_++; continue; }
+        if (isMark(peek(), "]")) { i_++; return true; }
+        fail("a choice of single numbers, [0|2|4], is read; [0 2|4] is not yet");
+        return false;
+      }
+    }
     if (cells) return mix(at, close);
     // a chord: numbers between commas
     at->kind = Atom::Chord;

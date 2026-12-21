@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "drawkey.h"
 #include "parser.h"
 
 namespace mc::cells::plan {
@@ -93,8 +94,12 @@ constexpr double SECTION_HORIZON = 3600;  // a section's stretches laid over the
 class Planner {
  public:
   // Lays `cells` (a parsed core). False and `error()` where it holds a form this planner doesn't read.
+  // What a laid window met that the planner doesn't lay yet (its notes left out), or empty.
+  const std::string& unlaid() const { return unlaid_; }
+
   bool lay(const std::vector<Cell>& cells) {
     cells_.clear();
+    unlaid_.clear();
     derived_.clear();
     clocks_.clear();
     lines_.clear();
@@ -136,7 +141,9 @@ class Planner {
       Clock ck;
       Line l;
       if (!clock(*t.line, &ck)) return fail("&" + t.line->name + "'s clock (step=) is not read yet");
-      if (!flatten(*t.line, l, 1, 0)) return fail("&" + t.line->name + ": a step it holds is not read yet");
+      if (!flatten(*t.line, l, 1, 0, true)) return fail("&" + t.line->name + ": a step it holds is not read yet");
+      if (l.drawn && !t.line->hasSeed)
+        return fail("&" + t.line->name + ": steps left to chance in a cell of no seed= (drawn on its draw key) are not laid yet");
       for (const Cell* lc : t.levels) {
         double v;
         if (!levelAt(*lc, 0, &v)) return fail("&" + lc->name + " as a level is not read yet");
@@ -199,11 +206,14 @@ class Planner {
     const Cell* voice = nullptr;  // a voice struck by name (a line of voices)
     double level = 1;             // a hit's own gain
     double transpose = 0;         // grid steps after its tables, the ^$n of each reference it was spliced through
+    double chance = -1;           // x?p: what drops it on a lap (realize.ts drawnIn); -1, never
+    std::vector<std::pair<double, int>> options;  // [a|b|c]: one drawn a lap, value and accidental
   };
   // A line flattened: its steps over one lap, and how many steps a lap lasts.
   struct Line {
     std::vector<Step> steps;
     double length = 0;
+    bool drawn = false;  // a step of it is left to chance or a choice: read only as a track's line, its notes drawn
   };
   // What a mix's term is, multiplied out: the line it plays, the voice (where the line names none), its gain and the
   // cells its level is read from.
@@ -577,9 +587,9 @@ class Planner {
   }
 
   // A cell's line and clock as laid once a piece; null where they aren't read.
-  const Line* lineOf(const Cell& c) const {
+  const Line* lineOf(const Cell& c, bool drawnOk = false) const {
     Line l;
-    if (!flatten(c, l, 1, 0)) return nullptr;
+    if (!flatten(c, l, 1, 0, drawnOk)) return nullptr;
     return &lines_.at(&c).second;
   }
   const Clock* clockOf(const Cell& c) const {
@@ -699,7 +709,7 @@ class Planner {
 
   // A line's steps over a lap (flatten.ts): each token its repeats, each as long as its @; a cell spliced in plays its
   // steps in this one's, each one step; a mix of voices strikes them together.
-  bool flatten(const Cell& c, Line& l, double level, int depth) const {
+  bool flatten(const Cell& c, Line& l, double level, int depth, bool drawnOk = false) const {
     if (depth > 8) return false;
     if (level == 1 && depth == 0) {
       auto it = lines_.find(&c);
@@ -707,11 +717,14 @@ class Planner {
         Line got;
         std::vector<const Atom*> atoms;
         for (const Atom& a : c.braid) atoms.push_back(&a);
-        const bool good = flattenAtoms(atoms, got, 1, 0, 0, 0, tableOf(c, nullptr)) && restarted(c, got);
+        bool good = flattenAtoms(atoms, got, 1, 0, 0, 0, tableOf(c, nullptr));
+        for (const Step& x : got.steps) got.drawn = got.drawn || x.chance >= 0 || !x.options.empty();
+        // (a drawn line restarted would count its laps from the restart: not read yet)
+        good = good && !(got.drawn && c.hasStep && c.step.restart) && restarted(c, got);
         it = lines_.emplace(&c, std::make_pair(good, got)).first;
       }
       l = it->second.second;
-      return it->second.first;
+      return it->second.first && (drawnOk || !l.drawn);
     }
     std::vector<const Atom*> atoms;
     for (const Atom& a : c.braid) atoms.push_back(&a);
@@ -781,7 +794,13 @@ class Planner {
   bool flattenAtoms(const std::vector<const Atom*>& atoms, Line& l, double level, int depth, int degree = 0, int up = 0,
                     const Cell* table = nullptr, int mul = 1) const {
     for (const Atom* a : atoms) {
+      // (x?p: each step it lays dropped by chance on a lap; a bare ? by its cell's chance=)
+      const double drop = !a->chancy ? -1 : std::isnan(a->chance) ? a->bare : a->chance;
+      auto chanced = [&](size_t from) {
+        for (size_t k = from; k < l.steps.size(); k++) l.steps[k].chance = drop;
+      };
       for (int r = 0; r < a->repeat; r++) {
+        const size_t before = l.steps.size();
         if (a->kind == Atom::Cellref) {
           const Cell* c = find(a->ref.name);
           if (!c) return false;
@@ -794,9 +813,12 @@ class Planner {
             s.voice = c;
             s.level = lv;
             l.steps.push_back(s);
+            chanced(before);
             l.length += a->elongate;
             continue;
           }
+          // (a cell spliced in by chance: its hits each dropped with it, not read yet)
+          if (a->chancy) return false;
           // spliced: its own steps, picked from it or turned (flatten.ts unitsFor; a turn's units that wrap climb a lap of
           // the table they are read through, helix.ts rotated), stretched by its @
           const Cell* inTable = tableOf(*c, table);
@@ -865,6 +887,17 @@ class Planner {
             if (s.pitched && (degree || mul != 1)) return false;
             l.steps.push_back(s);
           }
+        } else if (a->kind == Atom::Choice) {
+          // [a|b|c]: one drawn a lap (its first standing in for it until drawn)
+          if (degree || mul != 1) return false;
+          Step s;
+          s.at = l.length;
+          s.len = a->elongate;
+          s.level = level;
+          s.transpose = up;
+          for (size_t k = 0; k < a->notes.size(); k++) s.options.emplace_back(a->notes[k], a->alters[k]);
+          s.value = a->notes[0], s.alter = a->alters[0];
+          l.steps.push_back(s);
         } else if (a->kind == Atom::Mix) {
           // [&bd, &sd]: voices struck together
           if (degree || up || mul != 1) return false;
@@ -879,6 +912,7 @@ class Planner {
             l.steps.push_back(s);
           }
         } else return false;
+        chanced(before);
         l.length += a->elongate;
       }
     }
@@ -1090,10 +1124,13 @@ class Planner {
 
   void notes(const Track& t, double from, double to, std::vector<Note>& out) const {
     const Clock* ckp = clockOf(*t.line);
-    const Line* lp = lineOf(*t.line);
+    const Line* lp = lineOf(*t.line, true);
     if (!ckp || !lp || lp->length <= 0) return;
     const Clock& ck = *ckp;
     const Line& l = *lp;
+    // (its draws keyed on its seed, the lap and the step: realize.ts drawnIn, drawkey.ts drawSeedOf for a cell that
+    // writes seed=)
+    const std::string seed = l.drawn ? "0|" + drawkey::base36(static_cast<uint64_t>(t.line->seed)) : std::string();
     for (const Seg& g : ck) {
       const double lo = std::max(from, g.t0), hi = std::min(to, g.t1);
       if (hi <= lo) continue;
@@ -1103,7 +1140,20 @@ class Planner {
           if (s.rest || k * l.length + s.at < g.s0 - TIME_SLACK) continue;
           const double at = g.t0 + (k * l.length + s.at - g.s0) / g.rate;
           if (at < lo - TIME_SLACK || at >= hi - TIME_SLACK) continue;
-          note(t, s, at, g.rate, out);
+          if (s.chance < 0 && s.options.empty()) {
+            note(t, s, at, g.rate, out);
+            continue;
+          }
+          char step[48];
+          std::snprintf(step, sizeof step, "%.6f", s.at);
+          const std::string key = seed + "|" + std::to_string(k) + "|" + step;
+          if (s.chance >= 0 && drawkey::chanceOf(key + "|sounds") >= 1 - s.chance) continue;
+          Step d = s;
+          if (!s.options.empty()) {
+            const auto& o = s.options[static_cast<size_t>(std::floor(drawkey::chanceOf(key + "|picks") * s.options.size()))];
+            d.value = o.first, d.alter = o.second;
+          }
+          note(t, d, at, g.rate, out);
         }
     }
   }
@@ -1177,6 +1227,12 @@ class Planner {
           double v;
           if (!levelAt(*lc, at, &v)) v = 1;
           level *= v;
+          // (a level line that steps under the note: cells' levels move it there, which this planner doesn't lay yet)
+          std::vector<Pt> moves;
+          if (factorSeries(*lc, "", at, at + n.dur, &moves) && moves.size() > 1) {
+            if (unlaid_.empty()) unlaid_ = "&" + lc->name + ": a level that moves under a note is not laid yet";
+            return;
+          }
         }
         if (level == 0) return;
         n.level = level;
@@ -1386,6 +1442,7 @@ class Planner {
   std::map<std::string, const Cell*> cells_;
   mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
+  mutable std::string unlaid_;  // the first form a window met that the planner doesn't lay: unlaid()
   mutable std::map<const Cell*, std::pair<bool, Line>> lines_;
   std::vector<Track> tracks_;
   std::map<std::string, int> kit_;  // the piece's voices struck by name, each its number
