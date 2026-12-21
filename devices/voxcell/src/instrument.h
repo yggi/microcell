@@ -8,6 +8,7 @@
 #include "life.h"
 #include "living.h"
 #include "perc.h"
+#include <microcell/rhythm/tap_rhythm.h>
 
 // vox-cell, the instrument: a 24 x 24 field of the coloured Game of Life that is its score. A cell's
 // colour is a degree of the scale (its pitch class), its row band a register, its column a place
@@ -155,7 +156,7 @@ public:
   static constexpr uint32_t FREEZE_MS = 1200;      // four fingers or more held this long freeze the field (a palm)
   static constexpr int PALM = 4;
   static constexpr int SWIPE = 80;                 // pixels three fingers travel to exhale
-  // Finger drumming: three taps whose gaps agree within BEAT_AGREE, BEAT_MIN_MS to BEAT_MAX_MS apart, start it
+  // Finger drumming (tap-rhythm): its beat BEAT_MIN_MS to BEAT_MAX_MS; a hit near the beat pulls the generations' phase
   static constexpr uint32_t BEAT_MIN_MS = 150, BEAT_MAX_MS = 1500;
   static constexpr float BEAT_AGREE = 0.12f;
   static constexpr float BEAT_PULL = 0.1f;   // how far each hit pulls the tempo and the phase toward itself
@@ -202,8 +203,7 @@ public:
       if (!frozen) generation(), changed = true;
     }
     if (!frozen) scan(now);
-    if (drumming && now - lastDrumAt > QUIET_BEATS * beatMs) drumming = false;
-    if (beatMs) loops(now);
+    drums(now);
     sparkle *= 0.97f;  // a stroke's brightness fades over about a second at 50 loops a second
     hurry *= 0.985f;   // and its hurry over about two
     spring(now);
@@ -321,70 +321,62 @@ public:
   living::Field field;        // the last generation's, counted
   uint8_t bornMask[CELLS] = {};  // its births
   int scanCol = -1;              // the scan line's column
-  // Finger drumming: on once three taps keep a beat, until another gesture or QUIET_BEATS without a hit. While
-  // on, every finger landing is a hit and the field's generation is the tapped beat (two of them under
-  // MIN_GENERATION_MS). A hit sounds the four corners' drums blended by where it lands (perc::blend), shaped by
-  // how its part is played: hits near each other (PART_PX) are a part, heavy when slow and steady, light when
-  // fast and varied.
+  // Finger drumming, recovered by tap-rhythm (lib microcell/rhythm/tap_rhythm.h, docs/tap-rhythm.md). Every tap on
+  // the field is a tap to it too, on the channel of its part; once the taps are evidently a rhythm (START_BITS saved
+  // over taps at random) the drums start and the seeds those taps planted are taken back. While on, every finger
+  // landing is a hit (sounded at once) and a tap, the field's generation is the rhythm's beat (two under
+  // MIN_GENERATION_MS); another gesture or QUIET_BEATS without a hit end it. A hit sounds the four corners' drums
+  // blended by where it lands (perc::blend), shaped by how its part is played: hits near each other (PART_PX) are a
+  // part, heavy when slow and steady, light when fast and varied.
+  // A part the player stops playing (a step the rhythm was sure of passes unstruck on its channel: missed()) plays
+  // on as a loop: a copy of its channel's chances at that moment, on the grid as it was, following the rhythm's
+  // grid while that stays locked. A step the rhythm is surest of (AHEAD) a part plays on time while still played,
+  // the player's hit just after it being that hit (ABSORB_MS), so a stop leaves no gap. Playing a looping part again
+  // takes it back. With evolve (a drum knob) a loop varies: each step as likely as its weight, now and then lending
+  // some of it to a neighbour (more often as the field churns), the whole slowly fading; a heavy part (slow and
+  // steady) stays as it was. Births add ghost notes between a light part's hits.
+  using Rhythm = mc::rhythm::TapRhythm<4>;
+  static constexpr float START_BITS = 12.0f;  // the evidence that starts the drums (tap-rhythm's bench: 0.3 % of random taps)
+  static constexpr float AHEAD = 0.92f;
+  static constexpr uint32_t ABSORB_MS = 80;
   bool drumming = false;
   uint32_t beatMs = 0;
-  static constexpr int PARTS = 4, GAPS = 6;
+  static constexpr int PARTS = 4, GAPS = 6, LOOP = 32;
   static constexpr int PART_PX = 120;
-  // A part keeps what the player struck, step by step (four a beat), the last HISTORY steps, and predicts the next:
-  // a small ensemble, one predictor for each of PERIODS. Each holds a confidence for every step of its period,
-  // raised by a hit there (more when it was predicted: a match) and lowered by a step passed without one, and the
-  // ensemble trusts each by how often its predictions matched (its score, sharpened). While the player plays the
-  // part it learns; the moment the player stops (a step the ensemble wanted passes a third of a step without a
-  // hit; before it trusts a period, the last hit plus the longest gap), the loop plays on from that very step:
-  // the best predictor's period, each step the ensemble's confidence there. Playing in it again takes it back
-  // and it learns on. With evolve (a drum knob) a loop varies: each step as likely as its
-  // weight, now and then lending some of it to a neighbour (more often as the field churns), the whole slowly
-  // fading; a heavy part (slow and steady) stays as it was. Births add ghost notes between a light part's hits.
-  static constexpr int STEPS = 32, STEPS_A_BEAT = 4, HISTORY = 64;
-  static constexpr uint8_t LOOP_ON = 115;  // 0.45 of 255
-  static constexpr float PLAYS = 0.5f;     // the ensemble's confidence a step of a loop needs at all
-  static constexpr int PERIODS[] = {4, 8, 12, 16, 24, 32};
-  static constexpr int PREDICTORS = 6, SLOTS = 96;  // the predictors, and their steps together
-  static constexpr int SLOT_AT[PREDICTORS] = {0, 4, 12, 24, 40, 64};
-  static constexpr float HIT_RAISE = 0.6f, MATCH_RAISE = 0.8f, MISS_KEEP = 0.7f, SCORE_RATE = 0.2f;
-  static constexpr float TRUST = 0.65f;  // a predictor's score from which the ensemble's wants stop the player
-  // Sure of a step (a predictor scoring SURE_SCORE, the ensemble SURE there), the part plays it on the step itself,
-  // before the player's hit: a hit of the player's within ABSORB of a step after it is that hit (counted, not
-  // sounded twice), and when none comes the loop has already begun, in time
-  static constexpr float SURE_SCORE = 0.8f, SURE = 0.75f, ABSORB = 0.5f;
-  static constexpr uint32_t ABSORB_MS = 80;
-  static constexpr int TRUST_HITS = 6;   // and the hits it must have learnt first
+  static constexpr uint8_t LOOP_ON = 115;  // 0.45 of 255: a step of a loop that plays when nothing evolves
+  Rhythm rhythm;
   struct Part {
     float x = 0, y = 0;
     uint32_t last = 0;  // its latest hit (0: none)
     uint16_t gap[GAPS] = {};
     int gaps = 0;
     float heavy = 0, light = 0;
-    // listening: the steps struck (bit i: `i` steps before the clock's), where and in which colour (by step % HISTORY)
-    bool live = false;
-    uint64_t seen = 0;
-    bool early = false;  // struck ahead of the step it belongs to: counted when the clock reaches it
-    uint32_t lastStep = 0;
-    int16_t hx[HISTORY] = {}, hy[HISTORY] = {};
-    uint8_t hc[HISTORY] = {};
-    uint32_t stopAt = 0;  // a missed hit's deadline (0: none)
-    uint32_t closedAt = 0;  // the clock's step when its loop took over
-    uint32_t spokeAt = 0;   // when it last played a step ahead of the player (0: not this step)
-    // the predictors: a confidence and where it was struck for each step of each period, and each one's score
-    float conf[SLOTS] = {};
-    int16_t px[SLOTS] = {}, py[SLOTS] = {};
-    uint8_t pc[SLOTS] = {};
-    float score[PREDICTORS] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
-    int learnt = 0;  // hits learnt
-    // its loop: `period` steps (0: none), step j sounding at clock steps where step % period == j
+    bool live = false;             // played by the player now
+    uint32_t spokeAt = 0;          // when it played a step ahead of the player (0: none waiting for its hit)
+    int32_t heard = INT32_MIN;     // the rhythm's latest step it sounded while live (a step sounds once)
+    // where (and in which colour) each step of the rhythm's loop was last struck
+    int16_t px[LOOP] = {}, py[LOOP] = {};
+    uint8_t pc[LOOP] = {};
+    bool placed[LOOP] = {};
+    // its loop, a copy of its channel at the stop: `period` steps (0: none) on its own grid, step n struck at timeOf(n)
     int period = 0;
-    uint8_t weight[STEPS] = {};
-    int16_t sx[STEPS] = {}, sy[STEPS] = {};
-    uint8_t colour[STEPS] = {};
+    uint32_t anchor = 0;
+    float step = 0, swing = 0;
+    int32_t next = 0;
+    uint8_t weight[LOOP] = {};
+    int16_t sx[LOOP] = {}, sy[LOOP] = {};
+    uint8_t colour[LOOP] = {};
     int strength() const {
       int w = 0;
       for (int j = 0; j < period; ++j) w += weight[j];
       return w;
+    }
+    int position(int32_t n) const {
+      const int j = static_cast<int>(n % period);
+      return j < 0 ? j + period : j;
+    }
+    uint32_t timeOf(int32_t n) const {
+      return anchor + static_cast<uint32_t>(static_cast<int32_t>(std::lround(static_cast<float>(n) * step + ((n & 1) ? swing : 0.0f))));
     }
     int quadrant(int half) const { return y < half ? (x >= half ? perc::PERC : perc::HAT) : (x >= half ? perc::SNARE : perc::KICK); }
   };
@@ -392,14 +384,6 @@ public:
   bool muted[4] = {};  // by quadrant (perc::Corner): a muted quadrant's loops are silent
   // The drums' knobs (rings::Drum), 0 to 1: level, tone (an octave either way), decay, snap (noise), evolve
   float drumKnob[5] = {0.5f, 0.5f, 0.5f, 0.5f, 0.3f};
-  // The loop clock: when its bar began (STEPS steps), the step within it, and the steps since it started
-  uint32_t loopAt = 0;                 // (where it began: the third tap)
-  uint32_t stepAt = 0, nextStepAt = 0;  // this step's start, and the next one's
-  int loopStep = -1;
-  uint32_t clock = 0;
-  uint32_t stepMs() const { return beatMs / STEPS_A_BEAT ? beatMs / STEPS_A_BEAT : 1; }
-  // whether the player plays a part now
-  static bool playing(const Part& p, uint32_t) { return p.live; }
   // The corners' weights at (x, y): bilinear, eased so each quadrant is mostly its own corner
   static void cornerWeights(int x, int y, float (&w)[4]) {
     const auto ease = [](float t) {
@@ -613,7 +597,11 @@ private:
       for (int i = 0; i < n; ++i)
         if (f[i].id == t.id) k = i;
       if (k < 0) {  // lifted
-        if (!gesture && !t.dragging && !t.holding && !t.muting && now - t.at < TAP_MS) any |= tap(t, now);
+        const bool quick = now - t.at < TAP_MS;
+        if (!gesture && !t.dragging && !t.holding && !t.muting && quick) any |= tap(t, now);
+        // fingers struck together and lifted at once are no hand's gesture (those move or stay): the rhythm's taps
+        else if (gesture && quick && !drumming && std::abs(t.x - t.x0) <= TAP_SLOP && std::abs(t.y - t.y0) <= TAP_SLOP)
+          any |= beat(t, now);
         t.down = false;
         continue;
       }
@@ -697,15 +685,8 @@ private:
 
   bool tap(const Touch& t, uint32_t now) {
     if (drumming) return false;  // struck as it landed
-    if (rhythm(t.at)) {          // the third of a steady beat: the two before it taken back, the drums
-      const uint32_t beat = (t.at - beforeTap[0].at) / 2;
-      for (int i = 1; i >= 0; --i) takeBack(beforeTap[i]);
-      beforeTap[0] = beforeTap[1] = Before{};
-      lastTapAt = 0;
-      startDrums(beat, t, now);
-      return true;
-    }
     remember(t);
+    if (beat(t, now)) return true;
     const bool twice = lastTapAt && t.at - lastTapAt < DOUBLE_TAP_MS && std::abs(t.x0 - lastTapX) < DOUBLE_TAP_SLOP &&
                        std::abs(t.y0 - lastTapY) < DOUBLE_TAP_SLOP;
     tapX = t.x0, tapY = t.y0, tapColour = t.colour, ++tapVersion;
@@ -721,19 +702,33 @@ private:
     return true;
   }
 
-  // What the 5 x 5 round a tap held before it planted there (or launched a glider), the latest two, to take
-  // back when the next tap makes them a beat (5 x 5: a seed may have grown a generation or two since)
+  // Every tap is the rhythm's too: once they are evidently one, the drums (true when they start)
+  bool beat(const Touch& t, uint32_t now) {
+    rhythm.tap(t.at, static_cast<uint8_t>(channelFor(t.x0, t.y0)));
+    if (!rhythm.locked() || rhythm.model().gain() < START_BITS) return false;
+    // the seeds its taps planted taken back, the latest first (those in its window: the last SPAN_MS)
+    for (int i = BEFORE - 1; i >= 0; --i)
+      if (beforeTap[i].at && t.at - beforeTap[i].at <= Rhythm::SPAN_MS) takeBack(beforeTap[i]);
+    for (auto& b : beforeTap) b = Before{};
+    lastTapAt = 0;
+    startDrums(t, now);
+    return true;
+  }
+
+  // What the 5 x 5 round a tap held before it planted there (or launched a glider), the latest BEFORE of them, to
+  // take back when the taps turn out to be drums (5 x 5: a seed may have grown a generation or two since)
   struct Before {
     uint32_t at = 0;  // its landing (0: none)
     int cx = 0, cy = 0;
     uint8_t state[25] = {}, age[25] = {};
   };
-  Before beforeTap[2];
+  static constexpr int BEFORE = 10;
+  Before beforeTap[BEFORE];
   void remember(const Touch& t) {
-    const int c = cellAt(t.x0, t.y0);
-    beforeTap[0] = beforeTap[1];
-    Before& b = beforeTap[1];
+    for (int i = 1; i < BEFORE; ++i) beforeTap[i - 1] = beforeTap[i];
+    Before& b = beforeTap[BEFORE - 1];
     b = Before{};
+    const int c = cellAt(t.x0, t.y0);
     if (c < 0) return;
     b.at = t.at ? t.at : 1, b.cx = c % COLS, b.cy = c / COLS;
     for (int k = 0; k < 25; ++k) {
@@ -749,92 +744,70 @@ private:
     }
   }
   static int cellOf(int x, int y) { return ((y + ROWS) % ROWS) * COLS + (x + COLS) % COLS; }
-  // Whether a tap landing at `at` is the third of a steady beat with the two before it
-  bool rhythm(uint32_t at) const {
-    if (!beforeTap[0].at || !beforeTap[1].at) return false;
-    const uint32_t a = beforeTap[1].at - beforeTap[0].at, b = at - beforeTap[1].at;
-    const auto fits = [](uint32_t g) { return g >= BEAT_MIN_MS && g <= BEAT_MAX_MS; };
-    if (!fits(a) || !fits(b)) return false;
-    const float d = std::fabs(static_cast<float>(a) - static_cast<float>(b));
-    return d <= BEAT_AGREE * static_cast<float>(a > b ? a : b);
-  }
-  void startDrums(uint32_t beat, const Touch& t, uint32_t now) {
-    drumming = true;
-    beatMs = beat, hurry = 0;
-    followBeat();
-    lastGen = t.at;  // the third tap is the generation's first beat
-    lastHitAt = 0;
-    for (auto& p : parts) p.gaps = 0;
-    loopAt = stepAt = t.at, nextStepAt = t.at + stepMs(), loopStep = 0, undo.part = -1;  // the third tap is a bar's first step
+  // The rhythm locked: the drums, the parts its taps were on played now, the tap that locked it a hit
+  void startDrums(const Touch& t, uint32_t now) {
+    drumming = wasDrumming = true;
+    hurry = 0;
+    lastHitAt = 0, lastDrumAt = now, undo.part = -1;
+    for (int c = 0; c < PARTS; ++c)
+      if (rhythm.model().used >> c & 1u) parts[c].live = true, parts[c].period = 0, parts[c].spokeAt = 0;
+    follow(t.at);
+    lastGen = rhythm.timeOf(rhythm.stepAt(t.at - static_cast<uint32_t>(rhythm.model().step / 2)));  // a generation on its beat
     told(Did::Drums, t.x0, t.y0);
-    drum(t.x0, t.y0, t.colour, now);
+    Part& p = parts[channelFor(t.x0, t.y0)];
+    place(p, t.x0, t.y0, t.colour, t.at);
+    addHit(strikeAt(t.x0, t.y0, t.colour, p, 1.0f));
   }
   // The field's generation: the beat, or two under the shortest generation
   void followBeat() {
     uint32_t g = beatMs < MIN_GENERATION_MS ? 2 * beatMs : beatMs;
     generationMs = g < MIN_GENERATION_MS ? MIN_GENERATION_MS : g > MAX_GENERATION_MS ? MAX_GENERATION_MS : g;
   }
-  // A finger drum at (x, y): its quadrant's role, softer toward the centre; it pulls the beat toward itself
+  // The rhythm's grid followed: the beat (and so the generation), and the loops playing on retimed to it
+  void follow(uint32_t now) {
+    if (!rhythm.locked()) return;
+    const auto& m = rhythm.model();
+    const float beat = m.step * static_cast<float>(m.beat);
+    beatMs = static_cast<uint32_t>(std::lround(beat));
+    beatMs = beatMs < BEAT_MIN_MS ? BEAT_MIN_MS : beatMs > BEAT_MAX_MS ? BEAT_MAX_MS : beatMs;
+    followBeat();
+    pull(lastGen, now);
+    for (auto& p : parts) {  // a loop on (about) the same step moved onto the rhythm's steps, from its next one on
+      if (p.live || !p.period || std::fabs(p.step - m.step) > 0.1f * m.step) continue;
+      const uint32_t at = p.timeOf(p.next);
+      const int32_t n = rhythm.stepAt(at - static_cast<uint32_t>(m.step / 2));
+      const int32_t d = static_cast<int32_t>(rhythm.timeOf(n) - at);
+      if (std::abs(d) > static_cast<int32_t>(m.step / 2)) continue;
+      p.step = m.step, p.swing = (p.next & 1) == (n & 1) ? m.swing : p.swing;
+      p.anchor = at + static_cast<uint32_t>(d) - static_cast<uint32_t>(static_cast<int32_t>(std::lround(static_cast<float>(p.next) * p.step + ((p.next & 1) ? p.swing : 0.0f))));
+    }
+  }
+  // A finger drum at (x, y) while drumming: sounded at once in its part's character, a tap to the rhythm
   void drum(int x, int y, uint8_t colour, uint32_t now) {
-    if (lastHitAt) {  // a gap near the beat nudges the tempo
-      const float gap = static_cast<float>(now - lastHitAt), beat = static_cast<float>(beatMs);
-      if (std::fabs(gap - beat) <= BEAT_AGREE * beat) {
-        beatMs = static_cast<uint32_t>(beat + BEAT_PULL * (gap - beat) + 0.5f);
-        beatMs = beatMs < BEAT_MIN_MS ? BEAT_MIN_MS : beatMs > BEAT_MAX_MS ? BEAT_MAX_MS : beatMs;
-        followBeat();
-      }
-    }
-    if (beatMs) {  // and its phase: the generations' and the loops' start move a tenth of the way to the nearest beat
-      pull(lastGen, now);
-      pullSteps(now);
-      loops(now);  // the clock at its step now, before the hit is counted in it
-    }
     lastHitAt = lastDrumAt = now;
     Part& p = partOf(x, y, now);
-    undo = {static_cast<int>(&p - parts), p.live, p.lastStep, p.seen, p.early};
-    if (!p.live) {  // taken back from its loop: listening on where it stopped if that was a moment ago, else afresh
-      const uint32_t since = clock - p.closedAt;
-      p.seen = p.period && since < 16 ? p.seen << since : 0;
-      p.live = true, p.early = false;
-    }
-    // the hit's step: this one, or the next when it is past this one's middle
-    const uint32_t step = stepMs();
-    bool ahead = loopStep >= 0 && static_cast<int32_t>(now - stepAt) > static_cast<int32_t>(step / 2);
-    // (a part that knows its pattern takes a hit near a boundary for the step it expects: a late hit is this
-    // step's when this one wants a hit and the next doesn't)
-    if (ahead && trusted(p) && now - stepAt < step * 9 / 10 && predict(p, clock) > predict(p, clock + 1) + 0.3f) ahead = false;
-    const uint32_t k = clock + (ahead ? 1 : 0);
-    if (ahead) p.early = true;
-    else p.seen |= 1;
-    p.lastStep = k, p.stopAt = 0;
-    p.hx[k % HISTORY] = static_cast<int16_t>(x), p.hy[k % HISTORY] = static_cast<int16_t>(y), p.hc[k % HISTORY] = colour;
-    if (p.spokeAt && !ahead && now - p.spokeAt < std::max(ABSORB_MS, static_cast<uint32_t>(ABSORB * static_cast<float>(step)))) {
+    const int c = static_cast<int>(&p - parts);
+    undo = {c, p.live, now};
+    if (!p.live) p.live = true, p.spokeAt = 0;  // taken back from its loop
+    rhythm.tap(now, static_cast<uint8_t>(c));
+    follow(now);
+    place(p, x, y, colour, now);
+    if (p.spokeAt && now - p.spokeAt < std::max(ABSORB_MS, static_cast<uint32_t>(rhythm.late()))) {
       p.spokeAt = 0;  // the hit the part played for it: counted, not sounded again
       return;
     }
-    perc::Strike s = strikeAt(x, y, colour, p, 1.0f);
-    addHit(s);
+    addHit(strikeAt(x, y, colour, p, 1.0f));
   }
-  // Part p's step at clock step `at`, struck where it was learnt
-  void sound(Part& p, uint32_t at, uint32_t, float level) {
-    if (muted[p.quadrant(SCREEN / 2)] || loopLevel <= 0) return;
-    level *= loopLevel;
-    const int k = best(p), i = SLOT_AT[k] + static_cast<int>(at % static_cast<uint32_t>(PERIODS[k]));
-    addHit(strikeAt(p.px[i], p.py[i], p.pc[i], p, level));
+  // Where a hit of p at `at` was struck, kept for its step of the rhythm's loop; that step heard
+  void place(Part& p, int x, int y, uint8_t colour, uint32_t at) {
+    if (!rhythm.locked()) return;
+    const int32_t n = rhythm.stepAt(at - static_cast<uint32_t>(rhythm.model().step / 2));
+    const int j = rhythm.model().position(n);
+    p.px[j] = static_cast<int16_t>(x), p.py[j] = static_cast<int16_t>(y), p.pc[j] = colour, p.placed[j] = true;
+    p.heard = n;
   }
   uint32_t lastHitAt = 0, lastDrumAt = 0;
-  // The loop clock's phase moved PHASE_PULL of the way to put a beat at now, for a hit within PHASE_WITHIN of a beat:
-  // the steps follow where the player feels the beat, so a hit lands near its step's start, not across a boundary
-  static constexpr float PHASE_PULL = 0.3f, PHASE_WITHIN = 0.25f;
-  void pullSteps(uint32_t now) {
-    if (loopStep < 0) return;
-    const int32_t step = static_cast<int32_t>(stepMs()), beat = STEPS_A_BEAT * step;
-    int32_t off = static_cast<int32_t>(loopStep % STEPS_A_BEAT) * step + static_cast<int32_t>(now - stepAt);  // since this beat
-    if (off > beat / 2) off -= beat;
-    if (std::abs(off) > static_cast<int32_t>(PHASE_WITHIN * static_cast<float>(beat))) return;
-    const int32_t by = static_cast<int32_t>(PHASE_PULL * static_cast<float>(off));
-    stepAt += static_cast<uint32_t>(by), nextStepAt += static_cast<uint32_t>(by);
-  }
+  bool wasDrumming = false;
   // A clock's start (at or before now) moved BEAT_PULL of the way to put a beat at now, never past now: only
   // for a hit near a beat (within BEAT_AGREE of it), so hits between the beats leave the clock be
   void pull(uint32_t& start, uint32_t now) const {
@@ -895,142 +868,103 @@ private:
       {0.6f, 0.0f, 7},     // rain: short, bright, high
       {1.5f, 0.1f, 0},     // coral: long, swelling
   };
-  // The loop clock: each step it reaches, the parts the player plays listen (and notice a missed hit), the
-  // parts left to themselves play their loops
-  void loops(uint32_t now) {
-    // (each step as long as the beat is when it begins: a nudged tempo moves the next step, never the clock's count)
-    // (a stall's steps passed one by one, two bars of them at most)
-    if (static_cast<int32_t>(now - nextStepAt) >= static_cast<int32_t>(2 * STEPS * stepMs())) nextStepAt = now;
-    for (int guard = 0; static_cast<int32_t>(now - nextStepAt) >= 0 && guard < 2 * STEPS; ++guard) {
-      const uint32_t step = stepMs();
-      stepAt = nextStepAt, nextStepAt += step;
-      loopStep = (loopStep + 1) % STEPS;
-      ++clock;
-      for (auto& p : parts) tick(p, now, step);
-    }
-    for (auto& p : parts)  // a missed hit's deadline passed: the player stopped, the loop plays on from this step
-      if (p.live && p.stopAt && static_cast<int32_t>(now - p.stopAt) >= 0) {
-        p.stopAt = 0;
-        const bool spoke = p.spokeAt != 0;
-        if (close(p) && !spoke) play(p, now);
+  // Every loop: the parts played (a step surest of struck on time; a stop noticed and the part left to its loop),
+  // the loops playing on, drumming ended when it went quiet
+  void drums(uint32_t now) {
+    if (drumming && beatMs && now - lastDrumAt > QUIET_BEATS * beatMs) drumming = false;
+    if (!drumming && wasDrumming) endDrums(now);
+    if (drumming && rhythm.locked()) {
+      const auto& m = rhythm.model();
+      for (int c = 0; c < PARTS; ++c) {
+        Part& p = parts[c];
+        if (!p.live) continue;
+        if (p.spokeAt && now - p.spokeAt > ABSORB_MS + static_cast<uint32_t>(rhythm.late())) p.spokeAt = 0;
+        // ahead: the step due now, if the rhythm is surest of it here and it is past the latest hit
+        const int32_t n = rhythm.stepAt(now - TICK_MS);
+        if (rhythm.timeOf(n) <= now && n != p.heard && n > rhythm.stepAt(p.last) - 1 && m.gain() >= START_BITS &&
+            rhythm.chance(c, n) >= AHEAD) {
+          p.heard = n, p.spokeAt = now ? now : 1;
+          sound(p, m.position(n), 1.0f);
+        }
+        const int32_t missed = rhythm.missed(now, c);
+        if (missed != INT32_MIN) {  // the player stopped: its loop from the step missed (sounded late, unless it was)
+          freeze(p, c);
+          p.next = missed;
+          if (p.heard != missed) playStep(p, missed);
+          p.next = missed + 1;
+        }
       }
-  }
-  void tick(Part& p, uint32_t now, uint32_t step) {
-    if (!p.last) return;
-    if (p.live) {
-      learn(p, clock - 1, (p.seen & 1u) != 0);  // the step just passed, struck or not
-      p.seen = p.seen << 1 | (p.early ? 1u : 0u);
-      p.early = false;
-      // where its rhythm wants a hit now: where the ensemble predicts one, once it trusts a period; else the
-      // last hit plus the longest gap it played lately
-      const int gap = longestGap(p);
-      const bool trusted = this->trusted(p);
-      const bool wanted = trusted ? predict(p, clock) > 0.5f : gap > 0 && clock == p.lastStep + static_cast<uint32_t>(gap);
-      if (wanted && !(p.seen & 1) && !p.stopAt) p.stopAt = now + step / 3;
-      p.spokeAt = 0;
-      if (wanted && trusted && !(p.seen & 1) && p.score[best(p)] >= SURE_SCORE && predict(p, clock) >= SURE) {
-        sound(p, clock, now, 1.0f);  // on the step, ahead of the player
-        p.spokeAt = now ? now : 1;
-      }
-      if (gap <= 0 && clock - p.lastStep > static_cast<uint32_t>(STEPS)) p.live = false;  // a lone hit: no loop
-      return;
     }
-    play(p, now);
-  }
-  // The longest gap (steps) between the hits of the part's last two bars, once it has three (0: fewer)
-  static int longestGap(const Part& p) {
-    int hits = 0, longest = 0, prev = -1;
-    for (int i = 0; i < STEPS; ++i)
-      if (p.seen >> i & 1u) {
-        if (prev >= 0 && i - prev > longest) longest = i - prev;
-        prev = i, ++hits;
-      }
-    return hits >= 3 ? longest : 0;
-  }
-  // The ensemble's confidence of a hit at clock step `at`: each predictor's at its step, trusted by score^4
-  static float predict(const Part& p, uint32_t at) {
-    float sum = 0, weights = 0;
-    for (int k = 0; k < PREDICTORS; ++k) {
-      const float w = p.score[k] * p.score[k] * p.score[k] * p.score[k];
-      sum += w * p.conf[SLOT_AT[k] + static_cast<int>(at % static_cast<uint32_t>(PERIODS[k]))];
-      weights += w;
+    for (auto& p : parts) {
+      if (p.live || !p.period) continue;
+      if (static_cast<int32_t>(now - p.timeOf(p.next)) > static_cast<int32_t>(2 * p.period * p.step)) p.next += 2 * p.period;  // a stall
+      for (int guard = 0; static_cast<int32_t>(now - p.timeOf(p.next)) >= 0 && guard < 2 * LOOP; ++guard) playStep(p, p.next++);
     }
-    return weights > 0 ? sum / weights : 0;
   }
-  static bool trusted(const Part& p) { return p.learnt >= TRUST_HITS && p.score[best(p)] >= TRUST; }
-  // The predictor scoring best (the shorter on a tie)
-  static int best(const Part& p) {
-    int b = 0;
-    for (int k = 1; k < PREDICTORS; ++k)
-      if (p.score[k] > p.score[b] + 0.01f) b = k;
-    return b;
+  static constexpr uint32_t TICK_MS = 20;  // about a loop's length: the step due "now" is within it
+  // Part p (channel c) left to itself: its loop a copy of its channel in the rhythm as it is now
+  void freeze(Part& p, int c) {
+    const auto& m = rhythm.model();
+    p.live = false, p.spokeAt = 0;
+    p.period = m.loop, p.anchor = m.anchor, p.step = m.step, p.swing = m.swing;
+    for (int j = 0; j < LOOP; ++j) {
+      const float q = j < m.loop ? m.hit[c][j] : 0.0f;
+      p.weight[j] = q < 0.25f ? 0 : static_cast<uint8_t>(std::min(255.0f, 255.0f * q + 0.5f));
+      p.sx[j] = p.placed[j] ? p.px[j] : static_cast<int16_t>(p.x);
+      p.sy[j] = p.placed[j] ? p.py[j] : static_cast<int16_t>(p.y);
+      p.colour[j] = p.placed[j] ? p.pc[j] : lastColour;
+    }
   }
-  // Step `at` passed, struck or not: each predictor scored on whether it said so, its confidence there moved
-  static void learn(Part& p, uint32_t at, bool hit) {
-    for (int k = 0; k < PREDICTORS; ++k) {
-      const int i = SLOT_AT[k] + static_cast<int>(at % static_cast<uint32_t>(PERIODS[k]));
-      const bool said = p.conf[i] > 0.5f;
-      if (said || hit) p.score[k] += SCORE_RATE * ((said == hit ? 1.0f : 0.0f) - p.score[k]);
-      if (hit) {
-        p.conf[i] += (said ? MATCH_RAISE : HIT_RAISE) * (1.0f - p.conf[i]);
-        p.px[i] = p.hx[at % HISTORY], p.py[i] = p.hy[at % HISTORY], p.pc[i] = p.hc[at % HISTORY];
+  // Drumming over: each part still played left to its loop from the next step, the rhythm forgotten
+  void endDrums(uint32_t now) {
+    wasDrumming = drumming = false;
+    for (int c = 0; c < PARTS; ++c) {
+      Part& p = parts[c];
+      if (!p.live) continue;
+      if (rhythm.locked() && rhythm.model().used >> c & 1u) {
+        freeze(p, c);
+        p.next = rhythm.stepAt(now);
       } else {
-        p.conf[i] *= MISS_KEEP;
+        p.live = false;
       }
     }
-    if (hit) ++p.learnt;
+    rhythm.reset();
+    for (auto& b : beforeTap) b = Before{};
   }
-  // The player stopped: the part's loop from what it played; false when there was no pattern to keep
-  bool close(Part& p) {
-    p.live = false;
-    p.closedAt = clock;
-    const uint64_t h = p.seen;  // bit i: `i` steps before now (the step whose hit was missed is bit 0, empty)
-    int span = 0;
-    for (int i = 0; i < HISTORY; ++i)
-      if (h >> i & 1u) span = i + 1;
-    if (span == 0) return false;
-    for (int j = 0; j < STEPS; ++j) p.weight[j] = 0;
-    if (p.learnt >= TRUST_HITS && p.score[best(p)] >= TRUST) {  // the ensemble's loop: the best period, its confidences
-      const int k = best(p), period = PERIODS[k];
-      p.period = period;
-      for (int i = 0; i < period; ++i) {
-        const uint32_t at = clock + static_cast<uint32_t>(i);
-        const int j = static_cast<int>(at % static_cast<uint32_t>(period));
-        const float c = predict(p, at);
-        if (c < PLAYS) continue;
-        p.weight[j] = static_cast<uint8_t>(std::min(255.0f, 255.0f * c + 0.5f));
-        int from = SLOT_AT[k] + j;  // where it was struck: the best predictor's, else the surest that knows
-        if (p.conf[from] <= 0.05f)
-          for (int q = 0; q < PREDICTORS; ++q) {
-            const int o = SLOT_AT[q] + static_cast<int>(at % static_cast<uint32_t>(PERIODS[q]));
-            if (p.conf[o] > p.conf[from]) from = o;
-          }
-        p.sx[j] = p.px[from], p.sy[j] = p.py[from], p.colour[j] = p.pc[from];
-      }
-      return true;
-    }
-    const int period = std::min(STEPS, (span + STEPS_A_BEAT - 1) / STEPS_A_BEAT * STEPS_A_BEAT);
-    p.period = period;
-    for (int i = 0; i < period; ++i) {  // the last repeat as played: step (clock - i) is loop step (clock - i) % period
-      const uint32_t at = clock - static_cast<uint32_t>(i);
-      const int j = static_cast<int>(at % static_cast<uint32_t>(period));
-      const bool a = h >> i & 1u, b = h >> (i + period) & 1u;
-      if (!a && !b) continue;
-      const uint32_t from = a ? at : at - static_cast<uint32_t>(period);
-      p.weight[j] = a && b ? 255 : a ? 230 : 140;
-      p.sx[j] = p.hx[from % HISTORY], p.sy[j] = p.hy[from % HISTORY], p.colour[j] = p.hc[from % HISTORY];
-    }
-    return true;
+  // Part p's loop step `j`, struck where it was learnt (a step played ahead of the player)
+  void sound(Part& p, int j, float level) {
+    if (muted[p.quadrant(SCREEN / 2)] || loopLevel <= 0) return;
+    const int x = p.placed[j] ? p.px[j] : static_cast<int>(p.x), y = p.placed[j] ? p.py[j] : static_cast<int>(p.y);
+    addHit(strikeAt(x, y, p.placed[j] ? p.pc[j] : lastColour, p, level * loopLevel));
   }
-  // A loop's step at the clock: played as learnt, varied by evolve, ghosted by births
-  void play(Part& p, uint32_t) {
-    if (!p.period || muted[p.quadrant(SCREEN / 2)]) return;
-    const int j = static_cast<int>(clock % static_cast<uint32_t>(p.period));
+  // The rhythm's channel a tap at (x, y) goes to when no drums play yet: the nearest part within PART_PX, else one
+  // with nothing (claimed here), else the nearest (no loop is lost to a tap on the field)
+  int channelFor(int x, int y) {
+    int near = -1, free = -1, any = 0;
+    float nearest = PART_PX, closest = 1e9f;
+    for (int c = 0; c < PARTS; ++c) {
+      const Part& p = parts[c];
+      const float d = std::hypot(p.x - static_cast<float>(x), p.y - static_cast<float>(y));
+      if ((p.last || p.period) && d < nearest) nearest = d, near = c;
+      if (!p.last && !p.period && free < 0) free = c;
+      if (d < closest) closest = d, any = c;
+    }
+    if (near >= 0) return near;
+    if (free >= 0) {
+      parts[free].x = static_cast<float>(x), parts[free].y = static_cast<float>(y), parts[free].last = lastNow ? lastNow : 1;
+      return free;
+    }
+    return any;
+  }
+  // A loop's step n: played as learnt, varied by evolve, ghosted by births
+  void playStep(Part& p, int32_t n) {
+    if (!p.period || muted[p.quadrant(SCREEN / 2)] || loopLevel <= 0) return;
+    const int j = p.position(n);
     const float evolve = drumKnob[4];
     const float pop = clamp01(static_cast<float>(field.alive) / (CELLS * 0.3f));
     const float born = clamp01(static_cast<float>(field.born) / 12.0f);
     const float churn = field.alive ? clamp01(static_cast<float>(field.born + field.died) / static_cast<float>(field.alive)) : 0;
-    const float accent = 0.85f + 0.3f * pop;  // a busy field plays a little harder
+    const float accent = (0.85f + 0.3f * pop) * loopLevel;  // a busy field plays a little harder
     const auto roll = [this](float chance) { return static_cast<float>(Life<COLS, ROWS>::next(rng) % 1000) < 1000.0f * chance; };
     if (!p.weight[j]) {  // a ghost between a light part's hits, as the field gives birth
       const float ghost = born * (0.15f + 0.35f * p.light) * (0.5f + 0.5f * evolve) * (1.0f - p.heavy);
@@ -1060,15 +994,13 @@ private:
   struct Undo {
     int part = -1;
     bool live = false;
-    uint32_t lastStep = 0;
-    uint64_t seen = 0;
-    bool early = false;
+    uint32_t at = 0;
   } undo;
   // A hold while drumming: its quadrant muted, or unmuted
   void toggleMute(int x, int y) {
     if (undo.part >= 0) {
-      Part& p = parts[undo.part];
-      p.live = undo.live, p.lastStep = undo.lastStep, p.seen = undo.seen, p.early = undo.early, p.stopAt = 0;
+      rhythm.untap(undo.at, static_cast<uint8_t>(undo.part));
+      parts[undo.part].live = undo.live;
       undo.part = -1;
     }
     const int q = cornerAt(x, y);

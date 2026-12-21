@@ -182,6 +182,43 @@ void test_an_odd_loop_is_learnt() {
   TEST_ASSERT_TRUE(m.hit[0][0] > 0.7f && m.hit[0][3] > 0.7f && m.hit[0][1] < 0.3f);
 }
 
+// Two hands, one stops: that channel's missed() names its next wanted step while the other plays on
+void test_one_channel_stopping_is_missed_alone() {
+  static Rhythm r;
+  const char* lanes[] = {"x...x...", "..x...x."};  // kick on the beat, snare off it
+  play(r, lanes, 2, 125, 6, 6);
+  TEST_ASSERT_TRUE(r.locked());
+  // the kick plays on for one more bar, the snare stops
+  const uint32_t t0 = 1000 + 125 * 48;
+  r.tap(t0, 0);
+  r.tap(t0 + 500, 0);
+  TEST_ASSERT_EQUAL_INT32(INT32_MIN, r.missed(t0 + 520, 0));
+  const int32_t n = r.missed(t0 + 520, 1);
+  TEST_ASSERT_TRUE(n != INT32_MIN);
+  TEST_ASSERT_INT32_WITHIN(15, static_cast<int32_t>(t0 + 250), static_cast<int32_t>(r.timeOf(n)));
+  TEST_ASSERT_TRUE(r.chance(1, n) > 0.7f);
+}
+
+// A tap taken back leaves the model as it was without it
+void test_an_untapped_tap_is_forgotten() {
+  static Rhythm r;
+  const char* lanes[] = {"x...x...x...x..."};
+  const uint32_t last = play(r, lanes, 1, 125, 3, 4);
+  TEST_ASSERT_TRUE(r.locked());
+  const float bits = r.model().bits;
+  const int taps = r.model().taps;
+  r.tap(last + 190, 1);
+  TEST_ASSERT_EQUAL_INT(taps + 1, r.model().taps);
+  r.untap(last + 190, 1);
+  TEST_ASSERT_EQUAL_INT(taps, r.model().taps);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, bits, r.model().bits);
+  r.reset();
+  r.tap(5000, 0);
+  r.untap(5000, 0);
+  TEST_ASSERT_FALSE(r.locked());
+  TEST_ASSERT_EQUAL_INT(0, r.model().taps);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_euclid_is_as_cells_spreads_it);
@@ -194,5 +231,7 @@ int main() {
   RUN_TEST(test_a_stray_tap_leaves_the_pattern_be);
   RUN_TEST(test_a_drifting_tempo_is_followed);
   RUN_TEST(test_an_odd_loop_is_learnt);
+  RUN_TEST(test_one_channel_stopping_is_missed_alone);
+  RUN_TEST(test_an_untapped_tap_is_forgotten);
   return UNITY_END();
 }
