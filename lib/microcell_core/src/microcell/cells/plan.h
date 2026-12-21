@@ -578,11 +578,14 @@ class Planner {
   // with it); laps= cuts them where its laps end.
   struct Seg {
     double t0 = 0, t1 = INFINITY, s0 = 0, rate = 1;
+    // (a steady clock as cells counts it, its root's steps a second times its rate to the root, each rounded in that
+    // order, clocks.ts: rate == base * rel; base 0 where it isn't counted so)
+    double base = 0, rel = 1;
   };
   using Clock = std::vector<Seg>;
 
   static Clock times(Clock c, double ratio) {
-    for (Seg& g : c) g.s0 *= ratio, g.rate *= ratio;
+    for (Seg& g : c) g.s0 *= ratio, g.rate *= ratio, g.base = 0;
     return c;
   }
 
@@ -620,7 +623,7 @@ class Planner {
       return true;
     }
     const mc::cells::Step& s = c.step;
-    if (s.kind == mc::cells::Step::Rate) out->push_back({0, INFINITY, 0, s.perSecond});
+    if (s.kind == mc::cells::Step::Rate) out->push_back({0, INFINITY, 0, s.perSecond, s.perSecond, 1});
     else if (s.kind == mc::cells::Step::Driven) {
       const Cell* d = find(s.driver.name);
       Clock under;
@@ -636,6 +639,13 @@ class Planner {
         } else if (!d->blank && d->perBeat == 0) return false;  // driven by a line's steps: not read yet
       }
       *out = times(under, s.ratio);
+      // (its rate to the root as clocks.ts works it out: the driver's, times its chain and its laps, over the driver's lap)
+      Clock root;
+      if (d && clock(*d, &root, depth + 1) && root.size() == 1 && root[0].base > 0 && out->size() == 1 && root[0].t0 == 0 && root[0].s0 == 0) {
+        const double lap = s.cycle ? (d->blank ? 1 : flatLength(*d)) : 1;
+        (*out)[0].base = root[0].base;
+        (*out)[0].rel = (root[0].rel * s.ratio * (s.whole ? flatLength(c) : 1)) / lap;
+      }
     } else if (s.kind == mc::cells::Step::Tap) {
       const Cell* m = meter();
       Clock under;
@@ -643,7 +653,11 @@ class Planner {
       *out = times(under, (s.name == "beat" ? 1 / m->perBeat : 1) * s.ratio);
     } else return false;
     // (loop=: laps, a k-step braid moving at k steps a lap, time.md)
-    if (s.whole) *out = times(*out, flatLength(c));
+    if (s.whole) {
+      const Seg kept = out->size() == 1 ? (*out)[0] : Seg{};
+      *out = times(*out, flatLength(c));
+      if (s.kind == mc::cells::Step::Driven && kept.base > 0) (*out)[0].base = kept.base, (*out)[0].rel = kept.rel;
+    }
     if (c.laps) cut(out, c.laps * flatLength(c));
     for (const Seg& g : *out)
       if (!(g.rate > 0)) return false;
@@ -1138,7 +1152,10 @@ class Planner {
       for (long k = static_cast<long>(std::floor(sLo / l.length)) - 1; k * l.length < sEnd; k++)
         for (const Step& s : l.steps) {
           if (s.rest || k * l.length + s.at < g.s0 - TIME_SLACK) continue;
-          const double at = g.t0 + (k * l.length + s.at - g.s0) / g.rate;
+          // (on a clock driven from a steady root, placed as cells places it: the step over the rate to the root, over
+          // the root's steps a second)
+          const bool rooted = g.base > 0 && g.t0 == 0 && g.s0 == 0;
+          const double at = rooted ? (k * l.length + s.at) / g.rel / g.base : g.t0 + (k * l.length + s.at - g.s0) / g.rate;
           if (at < lo - TIME_SLACK || at >= hi - TIME_SLACK) continue;
           if (s.chance < 0 && s.options.empty()) {
             note(t, s, at, g.rate, out);
@@ -1166,6 +1183,9 @@ class Planner {
         n.dur = s.len / rate;
         const Cell* voice = s.voice ? s.voice : t.voice;
         if (!voice) return;
+        // (a oneshot voice: a hit as long as its envelope's attack and decay, whatever its step: realize.ts)
+        if (voice->oneshot && voice->hasEnv)
+          if (const Cell* e = find(voice->env.name); e && e->map == "adsr" && e->braid.size() == 4) n.dur = e->braid[0].value + e->braid[1].value;
         n.voice = voice->name;
         n.hasValue = true;
         if (s.voice) {
@@ -1350,8 +1370,12 @@ class Planner {
     const double period = l.length;
     // (a loop on a rate counted as cells counts it, its laps a second times its steps a lap: the same rounding)
     const bool laps = c.step.whole && c.step.kind == mc::cells::Step::Rate;
-    auto at = [&](double k) { return laps ? k / period / c.step.perSecond : g.t0 + (k - g.s0) / g.rate; };
-    auto stepAt = [&](double t) { return laps ? std::max(0.0, t) * c.step.perSecond * period : g.s0 + (std::max(0.0, t) - g.t0) * g.rate; };
+    // (a clock driven from a steady root, as cells counts it: the root's steps, times the rate to it)
+    const bool rooted = !laps && g.base > 0 && g.t0 == 0 && g.s0 == 0;
+    auto at = [&](double k) { return laps ? k / period / c.step.perSecond : rooted ? k / g.rel / g.base : g.t0 + (k - g.s0) / g.rate; };
+    auto stepAt = [&](double t) {
+      return laps ? std::max(0.0, t) * c.step.perSecond * period : rooted ? std::max(0.0, t) * g.base * g.rel : g.s0 + (std::max(0.0, t) - g.t0) * g.rate;
+    };
     auto lapOf = [&](double k) { return std::floor((k + SERIES_EPS) / period); };
     const double c0 = stepAt(from), c1 = stepAt(to);
     // the value at step k: between the step before and the step after (laps wrap; with edge, the last holds)
@@ -1407,8 +1431,12 @@ class Planner {
     const double period = l.length;
     // (a loop on a rate counted as cells counts it, its laps a second times its steps a lap: the same rounding)
     const bool laps = c.step.whole && c.step.kind == mc::cells::Step::Rate;
-    auto at = [&](double k) { return laps ? k / period / c.step.perSecond : g.t0 + (k - g.s0) / g.rate; };
-    auto stepAt = [&](double t) { return laps ? std::max(0.0, t) * c.step.perSecond * period : g.s0 + (std::max(0.0, t) - g.t0) * g.rate; };
+    // (a clock driven from a steady root, as cells counts it: the root's steps, times the rate to it)
+    const bool rooted = !laps && g.base > 0 && g.t0 == 0 && g.s0 == 0;
+    auto at = [&](double k) { return laps ? k / period / c.step.perSecond : rooted ? k / g.rel / g.base : g.t0 + (k - g.s0) / g.rate; };
+    auto stepAt = [&](double t) {
+      return laps ? std::max(0.0, t) * c.step.perSecond * period : rooted ? std::max(0.0, t) * g.base * g.rel : g.s0 + (std::max(0.0, t) - g.t0) * g.rate;
+    };
     auto lapOf = [&](double k) { return std::floor((k + SERIES_EPS) / period); };
     const double c0 = stepAt(from), c1 = stepAt(to);
     if (c.map == "lin") return ramp(c, l, from, to, false, out);

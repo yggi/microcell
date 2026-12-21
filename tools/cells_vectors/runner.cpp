@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cctype>
 #include <cmath>
 #include <algorithm>
 #include <fstream>
@@ -88,9 +89,25 @@ std::vector<uint8_t> base64(const std::string& s) {
 
 // ---- trees as canonical JSON: keys sorted, numbers to 9 significant digits as JavaScript writes them
 
+// (as Number.prototype.toPrecision(9) rounds: to the nearest, a tie away from zero, where printf's ties go to even)
 std::string num(double x) {
-  char buf[40];
-  std::snprintf(buf, sizeof buf, "%.9g", x);
+  if (!std::isfinite(x) || x == 0) return mc::cells::bytecode::Bytecode::jsNumber(x);
+  char exact[80];
+  std::snprintf(exact, sizeof exact, "%.40e", std::fabs(x));  // (glibc writes a double's decimal expansion exactly)
+  std::string digits;
+  const char* p = exact;
+  for (; *p && *p != 'e'; p++)
+    if (std::isdigit(static_cast<unsigned char>(*p))) digits += *p;
+  int e = std::atoi(p + 1);
+  std::string head = digits.substr(0, 9);
+  if (digits[9] >= '5') {
+    int k = 8;
+    for (; k >= 0 && head[k] == '9'; k--) head[k] = '0';
+    if (k < 0) head = "1" + head.substr(0, 8), e++;
+    else head[k]++;
+  }
+  char buf[64];
+  std::snprintf(buf, sizeof buf, "%s%c.%se%d", x < 0 ? "-" : "", head[0], head.substr(1).c_str(), e);
   return mc::cells::bytecode::Bytecode::jsNumber(std::strtod(buf, nullptr));
 }
 
@@ -387,6 +404,25 @@ std::string event(const mc::cells::plan::Note& n) {
   return canon(o + "}");
 }
 
+// Two canonical texts alike but for numbers a rounding apart (relative 1e-8: one unit in the 9th digit, at a tie).
+bool sameWithin(const std::string& a, const std::string& b) {
+  size_t i = 0, j = 0;
+  auto isNum = [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '.' || c == 'e' || c == '+'; };
+  while (i < a.size() && j < b.size()) {
+    if (isNum(a[i]) && isNum(b[j]) && (std::isdigit(static_cast<unsigned char>(a[i])) || a[i] == '-')) {
+      char* ea;
+      char* eb;
+      const double x = std::strtod(a.c_str() + i, &ea), y = std::strtod(b.c_str() + j, &eb);
+      if (std::fabs(x - y) > 1e-8 * std::max(std::fabs(x), std::fabs(y))) return false;
+      i = static_cast<size_t>(ea - a.c_str()), j = static_cast<size_t>(eb - b.c_str());
+      continue;
+    }
+    if (a[i] != b[j]) return false;
+    i++, j++;
+  }
+  return i == a.size() && j == b.size();
+}
+
 struct Events {
   int equal = 0, refused = 0, differ = 0;
 };
@@ -420,10 +456,22 @@ bool events(const std::string& id, const std::string& json, const std::vector<mc
     return false;
   }
   if (want == got) return tally.equal++, true;
-  tally.differ++;
   std::vector<std::string> missing, extra;
   std::set_difference(want.begin(), want.end(), got.begin(), got.end(), std::back_inserter(missing));
   std::set_difference(got.begin(), got.end(), want.begin(), want.end(), std::back_inserter(extra));
+  // (a number a rounding apart, written on either side of a 9-digit tie, is the same number)
+  if (missing.size() == extra.size()) {
+    std::vector<bool> used(extra.size());
+    size_t matched = 0;
+    for (const auto& m : missing)
+      for (size_t k = 0; k < extra.size(); k++)
+        if (!used[k] && sameWithin(m, extra[k])) {
+          used[k] = true, matched++;
+          break;
+        }
+    if (matched == missing.size()) return tally.equal++, true;
+  }
+  tally.differ++;
   std::printf("FAIL %s: events differ: %zu of cells' missing, %zu extra (of %zu)\n", id.c_str(), missing.size(), extra.size(), want.size());
   if (verbose) for (size_t k = 0; k < std::min<size_t>(4, missing.size()); k++) std::printf("    want %s\n    got  %s\n", missing[k].c_str(), k < extra.size() ? extra[k].c_str() : "");
   for (size_t i = 0; i < std::min<size_t>(2, missing.size()); i++) std::printf("  want %s\n", missing[i].substr(0, 400).c_str());

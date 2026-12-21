@@ -741,11 +741,19 @@ class Parser {
   void param(Cell& c, const std::string& key) {
     const At* a = peek();
     if (!a) { fail("Expected a value after " + key + "="); return; }
-    // a time driven by a cell: delaytime=&time
+    // a time driven by a cell: delaytime=&time, times its chain, &bar*4/3
     if (a->t->kind == Token::Name && key == "delaytime") {
       Step st;
       st.kind = Step::Driven;
       ref(&st.driver);
+      while ((isMark(peek(), "*") || isMark(peek(), "/")) && touching(&line_->tokens[i_ - 1], peek())) {
+        const char op = peek()->spelled[0];
+        i_++;
+        double v;
+        if (!number(&v) || !(v > 0)) { fail("a positive number after * or /"); return; }
+        st.chain.emplace_back(op, v);
+        st.ratio = op == '*' ? st.ratio * v : st.ratio / v;
+      }
       c.paramClocks.emplace_back(key, st);
       return;
     }

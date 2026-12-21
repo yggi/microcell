@@ -108,6 +108,7 @@ template <typename T>
 using HotVector = std::vector<T, Hot<T>>;
 
 #if MC_CELLS_FAST
+constexpr long BEND_CHUNK = 256;  // a bent note's frames between two steps found from its pitch line (fast build)
 constexpr double FAST_TAIL = 2.8;  // a release's lengths a board plays (its time constant a third of one: e^-8.4)
 #endif
 constexpr int BLOCK = 32;           // frames between a filter's coefficients
@@ -307,6 +308,9 @@ inline float fromTable(TableSample v) { return static_cast<float>(v) * TABLE_UNI
 
 struct Wave {
   std::vector<HotVector<TableSample>> tables;
+  // (MC_CELLS_FAST: a wave of one level, a sine, kept in float as well: FM reads it to drive a carrier thousands of Hz
+  // across, where 16 bits' error is heard at -56 dB; 8 KB)
+  std::vector<float> fine;
 };
 
 inline const std::vector<double>& sines() {
@@ -356,6 +360,10 @@ inline Wave waveOf(const std::vector<double>& real, const std::vector<double>& i
     f[0] = static_cast<TableSample>(bits);
     for (int i = 0; i < size; i++) f[i + 1] = toTable(raw[l][static_cast<size_t>(i) * (TABLE / size)] * scale);
     w.tables.push_back(std::move(f));
+  }
+  if (MC_CELLS_FAST && raw.size() == 1) {
+    w.fine.resize(TABLE);
+    for (int i = 0; i < TABLE; i++) w.fine[i] = static_cast<float>(raw[0][i] * scale);
   }
   return w;
 }
@@ -1371,7 +1379,9 @@ class Synth {
       const double i = std::floor(p);
       const double frac = p - i;
       const long k = static_cast<long>(i);
-      const double s0 = fromTable(table[((k % N) + N) % N]), s1 = fromTable(table[(((k + 1) % N) + N) % N]);
+      const long k0 = ((k % N) + N) % N, k1 = (((k + 1) % N) + N) % N;
+      const double s0 = m.wave->fine.empty() ? fromTable(table[k0]) : m.wave->fine[k0];
+      const double s1 = m.wave->fine.empty() ? fromTable(table[k1]) : m.wave->fine[k1];
       y = s0 + (s1 - s0) * frac;
     }
     m.phase += hz / rate;
@@ -1612,21 +1622,41 @@ class Synth {
         n.phaseLow = static_cast<uint32_t>(low);
       }
     } else {
-      // (a pitch moving by semitones moves its frequency by a constant ratio a frame: drawn so, it is exact between corners)
+      // (a pitch moving by semitones: its step found every BEND_CHUNK frames from the line and drawn straight between,
+      // less the bow of a curve over its chord, in 32.32 fixed point with the phase's lower bits: a float step
+      // multiplied by a ratio a hair from 1 a frame drifts within a second; its table found again each chunk)
       const float sa = lineAt(n.semisLines, &n.semisAt, a), sb = one ? sa : lineAt(n.semisLines, &n.semisAt, b - 1);
-      const float up = std::exp2(sa * (1 / 12.0f));
-      const TableSample* table = fastTable(wave, static_cast<float>(n.freq) * up);
-      use(table);
-      float inc = n.inc * up * bendRatio_;
-      const float ratio = one ? 1.0f : std::exp2((sb - sa) * (1 / 12.0f) * perFrame);
-      for (long f = a; f < b; f++) {
-        if (table) {
-          const float y = sample(table);
-          l[f] += static_cast<real>(y * toLeft);
-          if (r) r[f] += static_cast<real>(y * right);
+      const float slope = one ? 0.0f : (sb - sa) * perFrame;
+      auto semisAt = [&](long f) { return sa + slope * static_cast<float>(f - a); };
+      auto stepOf = [&](float semis) {
+        return static_cast<int64_t>(std::min(n.inc * std::exp2(semis * (1 / 12.0f)) * bendRatio_ * 4294967296.0f, 4.6e18f));
+      };
+      uint64_t ph = (static_cast<uint64_t>(phase) << 32) | n.phaseLow;
+      float s0 = sa;
+      int64_t inc0 = stepOf(s0);
+      for (long c = a; c < b;) {
+        const long e = std::min(b, c + BEND_CHUNK);
+        const float s1 = semisAt(e);
+        const int64_t inc1 = stepOf(s1);
+        const TableSample* table = fastTable(wave, static_cast<float>(n.freq) * std::exp2((s0 + s1) * (1 / 24.0f)) * bendRatio_);
+        use(table);
+        // (the exponential's mean over the chunk is (e^x - 1)/x of its start, the chord's (1 + e^x)/2: x^2/12 apart)
+        const float x = (s1 - s0) * (0.69314718f / 12);
+        int64_t inc = inc0 - static_cast<int64_t>(static_cast<float>(inc0) * x * x * (1 / 12.0f) * (1 + x / 2));
+        const int64_t d = (inc1 - inc0) / (e - c);
+        for (long f = c; f < e; f++) {
+          phase = static_cast<uint32_t>(ph >> 32);
+          if (table) {
+            const float y = sample(table);
+            l[f] += static_cast<real>(y * toLeft);
+            if (r) r[f] += static_cast<real>(y * right);
+          }
+          ph += static_cast<uint64_t>(inc), inc += d, amp += dA;
         }
-        phase += static_cast<uint32_t>(inc), inc *= ratio, amp += dA;
+        inc0 = inc1, s0 = s1, c = e;
       }
+      phase = static_cast<uint32_t>(ph >> 32);
+      n.phaseLow = static_cast<uint32_t>(ph);
     }
     n.phase32 = phase;
   }
@@ -1671,13 +1701,15 @@ class Synth {
           if (n.semis) hz *= std::pow(2.0, n.semis->at(t) / 12);
           if (n.fm) hz += swing(*n.fm, t, rate_);
           if (n.cents) hz *= std::pow(2.0, n.cents->at(t) / 1200);
-          const TableSample* table = tableFor(n.wave ? *n.wave : *wave_, hz, rate_);
+          const Wave& w = n.wave ? *n.wave : *wave_;
+          const TableSample* table = tableFor(w, hz, rate_);
           if (table) {
             const long N = 1L << tableBits(table);
             const double p = n.phase * static_cast<double>(N);
             const long i = static_cast<long>(std::floor(p));
             const double frac = p - static_cast<double>(i);
-            const double s0 = fromTable(table[i % N]), s1 = fromTable(table[(i + 1) % N]);
+            const double s0 = w.fine.empty() ? fromTable(table[i % N]) : w.fine[i % N];
+            const double s1 = w.fine.empty() ? fromTable(table[(i + 1) % N]) : w.fine[(i + 1) % N];
             s = s0 + (s1 - s0) * frac;
           } else s = 0;
           n.phase += hz / rate_;
