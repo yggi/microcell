@@ -211,17 +211,20 @@ struct LiveResult {
   uint64_t renderUs = 0, layUs = 0;
   uint32_t worstBlockUs = 0;
   float share = 0, layShare = 0;  // core 1's, core 0's
+  bool stereo = false;
+  size_t midi = 0;  // MIDI messages sent
 };
 
 // One piece played live. Core 0 calls `lay()` until `done()`; core 1 calls `play()`.
 class Live {
  public:
-  bool begin(const Piece& p, LiveResult* r) {
+  bool begin(const Piece& p, LiveResult* r, bool stereo = false) {
     r->piece = &p;
+    r->stereo = stereo;
     if (!b_.read(p.bytecode, p.size)) return r->why = b_.error(), false;
     if (!parser_.parse(b_)) return r->why = parser_.error(), false;
     if (!score_.begin(parser_.cells, RATE)) return r->why = score_.error(), false;
-    if (!stage_.begin(parser_.cells, score_.voices(), &score_.keys(), RATE)) return r->why = stage_.error(), false;
+    if (!stage_.begin(parser_.cells, score_.voices(), &score_.keys(), RATE, stereo)) return r->why = stage_.error(), false;
     r->voices = score_.voices().size();
     at_.store(0);
     done_.store(false);
@@ -243,7 +246,8 @@ class Live {
   // waits that long.
   template <typename Clock, typename Wait>
   void play(double seconds, Clock clock, Wait wait, LiveResult* r) {
-    static float out[BLOCK];
+    static float out[BLOCK], outR[BLOCK];
+    size_t midi = 0;
     const long frames = static_cast<long>(seconds * RATE);
     const int64_t t0 = clock();
     for (long f = 0; f < frames; f += BLOCK) {
@@ -251,7 +255,7 @@ class Live {
       const int64_t now = clock();
       if (now < due) wait(due - now);
       const int64_t a = clock();
-      stage_.render(q_, out, BLOCK);
+      stage_.render(q_, out, outR, BLOCK, [&](const mc::cells::live::Message&) { midi++; });
       const int64_t us = clock() - a;
       at_.store(stage_.position(), std::memory_order_release);
       r->renderUs += static_cast<uint64_t>(us);
@@ -262,6 +266,7 @@ class Live {
     r->seconds = seconds;
     r->pressed = stage_.pressed();
     r->late = stage_.late();
+    r->midi = midi;
     r->share = static_cast<float>(r->renderUs / (seconds * 1e6));
     r->ok = true;
   }
@@ -286,15 +291,16 @@ class Live {
 };
 
 inline int liveLine(char* out, size_t n, const LiveResult& r) {
-  if (!r.ok) return std::snprintf(out, n, "%-12s refused: %s", r.piece->id, r.why.c_str());
-  return std::snprintf(out, n, "%-12s core 1 %6.2f%%  core 0 %6.3f%%  (%zu voices, %4zu notes, %zu late; %zu sounding at most, %zu cues queued at most; the worst block %lu us of %lu)",
-                       r.piece->id, r.share * 100, r.layShare * 100, r.voices, r.pressed, r.late, r.most, r.deepest, static_cast<unsigned long>(r.worstBlockUs),
+  if (!r.ok) return std::snprintf(out, n, "%-12s %-6s refused: %s", r.piece->id, r.stereo ? "stereo" : "mono", r.why.c_str());
+  return std::snprintf(out, n, "%-12s %-6s core 1 %6.2f%%  core 0 %6.3f%%  (%zu voices, %4zu notes, %zu late, %zu MIDI messages; %zu sounding at most, %zu cues queued at most; the worst block %lu us of %lu)",
+                       r.piece->id, r.stereo ? "stereo" : "mono", r.share * 100, r.layShare * 100, r.voices, r.pressed, r.late, r.midi, r.most, r.deepest, static_cast<unsigned long>(r.worstBlockUs),
                        static_cast<unsigned long>(BLOCK * 1000000L / RATE));
 }
 
-inline const char* LIVE_HEAD = "piece        played live: the planner on core 0 a window ahead, the renderer on core 1 in blocks of 64, paced to the clock";
+inline const char* LIVE_HEAD = "piece        played live, mono then stereo: the planner on core 0 a window ahead, the renderer on core 1 in blocks of 64, paced to the clock";
 
 struct LiveSummary {
+  const char* what = "live";
   const LiveResult* worst = nullptr;
   int played = 0, refused = 0;
   size_t late = 0;
@@ -305,8 +311,8 @@ struct LiveSummary {
     if (!worst || r.share > worst->share) worst = &r;
   }
   int text(char* out, size_t n) const {
-    if (!worst) return std::snprintf(out, n, "live: nothing played (%d refused)", refused);
-    return std::snprintf(out, n, "live: %.2f%% of core 1 for %s, the heaviest of %d played (%d refused); %zu notes late: %s", worst->share * 100, worst->piece->id, played,
+    if (!worst) return std::snprintf(out, n, "%s: nothing played (%d refused)", what, refused);
+    return std::snprintf(out, n, "%s: %.2f%% of core 1 for %s, the heaviest of %d played (%d refused); %zu notes late: %s", what, worst->share * 100, worst->piece->id, played,
                          refused, late, late == 0 ? "PASS" : "FAIL");
   }
 };

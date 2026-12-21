@@ -394,7 +394,39 @@ constexpr double WITHIN = -80;
 
 struct Played {
   int equal = 0, refused = 0, differ = 0, heard = 0, off = 0;
+  int midiPieces = 0, midiNotes = 0, midiOff = 0;
 };
+
+// The MIDI a stage sent, as the notes it struck (each port, channel, key, velocity, its channel's bend, its frames on
+// and off; -1: still held), sorted: what pieces.ts writes of cells' own.
+struct Wire {
+  std::vector<std::vector<long>> notes;
+  std::map<long, size_t> open;  // port|channel|key: its note
+  std::map<long, long> bend;    // port|channel
+  void operator()(const mc::cells::live::Message& m) {
+    const long ch = (m.port << 4) | (m.data[0] & 15), key = (ch << 7) | m.data[1];
+    const int kind = m.data[0] & 0xf0;
+    if (kind == 0xe0) bend[ch] = m.data[1] | (m.data[2] << 7);
+    else if (kind == 0x90) {
+      open[key] = notes.size();
+      notes.push_back({m.port, (m.data[0] & 15) + 1, m.data[1], m.data[2], bend.count(ch) ? bend[ch] : 8192, m.frame, -1});
+    } else if (kind == 0x80 && open.count(key)) {
+      notes[open[key]][6] = m.frame;
+      open.erase(key);
+    }
+  }
+};
+
+std::string midiText(std::vector<std::vector<long>> notes) {
+  std::sort(notes.begin(), notes.end());
+  std::string o = "[";
+  for (size_t i = 0; i < notes.size(); i++) {
+    o += i ? ",[" : "[";
+    for (size_t k = 0; k < notes[i].size(); k++) o += (k ? "," : "") + std::to_string(notes[i][k]);
+    o += "]";
+  }
+  return o + "]";
+}
 
 constexpr double LIVE_SECONDS = 10;  // pieces.ts renders as long
 
@@ -407,7 +439,8 @@ bool live(const std::string& id, const std::vector<mc::cells::Cell>& cells, Play
     std::printf("FAIL %s: the score refuses it: %s\n", id.c_str(), score.error().c_str());
     return false;
   }
-  if (!stage.begin(cells, score.voices(), &score.keys()) || !all.begin(cells, whole.voices(), &whole.keys())) {
+  // (both channels: the left is what a mono stage plays, sample for sample)
+  if (!stage.begin(cells, score.voices(), &score.keys(), 48000, true) || !all.begin(cells, whole.voices(), &whole.keys(), 48000, true)) {
     // (every example of profile 1 or less plays: one the stage refuses fails the run)
     tally.refused++;
     std::printf("FAIL %s: the live stage refuses it: %s\n", id.c_str(), stage.error().c_str());
@@ -420,14 +453,15 @@ bool live(const std::string& id, const std::vector<mc::cells::Cell>& cells, Play
     Cue c;
     while (qa.pop(&c)) all.press(c);
   }
-  std::vector<float> a(frames), b(BLOCK);
+  std::vector<float> a(frames), ar(frames), b(BLOCK), br(BLOCK);
   long first = -1;
+  Wire wire;
   for (long f = 0; f < frames; f += BLOCK) {
     score.fill(q, stage.position());
-    stage.render(q, a.data() + f, BLOCK);
-    all.render(qa, b.data(), BLOCK);
+    stage.render(q, a.data() + f, ar.data() + f, BLOCK, wire);
+    all.render(qa, b.data(), br.data(), BLOCK, [](const Message&) {});
     for (long k = 0; k < BLOCK && first < 0; k++)
-      if (a[f + k] != b[k]) first = f + k;
+      if (a[f + k] != b[k] || ar[f + k] != br[k]) first = f + k;
   }
   // (and as cells' own player plays it, where run.sh had cells render the pieces: tools/cells_vectors/pieces.ts)
   if (const char* folder = std::getenv("CELLS_PIECES")) {
@@ -436,18 +470,42 @@ bool live(const std::string& id, const std::vector<mc::cells::Cell>& cells, Play
       std::printf("FAIL %s: cells' render of the piece is %zu bytes, not %ld seconds\n", id.c_str(), raw.size(), static_cast<long>(LIVE_SECONDS));
       return tally.off++, false;
     }
-    std::vector<float> want(static_cast<size_t>(frames));
-    std::memcpy(want.data(), raw.data(), raw.size());
-    double e = 0, r = 0;
-    for (long k = 0; k < frames; k++) {
-      const double d = static_cast<double>(a[k]) - want[k];
-      e += d * d;
-      r += static_cast<double>(want[k]) * want[k];
+    // each channel, the difference's energy under the reference's
+    double db = -300;
+    for (int side = 0; side < 2; side++) {
+      const std::string data = side ? slurp(std::string(folder) + "/" + id + ".right.f32") : raw;
+      if (data.size() != raw.size()) {
+        std::printf("FAIL %s: cells' right channel is %zu bytes\n", id.c_str(), data.size());
+        return tally.off++, false;
+      }
+      std::vector<float> want(static_cast<size_t>(frames));
+      std::memcpy(want.data(), data.data(), data.size());
+      const std::vector<float>& got = side ? ar : a;
+      double e = 0, r = 0;
+      for (long k = 0; k < frames; k++) {
+        const double d = static_cast<double>(got[k]) - want[k];
+        e += d * d;
+        r += static_cast<double>(want[k]) * want[k];
+      }
+      db = std::max(db, r > 0 ? 10 * std::log10(std::max(e, 1e-300) / r) : (e > 0 ? 0 : -300));
     }
-    const double db = r > 0 ? 10 * std::log10(std::max(e, 1e-300) / r) : (e > 0 ? 0 : -300);
-    if (verbose || db > WITHIN) std::printf("  %s %s: played live, %.1f dB of cells' player\n", db <= WITHIN ? "live" : "LIVE OFF", id.c_str(), db);
+    if (verbose || db > WITHIN) std::printf("  %s %s: played live, %.1f dB of cells' player (the further of its two channels)\n", db <= WITHIN ? "live" : "LIVE OFF", id.c_str(), db);
     if (db > WITHIN) return tally.off++, false;
     tally.heard++;
+    // its MIDI, as cells sends it (a note on at 10 s still sounding: held, as cells' list has it)
+    std::string want_midi = slurp(std::string(folder) + "/" + id + ".midi.json");
+    while (!want_midi.empty() && (want_midi.back() == '\n')) want_midi.pop_back();
+    for (auto& n : wire.notes)
+      if (n[6] >= frames) n[6] = -1;
+    const std::string got_midi = midiText(wire.notes);
+    if (!wire.notes.empty() || want_midi != "[]") tally.midiPieces++, tally.midiNotes += static_cast<int>(wire.notes.size());
+    if (got_midi != want_midi) {
+      size_t i = 0;
+      while (i < got_midi.size() && i < want_midi.size() && got_midi[i] == want_midi[i]) i++;
+      const size_t from = i > 60 ? i - 60 : 0;
+      std::printf("FAIL %s: its MIDI differs from cells' from byte %zu:\n  got  ...%s\n  want ...%s\n", id.c_str(), i, got_midi.substr(from, 160).c_str(), want_midi.substr(from, 160).c_str());
+      return tally.midiOff++, false;
+    }
   }
   if (first < 0 && stage.late() == 0 && stage.pressed() == all.pressed()) return tally.equal++, true;
   tally.differ++;
@@ -634,6 +692,7 @@ int main(int argc, char** argv) {
               steppedTrees, profiles[0][0] + profiles[0][1], EVENT_SECONDS, plays.equal, plays.refused, plays.differ);
   std::printf("played live (#63), the planner a window ahead of the renderer, over %g s: %d sample for sample as pressed whole, %d refused, %d differ; %d within %.0f dB of cells' player, %d further off%s\n",
               LIVE_SECONDS, played.equal, played.refused, played.differ, played.heard, WITHIN, played.off, std::getenv("CELLS_PIECES") ? "" : " (not rendered: CELLS_PIECES)");
+  std::printf("their MIDI (map=midi), as cells sends it: %d pieces, %d notes; %d differ\n", played.midiPieces, played.midiNotes, played.midiOff);
   std::printf("renders within %.0f dB of cells': %d of %d instruments; %d refused (a form the renderer doesn't play yet), %d further off, %d not checked (vectors from before cells' PR #1198)\n", WITHIN, renders.within, renders.tried, renders.refused, renders.off, renders.unchecked);
   std::printf("%zu vectors, %d failed; %zu tokens from %zu bytes, %zu opcodes in use\n", vectors.size(), failed, tokens, bytes, ops.size());
   return failed || renders.off ? 1 : 0;

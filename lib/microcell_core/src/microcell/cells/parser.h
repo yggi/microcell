@@ -450,14 +450,20 @@ class Parser {
       c.map = a->spelled;
       i_++;
       if (c.map == "midi") {
-        // map=midi, map=midi(10): a channel, port 1 (a port and a channel, midi(2, 10), aren't read yet)
+        // map=midi, map=midi(10): a channel, port 1; map=midi(10, 2): channel 10 on output slot 2
         c.midiPort = 1;
         if (isMark(peek(), "(") && touching(a, peek())) {
           i_++;
-          double ch;
-          if (!number(&ch) || !isMark(peek(), ")")) { fail("map=midi(channel): a channel, 1 to 16"); return; }
+          double ch, port = 1;
+          if (!number(&ch)) { fail("map=midi(channel): a channel, 1 to 16"); return; }
+          if (isMark(peek(), ",")) {
+            i_++;
+            if (!number(&port)) { fail("map=midi(channel, slot): an output slot, 1 to 16"); return; }
+          }
+          if (!isMark(peek(), ")")) { fail("map=midi(channel, slot): a channel and an output slot, 1 to 16"); return; }
           i_++;
           c.midiChannel = static_cast<int>(ch);
+          c.midiPort = static_cast<int>(port);
         }
       }
       return;

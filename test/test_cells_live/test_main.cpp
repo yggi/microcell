@@ -31,6 +31,17 @@ const std::vector<uint8_t> NOISE_AND_STAIRS = {
     0xdc, 0x0b, 0x59, 0x3f, 0x01, 0xbf, 0x56, 0xd7, 0xad, 0xa9, 0x0c, 0xad, 0x29, 0x05, 0x01, 0xc0, 0x5a, 0x24, 0x6e, 0x01, 0xc1,
     0x56, 0xeb, 0x06, 0xbd, 0x8b, 0x3e, 0x8a, 0xbd, 0x8b, 0xc0, 0x8b, 0x28, 0x05, 0x07};
 
+// &a step=4 0 0 7 ~
+// &b step=4 ~ 0 ~ ~
+// &v s=sine loop=445 pan=.2
+// &m map=midi(2) [&a * &v * .25, &b * &v]
+// &o map=sample [&a * &v]
+const std::vector<uint8_t> MIDI_AND_PAN = {
+    0x43, 0x45, 0x4c, 0x42, 0x01, 0xdd, 0xf9, 0xeb, 0xeb, 0x05, 0x01, 0x00, 0x05, 0x01, 0x61, 0x01, 0x62, 0x01, 0x76, 0x01, 0x6d,
+    0x01, 0x6f, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd, 0x55, 0xb1, 0xad, 0xad, 0xb4, 0x19, 0x01, 0xbe, 0x55, 0xb1, 0x99, 0xad, 0x99,
+    0x19, 0x01, 0xbf, 0x58, 0xe5, 0x5a, 0xa4, 0xbd, 0x03, 0x7c, 0x28, 0x02, 0x01, 0xc0, 0x56, 0x21, 0xf3, 0x01, 0x08, 0x2f, 0x89,
+    0x06, 0xbd, 0x8b, 0xbf, 0x8b, 0x29, 0x19, 0x8a, 0xbe, 0x8b, 0x3f, 0x07, 0x01, 0xc1, 0x56, 0xeb, 0x06, 0xbd, 0x8b, 0x3f, 0x07};
+
 constexpr long SECONDS = 3, FRAMES = SECONDS * 48000, BLOCK = 64;
 
 struct Piece {
@@ -166,6 +177,89 @@ void test_a_noise_of_no_seed_and_a_braid_as_its_wave() {
   TEST_ASSERT_EQUAL(2, score.voices().size());
 }
 
+// Its MIDI card's notes as messages at their frames: 445 Hz is A4 and 19.6 cents, so a bend goes first on the
+// channel; &a's velocity from its gain there (.25: 64), &b's 127. Where &b strikes the key &a strikes at the same
+// frame, the key is let go before it is struck again, and the earlier note's own off is not sent. Silenced, every
+// key still held is let go.
+void test_its_midi_card_sends_notes_at_their_frames() {
+  bytecode::Bytecode b;
+  Parser p;
+  TEST_ASSERT_TRUE(b.read(MIDI_AND_PAN.data(), MIDI_AND_PAN.size()) && p.parse(b));
+  live::Score score;
+  live::Stage stage;
+  TEST_ASSERT_TRUE_MESSAGE(score.begin(p.cells), score.error().c_str());
+  TEST_ASSERT_TRUE_MESSAGE(stage.begin(p.cells, score.voices(), &score.keys()), stage.error().c_str());
+  live::Cues q;
+  std::vector<live::Message> sent;
+  auto midi = [&](const live::Message& m) { sent.push_back(m); };
+  std::vector<float> a(BLOCK);
+  for (long f = 0; f < 30000; f += BLOCK) {  // (3 steps: frames 0, 12000, 24000; the last off at 36000 not reached)
+    score.fill(q, stage.position());
+    stage.render(q, a.data(), BLOCK, midi);
+  }
+  TEST_ASSERT_TRUE(sent.size() >= 2);
+  TEST_ASSERT_EQUAL(0, sent[0].frame);
+  TEST_ASSERT_EQUAL_HEX8(0xe1, sent[0].data[0]);  // a bend on channel 2
+  const int bend = sent[0].data[1] | (sent[0].data[2] << 7);
+  TEST_ASSERT_EQUAL(8192 + 801, bend);  // (19.56 cents of 200, of 8192: 801.3)
+  TEST_ASSERT_EQUAL_HEX8(0x91, sent[1].data[0]);
+  TEST_ASSERT_EQUAL(69, sent[1].data[1]);
+  TEST_ASSERT_EQUAL(64, sent[1].data[2]);
+  // at 12000: &a's first note off, then &a's and &b's on the same key, the second letting the first go
+  std::vector<int> at12;
+  for (const auto& m : sent)
+    if (m.frame == 12000) at12.push_back(m.data[0]);
+  TEST_ASSERT_EQUAL(4, at12.size());
+  TEST_ASSERT_EQUAL_HEX8(0x81, at12[0]);
+  TEST_ASSERT_EQUAL_HEX8(0x91, at12[1]);
+  TEST_ASSERT_EQUAL_HEX8(0x81, at12[2]);
+  TEST_ASSERT_EQUAL_HEX8(0x91, at12[3]);
+  // at 24000: one off for key 69 (&b's; &a's second was let go already), and &a's 7 struck (key 76, the bend kept)
+  int offs = 0, ons = 0;
+  for (const auto& m : sent)
+    if (m.frame == 24000) {
+      if ((m.data[0] & 0xf0) == 0x80) offs++, TEST_ASSERT_EQUAL(69, m.data[1]);
+      if ((m.data[0] & 0xf0) == 0x90) ons++, TEST_ASSERT_EQUAL(76, m.data[1]);
+      TEST_ASSERT_NOT_EQUAL(0xe1, m.data[0]);
+    }
+  TEST_ASSERT_EQUAL(1, offs);
+  TEST_ASSERT_EQUAL(1, ons);
+  sent.clear();
+  stage.silence(midi);
+  TEST_ASSERT_EQUAL(1, sent.size());  // key 76, held past the last block
+  TEST_ASSERT_EQUAL_HEX8(0x81, sent[0].data[0]);
+  TEST_ASSERT_EQUAL(76, sent[0].data[1]);
+}
+
+// Begun stereo, a stage plays its left as a mono one does, sample for sample, and its right too: a voice of pan=.2
+// louder on the left.
+void test_stereo_keeps_the_left_and_adds_the_right() {
+  bytecode::Bytecode b;
+  Parser p;
+  TEST_ASSERT_TRUE(b.read(MIDI_AND_PAN.data(), MIDI_AND_PAN.size()) && p.parse(b));
+  live::Score s1, s2;
+  live::Stage mono, both;
+  TEST_ASSERT_TRUE(s1.begin(p.cells) && s2.begin(p.cells));
+  TEST_ASSERT_TRUE(mono.begin(p.cells, s1.voices(), &s1.keys()));
+  TEST_ASSERT_TRUE(both.begin(p.cells, s2.voices(), &s2.keys(), 48000, true));
+  live::Cues q1, q2;
+  std::vector<float> m(BLOCK), l(BLOCK), r(BLOCK);
+  double left = 0, right = 0;
+  auto none = [](const live::Message&) {};
+  for (long f = 0; f < 48000; f += BLOCK) {
+    s1.fill(q1, mono.position());
+    s2.fill(q2, both.position());
+    mono.render(q1, m.data(), BLOCK);
+    both.render(q2, l.data(), r.data(), BLOCK, none);
+    for (long k = 0; k < BLOCK; k++) {
+      TEST_ASSERT_EQUAL_FLOAT(m[k], l[k]);
+      left += l[k] * l[k], right += r[k] * r[k];
+    }
+  }
+  TEST_ASSERT_TRUE(right > 0);
+  TEST_ASSERT_TRUE(left > 2 * right);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_the_queue_keeps_order_and_refuses_when_full);
@@ -173,5 +267,7 @@ int main() {
   RUN_TEST(test_played_live_it_sounds_as_pressed_whole);
   RUN_TEST(test_a_cue_after_its_frame_is_late);
   RUN_TEST(test_a_noise_of_no_seed_and_a_braid_as_its_wave);
+  RUN_TEST(test_its_midi_card_sends_notes_at_their_frames);
+  RUN_TEST(test_stereo_keeps_the_left_and_adds_the_right);
   return UNITY_END();
 }
