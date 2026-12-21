@@ -195,7 +195,7 @@ std::string clock(const mc::cells::Step& st) {
   if (st.kind == Step::Rate) out += "\"kind\":\"rate\",\"perSecond\":" + num(st.perSecond) + (st.hasFree ? ",\"free\":" + freeJson(st.free) : "");
   else if (st.kind == Step::Env) out += "\"kind\":\"env\",\"name\":" + quote(st.name);
   else {
-    if (st.kind == Step::Driven) out += "\"kind\":\"driven\",\"driver\":" + ref(st.driver);
+    if (st.kind == Step::Driven) out += "\"kind\":\"driven\",\"driver\":" + ref(st.driver) + (st.cycle ? ",\"cycle\":true" : "");
     else out += "\"kind\":\"tap\",\"tap\":{\"written\":" + quote(st.name) + ",\"kind\":" + quote(st.name) + "}";
     out += ",\"ratio\":" + num(st.ratio);
     if (!st.chain.empty()) {

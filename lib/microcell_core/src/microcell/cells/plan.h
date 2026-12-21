@@ -221,7 +221,16 @@ class Planner {
     return it == cells_.end() ? nullptr : it->second;
   }
   static bool isVoice(const Cell& c) {
-    return c.blank && c.map.empty() && (c.param("s") || (c.hasStep && c.step.whole) || c.drumNote >= 0 || c.hasEnv);
+    if (!c.map.empty()) return false;
+    if (c.blank) return c.param("s") || (c.hasStep && c.step.whole) || c.drumNote >= 0 || c.hasEnv;
+    // (a braid of no s=: its own waveform, wave.h; a voice where it has an envelope, or turns at an audio rate)
+    return !c.param("s") && !c.hold && (c.hasEnv || isWave(c));
+  }
+  // A braid turning 20 times a second or more with no sound of its own (sorts.ts 'wave', CV_LAPS): a waveform.
+  static bool isWave(const Cell& c) {
+    if (c.blank || !c.hasStep || c.step.kind != mc::cells::Step::Rate || !c.map.empty() || c.hold) return false;
+    const double k = std::max<double>(1, c.braid.size());
+    return (c.step.whole ? c.step.perSecond : c.step.perSecond / k) >= 20;
   }
   bool isMix(const Cell& c) const { return !c.blank && c.braid.size() == 1 && c.braid[0].kind == Atom::Mix && !c.hasStep; }
   // A card or a MIDI card (its braid a mix, or mixes and cells, one a channel), or a bare mix no other mix plays.
@@ -550,7 +559,12 @@ class Planner {
         if (!section(s.driver.name, &under, depth + 1)) return false;
       } else {
         if (!clock(*d, &under, depth + 1)) return false;
-        if (!d->blank && d->perBeat == 0) return false;  // driven by a line's steps: not read yet
+        if (s.cycle) {
+          // (a step each time it comes round: its steps over its lap's)
+          const double lap = d->blank ? 1 : flatLength(*d);
+          if (!(lap > 0)) return false;
+          under = times(under, 1 / lap);
+        } else if (!d->blank && d->perBeat == 0) return false;  // driven by a line's steps: not read yet
       }
       *out = times(under, s.ratio);
     } else if (s.kind == mc::cells::Step::Tap) {
