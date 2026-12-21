@@ -1196,39 +1196,39 @@ private:
     return any;
   }
   bool push(int cx, int cy, int dx, int dy) {
-    static bool moving[CELLS];
-    static int16_t list[CELLS];
+    static bool moving[CELLS];  // (one flag a cell: the move works in place)
     std::memset(moving, 0, sizeof(moving));
-    int n = 0;
+    bool any = false;
     const int reach = static_cast<int>(MOVE_REACH);
     for (int y = cy - reach; y <= cy + reach; ++y)
       for (int x = cx - reach; x <= cx + reach; ++x) {
         if (x < 0 || y < 0 || x >= COLS || y >= ROWS) continue;
         const float d2 = static_cast<float>((x - cx) * (x - cx) + (y - cy) * (y - cy));
         const int i = y * COLS + x;
-        if (d2 <= MOVE_REACH * MOVE_REACH && life.state[i]) moving[i] = true, list[n++] = static_cast<int16_t>(i);
+        if (d2 <= MOVE_REACH * MOVE_REACH && life.state[i]) moving[i] = true, any = true;
       }
-    if (!n) return false;
-    for (int k = 0; k < n; ++k) {  // what is in the way, and in its way, on
-      const int x = list[k] % COLS + dx, y = list[k] / COLS + dy;
-      if (x < 0 || y < 0 || x >= COLS || y >= ROWS) continue;
-      const int i = y * COLS + x;
-      if (life.state[i] && !moving[i]) moving[i] = true, list[n++] = static_cast<int16_t>(i);
+    if (!any) return false;
+    // the cells in order along the way (k = 0 the furthest back): what is in the way of a moving cell moves too, then
+    // each goes one cell along from the front back, into a place just left (its look too, so it slides, not fades)
+    const auto at = [&](int k) {
+      const int a = k / COLS, b = k % COLS;  // a: across the way, b: along it
+      const int along = (dx > 0 || dy > 0) ? b : (dx ? COLS : ROWS) - 1 - b;
+      return dx ? a * COLS + along : along * COLS + a;
+    };
+    for (int k = 0; k < CELLS; ++k) {
+      const int i = at(k), x = i % COLS + dx, y = i / COLS + dy;
+      if (moving[i] && x >= 0 && y >= 0 && x < COLS && y < ROWS && life.state[y * COLS + x]) moving[y * COLS + x] = true;
     }
-    // every moving cell lifted, then put down one along (its look too, so it slides rather than fades)
-    static uint8_t st[CELLS], gl[CELLS], hu[CELLS], ag[CELLS], tl[CELLS], ts[CELLS], tw[CELLS], fl[CELLS];
-    for (int k = 0; k < n; ++k) {
-      const int i = list[k];
-      st[k] = life.state[i], gl[k] = life.glow[i], hu[k] = life.hue[i], ag[k] = age[i];
-      tl[k] = tileOf[i], ts[k] = tileStep[i], tw[k] = tileWeight[i], fl[k] = flash[i];
+    for (int k = CELLS - 1; k >= 0; --k) {
+      const int i = at(k);
+      if (!moving[i]) continue;
+      const int x = i % COLS + dx, y = i / COLS + dy;
+      if (x >= 0 && y >= 0 && x < COLS && y < ROWS) {  // (else off the field: gone)
+        const int j = y * COLS + x;
+        life.state[j] = life.state[i], life.glow[j] = life.glow[i], life.hue[j] = life.hue[i], age[j] = age[i];
+        tileOf[j] = tileOf[i], tileStep[j] = tileStep[i], tileWeight[j] = tileWeight[i], flash[j] = flash[i];
+      }
       life.state[i] = 0, life.glow[i] = 0, age[i] = 0, tileOf[i] = 0, flash[i] = 0, bornMask[i] = 0;
-    }
-    for (int k = 0; k < n; ++k) {
-      const int x = list[k] % COLS + dx, y = list[k] / COLS + dy;
-      if (x < 0 || y < 0 || x >= COLS || y >= ROWS) continue;  // off the field
-      const int i = y * COLS + x;
-      life.state[i] = st[k], life.glow[i] = gl[k], life.hue[i] = hu[k], age[i] = ag[k];
-      tileOf[i] = tl[k], tileStep[i] = ts[k], tileWeight[i] = tw[k], flash[i] = fl[k];
     }
     return true;
   }
