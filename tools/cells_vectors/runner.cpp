@@ -556,8 +556,8 @@ void sound(const std::string& dir, const std::string& id, const std::string& jso
   }
   size_t turned = 0;
   mc::cells::render::Synth synth;
-  // (pressed into a piece with a card of its own, which writes no postgain=, the card's master is 1; into the core alone,
-  // the built-in card's)
+  // (pressed into a piece with a card of its own, which writes postgain=.4, the card's master is .4 at the card's scale of
+  // 2.5: 1; into the core alone, the built-in card's)
   synth.begin(spec, RATE, carded ? 1 : mc::cells::render::BUILTIN_POSTGAIN);
   synth.press(note);
   std::vector<float> got(frames);
@@ -607,6 +607,26 @@ void sound(const std::string& dir, const std::string& id, const std::string& jso
     std::printf("  %s %s (&%s): %.1f dB, worst %.3g at frame %zu\n", db <= WITHIN ? "render" : "RENDER OFF", id.c_str(), voice.c_str(), db, worst, worstAt);
 }
 
+// A vector's header, its parameters and controls, as one line in headers.ts's spelling: what cells' `coreHeader` reads.
+std::string headerLine(const mc::cells::bytecode::Bytecode& b) {
+  using mc::cells::bytecode::Bytecode;
+  using mc::cells::bytecode::Control;
+  std::string out;
+  for (size_t k = 0; k < b.parameters.size(); k++)
+    out += (k ? "," : "") + b.names[b.parameters[k].name].str() + ":" + std::to_string(b.parameters[k].kind);
+  for (const Control& c : b.controls) {
+    const int flags = (c.played ? 1 : 0) | (c.whole ? 2 : 0) | (c.log ? 4 : 0);
+    std::string tail;
+    if (c.kind == Control::Choice || c.kind == Control::Note)
+      for (size_t k = 0; k < c.choices.size(); k++) tail += (k ? "," : "") + c.choices[k].str();
+    else if (c.kind == Control::Braid) tail = c.braid.str();
+    else if (c.kind == Control::Text) tail = c.text.str();
+    out += " ; " + c.address.str() + "|" + std::to_string(c.kind) + "|" + std::to_string(flags) + "|" + Bytecode::jsNumber(c.value) + "|" +
+           Bytecode::jsNumber(c.lo) + "|" + Bytecode::jsNumber(c.hi) + "|" + c.unit.str() + "|" + tail;
+  }
+  return out;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -632,6 +652,14 @@ int main(int argc, char** argv) {
   std::map<int, int> profiles[2];
   std::map<int, int> ops;
   size_t tokens = 0, bytes = 0;
+  // the headers as cells reads them (headers.ts), where given: each vector's parameters and controls held to them
+  std::map<std::string, std::string> headers;
+  if (const char* file = std::getenv("CELLS_HEADERS")) {
+    std::istringstream in(slurp(file));
+    for (std::string row; std::getline(in, row);)
+      if (size_t tab = row.find('\t'); tab != std::string::npos) headers[row.substr(0, tab)] = row.substr(tab + 1);
+  }
+  int headersEqual = 0, parametersRead = 0, controlsRead = 0;
   for (const auto& [id, kind] : vectors) {
     const std::string json = slurp(dir + "/" + id + ".json");
     const std::string core = field(json, "core");
@@ -649,6 +677,17 @@ int main(int argc, char** argv) {
       std::printf("FAIL %s: its tokens write another text from byte %zu: \"%s\" for \"%s\"\n", id.c_str(), i, back.substr(i, 24).c_str(), core.substr(i, 24).c_str());
       failed++;
       continue;
+    }
+    if (auto h = headers.find(id); h != headers.end()) {
+      const std::string got = headerLine(b);
+      if (got != h->second) {
+        std::printf("FAIL %s: its header reads another interface: \"%s\" for cells' \"%s\"\n", id.c_str(), got.substr(0, 120).c_str(), h->second.substr(0, 120).c_str());
+        failed++;
+        continue;
+      }
+      headersEqual++;
+      parametersRead += static_cast<int>(b.parameters.size());
+      controlsRead += static_cast<int>(b.controls.size());
     }
     mc::cells::Parser parser;
     const bool instrument = kind == "instrument";
@@ -694,6 +733,8 @@ int main(int argc, char** argv) {
               LIVE_SECONDS, played.equal, played.refused, played.differ, played.heard, WITHIN, played.off, std::getenv("CELLS_PIECES") ? "" : " (not rendered: CELLS_PIECES)");
   std::printf("their MIDI (map=midi), as cells sends it: %d pieces, %d notes; %d differ\n", played.midiPieces, played.midiNotes, played.midiOff);
   std::printf("renders within %.0f dB of cells': %d of %d instruments; %d refused (a form the renderer doesn't play yet), %d further off, %d not checked (vectors from before cells' PR #1198)\n", WITHIN, renders.within, renders.tried, renders.refused, renders.off, renders.unchecked);
+  if (!headers.empty())
+    std::printf("headers (version 2) as cells reads them: %d of %zu; %d parameters, %d controls\n", headersEqual, vectors.size(), parametersRead, controlsRead);
   std::printf("%zu vectors, %d failed; %zu tokens from %zu bytes, %zu opcodes in use\n", vectors.size(), failed, tokens, bytes, ops.size());
   return failed || renders.off ? 1 : 0;
 }

@@ -27,11 +27,13 @@ fi
 # the pieces the live stage plays (profile 1 or less), as cells' own player plays them (pieces.ts)
 node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/pieces.ts" "$cells" "$work/pieces" > /dev/null
 export CELLS_PIECES="$work/pieces"
+# every vector's header (its parameters and controls) as cells reads it, for the runner to hold bytecode.h to
+node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/headers.ts" "$cells" "$cells/fixtures/native" "$work/headers.txt" > /dev/null
 g++ -std=c++17 -O2 -Wall -Wextra -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/runner"
-"$work/runner" "$cells/fixtures/native"
+CELLS_HEADERS="$work/headers.txt" "$work/runner" "$cells/fixtures/native"
 # the same as a board builds it (float, its pitch and level drawn per block: render.h MC_CELLS_FAST), to -70 dB
 g++ -std=c++17 -O2 -Wall -Wextra -DMC_CELLS_REAL=float -DMC_CELLS_FAST=1 -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/fast"
-"$work/fast" "$cells/fixtures/native"
+CELLS_HEADERS="$work/headers.txt" "$work/fast" "$cells/fixtures/native"
 # microcell's own cases (r2.json): the forms no seed instrument uses, rendered by cells at the tag and checked the same way
 node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/r2.ts" "$cells" "$work/r2" > /dev/null
 "$work/runner" "$work/r2"

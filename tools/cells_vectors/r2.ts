@@ -22,7 +22,7 @@ const cases = JSON.parse(readFileSync(new URL('./r2.json', import.meta.url), 'ut
 mkdirSync(out, { recursive: true });
 const vectors: { id: string; kind: string; voice: string }[] = [];
 for (const c of cases) {
-  const load = `${c.core}\n&pressRest step=1 ~\n&pressOut map=sample [&pressRest * &${c.voice}]`;
+  const load = `${c.core}\n&pressRest step=1 ~\n&pressOut map=sample postgain=.4 [&pressRest * &${c.voice}]`;  // (.4: a master of 1 at the card's scale, as cells' pressedPiece)
   const velocity = c.velocity ?? 1;
   const player = createPlayer();
   if (!player.load(load, 0).ok) throw new Error(`${c.id} doesn't load`);
