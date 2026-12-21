@@ -6,6 +6,7 @@
 | --- | --- |
 | `meter.h` | A task's block timed against its budget, in named sections. The task that runs the blocks writes; another task takes a report (mean and worst a block, each section's, blocks over budget, underruns, what the host was doing in the worst block, the worst block section by section) without a lock. Stalls (blocks over a set time) are kept section by section with their time in no section (the task kept from running) and a host's counter's change (allocations). The writer also closes a short window every N blocks, for the governor. |
 | `memory.h` | The heaps (free, least free since the start, largest block, fragmentation), every allocation counted and timed by core (malloc and its kin wrapped at link time: `MC_RT_COUNT_ALLOCATIONS`), the tasks' stacks at their lowest. |
+| `arena.h` | A realtime engine's arena: one block of internal RAM reserved at boot, served in size classes (16 B to 2 KB) with a free list each, carved as a class first needs it and, once used up, a larger free block split for a smaller class. O(1), no search, no heap lock, no fragmentation. Given to one task through the wrapped malloc (`memory::install`: its allocations come from the arena while it serves, every free of its blocks comes back from any task) or as a `std::pmr::memory_resource` (`ArenaResource`). |
 | `governor.h` | Reads the windows and sheds load: the device's steps (fewer voice notes, a smaller pool, thinned strikes, a lower rate...), tried in order, each shed again until it says it can't, given back in reverse once the load plus what the step was learnt to cost fits. Its health (ok, strained, late) is for a screen. |
 | `parts.h` | The device's optional parts by name (screen, touch, radio, an engine's voices), on or off, so each one's cost is measured by itself; `baseline` turns all off. |
 | `console.h` | Commands by name over serial (or a script), `help` lists them, every answer prefixed by the device's name. |
@@ -18,7 +19,8 @@
 2. The governor's steps, each a function on the audio task (`bool(bool shed)`, true where it did something).
 3. The parts, each a flag the device reads where it runs the part, or a setter.
 4. Memory: `-Wl,--wrap=malloc,--wrap=free,--wrap=calloc,--wrap=realloc,--wrap=_malloc_r,--wrap=_free_r,--wrap=_calloc_r,--wrap=_realloc_r` in the build flags, `MC_RT_COUNT_ALLOCATIONS()` in one source file, `meter.setCounter("allocations", mc::rt::memory::core1Events)` and `meter.setStall(us)` for the audio task's meter.
-5. A console fed from serial, the parts and the probe attached, the device's own commands added; its plans with a fixture (a steady, repeatable load) and the governor held, so a row's change is its step's alone.
+5. An arena for the audio task: reserve its block at boot (`heap_caps_malloc(..., MALLOC_CAP_INTERNAL)`, before anything fragments the heap), `memory::install(arena, xTaskGetCurrentTaskHandle())` from the task once its one-off set-up is done (long-lived tables stay on the heap), `memory::serve(false)` to measure without it.
+6. A console fed from serial, the parts and the probe attached, the device's own commands added; its plans with a fixture (a steady, repeatable load) and the governor held, so a row's change is its step's alone.
 
 The underrun count is the output's (`mc::out::AudioI2s::underruns()`), counted from the meter's first block: what the output lost before its task started isn't a block's.
 
@@ -31,8 +33,23 @@ Measured on vox-cell (2026-12-21) with `memory.h`:
 
 So yes, a layer is worth having, narrowly:
 
+The first of these is built (`arena.h`, 2026-12-21); the second is still each device's.
+
+
 1. **An arena for realtime engines**, reserved in internal RAM at boot before anything fragments it, handed to an engine as a `std::pmr::memory_resource` (a pool of fixed sizes for its note objects). Note events lose their heap time (about a third of a press) and their lock (the heap's, which core 0 can hold), and the general heap its churn. The cells interpreter's containers take an allocator (or a `pmr` type) for it: the larger change, in the library.
 2. **Placement by heat**, the library's own instead of each device's (`voxcell_hot_malloc`): what a frame reads (wave tables, delay lines) placed first in internal RAM from the arena, by what the meter says is hot, before cold data takes it.
 3. **Not a general malloc.** ESP-IDF's heap serves everything else well enough, and the allocation counting stays as the guard: a realtime task that allocates while it renders shows in `mem` and in each stall.
 
 The larger part of a press (about 2 ms) is the interpreter's own work in double, from flash; that's for the cells library, beside the arena.
+
+## The arena on vox-cell
+
+Reserved at boot (14 KB), installed for the sound task after the voice's set-up; three cycles of 8 presses and 8 releases with the voice alone (`arena on` / `arena off`):
+
+| | heap | arena |
+| --- | --- | --- |
+| time in malloc and free (about 4,200 calls) | 37.9 ms | 12.1 ms |
+| the worst press | 4.0 ms | 2.7 ms |
+| blocks of 4 ms or more | 7 | 0 |
+
+It held 10.7 KB at most (8 notes and their tails); with each class's blocks kept to it once carved, 16 KB wasn't enough and 24 KB carved 21.5 KB, so a used-up arena splits a larger free block for a smaller class (72 splits, 512 B lost in those cycles) and 14 KB serves it all but the few requests past 2 KB (a vector of notes growing: on the heap, kept once). The wave tables' share of internal RAM (`voxcell_hot_malloc`) keeps 18 KB free instead of 32 in play (the radio off, the arena already out of that room), so they keep their 10 KB of internal RAM: the voice's render costs what it did (8 notes 571 µs, 559 before the arena; with its tables all in PSRAM, 612). Internal RAM free at idle is 33 KB (37 to 40 before), the least since the start 18 KB.
