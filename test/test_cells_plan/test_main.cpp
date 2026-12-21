@@ -1,6 +1,6 @@
 // The planner, profile 1 (yggi/microcell#63). Every example of profile 1 or less in yggi/cells' native vectors is laid
-// and its 40 s of events compared with cells' own by tools/cells_vectors/run.sh; these are two cores written out by
-// cells' `encode` at v0.38.0 (again at v0.40.0), their notes as cells lays them (eventsOf, run there).
+// and its 40 s of events compared with cells' own by tools/cells_vectors/run.sh; these are cores written out by
+// cells' `encode` at v0.38.0 (again at v0.40.0, and a third there), their notes as cells lays them (eventsOf, run there).
 #include <unity.h>
 #include <algorithm>
 #include <cmath>
@@ -33,6 +33,17 @@ const std::vector<uint8_t> SECTIONS = {
     0x55, 0x2f, 0x01, 0xbf, 0x55, 0x5d, 0x0e, 0xaf, 0xc0, 0x41, 0x01, 0xc2, 0x5c, 0xbf, 0x55, 0x5d, 0x0e, 0xb1, 0xad, 0x2e, 0x01,
     0xc3, 0x55, 0x41, 0x0b, 0xaf, 0xad, 0x2e, 0x01, 0xc4, 0x58, 0xe5, 0x5a, 0x24, 0xdc, 0x01, 0x01, 0xc5, 0x56, 0xeb, 0x06, 0xc3,
     0x8b, 0x44, 0x07};
+
+// &s 0 2 4 5 7 9 11
+// &m 0 2
+// &a over=&s step=6 &m &m^1 &m^$-2
+// &v s=sine loop=440
+// &c map=sample [&a * &v]
+const std::vector<uint8_t> MOVED = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0xff, 0xfe, 0xad, 0xf3, 0x05, 0x02, 0x00, 0x05, 0x01, 0x73, 0x01, 0x6d, 0x01, 0x61, 0x01, 0x76,
+    0x01, 0x63, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd, 0xad, 0xaf, 0xb1, 0xb2, 0xb4, 0xb6, 0x38, 0x01, 0xbe, 0xad, 0x2f, 0x01,
+    0xbf, 0x5c, 0xbd, 0x55, 0xb3, 0xbe, 0x3e, 0x11, 0xae, 0x3e, 0x02, 0x0d, 0x2f, 0x01, 0xc0, 0x58, 0xe5, 0x5a, 0x24, 0xb8, 0x03,
+    0x01, 0xc1, 0x56, 0xeb, 0x06, 0xbf, 0x8b, 0x40, 0x07};
 
 bool lay(const std::vector<uint8_t>& bytes, bytecode::Bytecode& b, Parser& p, plan::Planner& pl) {
   return b.read(bytes.data(), bytes.size()) && p.parse(b) && pl.lay(p.cells);
@@ -85,10 +96,23 @@ void test_windows_lay_what_the_whole_lays() {
   TEST_ASSERT_EQUAL(whole, windows);
 }
 
+void test_a_reference_moved_by_degrees_and_by_semitones() {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE_MESSAGE(lay(MOVED, b, p, pl), pl.error().c_str());
+  // &m, then a degree up the scale (before it reads the table), then two semitones down (after it), as cells lays it
+  const auto n = sorted(pl.between(0, 1));
+  const double freq[6] = {440, 554.365262, 493.883301, 587.329536, 391.995436, 493.883301};
+  TEST_ASSERT_EQUAL(6, n.size());
+  for (int i = 0; i < 6; i++) TEST_ASSERT_TRUE(near(n[i].at, i / 6.0) && near(n[i].freq, freq[i]));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_line_on_a_voice_through_a_card);
   RUN_TEST(test_a_section_counts_from_its_start);
   RUN_TEST(test_windows_lay_what_the_whole_lays);
+  RUN_TEST(test_a_reference_moved_by_degrees_and_by_semitones);
   return UNITY_END();
 }

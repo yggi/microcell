@@ -269,7 +269,9 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
         else if (a.kind == Atom::Rest) atom = "{\"kind\":\"rest\"}";
         else if (a.kind == Atom::Cellref)
           atom = "{\"kind\":\"ref\",\"name\":" + quote(a.ref.name) + ",\"shift\":0" + (a.ref.slot.empty() ? "" : ",\"slot\":" + quote(a.ref.slot)) +
-                 (a.slice ? ",\"pick\":{\"kind\":\"slice\",\"step\":" + std::to_string(a.sliceStep) + "}" : "") + "}";
+                 (a.slice ? ",\"pick\":{\"kind\":\"slice\",\"step\":" + std::to_string(a.sliceStep) + "}" : "") +
+                 (a.transpose ? ",\"transpose\":" + std::to_string(a.transpose) : "") +
+                 (a.degree ? ",\"values\":{\"mul\":1,\"add\":" + std::to_string(a.degree) + "}" : "") + "}";
         else if (a.kind == Atom::Chord) {
           std::string n, al, p;
           bool pitched = false;

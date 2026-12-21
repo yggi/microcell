@@ -173,6 +173,7 @@ class Planner {
     bool pitched = false;
     const Cell* voice = nullptr;  // a voice struck by name (a line of voices)
     double level = 1;             // a hit's own gain
+    double transpose = 0;         // grid steps after its tables, the ^$n of each reference it was spliced through
   };
   // A line flattened: its steps over one lap, and how many steps a lap lasts.
   struct Line {
@@ -638,7 +639,9 @@ class Planner {
     return flattenAtoms(atoms, l, level, depth);
   }
 
-  bool flattenAtoms(const std::vector<const Atom*>& atoms, Line& l, double level, int depth) const {
+  // (degree and up: what the references it is spliced through move it by, flatten.ts's values and transpose; a note
+  // by name moved by degrees, or a voice moved at all, is refused)
+  bool flattenAtoms(const std::vector<const Atom*>& atoms, Line& l, double level, int depth, int degree = 0, int up = 0) const {
     for (const Atom* a : atoms) {
       for (int r = 0; r < a->repeat; r++) {
         if (a->kind == Atom::Cellref) {
@@ -646,6 +649,7 @@ class Planner {
           if (!c) return false;
           const double lv = level * (a->hasLevel ? a->level : 1);
           if (isVoice(*c)) {
+            if (degree || up || a->degree || a->transpose) return false;
             Step s;
             s.at = l.length;
             s.len = a->elongate;
@@ -668,7 +672,7 @@ class Planner {
             inner.swap(picked);
           }
           if (a->elongate != 1) return false;
-          if (!flattenAtoms(inner, l, lv, depth + 1)) return false;
+          if (!flattenAtoms(inner, l, lv, depth + 1, degree + a->degree, up + a->transpose)) return false;
           continue;
         }
         if (a->kind == Atom::Note || a->kind == Atom::Rest) {
@@ -676,24 +680,29 @@ class Planner {
           s.at = l.length;
           s.len = a->elongate;
           s.rest = a->kind == Atom::Rest;
-          s.value = a->value;
+          s.value = a->value + (s.rest ? 0 : degree);
           s.alter = a->alter;
           s.pitched = a->pitched;
           s.level = level;
+          s.transpose = up;
+          if (s.pitched && degree && !s.rest) return false;
           l.steps.push_back(s);
         } else if (a->kind == Atom::Chord) {
           for (size_t k = 0; k < a->notes.size(); k++) {
             Step s;
             s.at = l.length;
             s.len = a->elongate;
-            s.value = a->notes[k];
+            s.value = a->notes[k] + degree;
             s.alter = a->alters[k];
             s.pitched = a->pitchedNotes[k];
             s.level = level;
+            s.transpose = up;
+            if (s.pitched && degree) return false;
             l.steps.push_back(s);
           }
         } else if (a->kind == Atom::Mix) {
           // [&bd, &sd]: voices struck together
+          if (degree || up) return false;
           for (const Expr& e : a->terms) {
             const Cell* v = e.kind == Expr::Cellref ? find(e.ref.name) : nullptr;
             if (!v || !isVoice(*v)) return false;
@@ -736,13 +745,12 @@ class Planner {
   // ---- pitch: a step's value through the tables its line reads, in semitones over its voice's own pitch
 
   bool semitones(const Cell& line, const Step& s, double at, double* semis, std::string* why) const {
-    if (s.pitched) return *semis = s.value + s.alter, true;
-    if (!line.hasOver) return *semis = s.value + s.alter, true;
+    if (s.pitched || !line.hasOver) return *semis = s.value + s.alter + s.transpose, true;
     const Cell* t = find(line.over.name);
     if (!t) return *why = "&" + line.over.name + " is no cell of this piece", false;
     double v;
     if (!through(*t, s.value, at, &v, why)) return false;
-    *semis = v + s.alter;
+    *semis = v + s.alter + s.transpose;
     return true;
   }
 
