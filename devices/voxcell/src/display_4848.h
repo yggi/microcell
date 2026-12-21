@@ -123,6 +123,13 @@ public:
     return true;
   }
 
+  // The pixel clock changed while it runs (from the next frame): a slower scan reads the frame from PSRAM less often
+  bool setPclk(uint32_t hz) {
+    if (!handle || esp_lcd_rgb_panel_set_pclk(handle, hz) != ESP_OK) return false;
+    pclkHz = hz;
+    return true;
+  }
+
   void writeCommand(uint32_t, uint_fast8_t) override {}
   void writeData(uint32_t, uint_fast8_t) override {}
 

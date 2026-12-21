@@ -18,6 +18,9 @@
 #include <microcell/in/gt911.h>
 #include <microcell/midi.h>
 #include <microcell/out/audio_i2s.h>
+#include <microcell/rt/governor.h>
+#include <microcell/rt/meter.h>
+#include <microcell/rt/parts.h>
 #include <cctype>
 #include <microcell/screen/compositor.h>
 #include <microcell/screen/dream.h>
@@ -49,12 +52,20 @@ struct Play {
   volatile int moodShared = 0;
   instrument::Events eventsShared;  // the grains not yet taken by the audio task
   volatile bool eventsFresh = false;
-  // the audio task's time a block, for "load"
-  volatile uint32_t loadSumUs = 0, loadWorstUs = 0, loadBlocks = 0;
-  uint32_t frames = 0, drawSumUs = 0, drawWorstUs = 0, framesSince = 0;  // the screen's, since the last load
-  enum Doing : uint8_t { IDLE, DRAWING, SAVING };
-  volatile uint8_t doing = IDLE, worstDoing = IDLE;  // what the loop does now; did in the worst block
-  volatile bool worstPressed = false;
+  // The realtime backbone (lib microcell/rt): the sound task's time a block, section by section (the engine's parts,
+  // then the time it waits on I2S), against its 1333 us; the loop's (touch, the field, drawing) a turn; the
+  // governor that sheds the sound's load before it breaks up (its steps in begin()); the optional parts by name
+  // (main.cpp adds them, the console switches them). The governor's acts run on the sound task.
+  static uint64_t now() { return static_cast<uint64_t>(esp_timer_get_time()); }
+  Engine::Meter sound{"sound", 1333, now};
+  mc::rt::Meter<4> loopTime{"screen", 16667, now};
+  mc::rt::Governor gov;
+  int secControl = -1, secWait = -1, secPcm = -1, secTouch = -1, secField = -1, secDraw = -1;
+  // what the loop leaves out (the parts: main.cpp): drawing, and the field (its generations and gestures)
+  volatile bool drawOn = true, fieldOn = true;
+  // A fixture (the console's "fix N"): N steady notes over the pads and the voice, a grain and a strike every
+  // 250 ms, the field's own sound held back; 0 the field again. The same load every time, for a probe.
+  volatile int fixWanted = 0;
   volatile int voiceNotesWanted = -1;  // a new count for the voice, taken by the audio task
   bool midi = false;  // MIDI on UART0 at 31250 (prefs "midi"); the console at 115200 when off
   volatile uint8_t volumePct = 40;
@@ -120,11 +131,24 @@ struct Play {
     // internal RAM, as its comment says: a plain new of its size would land in PSRAM, too slow for the sound
     void* mem = heap_caps_malloc(sizeof(Engine), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     engine = mem ? new (mem) Engine() : new Engine();
-    engine->clock = [] { return static_cast<uint64_t>(esp_timer_get_time()); };
     // the pads now; the voice in the sound task, on core 1: its first set-up builds the cells library's wave
     // tables, seconds of work that would starve core 0's watchdog here (setup and loop run on core 0)
     engine->beginPads();
     if (prefs) engine->setVoiceNotes(prefs->getUChar("voice", 4));
+    sound.setWindow(188);  // a quarter of a second
+    secControl = sound.add("control"), secPcm = sound.add("pcm"), secWait = sound.add("wait");
+    engine->useMeter(sound);
+    secTouch = loopTime.add("touch"), secField = loopTime.add("field"), secDraw = loopTime.add("draw");
+    loopTime.setWindow(16);
+    // what the governor sheds, cheapest to hear first: the voice's tails, the grains' pool to
+    // eight, the voice's notes down to two (on the pads instead), the grains to four, the drums thinned, then the
+    // voice's last notes
+    gov.add("tails", [this](bool s) { return engine->shedTails(s); });
+    gov.add("grains", [this](bool s) { return engine->shedGrains(s, 8); });
+    gov.add("voice notes", [this](bool s) { return engine->shedVoiceNote(s, 2); });
+    gov.add("few grains", [this](bool s) { return engine->shedGrains(s, 4); });
+    gov.add("strikes", [this](bool s) { return engine->shedStrikes(s); });
+    gov.add("voice", [this](bool s) { return engine->shedVoiceNote(s, 0); });
     publish();
     if (!out.begin(48000, board::I2S_BCK, board::I2S_WS, board::I2S_DOUT, BLOCK, 8)) return false;
     xTaskCreatePinnedToCore(task, "sound", 16384, this, configMAX_PRIORITIES - 2, nullptr, 1);
@@ -141,7 +165,7 @@ struct Play {
     rings::Pick pick;
     const int k = rings.update(fingers, fingerCount, now, field, pick);
     if (pick.knob >= 0 && pick.delta != 0) turn(rings.open(), pick.knob, pick.delta);
-    doing = SAVING;
+    sound.doing = "saving";
     if (pick.corner != rings::Corner::None && pick.index >= 0) act(pick);
     if (soundDirty && rings.open() == rings::Corner::None) {
       soundDirty = false;
@@ -155,11 +179,14 @@ struct Play {
       drumsDirty = false;
       saveDrums();
     }
-    doing = IDLE;
+    sound.doing = "idle";
+    const uint64_t fieldFrom = Play::now();
     if (midi) midiIn();
     boot(now, k > 0);
-    if (in.update(field, k, now)) publish();
-    ring(in.takeEvents(), now);
+    if (fieldOn) {  // (off: the field stands still and rings nothing; the parts' "field")
+      if (in.update(field, k, now)) publish();
+      ring(in.takeEvents(), now);
+    }
     if (midi) midiDue(now);
     // the cells' glow (their size and light) eased over about half a generation, whatever the frame rate
     const uint32_t dt = lastLoop ? now - lastLoop : 20;
@@ -172,13 +199,13 @@ struct Play {
     const uint32_t rate = 256u * dt / (in.generationMs * 45 / 100 + 1);
     in.life.fade(static_cast<uint8_t>(rate < 6 ? 6 : rate > 160 ? 160 : rate));
     hints(now, fingerCount > 0);
-    doing = DRAWING;
-    const uint32_t drawFrom = micros();
+    loopTime.record(secField, static_cast<uint32_t>(Play::now() - fieldFrom));
+    if (!drawOn) return;  // (the parts' "draw": the screen holds its last frame)
+    sound.doing = "drawing";
+    const uint64_t drawFrom = Play::now();
     draw(d, now, dt);
-    const uint32_t drawUs = micros() - drawFrom;
-    frames = frames + 1, drawSumUs = drawSumUs + drawUs;
-    if (drawUs > drawWorstUs) drawWorstUs = drawUs;
-    doing = IDLE;
+    loopTime.record(secDraw, static_cast<uint32_t>(Play::now() - drawFrom));
+    sound.doing = "idle";
   }
 
   // MIDI on H1 (UART0 at 31250), or the console back (115200)
@@ -200,30 +227,6 @@ struct Play {
     if (prefs) prefs->putBool("midi", on);
   }
 
-  // The audio task's load since the last call: its mean and worst block, in microseconds of BLOCK_US; the voice's
-  // mean share of a block; what the loop was doing when the worst block came, and whether the voice pressed in it
-  struct Load {
-    uint32_t meanUs, worstUs, voiceUs, percUs;
-    const char* worstWhile;
-    bool worstPressed;
-    int voiceNotes, voiceSounding;
-    float fps;
-    uint32_t drawMeanUs, drawWorstUs;
-  };
-  Load load() {
-    const uint32_t n = loadBlocks;
-    static const char* const DOING[] = {"idle", "drawing", "saving"};
-    Load l{n ? loadSumUs / n : 0, loadWorstUs, n && engine ? engine->voiceUsSum / n : 0, n && engine ? engine->percUsSum / n : 0,
-           DOING[worstDoing % 3], worstPressed,
-           engine ? engine->notesOfVoice() : 0, engine ? engine->voiceSounding() : 0, 0, 0, drawWorstUs};
-    const uint32_t ms = millis() - framesSince;
-    l.fps = ms ? frames * 1000.0f / ms : 0;
-    l.drawMeanUs = frames ? drawSumUs / frames : 0;
-    frames = drawSumUs = drawWorstUs = 0, framesSince = millis();
-    loadSumUs = 0, loadWorstUs = 0, loadBlocks = 0;
-    if (engine) engine->voiceUsSum = 0, engine->percUsSum = 0;
-    return l;
-  }
   // The field's own percussion (births struck as an unseen sweep passes) on or off, kept in prefs "perc"
   void setPercussion(bool on) {
     in.percussion = on;
@@ -235,9 +238,12 @@ struct Play {
     voiceNotesWanted = k;
     if (prefs) prefs->putUChar("voice", static_cast<uint8_t>(k));
   }
+  // The voice's notes for now, not kept (-1: back to what is kept)
+  void tryVoiceNotes(int k) {
+    if (engine) voiceNotesWanted = k >= 0 ? k : prefs ? prefs->getUChar("voice", 4) : 4;
+  }
   const char* volatile voiceWhy = nullptr;  // why the voice didn't start (null: it did)
   volatile uint32_t voiceSetupMs = 0;          // how long its set-up took, on core 1
-  static constexpr uint32_t BLOCK_US = 1333;
 
   uint16_t duty() const { return static_cast<uint16_t>(board::BL_FLOOR + (1023 - board::BL_FLOOR) * light / 100); }
 
@@ -932,6 +938,20 @@ private:
       Shape& t = add(Shape::Text, 0xFFFF);
       d.setFont(&fonts::Font2);
       t.x = board::W / 2, t.y = board::H - 10, t.r = static_cast<int16_t>(d.textWidth(line) / 2 + 1), t.text = line, t.index = 1;
+    } else if (gov.health() == mc::rt::Health::Late || gov.depth() > 0) {
+      // the governor's word: the sound broke up (underruns), or it plays cheaper to keep it whole
+      static char said[2][64];  // (two, taken in turn as it changes: the compositor knows a text by its pointer)
+      static int at = 0;
+      char now[64];
+      if (gov.health() == mc::rt::Health::Late)
+        std::snprintf(now, sizeof(now), "sound late: %lu underruns", static_cast<unsigned long>(gov.underruns()));
+      else
+        std::snprintf(now, sizeof(now), "sound eased: %d step%s shed, load %d%%", gov.depth(), gov.depth() > 1 ? "s" : "",
+                      static_cast<int>(gov.load() * 100 + 0.5f));
+      if (std::strcmp(now, said[at]) != 0) at ^= 1, std::memcpy(said[at], now, sizeof(now));
+      Shape& t = add(Shape::Text, gov.health() == mc::rt::Health::Late ? 0xFA49 : 0xFD20);
+      d.setFont(&fonts::Font2);
+      t.x = board::W / 2, t.y = board::H - 10, t.r = static_cast<int16_t>(d.textWidth(said[at]) / 2 + 1), t.text = said[at], t.index = 1;
     }
     for (int m = 0; m < markCount; ++m) {  // each with a soft light round it
       Shape& h = custom(CUSTOM_HALO, marks[m].x, marks[m].y, static_cast<int16_t>(marks[m].r + 8));
@@ -1206,24 +1226,31 @@ private:
     static int16_t pcm[BLOCK * 2];
     instrument::Target t[instrument::VOICES];
     instrument::Events e;
-    int mood = -1;
+    int mood = -1, fixed = 0;
+    uint32_t fixBlocks = 0;
     for (;;) {
+      // a block: the loop's hand-offs, the engine, the samples; then the wait for I2S to take them (not the block's)
+      p.sound.blockStart();
+      const uint64_t controlFrom = Play::now();
       if (p.eventsFresh) {
         portENTER_CRITICAL(&p.lock);
         e = p.eventsShared;
         p.eventsFresh = false;
         portEXIT_CRITICAL(&p.lock);
-        p.engine->ring(e);
+        if (!fixed) p.engine->ring(e);
       }
-      if (p.fresh) {
+      if (p.fresh || p.fixWanted != fixed) {
         portENTER_CRITICAL(&p.lock);
         for (int v = 0; v < instrument::VOICES; ++v) t[v] = p.shared[v];
         const int m = p.moodShared;
         p.fresh = false;
         portEXIT_CRITICAL(&p.lock);
+        fixed = p.fixWanted;
+        if (fixed) fixture(t, fixed);
         p.engine->set(t);
         if (m != mood) p.engine->mood(instrument::MOODS[m]), mood = m;
       }
+      if (fixed && fixBlocks++ % 188 == 0) p.engine->ring(fixtureEvents(fixBlocks / 188));
       if (p.macroFresh) {
         portENTER_CRITICAL(&p.lock);
         const Engine::Macros m = p.macroShared;
@@ -1233,15 +1260,40 @@ private:
       }
       p.engine->bend(p.bendShared);
       if (p.voiceNotesWanted >= 0) p.engine->setVoiceNotes(p.voiceNotesWanted), p.voiceNotesWanted = -1;
-      const uint32_t presses = p.engine->presses();
-      const int64_t t0 = esp_timer_get_time();
+      p.sound.record(p.secControl, static_cast<uint32_t>(Play::now() - controlFrom));
       p.engine->render(mix, BLOCK);
-      bench::toPcm(mix, pcm, BLOCK, p.volumePct / 100.0f);
-      const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - t0);
-      p.loadSumUs = p.loadSumUs + us, p.loadBlocks = p.loadBlocks + 1;
-      if (us > p.loadWorstUs) p.loadWorstUs = us, p.worstDoing = p.doing, p.worstPressed = p.engine->presses() != presses;
+      {
+        Engine::Meter::Scope s(p.sound, p.secPcm);
+        bench::toPcm(mix, pcm, BLOCK, p.volumePct / 100.0f);
+      }
+      if (p.sound.blockEnd(p.out.underruns())) p.gov.window(p.sound.window());
+      Engine::Meter::Scope s(p.sound, p.secWait);
       p.out.write(pcm, BLOCK);
     }
+  }
+
+  // The fixture's targets: n notes (12 at most) of D minor's pentatonic from D2 up, steady, half loud
+  static void fixture(instrument::Target* t, int n) {
+    static constexpr float STEPS[5] = {0, 3, 5, 7, 10};
+    for (int v = 0; v < instrument::VOICES; ++v) {
+      t[v] = instrument::Target{};
+      if (v >= n) continue;
+      t[v].note = static_cast<int8_t>(v);
+      t[v].pitch = 38.0f + STEPS[v % 5] + 12.0f * static_cast<float>(v / 5);
+      t[v].level = 0.5f;
+      t[v].pan = v % 2 ? 0.5f : -0.5f;
+    }
+  }
+  // and its beat: a grain and a wooden strike, at the next note each time
+  static const instrument::Events& fixtureEvents(uint32_t k) {
+    static instrument::Events e;
+    e = instrument::Events{};
+    const float pitch = 62.0f + static_cast<float>(k % 5) * 2.0f;
+    e.grain[0] = {0, pitch + 12.0f, 0.5f, 0.0f, grains::Kind::Glass};
+    e.grains = 1;
+    e.hit[0].body = perc::Body::Wood, e.hit[0].pitch = pitch, e.hit[0].level = 0.6f, e.hit[0].cell = 0;
+    e.hits = 1;
+    return e;
   }
 };
 
