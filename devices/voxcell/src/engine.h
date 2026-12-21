@@ -149,6 +149,8 @@ public:
       perc::Strike s = e.hit[h];
       s.level *= PERC_GAIN;
       drums.add(s);
+      for (int k = 0; k < s.echoes; ++k)  // its echoes off the field's walls (room.h)
+        drums.later(perc::echoOf(s, s.echo[k]), static_cast<uint32_t>(s.echo[k].delayMs) * static_cast<uint32_t>(bench::VRATE) / 1000u);
     }
   }
 
@@ -258,7 +260,7 @@ public:
   static constexpr int GRAINS = 12;  // sounding at once: a generation's eight, and the last ones' tails
   bench::Pad<instrument::VOICES> pad;
   grains::Grains<GRAINS> grain;
-  static constexpr int HITS = 8;  // struck bodies sounding at once
+  static constexpr int HITS = 12;  // struck bodies sounding at once (echoes among them)
   perc::Perc<HITS> drums;
 
   // The voice's share of each layer (vox.cells' mix: body .3, sub .5 * weight, glass .14) and its level beside the pads

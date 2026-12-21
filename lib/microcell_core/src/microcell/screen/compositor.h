@@ -41,6 +41,18 @@ struct Shape {
         return;
       }
       case Text: x0 = x - r - 2, x1 = x + r + 2, y0 = y - 20, y1 = y + 20; return;
+      case Arc: {  // its ends at both radii, and the circle's extremes it passes
+        float lx = 1e9f, ly = 1e9f, hx = -1e9f, hy = -1e9f;
+        const auto at = [&](float deg, float rad) {
+          const float a = deg / 57.2957795f, px = x + rad * std::cos(a), py = y + rad * std::sin(a);
+          lx = std::min(lx, px), hx = std::max(hx, px), ly = std::min(ly, py), hy = std::max(hy, py);
+        };
+        const float a0 = x2, a1 = y2 < x2 ? y2 + 360.0f : y2;
+        for (float rad : {static_cast<float>(r), static_cast<float>(r - w)}) at(a0, rad), at(a1, rad);
+        for (float q = std::ceil(a0 / 90.0f) * 90.0f; q <= a1; q += 90.0f) at(q, r);
+        x0 = static_cast<int>(lx) - 2, x1 = static_cast<int>(hx) + 2, y0 = static_cast<int>(ly) - 2, y1 = static_cast<int>(hy) + 2;
+        return;
+      }
       default: x0 = x - r - 2, x1 = x + r + 2, y0 = y - r - 2, y1 = y + r + 2; return;
     }
   }
@@ -50,6 +62,14 @@ struct Shape {
     int x0, y0, x1, y1;
     bounds(x0, y0, x1, y1);
     if (x1 < ox || y1 < oy || x0 >= ox + size || y0 >= oy + size) return false;
+    if (kind == Ring || kind == Arc) {  // a thin round line: only the squares its band of radii crosses
+      const float nx = std::max(static_cast<float>(ox), std::min(static_cast<float>(x), static_cast<float>(ox + size))) - x;
+      const float ny = std::max(static_cast<float>(oy), std::min(static_cast<float>(y), static_cast<float>(oy + size))) - y;
+      const float fx = std::max(std::fabs(static_cast<float>(ox - x)), std::fabs(static_cast<float>(ox + size - x)));
+      const float fy = std::max(std::fabs(static_cast<float>(oy - y)), std::fabs(static_cast<float>(oy + size - y)));
+      const float inner = static_cast<float>(kind == Ring ? r - 2 : r - w) - 1.5f, outer = r + 1.5f;
+      return nx * nx + ny * ny <= outer * outer && fx * fx + fy * fy >= inner * inner;
+    }
     if (kind != Band) return true;
     const float h = size * 0.5f, px = ox + h - x, py = oy + h - y, dx = x2 - x, dy = y2 - y;
     const float len = dx * dx + dy * dy;

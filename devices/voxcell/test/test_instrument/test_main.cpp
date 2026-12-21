@@ -1273,6 +1273,70 @@ void test_left_alone_the_field_dissolves_and_the_loops_fade() {
   TEST_ASSERT_EQUAL_FLOAT(1, in.loopLevel);
 }
 
+// The room a drum hears (room.h): open air rings long (a late, wide tail), a wall alone answers once from its side,
+// two walls facing each other bounce it side to side
+void test_the_room_answers_from_the_walls() {
+  static uint8_t field[24 * 24];
+  const auto solid = [](int x, int y) { return field[y * 24 + x] != 0; };
+  std::memset(field, 0, sizeof(field));
+  room::Room open = room::hear(12.5f, 12.5f, 24, 24, solid);
+  TEST_ASSERT_EQUAL_FLOAT(1.0f, open.open);
+  TEST_ASSERT_EQUAL_INT(0, open.walls);
+  TEST_ASSERT_EQUAL_INT(4, open.echoes);
+  TEST_ASSERT_TRUE(open.echo[3].delayMs > 600 && open.decay > 1.2f);
+  TEST_ASSERT_TRUE(open.echo[0].pan * open.echo[1].pan < 0);  // wide
+  // a wall five cells to the right: its echo 2 x 4.5 cells x 3 m at 343 m/s later, from the right
+  for (int y = 0; y < 24; ++y) field[y * 24 + 17] = 1;
+  room::Room one = room::hear(12.5f, 12.5f, 24, 24, solid);
+  TEST_ASSERT_TRUE(one.walls >= 1);
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, 0.0f, std::fmod(one.wall[0].angle + 180.0f, 360.0f) - 180.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 4.5f, one.wall[0].dist);
+  TEST_ASSERT_UINT32_WITHIN(3, 79, one.echo[0].delayMs);
+  TEST_ASSERT_TRUE(one.echo[0].pan > 0.5f && one.echo[0].gain > 0.2f);
+  TEST_ASSERT_TRUE(one.decay < open.decay);
+  // and one four cells to the left: a ping-pong, each bounce later, the sides taking turns
+  for (int y = 0; y < 24; ++y) field[y * 24 + 8] = 1;
+  room::Room two = room::hear(12.5f, 12.5f, 24, 24, solid);
+  TEST_ASSERT_TRUE(two.echoes >= 6);
+  int lefts = 0, rights = 0;
+  for (int k = 0; k < 6; ++k) lefts += two.echo[k].pan < 0, rights += two.echo[k].pan > 0;
+  TEST_ASSERT_EQUAL_INT(3, lefts);
+  TEST_ASSERT_EQUAL_INT(3, rights);
+  TEST_ASSERT_UINT32_WITHIN(4, 64, two.echo[0].delayMs);  // 2 x 3.5 cells (rays a quarter cell a step): the left wall first
+  TEST_ASSERT_TRUE(two.echo[0].pan < 0 && two.echo[1].pan > 0);
+  TEST_ASSERT_TRUE(two.echo[4].delayMs > two.echo[2].delayMs && two.echo[4].gain < two.echo[2].gain);
+}
+
+// A drum struck in the field carries its room's echoes; the engine sounds each later, from its side
+void test_a_drum_rings_its_echoes_later() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  for (int y = 0; y < ROWS; ++y) in.life.state[y * COLS + 17] = 1;  // a wall to the right
+  Finger f{0, 250, 250, 30};
+  in.update(&f, 1, 1000);
+  const Events e = in.takeEvents();
+  TEST_ASSERT_EQUAL_INT(1, e.hits);
+  TEST_ASSERT_TRUE(e.hit[0].echoes >= 1);
+  perc::Perc<4> p;
+  const perc::Strike echo = perc::echoOf(e.hit[0], e.hit[0].echo[0]);
+  TEST_ASSERT_TRUE(echo.level < e.hit[0].level && echo.pan > 0.5f);
+  p.later(echo, 2400);  // 0.1 s at 24 kHz
+  static float half[128];
+  for (int b = 0; b < 2400 / 64 - 1; ++b) {
+    std::memset(half, 0, sizeof(half));
+    p.render(half, 64);
+    for (float v : half) TEST_ASSERT_EQUAL_FLOAT(0, v);
+  }
+  float right = 0, left = 0;
+  for (int b = 0; b < 8; ++b) {
+    std::memset(half, 0, sizeof(half));
+    p.render(half, 64);
+    for (int i = 0; i < 64; ++i) left = std::fmax(left, std::fabs(half[2 * i])), right = std::fmax(right, std::fabs(half[2 * i + 1]));
+  }
+  TEST_ASSERT_TRUE(right > 0.01f && right > 2 * left);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_tap_is_a_drum_and_plants_nothing);
@@ -1327,5 +1391,7 @@ int main() {
   RUN_TEST(test_the_dream_zooms_on_without_a_jump);
   RUN_TEST(test_two_fingers_held_mute_their_quadrant);
   RUN_TEST(test_evolve_varies_a_loop_and_a_swipe_exhales_it);
+  RUN_TEST(test_the_room_answers_from_the_walls);
+  RUN_TEST(test_a_drum_rings_its_echoes_later);
   return UNITY_END();
 }

@@ -7,7 +7,7 @@
 // Serial (115200, the CH340 on the USB-C): a console (lib microcell/rt/console.h); "help" lists its commands.
 // Playing: the sound's and the screen's load ("load"), the optional parts on and off ("parts", "baseline",
 // "only", "on", "off"), a fixture of steady notes ("fix N"), the governor ("gov"), measurement plans
-// ("probes", "probe PLAN"), and the settings ("vol", "voice", "perc", "test"). In the test, the report as
+// ("probes", "probe PLAN"), and the settings ("vol", "voice", "perc", "room", "test"). In the test, the report as
 // checks change, "report" prints it all, "pclk N" (6-20) sets the panel's pixel clock and restarts. With MIDI
 // on (the bottom-left ring's "midi"), UART0 is MIDI's at 31250 and the console is silent.
 #include <Arduino.h>
@@ -266,6 +266,12 @@ void addCommands() {
     if (!a.num(1, v) || v < 0 || v > 1) return console.printf("perc takes 0 or 1");
     player->setPercussion(v == 1);
     console.printf("the percussion %s", v ? "on" : "off");
+  });
+  console.add("room", "0|1", "the drums' echoes off the field's cells off or on (kept)", [](const mc::rt::Console::Args& a) {
+    long v;
+    if (!a.num(1, v) || v < 0 || v > 1) return console.printf("room takes 0 or 1");
+    player->setRoom(v == 1);
+    console.printf("the room's echoes %s", v ? "on" : "off");
   });
   console.add("fix", "N", "a fixture: N steady notes (0-12) and a beat, the field's sound held back; 0 the field again", [](const mc::rt::Console::Args& a) {
     long v;

@@ -60,6 +60,13 @@ inline constexpr Kit KITS[5] = {
 // A strike, as the instrument gives it: the cell under the line (-1: none, a thump with no cell), what,
 // at which MIDI pitch, how loud and where; whether a finger struck it, and its General MIDI drum note (0:
 // none, the pitch goes out)
+// A finger drum's echoes (room.h): each after delayMs, at gain/255 of it, from pan (-127 left to 127 right)
+struct Echo {
+  uint16_t delayMs = 0;
+  uint8_t gain = 0;
+  int8_t pan = 0;
+};
+static constexpr int ECHOES = 8;
 struct Strike {
   int16_t cell = -1;
   Body body = Body::Wood;
@@ -67,7 +74,24 @@ struct Strike {
   bool finger = false;  // a finger drum: `shape` sounds, not body's, its pitch absolute (octave 0)
   uint8_t gm = 0;
   Shape shape{};
+  uint8_t echoes = 0;
+  Echo echo[ECHOES] = {};
 };
+// An echo of a finger drum: quieter, from its side, darker (its upper partials and its noise half gone) and shorter
+inline Strike echoOf(const Strike& s, const Echo& e) {
+  Strike o = s;
+  o.echoes = 0;
+  o.level = s.level * static_cast<float>(e.gain) / 255.0f;
+  o.pan = static_cast<float>(e.pan) / 127.0f;
+  for (auto& m : o.shape.mode) {
+    if (m.ratio > 1.5f) m.amp *= 0.5f;
+    m.decayS *= 0.8f;
+  }
+  o.shape.noise *= 0.5f;
+  o.shape.dark = o.shape.dark + 0.4f > 1.0f ? 1.0f : o.shape.dark + 0.4f;
+  o.shape.drop *= 0.5f;
+  return o;
+}
 
 // The finger drums' engine: four sounds as vectors, one at each corner of the field (kick bottom left,
 // snare bottom right, a metal hat top left, the mood's body top right), a hit sounding their blend by where
@@ -192,6 +216,23 @@ private:
 // N struck bodies at once; a new strike takes a silent one's place, or the quietest's
 template <int N> class Perc {
 public:
+  // A strike `frames` from now (at VRATE): held until then (PENDING at most; a full queue drops the quietest)
+  void later(const Strike& s, uint32_t frames) {
+    if (!frames) return add(s);
+    int at = -1;
+    for (int i = 0; i < PENDING; ++i)
+      if (!due[i].frames) {
+        at = i;
+        break;
+      }
+    if (at < 0) {
+      at = 0;
+      for (int i = 1; i < PENDING; ++i)
+        if (due[i].strike.level < due[at].strike.level) at = i;
+      if (due[at].strike.level >= s.level) return;
+    }
+    due[at] = {s, frames};
+  }
   void add(const Strike& s) {
     int best = 0;
     float quiet = 1e9f;
@@ -206,8 +247,18 @@ public:
     hit[best].start(s, ++seed * 2654435761u);
   }
   void render(float* __restrict half, size_t m) {
+    for (auto& d : due)
+      if (d.frames) {
+        if (d.frames <= m) d.frames = 0, add(d.strike);
+        else d.frames -= static_cast<uint32_t>(m);
+      }
     for (auto& h : hit)
       if (h.active) h.render(half, m);
+  }
+  int waiting() const {
+    int k = 0;
+    for (const auto& d : due) k += d.frames != 0;
+    return k;
   }
   int sounding() const {
     int k = 0;
@@ -216,6 +267,12 @@ public:
   }
 
 private:
+  static constexpr int PENDING = 16;
+  struct Due {
+    Strike strike;
+    uint32_t frames = 0;  // 0: free
+  };
+  Due due[PENDING];
   Hit hit[N];
   uint32_t seed = 0;
 };

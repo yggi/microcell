@@ -108,6 +108,30 @@ void test_a_long_band_draws_only_the_tiles_it_crosses() {
   TEST_ASSERT_TRUE(s.drawn() >= 4);
 }
 
+// A thin ring or arc draws only the tiles its line crosses, not every tile of its box: a big ring centred on the
+// middle leaves the middle tiles alone, a quarter arc the far half too
+void test_a_ring_and_an_arc_draw_only_the_tiles_they_cross() {
+  using Big = Compositor<480, 480, 40, 20, 8>;  // 12 x 12 tiles
+  static Big s;
+  Sprite g;
+  Painter p;
+  s.frame(g, p);
+  Shape& ring = s.add(Shape::Ring, 0xFFFF);
+  ring.x = 240, ring.y = 240, ring.r = 200;
+  s.frame(g, p);
+  const int whole = s.drawn();
+  TEST_ASSERT_TRUE(whole > 30 && whole < 80);  // of 144
+  s.clearShapes();
+  s.frame(g, p);
+  Shape& arc = s.add(Shape::Arc, 0xFFFF);
+  arc.x = 240, arc.y = 240, arc.r = 200, arc.w = 3, arc.x2 = 0, arc.y2 = 90;  // right round to the bottom
+  s.frame(g, p);
+  TEST_ASSERT_TRUE(s.drawn() > 5 && s.drawn() < whole / 2 + 4);
+  int x0, y0, x1, y1;
+  arc.bounds(x0, y0, x1, y1);
+  TEST_ASSERT_TRUE(x0 >= 235 && y0 >= 235 && x1 <= 445 && y1 <= 445);
+}
+
 void test_shapes_past_the_list_are_never_drawn() {
   static Screen s;
   Sprite g;
@@ -186,6 +210,7 @@ int main() {
   RUN_TEST(test_a_cell_draws_its_tile_alone);
   RUN_TEST(test_a_moved_shape_draws_where_it_was_and_where_it_is);
   RUN_TEST(test_a_long_band_draws_only_the_tiles_it_crosses);
+  RUN_TEST(test_a_ring_and_an_arc_draw_only_the_tiles_they_cross);
   RUN_TEST(test_shapes_past_the_list_are_never_drawn);
   RUN_TEST(test_the_dream_is_its_seed_and_has_no_jump);
   RUN_TEST(test_a_blend_goes_from_one_colour_to_the_other);

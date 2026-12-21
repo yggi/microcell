@@ -10,6 +10,8 @@
 #include "perc.h"
 #include <microcell/rhythm/tap_rhythm.h>
 
+#include "room.h"
+
 // vox-cell, the instrument: a 24 x 24 field of the coloured Game of Life that is its score. A cell's
 // colour is a degree of the scale (its pitch class), its row band a register, its column a place
 // in the stereo field, its age how bright it sounds. Each generation the living cells are counted
@@ -785,11 +787,30 @@ private:
     s.shape.dark = clamp01(s.shape.dark * (1.6f - 1.2f * drumKnob[3]));
     s.level = level * 2.0f * drumKnob[0] * DRUM_LEVEL * (1.0f + 0.2f * p.heavy - 0.4f * p.light);
     s.pan = 0.5f * (static_cast<float>(x) / (SCREEN / 2) - 1.0f);
+    // the room round it (room.h): its echoes off the living cells, open air ringing longer, walls close damping it
+    if (echoes && s.cell >= 0) {
+      const room::Room rm = roomAt(s.cell);
+      for (auto& m : s.shape.mode) m.decayS *= rm.decay;
+      s.shape.noiseS *= rm.decay;
+      s.echoes = static_cast<uint8_t>(rm.echoes);
+      for (int k = 0; k < rm.echoes; ++k)
+        s.echo[k] = {rm.echo[k].delayMs, static_cast<uint8_t>(std::fmin(255.0f, 255.0f * rm.echo[k].gain)),
+                     static_cast<int8_t>(std::lround(127.0f * rm.echo[k].pan))};
+    }
     // its General MIDI note: by how it is played, else by its nearest corner
     static constexpr uint8_t GM[4] = {36, 38, 42, 0};
     s.gm = p.heavy > 0.5f ? 36 : p.light > 0.5f ? (s.shape.noiseS > 0.1f ? 46 : 42) : GM[cornerAt(x, y)];
     return s;
   }
+public:
+  // The room a drum struck at cell `c` hears: the living cells its walls (room.h)
+  room::Room roomAt(int c) const {
+    return room::hear(static_cast<float>(c % COLS) + 0.5f, static_cast<float>(c / COLS) + 0.5f, COLS, ROWS,
+                      [this](int x, int y) { return life.state[y * COLS + x] != 0; });
+  }
+  bool echoes = true;  // the drums' echoes off the field (prefs/serial "room")
+
+private:
   // Each mood's drum kit over the corners' blend: its tails stretched (decay), darkened, tuned (semitones)
   struct DrumKit {
     float decay, dark, tone;
