@@ -1414,7 +1414,8 @@ private:
       t[v].pan = v % 2 ? 0.5f : -0.5f;
     }
   }
-  // and its beat: a grain and a wooden strike, at the next note each time
+  // and its beat: a grain and a wooden strike, at the next note each time, with four echoes as two facing walls send
+  // them (room.h): the drums' load as the field's finger drums make it
   static const instrument::Events& fixtureEvents(uint32_t k) {
     static instrument::Events e;
     e = instrument::Events{};
@@ -1422,6 +1423,8 @@ private:
     e.grain[0] = {0, pitch + 12.0f, 0.5f, 0.0f, grains::Kind::Glass};
     e.grains = 1;
     e.hit[0].body = perc::Body::Wood, e.hit[0].pitch = pitch, e.hit[0].level = 0.6f, e.hit[0].cell = 0;
+    static constexpr perc::Echo ECHO[4] = {{60, 140, -90}, {120, 100, 90}, {200, 70, -60}, {320, 50, 60}};
+    for (const perc::Echo& x : ECHO) e.hit[0].echo[e.hit[0].echoes++] = x;
     e.hits = 1;
     return e;
   }

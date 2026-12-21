@@ -62,9 +62,10 @@ public:
         next = 2;
         if (p < 0) return c_.printf("probe: no plan \"%s\" (probes lists them)", a[1]);
       }
+      // (times given are this run's: the next plan runs at the defaults again)
       long settle = settleMs, measure = measureMs;
-      if (a.num(next, settle) && a.num(next + 1, measure)) settleMs = static_cast<uint32_t>(settle), measureMs = static_cast<uint32_t>(measure);
-      begin(p);
+      if (!a.num(next, settle) || !a.num(next + 1, measure)) settle = settleMs, measure = measureMs;
+      run(plan_[p], static_cast<uint32_t>(settle), static_cast<uint32_t>(measure));
     });
     c_.add("probes", "", "the measurement plans", [this](const Console::Args&) {
       for (int p = 0; p < plans_; ++p) c_.printf("probe %s: %d steps, %s", plan_[p].name, plan_[p].count, plan_[p].what);
@@ -111,7 +112,6 @@ private:
       if (std::strcmp(plan_[p].name, name) == 0) return p;
     return -1;
   }
-  void begin(int p) { run(plan_[p], settleMs, measureMs); }
   void run(const Plan& p, uint32_t settle, uint32_t measure) {
     if (active_) done(false);
     cur_ = &p;

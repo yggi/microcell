@@ -384,6 +384,8 @@ void test_probe_runs_a_plan_and_prints_a_table() {
   TEST_ASSERT_TRUE(saw("dev probe parts +screen: us 900.0 (+300.0)"));
   TEST_ASSERT_TRUE(saw("dev table step"));
   TEST_ASSERT_TRUE(p.on(screen));  // its teardown
+  TEST_ASSERT_EQUAL_UINT32(3000, probe.settleMs);  // a run's own times are its own: the next plan runs at the defaults
+  TEST_ASSERT_EQUAL_UINT32(5000, probe.measureMs);
 }
 
 void test_report_prints_its_lines() {

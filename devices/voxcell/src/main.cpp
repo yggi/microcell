@@ -188,17 +188,17 @@ void addProbes() {
     const float secs = static_cast<float>(m.atUs - probeMem.atUs) / 1e6f;
     v[7] = secs > 0 ? static_cast<float>(m.core[1].allocs - probeMem.core[1].allocs) / secs : 0;
   };
-  probe.plan({"parts", "each part alone, then added up to the whole device (fixture: 4 notes)", "gov hold; fix 4; notes 4", TEARDOWN,
+  probe.plan({"parts", "each part alone, then added up to the whole device (fixture: 4 notes)", "gov reset; gov hold; fix 4; notes 4", TEARDOWN,
               PARTS_STEPS, sizeof(PARTS_STEPS) / sizeof(PARTS_STEPS[0])});
-  probe.plan({"voices", "the voice alone, 0 to 8 notes (fixture: 12 notes)", "gov hold; fix 12; only voice", TEARDOWN, VOICES_STEPS,
+  probe.plan({"voices", "the voice alone, 0 to 8 notes (fixture: 12 notes)", "gov reset; gov hold; fix 12; only voice", TEARDOWN, VOICES_STEPS,
               sizeof(VOICES_STEPS) / sizeof(VOICES_STEPS[0])});
   probe.plan({"scan", "the whole sound as the panel's pixel clock rises, then drawing (fixture: 4 notes)",
-              "gov hold; fix 4; notes 4; only pads reverb voice grains drums scan", TEARDOWN, SCAN_STEPS,
+              "gov reset; gov hold; fix 4; notes 4; only pads reverb voice grains drums scan", TEARDOWN, SCAN_STEPS,
               sizeof(SCAN_STEPS) / sizeof(SCAN_STEPS[0])});
   probe.plan({"governor", "the governor on its own through an overload: 12 notes, 8 on the voice, the whole device (probe governor 2000 12000)",
               "gov reset; gov auto; on all", TEARDOWN, GOVERNOR_STEPS, sizeof(GOVERNOR_STEPS) / sizeof(GOVERNOR_STEPS[0])});
   probe.plan({"memory", "the field and 12 notes in turn, five times: whether internal RAM comes back (a leak) or holds (the governor held)",
-              "gov hold; on all", TEARDOWN, MEMORY_STEPS, sizeof(MEMORY_STEPS) / sizeof(MEMORY_STEPS[0])});
+              "gov reset; gov hold; on all", TEARDOWN, MEMORY_STEPS, sizeof(MEMORY_STEPS) / sizeof(MEMORY_STEPS[0])});
   probe.attach();
 }
 
