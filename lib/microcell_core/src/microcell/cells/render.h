@@ -303,8 +303,10 @@ class Auto {
 // under the wave's peak; elsewhere floats, as cells' are)
 #if MC_CELLS_FAST
 using TableSample = int16_t;
-constexpr float TABLE_UNIT = 1.0f / 32767;
-inline TableSample toTable(double v) { return static_cast<TableSample>(std::lrint(std::min(1.0, std::max(-1.0, v)) * 32767)); }
+// (twice the room a level needs at most: a wave is scaled so its fullest level peaks at 1, and a fewer harmonics of it
+// can peak higher, a square's two by 8 %, clipped in 16 bits at 1)
+constexpr float TABLE_UNIT = 2.0f / 32767;
+inline TableSample toTable(double v) { return static_cast<TableSample>(std::lrint(std::min(2.0, std::max(-2.0, v)) * (32767 / 2.0))); }
 #else
 using TableSample = float;
 constexpr float TABLE_UNIT = 1;
@@ -1590,10 +1592,18 @@ class Synth {
     // envelope's falls and nothing else moves its level, that fall itself (a decay's 10 ms drawn straight over a
     // block is a percent off, which a crush= turns into steps cells' doesn't take)
     float m = 1.0f, dA = dAmp * gain;
-    if (!one && n.levelLines.empty()) {
+    // (a level that holds over the span, as a line of its own: its factor; else straight)
+    float held = 1.0f;
+    bool still = true;
+    if (!n.levelLines.empty()) {
+      size_t at = n.levelAt;
+      const float la = lineAt(n.levelLines, &at, a), lb = lineAt(n.levelLines, &at, b - 1);
+      still = la == lb && n.levelLines[at].slope == 0.0f, held = la;
+    }
+    if (!one && still) {
       const float since = static_cast<float>(a - n.start);
       if (since >= n.envGate) m = std::exp(n.envRelFall), dA = 0.0f;
-      else if (n.envDecays && since + n.envOff >= n.envAttack) m = std::exp(n.envFall), dA = n.envSustain * gain * (1 - m);
+      else if (n.envDecays && since + n.envOff >= n.envAttack) m = std::exp(n.envFall), dA = n.envSustain * held * gain * (1 - m);
     }
     if (noise_) {
       const size_t size = noise_->size();

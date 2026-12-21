@@ -272,6 +272,7 @@ class Planner {
     // a pitch sum's (`(&tune + &bass + 12) * &lead`): its lines besides `line`, each with its sign, then its numbers
     std::vector<std::pair<const Cell*, int>> pitches;
     double offset = 0;
+    bool ampLed = false;  // its line a volume (map=amp) that steps, its notes at the voice's own pitch
     bool led = false;  // its line chosen from its pitch terms (`lead`), the rest held under it: once, in a mix's own mix
   };
   // A held term of a pitch sum under the line that starts the notes: its sign.
@@ -290,6 +291,7 @@ class Planner {
     std::string instrument;
     std::vector<Midi> midi;
     std::map<std::string, int> kit;  // a line of voices: each voice's number in the piece's grooves
+    bool ampLed = false;  // (Term::ampLed)
     bool off = false;  // something it plays through switched off (realize.ts outputOn): its notes laid, not heard
   };
 
@@ -410,6 +412,21 @@ class Planner {
     for (size_t k = 0; k < terms.size(); k++) {
       Term& t = terms[k];
       const int side = sides ? channels[k] : 0;
+      if (!t.line && t.voice) {
+        // (a volume that steps starts the notes where nothing pitched does, outputs.ts: each of its steps a note at the
+        // voice's own pitch, its value the note's level)
+        const Cell* by = nullptr;
+        for (const Cell* lc : t.levels)
+          if (lc->map == "amp" && lc->hasStep && !lc->hold) {
+            if (by) { by = nullptr; break; }
+            by = lc;
+          }
+        if (by) {
+          t.line = by;
+          t.ampLed = true;
+          t.levels.erase(std::find(t.levels.begin(), t.levels.end(), by));
+        }
+      }
       if (!t.line) {
         fail("&" + o.name + ": a voice played by no line is not read yet");
         return;
@@ -417,7 +434,7 @@ class Planner {
       // (a line of voices: its voices numbered as the mix meets them, over the whole output)
       Track* tr = nullptr;
       for (Track& x : tracks_)
-        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset) tr = &x;
+        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset && x.ampLed == t.ampLed) tr = &x;
       if (!tr) {
         tracks_.push_back({});
         tr = &tracks_.back();
@@ -426,6 +443,7 @@ class Planner {
         tr->levels = t.levels;
         tr->mods = t.pitches;
         tr->offset = t.offset;
+        tr->ampLed = t.ampLed;
       }
       if (side) tr->sided = true, tr->sides[side - 1] += t.gain;
       if (switchedOff(o, t)) tr->off = true;
@@ -666,9 +684,6 @@ class Planner {
     for (const Mod& m : p.pitches) {
       Line l;
       if (!flatten(*m.first, l, 1, 0)) return fail("&" + m.first->name + ": a step it holds is not read yet");
-      for (size_t i = 1; i < l.steps.size(); i++)
-        if (std::fabs(l.steps[i].at - l.steps[i - 1].at) < TIME_SLACK && !l.steps[i].rest && !l.steps[i - 1].rest)
-          return fail("&" + m.first->name + ": a chord held in a pitch sum is not read yet");
       for (const Step& x : l.steps)
         if (x.voice) return fail("&" + m.first->name + ": a line of voices in a pitch sum is not read yet");
       if (m.first->hasStep) {
@@ -1425,27 +1440,46 @@ class Planner {
   // ---- a pitch sum's held terms (series.ts modulation): each in semitones, held from its last step (a rest holds the
   // one before; nothing yet, 0), a term of no clock its first step
 
-  bool modAt(const Mod& m, double t, double* semis) const {
-    *semis = 0;
+  // A held term's entries in force at `t`: the steps of its chord there (one, where it holds a note), as written.
+  void entriesAt(const Mod& m, double t, std::vector<const Step*>* out) const {
+    out->clear();
     const Line* lp = lineOf(*m.first);
-    if (!lp || lp->length <= 0) return true;
+    if (!lp || lp->length <= 0) return;
     const Line& l = *lp;
-    const Step* last = nullptr;
     if (!m.first->hasStep) {
       for (const Step& x : l.steps)
-        if (!x.rest) { last = &x; break; }
-    } else {
-      const Clock* ck = clockOf(*m.first);
-      double c;
-      if (!ck || !stepAt(*ck, std::max(0.0, t), &c)) return true;
-      const double lap0 = std::floor((c + TIME_SLACK) / l.length);
-      for (double lap : {lap0, lap0 - 1}) {
-        for (const Step& x : l.steps)
-          if (!x.rest && lap * l.length + x.at <= c + TIME_SLACK) last = &x;
-        if (last) break;
-      }
+        if (!x.rest && (out->empty() || std::fabs(x.at - out->front()->at) < TIME_SLACK)) out->push_back(&x);
+        else if (!out->empty()) break;
+      return;
     }
-    if (!last) return true;
+    const Clock* ck = clockOf(*m.first);
+    double c;
+    if (!ck || !stepAt(*ck, std::max(0.0, t), &c)) return;
+    const double lap0 = std::floor((c + TIME_SLACK) / l.length);
+    for (double lap : {lap0, lap0 - 1}) {
+      double in = -1;
+      for (const Step& x : l.steps)
+        if (!x.rest && lap * l.length + x.at <= c + TIME_SLACK) in = x.at;
+      if (in < 0) continue;
+      for (const Step& x : l.steps)
+        if (!x.rest && std::fabs(x.at - in) < TIME_SLACK) out->push_back(&x);
+      return;
+    }
+  }
+  // How many entries a held term's chord has at `t` (series.ts chordSizeAt): 1 where it holds a note, or nothing.
+  int chordSizeAt(const Mod& m, double t) const {
+    if (m.first->map == "lin") return 1;
+    std::vector<const Step*> e;
+    entriesAt(m, t, &e);
+    return std::max<int>(1, static_cast<int>(e.size()));
+  }
+  // A held term's pitch at `t`, its entry `pick` of a chord there (wrapping where it has fewer, #978); -1, its note.
+  bool modAt(const Mod& m, double t, double* semis, int pick = -1) const {
+    *semis = 0;
+    std::vector<const Step*> e;
+    entriesAt(m, t, &e);
+    if (e.empty()) return true;
+    const Step* last = pick < 0 ? e.back() : e[static_cast<size_t>(pick) % e.size()];
     std::string why;
     double v;
     if (!semitones(*m.first, *last, t, &v, &why)) return false;
@@ -1511,7 +1545,28 @@ class Planner {
     }
   }
 
+  // A step's note, or where a chord is held in its pitch sum, a note an entry of each chord held (realize.ts voicings:
+  // every entry of the first crossed with every entry of the next).
   void note(const Track& t, const Step& s, double at, double rate, std::vector<Note>& out) const {
+    std::vector<std::vector<int>> picks{{}};
+    bool chords = false;
+    if (!s.voice)
+      for (const Mod& m : t.mods) chords = chords || chordSizeAt(m, at) > 1;
+    if (chords) {
+      for (const Mod& m : t.mods) {
+        const int k = chordSizeAt(m, at);
+        std::vector<std::vector<int>> more;
+        for (const auto& pk : picks)
+          for (int i = 0; i < k; i++) {
+            more.push_back(pk);
+            more.back().push_back(i);
+          }
+        picks.swap(more);
+      }
+    }
+    for (const auto& pk : picks) noteOf(t, s, at, rate, chords ? &pk : nullptr, out);
+  }
+  void noteOf(const Track& t, const Step& s, double at, double rate, const std::vector<int>* picks, std::vector<Note>& out) const {
     {
       {
         Note n;
@@ -1532,7 +1587,7 @@ class Planner {
           }
         n.voice = voice->name;
         n.hasValue = true;
-        if (picked) {
+        if (picked || t.ampLed) {
           n.value = s.value + s.alter;
           n.freq = baseFreq(*voice);
         } else if (s.voice) {
@@ -1557,10 +1612,11 @@ class Planner {
           }
           auto sumAt = [&](double time, double* total) {
             *total = 0;
-            for (const Mod& m : t.mods) {
+            for (size_t k = 0; k < t.mods.size(); k++) {
+              const Mod& m = t.mods[k];
               if (m.first->map == "lin") continue;
               double v;
-              if (!modAt(m, time, &v)) return false;
+              if (!modAt(m, time, &v, picks ? (*picks)[k] : -1)) return false;
               *total += v;
             }
             for (const auto& r : ramps) *total += time == at ? r[0].v : valueThen(r, time);
@@ -1589,7 +1645,7 @@ class Planner {
           semis += start;
           n.freq = baseFreq(*voice) * std::pow(2.0, semis / 12);
         }
-        double level = s.level;
+        double level = s.level * (t.ampLed ? std::max(0.0, s.value + s.alter) : 1);
         // (its level lines over the note: where one steps under it, its level there, the product at each time any of
         // them moves, realize.ts: each set where it falls, or ramped to)
         std::vector<std::vector<Pt>> under;
@@ -1608,7 +1664,7 @@ class Planner {
           std::sort(times.begin(), times.end());
           times.erase(std::unique(times.begin(), times.end(), [](double a, double b) { return std::fabs(a - b) < SERIES_EPS; }), times.end());
           for (double time : times) {
-            double l = s.level;
+            double l = s.level * (t.ampLed ? std::max(0.0, s.value + s.alter) : 1);
             bool ramp = false;
             for (const Cell* lc : t.levels) {
               double v;
