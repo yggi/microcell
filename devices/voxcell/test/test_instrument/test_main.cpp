@@ -517,13 +517,15 @@ void test_the_voice_takes_the_loudest_notes() {
   TEST_ASSERT_TRUE(e.pad.voice[3].level() < e.pad.voice[0].level());
   t[3].pitch = 61;  // a new note: let go and pressed again
   e.set(t);
+  settle();
   TEST_ASSERT_EQUAL_UINT32(3, e.presses());
   t[2].level = 0;  // silent: let go, the next loudest taken
   e.set(t);
   settle();
   TEST_ASSERT_EQUAL(2, e.voiceSounding());
   TEST_ASSERT_EQUAL_UINT32(4, e.presses());
-  e.setVoiceNotes(0);
+  e.setVoiceNotes(0);  // (let go one a block)
+  settle();
   TEST_ASSERT_EQUAL(0, e.voiceSounding());
   Engine::Macros m;
   m.grit = 0.9f, m.air = 1;
