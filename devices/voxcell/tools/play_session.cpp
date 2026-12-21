@@ -76,7 +76,7 @@ void ppm(const std::string& path, const Inst& in, const look::Palette<Inst>& pal
     for (int x = 0; x < 480; ++x) {
       const int cx = x / Inst::CELL, cy = y / Inst::CELL, i = cy * instrument::COLS + cx;
       const bool inner = x % Inst::CELL >= 1 && x % Inst::CELL < Inst::CELL - 1 && y % Inst::CELL >= 1 && y % Inst::CELL < Inst::CELL - 1;
-      // a cluster's tile: a square's rim (filled as it strikes)
+      // a rhythm cell: a square's rim (filled as its cluster strikes)
       const bool rim = x % Inst::CELL < 3 || x % Inst::CELL >= Inst::CELL - 3 || y % Inst::CELL < 3 || y % Inst::CELL >= Inst::CELL - 3;
       const uint32_t c = !inner ? look::GROUND : in.tileOf[i] && !rim && in.flash[i] < 128 ? look::GROUND : pal.at(in, i);
       row[3 * x] = static_cast<unsigned char>(c >> 16), row[3 * x + 1] = static_cast<unsigned char>(c >> 8), row[3 * x + 2] = static_cast<unsigned char>(c);

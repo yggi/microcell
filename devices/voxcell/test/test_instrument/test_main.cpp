@@ -715,7 +715,7 @@ void test_the_voice_and_scale_corners_have_knobs_and_buttons() {
     rings::Corner c;
     int count, knobsFrom, knobs;
   } corners[] = {{10, 10, rings::Corner::Voice, rings::VOICE_KNOBS + rings::MOODS, 0, rings::VOICE_KNOBS},
-                 {470, 10, rings::Corner::Scale, rings::SCALES + rings::DRUM_KNOBS, rings::SCALES, rings::DRUM_KNOBS}};
+                 {470, 10, rings::Corner::Scale, rings::SCALES + rings::DRUM_KNOBS + 1, rings::SCALES, rings::DRUM_KNOBS + 1}};
   for (const auto& c : corners) {
     static R r;
     r = R{};
@@ -1089,6 +1089,7 @@ void test_a_played_pattern_plays_on_the_moment_you_stop() {
   in.begin(1, 0);
   in.percussion = false;
   in.drumKnob[4] = 0;  // evolve: none, the loop as played
+  in.frozen = true;    // (the field still: the clusters' gliders stay where they were played)
   const uint32_t from = drumsAt(in, 1000, 500, 60, 60) + 500;  // the drums started by a steady hat (which plays on)
   uint32_t taps[16];
   int n = 0;
@@ -1205,9 +1206,9 @@ void test_a_beat_stopped_mid_bar_plays_on() {
   TEST_ASSERT_UINT32_WITHIN(20, 500, at[2] - at[1]);
 }
 
-// A tapped rhythm, stopped, becomes a cluster of tiles where it was played: one tile a step it strikes, round a
-// ring; the rule passes the tiles by, they pulse as they play, and tapping there again silences them until it stops
-void test_a_tapped_rhythm_becomes_a_cluster_of_tiles() {
+// A tapped rhythm, stopped, becomes a cluster of rhythm cells where it was played (a glider), playing its pattern;
+// its cells live under the field's rule, pulse as it plays, and its rhythm goes with them
+void test_a_tapped_rhythm_becomes_a_cluster_of_rhythm_cells() {
   static Inst in;
   in.begin(1, 0);
   in.percussion = false;
@@ -1226,29 +1227,55 @@ void test_a_tapped_rhythm_becomes_a_cluster_of_tiles() {
     if (in.clusters[c].used) k = c;
   TEST_ASSERT_TRUE(k >= 0);
   TEST_ASSERT_TRUE(played >= 6);
-  const int tiles = tilesOf(in);
-  TEST_ASSERT_TRUE(tiles >= 2 && tiles <= in.clusters[k].period);
-  TEST_ASSERT_EQUAL_INT(tiles, alive(in));  // tiles are the field's cells, nothing else planted
-  // round the ring about where it was played
-  for (int i = 0; i < CELLS; ++i)
-    if (in.tileOf[i]) {
-      TEST_ASSERT_TRUE(std::abs(i % COLS - 12) <= 4 && std::abs(i / COLS - 12) <= 4);
-    }
-  // the rule passes them by: many generations later they stand as they were
+  // its body: a glider of rhythm cells about where it was played, nothing else planted
+  TEST_ASSERT_EQUAL_INT(alive(in), tilesOf(in));
+  TEST_ASSERT_TRUE(tilesOf(in) >= 4 && tilesOf(in) <= 6);
+  // the same rule as every cell: the glider walks on, its newborn joining the cluster, and the rhythm with it
   uint8_t was[CELLS];
   std::memcpy(was, in.life.state, sizeof(was));
   uint32_t t = from + 125 * 66;
   bool pulsed = false;
+  int heard = 0;
   for (uint32_t end = t + 8000; t < end; t += 10) {
     in.update(nullptr, 0, t);
-    in.takeEvents();
+    heard += in.takeEvents().hits;
     for (int i = 0; i < CELLS; ++i) pulsed |= in.flash[i] > 200;
   }
-  TEST_ASSERT_EQUAL_MEMORY(was, in.life.state, sizeof(was));
+  TEST_ASSERT_TRUE(std::memcmp(was, in.life.state, sizeof(was)) != 0);
+  TEST_ASSERT_EQUAL_INT(5, tilesOf(in));
+  TEST_ASSERT_EQUAL_INT(5, alive(in));
   TEST_ASSERT_TRUE(pulsed);
+  TEST_ASSERT_TRUE(heard >= 12);  // two hits a beat, 16 beats
   TEST_ASSERT_TRUE(in.drumsPlaying());
-  // the pads leave the tiles to their steps
-  TEST_ASSERT_EQUAL_INT(0, sounding(in));
+  // cleared, the rhythm goes with its cells
+  for (int i = 0; i < CELLS; ++i) in.life.state[i] = 0;
+  in.update(nullptr, 0, t += 1000);
+  in.takeEvents();
+  int after = 0;
+  for (uint32_t end = t + 2000; t < end; t += 10) {
+    in.update(nullptr, 0, t);
+    after += in.takeEvents().hits;
+  }
+  TEST_ASSERT_EQUAL_INT(0, after);
+  TEST_ASSERT_FALSE(in.drumsPlaying());
+}
+
+// A cell born of rhythm cells joins their cluster: most of its parents' kind
+void test_a_cell_born_of_rhythm_cells_joins_their_cluster() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  in.clusters[2].used = true, in.clusters[2].period = 4, in.clusters[2].step = 125;
+  // a blinker of two rhythm cells and a melodic one: its births (two rhythm parents of three) are rhythm cells
+  in.place(10, 12, 1), in.place(11, 12, 1), in.place(12, 12, 1);
+  in.tileOf[12 * COLS + 10] = 3, in.tileOf[12 * COLS + 11] = 3;
+  in.update(nullptr, 0, 1000);
+  in.update(nullptr, 0, 1000 + Inst::GENERATION_MS + 10);
+  TEST_ASSERT_TRUE(in.life.state[11 * COLS + 11] && in.life.state[13 * COLS + 11]);
+  TEST_ASSERT_EQUAL_UINT8(3, in.tileOf[11 * COLS + 11]);
+  TEST_ASSERT_EQUAL_UINT8(3, in.tileOf[13 * COLS + 11]);
+  TEST_ASSERT_EQUAL_UINT8(3, in.tileOf[12 * COLS + 11]);  // the middle survives as it was
+  TEST_ASSERT_EQUAL_INT(0, sounding(in));  // the pads leave rhythm cells to their pattern
 }
 
 // Evolve: the cluster's tiles play as likely as they were played; a swipe twice clears the clusters with the field
@@ -1453,7 +1480,8 @@ int main() {
   RUN_TEST(test_a_beat_stopped_mid_bar_plays_on);
   RUN_TEST(test_a_loose_steady_kick_plays_on_in_time);
   RUN_TEST(test_the_dream_zooms_on_without_a_jump);
-  RUN_TEST(test_a_tapped_rhythm_becomes_a_cluster_of_tiles);
+  RUN_TEST(test_a_tapped_rhythm_becomes_a_cluster_of_rhythm_cells);
+  RUN_TEST(test_a_cell_born_of_rhythm_cells_joins_their_cluster);
   RUN_TEST(test_evolve_varies_a_cluster_and_a_double_swipe_clears_it);
   RUN_TEST(test_the_room_answers_from_the_walls);
   RUN_TEST(test_a_drum_rings_its_echoes_later);
