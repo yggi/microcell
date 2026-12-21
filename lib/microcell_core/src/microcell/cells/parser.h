@@ -44,6 +44,15 @@ struct ParamCell {
 
 // A cell's clock: a rate (`loop=440`, `step=2`), a note named as an envelope (`loop=G1`), driven by a cell
 // (`step=&bar/2`), or a tap of the meter's (`step=pulse*4`, `step=beat`: profile 1), each times its chain.
+// A value left to the performer, free(default, lo..hi[, unit=u]) (cells' FreeSpec, free.ts): its default plays; the
+// range and the unit (bpm, a rate's) are the control's, in the unit (the header carries it too, bytecode.h Control).
+struct Free {
+  std::string key;  // where it is written: "step", "loop"
+  double value = 0, lo = 0, hi = 0;
+  std::string unit;
+  bool played = true;
+};
+
 struct Step {
   enum Kind : uint8_t { Rate, Env, Driven, Tap };
   bool whole = false;  // loop= (a lap), not step=
@@ -53,6 +62,8 @@ struct Step {
   Ref driver;        // Driven
   double ratio = 1;  // Driven, Tap: the chain multiplied out
   std::vector<std::pair<char, double>> chain;  // Driven, Tap: each `*n` or `/n` as written
+  bool hasFree = false;  // Rate: a slider's default (step=free(2.1, 1.5..2.5, unit=bpm))
+  Free free;
 };
 
 // A parameter's value as written: a number or a word (`s=saw`, `range=E1..G3`).
@@ -107,6 +118,7 @@ struct Cell {
   bool off = false, edge = false, hold = false;
   bool hasStep = false;
   Step step;
+  std::vector<Free> frees;  // its sliders, as written (cells' Cell.frees)
   bool hasEnv = false, hasPitch = false;
   Ref env, pitch;
   std::string map;  // "" none, "adsr", "style", "lin", "amp", "sample", …
@@ -229,6 +241,7 @@ class Parser {
   bool isMark(const At* a, const char* m) const { return a && a->t->kind == Token::Mark && a->spelled == m; }
   bool isWord(const At* a, const char* w) const { return a && (a->t->kind == Token::Word || a->t->kind == Token::PoolWord) && a->spelled == w; }
   bool isNumber(const At* a) const { return a && a->t->kind == Token::Number; }
+  bool isKey(const At* a, const char* k) const { return a && a->t->kind == Token::Key && std::strcmp(bytecode::WORD[a->t->index], k) == 0; }
   // Two tokens written together, no space between (`60..3000`, `&style[bite]`).
   bool touching(const At* a, const At* b) const { return a && b && a->col + static_cast<int>(a->spelled.size()) == b->col; }
 
@@ -419,6 +432,7 @@ class Parser {
     if (key == "loop" || key == "step") {
       c.hasStep = true;
       timing(c.step, key == "loop");
+      if (c.step.hasFree) c.frees.push_back(c.step.free);
       return;
     }
     if (key == "env") {
@@ -547,6 +561,46 @@ class Parser {
         st.chain.emplace_back(op, v);
         st.ratio = op == '*' ? st.ratio * v : st.ratio / v;
       }
+      return;
+    }
+    if (isWord(a, "free") && isMark(peek(1), "(")) {
+      // free(default, lo..hi[, unit=u]): a rate left to the performer, its default playing (free.ts parseFree)
+      i_ += 2;
+      double lo = 0, hi = 0;
+      if (!number(&v) || !isMark(peek(), ",")) { fail("free(default, lo..hi) on a rate"); return; }
+      i_++;
+      if (!number(&lo) || !isMark(peek(), "..")) { fail("free(…): a range lo..hi"); return; }
+      i_++;
+      if (!number(&hi)) { fail("free(…): a range lo..hi"); return; }
+      Free f;
+      f.key = whole ? "loop" : "step";
+      f.value = v, f.lo = lo, f.hi = hi;
+      if (isMark(peek(), ",") && isKey(peek(1), "unit")) {
+        i_ += 2;
+        const At* u = peek();
+        // (a rate's unit: its numbers a second, the slider's in the unit, rounded to 12 digits as cells does)
+        static const struct { const char* name; double times, per; } UNITS[] = {{"bpm", 1, 60}, {"hz", 1, 1}, {"min", 1, 60}, {"h", 1, 3600}, {"d", 1, 86400}, {"wk", 1, 604800}, {"k", 1000, 1}};
+        const char* name = u ? u->spelled.c_str() : "";
+        bool known = false;
+        for (const auto& k : UNITS)
+          if (std::strcmp(k.name, name) == 0) {
+            auto back = [&](double n) {
+              char buf[40];
+              std::snprintf(buf, sizeof buf, "%.12g", n * k.per / k.times);
+              return std::strtod(buf, nullptr);
+            };
+            f.value = back(f.value), f.lo = back(f.lo), f.hi = back(f.hi), f.unit = k.name;
+            known = true;
+          }
+        if (!known) { fail(std::string("unit=") + name + ": a rate's unit"); return; }
+        i_++;
+      }
+      if (!isMark(peek(), ")")) { fail("free(…) on a rate: its default, a range and a unit are read; names or more are not yet"); return; }
+      i_++;
+      st.kind = Step::Rate;
+      st.perSecond = v;
+      st.hasFree = true;
+      st.free = f;
       return;
     }
     fail(std::string(whole ? "loop=" : "step=") + (a ? a->spelled : "") + " is not profile 0");

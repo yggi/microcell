@@ -87,13 +87,19 @@ class Planner {
     drones_.clear();
     for (const Cell& c : cells) cells_[c.name] = &c;
     // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
-    static const char* UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "velocity", "chance", "spread"};
+    static const char* UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "velocity", "chance", "spread", "body", "restart"};
     for (const Cell& c : cells) {
       for (const char* k : UNREAD) {
         // (a voice's own pan= as a number is read: its balance, program.ts balance)
         if (std::string(k) == "pan" && isVoice(c) && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber) continue;
         if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + k + "= is not laid by the planner yet");
       }
+      // (a voice's parameter moved by a line, not an envelope: its points not laid yet)
+      if (isVoice(c))
+        for (const auto& [key, pc] : c.paramCells) {
+          const Cell* e = pc.factors.size() == 1 ? find(pc.factors[0].name) : nullptr;
+          if (!e || e->map != "adsr") return fail("&" + c.name + ": " + key + "= moved by a line is not laid by the planner yet");
+        }
       if (c.isLambda || c.map == "adsr" || c.map == "amp" || c.map == "sample" || c.map == "midi" || c.map.empty()) continue;
       return fail("&" + c.name + ": map=" + c.map + " is not laid by the planner yet");
     }
@@ -546,6 +552,8 @@ class Planner {
       if (!m || !clock(*m, &under, depth + 1)) return false;
       *out = times(under, (s.name == "beat" ? 1 / m->perBeat : 1) * s.ratio);
     } else return false;
+    // (loop=: laps, a k-step braid moving at k steps a lap, time.md)
+    if (s.whole) *out = times(*out, flatLength(c));
     if (c.laps) cut(out, c.laps * flatLength(c));
     for (const Seg& g : *out)
       if (!(g.rate > 0)) return false;
