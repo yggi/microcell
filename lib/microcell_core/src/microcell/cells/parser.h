@@ -105,6 +105,8 @@ struct Atom {
   int sliceStep = 1;
   bool hasLevel = false;  // Cellref: a hit's own gain, `&bd:0:.4`
   double level = 1;
+  int degree = 0;     // Cellref: `&a^n`, its values n degrees up the table it is read through
+  int transpose = 0;  // Cellref: `&a^$n`, n steps of the grid after its tables (semitones on the 12)
   std::vector<double> notes;  // Chord
   std::vector<int> alters;
   std::vector<bool> pitchedNotes;
@@ -805,7 +807,7 @@ class Parser {
     return true;
   }
 
-  // A cell spliced in: `&a`, its slice `&a[::-1]`, a hit's gain `&bd:0:.4`.
+  // A cell spliced in: `&a`, its slice `&a[::-1]`, moved `&a^1` or `&a^$-2`, a hit's gain `&bd:0:.4`.
   bool cellStep(Atom* at) {
     at->kind = Atom::Cellref;
     const At* a = peek();
@@ -825,6 +827,17 @@ class Parser {
       at->slice = true;
       at->sliceStep = static_cast<int>(n);
     } else if (!ref(&at->ref)) return false;
+    // moved: `^n` degrees, `^$n` grid steps (scanner.ts transposition), one per reference
+    if ((isMark(peek(), "^") || isMark(peek(), "^$")) && touching(&line_->tokens[i_ - 1], peek())) {
+      const bool grid = peek()->spelled == "^$";
+      i_++;
+      double n;
+      if (!number(&n) || n != std::floor(n)) {
+        fail("&" + at->ref.name + (grid ? "^$n" : "^n") + " moves it by a whole number written there; another is profile 3");
+        return false;
+      }
+      (grid ? at->transpose : at->degree) = static_cast<int>(n);
+    }
     // its fields: :0, then its gain (level.ts parseFields)
     if (isMark(peek(), ":") && touching(&line_->tokens[i_ - 1], peek())) {
       i_++;
