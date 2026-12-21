@@ -183,11 +183,16 @@ std::string ref(const mc::cells::Ref& r) {
   return "{\"name\":" + quote(r.name) + ",\"shift\":0" + (r.slot.empty() ? "" : ",\"slot\":" + quote(r.slot)) + "}";
 }
 
+std::string freeJson(const mc::cells::Free& f) {
+  return "{\"key\":" + quote(f.key) + ",\"value\":" + num(f.value) + ",\"unit\":" + quote(f.unit) + ",\"lo\":" + num(f.lo) + ",\"hi\":" + num(f.hi) +
+         (f.played ? ",\"played\":true" : "") + "}";
+}
+
 std::string clock(const mc::cells::Step& st) {
   using mc::cells::Step;
   std::string out = "{";
   if (st.whole) out += "\"whole\":true,";
-  if (st.kind == Step::Rate) out += "\"kind\":\"rate\",\"perSecond\":" + num(st.perSecond);
+  if (st.kind == Step::Rate) out += "\"kind\":\"rate\",\"perSecond\":" + num(st.perSecond) + (st.hasFree ? ",\"free\":" + freeJson(st.free) : "");
   else if (st.kind == Step::Env) out += "\"kind\":\"env\",\"name\":" + quote(st.name);
   else {
     if (st.kind == Step::Driven) out += "\"kind\":\"driven\",\"driver\":" + ref(st.driver);
@@ -293,6 +298,11 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
       } else o += ",\"braid\":{\"kind\":\"list\",\"tokens\":[" + t + "]" + (c.perBeat ? ",\"perBeat\":" + num(c.perBeat) : "") + "}";
     }
     if (c.isLambda) o += ",\"lambda\":" + quote(c.lambda);
+    if (!c.frees.empty()) {
+      std::string f;
+      for (const auto& x : c.frees) f += (f.empty() ? "" : ",") + freeJson(x);
+      o += ",\"frees\":[" + f + "]";
+    }
     out += (out.size() > 1 ? "," : "") + o + "}";
   }
   return out + "]";
@@ -653,8 +663,9 @@ int main(int argc, char** argv) {
   int failed = 0;
   const bool verbose = argc > 2 && std::string(argv[2]) == "-v";
   int trees[2] = {0, 0}, refused[2] = {0, 0}, steppedTrees = 0;
-  Events plays;
-  Played played;
+  Events plays, beyond;
+  Played played, playedBeyond;
+  int beyondTrees = 0;
   Renders renders;
   std::map<int, int> profiles[2];
   std::map<int, int> ops;
@@ -716,9 +727,12 @@ int main(int argc, char** argv) {
           steppedTrees++;
           if (!events(id, json, parser.cells, plays, verbose)) failed++;
           else if (!live(id, parser.cells, played, verbose)) failed++;
-        } else if (!instrument && verbose) {
-          Events beyond;
-          events(id, json, parser.cells, beyond, verbose);
+        } else if (!instrument) {
+          // (past profile 1, #64: what parses is laid, and played live where it is laid as cells lays it, or refused)
+          beyondTrees++;
+          const int before = beyond.equal;
+          if (!events(id, json, parser.cells, beyond, verbose)) failed++;
+          else if (beyond.equal > before && !live(id, parser.cells, playedBeyond, verbose)) failed++;
         }
       }
       if (instrument) sound(dir, id, json, voices[id], parser.cells, !value(json, "load").empty(), renders, verbose);
@@ -736,6 +750,8 @@ int main(int argc, char** argv) {
   std::printf("trees as cells parses them: %d instruments, %d examples; refused (a form the parser does not read yet): %d instruments, %d examples\n", trees[1], trees[0], refused[1], refused[0]);
   std::printf("examples of profile 1 or less (#63): %d of %d parsed as cells parses them; their events over %g s: %d as cells', %d refused, %d differ\n",
               steppedTrees, profiles[0][0] + profiles[0][1], EVENT_SECONDS, plays.equal, plays.refused, plays.differ);
+  std::printf("examples past profile 1 (#64): %d parsed as cells parses them; their events over %g s: %d as cells', %d refused, %d differ; played live: %d as pressed whole, %d refused, %d differ, %d within %.0f dB of cells' player, %d further off\n",
+              beyondTrees, EVENT_SECONDS, beyond.equal, beyond.refused, beyond.differ, playedBeyond.equal, playedBeyond.refused, playedBeyond.differ, playedBeyond.heard, WITHIN, playedBeyond.off);
   std::printf("played live (#63), the planner a window ahead of the renderer, over %g s: %d sample for sample as pressed whole, %d refused, %d differ; %d within %.0f dB of cells' player, %d further off%s\n",
               LIVE_SECONDS, played.equal, played.refused, played.differ, played.heard, WITHIN, played.off, std::getenv("CELLS_PIECES") ? "" : " (not rendered: CELLS_PIECES)");
   std::printf("their MIDI (map=midi), as cells sends it: %d pieces, %d notes; %d differ\n", played.midiPieces, played.midiNotes, played.midiOff);

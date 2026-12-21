@@ -1,4 +1,4 @@
-// Renders the examples of profile 1 or less in yggi/cells' native vectors with cells' own player at the pinned tag,
+// Renders the examples of profile 2 or less in yggi/cells' native vectors with cells' own player at the pinned tag,
 // as a host plays a piece: loaded at 0, the mix rendered 2,048 frames at a time for 10 s at 48 kHz, its left channel
 // into <out>/<id>.f32 and its right into <out>/<id>.right.f32; and the MIDI its MIDI cards send in that time into
 // <out>/<id>.midi.json (each note's port, channel, key, velocity, bend, and its frames on and off; -1: held, or still
@@ -30,7 +30,7 @@ for (const f of readdirSync(folder).sort()) {
   // (the header, bytecode.md: CELB, the version, the dictionary's hash as a varint, then the profile)
   let i = 5;
   while (b[i]! & 0x80) i++;
-  if (b[i + 1]! > 1) continue;
+  if (b[i + 1]! > 2) continue;  // (profile 2 too, #64)
   const player = createPlayer();
   if (!player.load(v.core, 0).ok) throw new Error(`${v.id} doesn't load`);
   const total = SECONDS * RATE;
