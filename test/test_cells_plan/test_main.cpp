@@ -77,6 +77,14 @@ const std::vector<uint8_t> TURNED = {
     0x3e, 0x06, 0x2d, 0x17, 0x2f, 0x07, 0x09, 0x01, 0xc0, 0x58, 0xe5, 0x5a, 0x24, 0xb8, 0x03, 0x01, 0xc1, 0x56, 0xeb, 0x06, 0xbf,
     0x8b, 0x40, 0x07};
 
+// &l seed=3 step=8 0? [4|7] 2?.9 5
+// &v s=sine loop=440
+// &c map=sample [&l * &v]
+const std::vector<uint8_t> CHANCE = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0xff, 0xfe, 0xad, 0xf3, 0x05, 0x02, 0x00, 0x03, 0x01, 0x6c, 0x01, 0x76, 0x01, 0x63, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xbd, 0x6a, 0xb0, 0x55, 0xb5, 0x2d, 0x93, 0x06, 0x31, 0x14, 0x34, 0x87, 0x2f, 0x13, 0xa8, 0x09, 0x32,
+    0x01, 0xbe, 0x58, 0xe5, 0x5a, 0x24, 0xb8, 0x03, 0x01, 0xbf, 0x56, 0xeb, 0x06, 0xbd, 0x8b, 0x3e, 0x07};
+
 bool lay(const std::vector<uint8_t>& bytes, bytecode::Bytecode& b, Parser& p, plan::Planner& pl) {
   return b.read(bytes.data(), bytes.size()) && p.parse(b) && pl.lay(p.cells);
 }
@@ -152,6 +160,19 @@ void test_a_reference_turned_picked_and_inverted() {
   for (int i = 0; i < 8; i++) TEST_ASSERT_TRUE(near(n[i].at, i / 6.0) && near(n[i].freq, freq[i]));
 }
 
+void test_steps_left_to_chance_drawn_as_cells_draws_them() {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE_MESSAGE(lay(CHANCE, b, p, pl), pl.error().c_str());
+  // dropped and chosen on the line's seed, each lap its own throw (cells' events over its first two laps)
+  const auto n = sorted(pl.between(0, 1.99));
+  const double at[9] = {.125, .375, .5, .625, .875, 1.125, 1.375, 1.625, 1.875};
+  const double freq[9] = {659.255114, 587.329536, 440, 554.365262, 587.329536, 659.255114, 587.329536, 659.255114, 587.329536};
+  TEST_ASSERT_EQUAL(9, n.size());
+  for (int i = 0; i < 9; i++) TEST_ASSERT_TRUE(near(n[i].at, at[i]) && near(n[i].freq, freq[i]));
+}
+
 void test_a_grid_of_ratios_and_a_card_of_two_sides() {
   bytecode::Bytecode b;
   Parser p;
@@ -188,6 +209,7 @@ int main() {
   RUN_TEST(test_windows_lay_what_the_whole_lays);
   RUN_TEST(test_a_reference_moved_by_degrees_and_by_semitones);
   RUN_TEST(test_a_reference_turned_picked_and_inverted);
+  RUN_TEST(test_steps_left_to_chance_drawn_as_cells_draws_them);
   RUN_TEST(test_a_grid_of_ratios_and_a_card_of_two_sides);
   RUN_TEST(test_a_parameter_moved_by_a_ramp);
   return UNITY_END();
