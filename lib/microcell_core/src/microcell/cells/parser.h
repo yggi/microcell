@@ -20,6 +20,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <utility>
@@ -28,6 +29,29 @@
 #include "bytecode.h"
 
 namespace mc::cells {
+
+// JavaScript's x.toFixed(d) for |x| < 1e21: a tie rounds up (away from zero), where printf's %.*f rounds it to even
+// (1.8984375 is "1.898438" in cells, "1.898437" from printf); the keys cells draws on are written so.
+inline std::string toFixed(double x, int d) {
+  if (x == 0) x = 0;  // (-0).toFixed(d) has no sign; (-1e-9).toFixed(6) keeps it, "-0.000000"
+  char s[400];
+  std::snprintf(s, sizeof s, "%.*f", d + 330, x);  // every digit of the double: it is exact
+  std::string t(s);
+  const size_t dot = t.find('.');
+  const bool up = t[dot + d + 1] >= '5';
+  t.resize(dot + (d > 0 ? d + 1 : 0));
+  if (up) {
+    size_t i = t.size();
+    for (;;) {
+      if (i == 0 || t[i - 1] == '-') { t.insert(i, "1"); break; }
+      char& c = t[--i];
+      if (c == '.') continue;
+      if (c < '9') { ++c; break; }
+      c = '0';
+    }
+  }
+  return t;
+}
 
 // A cell named where it is read: `&env`, `&style[bite]` (a slot of a style or an envelope).
 // A pick from a cell spliced in (program.ts Pick): one unit, `&a[-1]`, or a slice, `&a[0:4]`, `&a[::-1]`, Python's
@@ -110,7 +134,7 @@ struct Expr {
 // A step of a braid: a number (with its accidentals; a note's name, pitched), a rest, a mix (`[&a * .5, &b * .2]`), a
 // cell spliced in (`&a`, `&a[::-1]`, `&bd:0:.4`) or a chord of numbers (`[0,2,4]`), each with its `!n` and `@n`.
 struct Atom {
-  enum Kind : uint8_t { Note, Rest, Mix, Cellref, Chord, Choice };
+  enum Kind : uint8_t { Note, Rest, Mix, Cellref, Chord, Choice, Seq };
   Kind kind = Note;
   double value = 0;
   int alter = 0;
@@ -134,6 +158,15 @@ struct Atom {
   std::vector<int> alters;
   std::vector<bool> pitchedNotes;
   int repeat = 1, elongate = 1;
+  int subdivide = 1;  // `x*n`: a ratchet, n laps of what it holds in its one step (Strudel's fast)
+  // Seq (subseq.ts): `[a b]` its steps squeezed into its one, stacked with commas (`[0 2, 4]`), `<a b>` one a lap
+  // (`alt`), `x/n` slowed over n laps, `x(k,n,r)` struck by a euclid; a step under /n or (k,n,r) alone held in one
+  // (`held`, lasting as long as it would)
+  std::vector<std::vector<Atom>> layers;
+  bool alt = false, held = false;
+  int slow = 1;
+  int euclidK = 0, euclidN = 0, euclidR = 0;
+  std::vector<int> hits;  // the euclid's parts that strike, of n
 };
 
 struct Cell {
@@ -168,6 +201,8 @@ struct Cell {
   std::vector<double> scanSteps;
   bool hasShift = false;
   double shift = 0;
+  bool hasLegato = false;  // legato=: on a line, the share of its written length each note sounds (#94)
+  double legato = 1;
   bool hasStride = false;  // stride=: how far each of its steps turns it (a turning table; cells: 1)
   double stride = 1;
   bool hasTonic = false;
@@ -583,6 +618,12 @@ class Parser {
       c.hasOver = true;
       return;
     }
+    if (key == "legato") {
+      double v;
+      if (!number(&v)) { if (ok()) fail("legato= takes a number (a cell, free(…) or a range isn't read yet)"); return; }
+      c.hasLegato = true, c.legato = v;
+      return;
+    }
     if (key == "shift") {
       double v;
       if (!number(&v)) { if (ok()) fail("shift= takes a number (a cell or free(…) isn't read yet)"); return; }
@@ -634,7 +675,7 @@ class Parser {
       return;
     }
     if (among(key, {"base", "show", "label", "helix", "chance", "size", "style", "about",
-                    "swing", "bend", "legato", "level", "play", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
+                    "swing", "bend", "level", "play", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 1 yet");
       return;
     }
@@ -816,6 +857,21 @@ class Parser {
         return;
       }
     }
+    // compressor=threshold:ratio:knee:attack:release (Strudel's): its parts as the compressor's parameters
+    if (key == "compressor") {
+      static const char* const PARTS[5] = {"compressor", "compressorRatio", "compressorKnee", "compressorAttack", "compressorRelease"};
+      size_t save = i_;
+      double v;
+      int k = 0;
+      while (k < 5 && number(&v)) {
+        c.params.emplace_back(PARTS[k++], Value{true, v, ""});
+        if (!(isMark(peek(), ":") && touching(&line_->tokens[i_ - 1], peek()))) break;
+        i_++;
+      }
+      if (k > 1 || (k == 1 && (done() || !touching(&line_->tokens[i_ - 1], peek())))) return;
+      c.params.resize(c.params.size() - k);
+      i_ = save;
+    }
     // a number, or a word as written (`saw`, `E1..G3`): its tokens written together
     double v;
     size_t save = i_;
@@ -901,36 +957,110 @@ class Parser {
     c.blank = false;
   }
 
-  // `!n` and `@n` after a step, each at most once; `*n`, `/n`, `?` and a euclid aren't read yet.
+  // A step's modifiers (braid.ts parseToken): its euclid `(k,n,r)` straight after it, then `!n`, `@n`, `*n`, `/n` and
+  // `?`, each at most once. A euclid or a /n holds the step in a subsequence of its own (one already is one: on it).
   void modifiers(Atom* at) {
-    bool seen[2] = {false, false};
+    int euclid[3] = {0, 0, 0};
+    bool struck = false;
+    int slow = 0;
+    if (isMark(peek(), "(") && touching(&line_->tokens[i_ - 1], peek())) {
+      i_++;
+      if (isWord(peek(), "even")) { fail("x(even(k, n, p)) is not read yet"); return; }
+      int count = 0;
+      for (;;) {
+        double v;
+        if (count == 3 || !number(&v) || v != std::floor(v)) { fail("x(k, n, r): whole numbers"); return; }
+        euclid[count++] = static_cast<int>(v);
+        if (isMark(peek(), ",")) { i_++; continue; }
+        break;
+      }
+      if (!isMark(peek(), ")") || count < 2) { fail("')' to close x(k, n, r)"); return; }
+      i_++;
+      if (!(euclid[1] >= 1 && euclid[1] <= 1024 && euclid[0] >= 0 && euclid[0] <= euclid[1])) { fail("x(k, n, r): 0 ≤ k ≤ n"); return; }
+      struck = true;
+    }
+    if (!modifiersAfter(at, &slow)) return;
+    if (!struck && !slow) return;
+    if (at->kind != Atom::Seq || at->held) {
+      // (held bare in a subsequence of its own: the step's own counts and gain stay on it, outside)
+      Atom inner = *at;
+      inner.repeat = inner.elongate = inner.subdivide = 1;
+      inner.chancy = false;
+      inner.hasLevel = false, inner.level = 1;
+      Atom outer;
+      outer.kind = Atom::Seq;
+      outer.held = true;
+      outer.layers.push_back({inner});
+      outer.repeat = at->repeat, outer.elongate = at->elongate, outer.subdivide = at->subdivide;
+      outer.chancy = at->chancy, outer.chance = at->chance;
+      outer.hasLevel = at->hasLevel, outer.level = at->level;
+      *at = outer;
+    }
+    if (slow) at->slow = slow;
+    if (struck) {
+      at->euclidK = euclid[0], at->euclidN = euclid[1], at->euclidR = euclid[2];
+      // (Bjorklund's pattern turned right by r: generators.ts bjorklund, braid.ts parseEuclidOn)
+      const std::vector<bool> p = bjorklund(euclid[0], euclid[1]);
+      const int n = euclid[1], r = euclid[2];
+      for (int j = 0; j < n; j++)
+        if (p[static_cast<size_t>((((j - r) % n) + n) % n)]) at->hits.push_back(j);
+    }
+  }
+
+  // generators.ts bjorklund: k hits and n − k rests, the leftovers paired again and again until one group is left.
+  static std::vector<bool> bjorklund(int k, int n) {
+    if (k <= 0) return std::vector<bool>(static_cast<size_t>(n), false);
+    std::vector<std::vector<bool>> a(static_cast<size_t>(k), std::vector<bool>{true}), b(static_cast<size_t>(n - k), std::vector<bool>{false});
+    while (b.size() > 1) {
+      const size_t m = std::min(a.size(), b.size());
+      std::vector<std::vector<bool>> paired(m), rest;
+      for (size_t i = 0; i < m; i++) {
+        paired[i] = a[i];
+        paired[i].insert(paired[i].end(), b[i].begin(), b[i].end());
+      }
+      rest = a.size() > m ? std::vector<std::vector<bool>>(a.begin() + static_cast<long>(m), a.end()) : std::vector<std::vector<bool>>(b.begin() + static_cast<long>(m), b.end());
+      a = paired;
+      b = rest;
+    }
+    std::vector<bool> out;
+    for (const auto& g : a) out.insert(out.end(), g.begin(), g.end());
+    for (const auto& g : b) out.insert(out.end(), g.begin(), g.end());
+    return out;
+  }
+
+  bool modifiersAfter(Atom* at, int* slow) {
+    bool seen[4] = {false, false, false, false};
     while (peek() && touching(&line_->tokens[i_ - 1], peek()) && peek()->t->kind == Token::Mark) {
       const std::string m = peek()->spelled;
       if (m == "?") {
         // x?: dropped by chance (the cell's chance=), x?p: with p
-        if (at->chancy) { fail("'?' can only appear once per step"); return; }
+        if (at->chancy) { fail("'?' can only appear once per step"); return false; }
         i_++;
         at->chancy = true;
         at->chance = NAN;
         if (peek() && touching(&line_->tokens[i_ - 1], peek()) && isNumber(peek())) number(&at->chance);
         else if (isMark(peek(), "&") || (peek() && peek()->t->kind == Token::Name && touching(&line_->tokens[i_ - 1], peek()))) {
           fail("x?&p, a chance read from a cell, is not read yet");
-          return;
+          return false;
         }
         continue;
       }
-      if (m != "!" && m != "@") {
-        if (m == "*" || m == "/" || m == "(") fail("a step's modifier " + m + " is not read yet");
-        return;
-      }
-      const int which = m == "!" ? 0 : 1;
-      if (seen[which]) { fail("'" + m + "' can only appear once per step"); return; }
+      if (m == "(") { fail("a euclid goes straight after its step, before its other modifiers: 0(3,8)*2"); return false; }
+      if (m != "!" && m != "@" && m != "*" && m != "/") return true;
+      const int which = m == "!" ? 0 : m == "@" ? 1 : m == "*" ? 2 : 3;
+      if (seen[which]) { fail("'" + m + "' can only appear once per step"); return false; }
       seen[which] = true;
       i_++;
+      if (which == 2 && (isMark(peek(), "&") || (peek() && peek()->t->kind == Token::Name))) { fail("x*&r, a ratchet read from a cell, is not read yet"); return false; }
       double n;
-      if (!number(&n) || n != std::floor(n) || n < 1) { fail("a count after " + m); return; }
-      (which ? at->elongate : at->repeat) = static_cast<int>(n);
+      if (!number(&n) || n != std::floor(n) || n < 1 || n > 1024) { fail("a count after " + m); return false; }
+      const int k = static_cast<int>(n);
+      if (which == 0) at->repeat = k;
+      else if (which == 1) at->elongate = k;
+      else if (which == 2) at->subdivide = k;
+      else *slow = k;
     }
+    return true;
   }
 
   // A step's atom: a number and its accidentals, a note's name, a rest, a cell, a chord or a mix.
@@ -969,6 +1099,7 @@ class Parser {
     }
     if (a->t->kind == Token::Name || (a->t->kind == Token::Char && a->spelled == "&")) return cellStep(at);
     if (isMark(a, "[")) return bracket(at);
+    if (isMark(a, "<")) return sequence(at, ">");
     // a note by name, a pitch: C, F#, Bb3 (its octave 4 left out)
     double pitch;
     if (noteName(&pitch)) {
@@ -1068,6 +1199,57 @@ class Parser {
     return true;
   }
 
+  // Whether `[…]` up to `close` is a subsequence: two of its steps side by side, apart, with no operator between them
+  // (`[0 2]`, `[&sd &sd]`); a chord (`[0,2,4]`) or a mix (`[&a * .5, &b]`) has none.
+  bool subsequence(size_t close) const {
+    auto op = [&](const At& x) {
+      return isMark(&x, ",") || isMark(&x, "|") || isMark(&x, "*") || isMark(&x, "+") || isMark(&x, "-") || isMark(&x, "/") || isMark(&x, "(") ||
+             isMark(&x, ")");
+    };
+    int depth = 0;
+    const At* last = nullptr;  // (the last token at the bracket's own depth, a nested bracket's close standing for it)
+    for (size_t k = i_ + 1; k < close; k++) {
+      const At& x = line_->tokens[k];
+      const bool opens = isMark(&x, "[") || isMark(&x, "<") || isMark(&x, "(");
+      const bool closes = isMark(&x, "]") || isMark(&x, ">") || isMark(&x, ")");
+      if (depth == 0 && last && !touching(last, &x) && !op(*last) && !op(x)) return true;
+      if (opens) depth++;
+      if (closes) depth--;
+      if (depth == 0) last = &x;
+      else if (opens && depth == 1) last = nullptr;
+    }
+    return false;
+  }
+
+  // `[a b, c]` or `<a b>` (braid.ts parseSubsequence, parseAlternation): its steps, read as a braid's, layer by layer.
+  bool sequence(Atom* at, const char* closing) {
+    at->kind = Atom::Seq;
+    at->alt = closing[0] == '>';
+    i_++;
+    at->layers.emplace_back();
+    Cell layer;
+    for (;;) {
+      if (!ok()) return false;
+      const At* x = peek();
+      if (!x) { fail(std::string("'") + closing + "' to close the " + (at->alt ? "alternation" : "subsequence")); return false; }
+      if (isMark(x, closing)) { i_++; break; }
+      if (isMark(x, "|")) { fail("a choice of sequences, [0 2|4], is not read yet"); return false; }
+      if (isMark(x, ",")) {
+        if (layer.braid.empty()) { fail("a step before the comma: [0 2, 4]"); return false; }
+        at->layers.back() = layer.braid;
+        at->layers.emplace_back();
+        layer = Cell();
+        i_++;
+        continue;
+      }
+      step(layer);
+      if (layer.scan) { fail("a generator in a subsequence is not read yet"); return false; }
+    }
+    if (layer.braid.empty()) { fail(at->alt ? "an empty alternation" : "an empty subsequence"); return false; }
+    at->layers.back() = layer.braid;
+    return ok();
+  }
+
   // `[…]`: a chord of numbers (`[0,2,4]`, its notes with accidentals) or a mix of cells (`[&a * .5, &b]`); a
   // subsequence, a stack or a choice isn't read yet.
   bool bracket(Atom* at) {
@@ -1084,6 +1266,7 @@ class Parser {
       if (x.t->kind == Token::Name || (x.t->kind == Token::Char && x.spelled == "&")) cells = true;
     }
     if (!close) { fail("']' to close the bracket"); return false; }
+    if (!choice && subsequence(close)) return sequence(at, "]");
     if (choice) {
       // [a|b|c]: one of its numbers drawn each lap (braid.ts); a choice of cells or of subsequences isn't read yet
       if (cells || comma) { fail("a choice of numbers, [0|2|4], is read; of cells or stacks not yet"); return false; }

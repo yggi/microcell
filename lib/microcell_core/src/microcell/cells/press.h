@@ -497,14 +497,22 @@ class Press {
           perStep = times * (d->step.whole ? d->step.perSecond * std::max<size_t>(1, d->braid.size()) : d->step.perSecond);
           break;
         }
+        if (d->step.kind == Step::Tap && !d->step.restart && (d->step.name == "pulse" || d->step.name == "beat")) {
+          // (a tap: its meter's steps, a beat its steps a beat, times its chain)
+          const Cell* m = nullptr;
+          for (const Cell& x : *cells_)
+            if (x.perBeat > 0 && x.hasStep) m = &x;
+          if (!m) break;
+          times *= d->step.ratio * (d->step.name == "beat" ? 1 / m->perBeat : 1);
+          d = m;
+          continue;
+        }
         if (d->step.kind != Step::Driven || d->step.cycle || d->step.restart || d->step.whole) break;
         times *= d->step.ratio;
         d = find(d->step.driver.name);
       }
       if (!(perStep > 0)) return fail("&" + c.name + " " + k + "=&" + clock.driver.name + ": a clock that isn't a steady rate");
-      char six[40];
-      std::snprintf(six, sizeof six, "%.6f", 1 / (perStep * clock.ratio));
-      spec->numbers.emplace_back(k, std::strtod(six, nullptr));
+      spec->numbers.emplace_back(k, std::strtod(toFixed(1 / (perStep * clock.ratio), 6).c_str(), nullptr));
     }
     for (const auto& [k, pc] : c.paramCells) {
       if (k != "s") spec->moving.emplace_back(k, pc.hasRange ? pc.lo : NAN);

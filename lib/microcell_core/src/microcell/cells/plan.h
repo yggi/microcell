@@ -40,6 +40,8 @@ struct EnvParam {
   std::string key;
   double from = 0, peak = 0;
   Adsr env;
+  bool hasUnit = false;  // (a knob written 0 among its factors: its peak with that knob at 1, series.ts `unit`)
+  double unitPeak = 0;
 };
 
 // A parameter moved by lines under a note (series.ts paramTracks, kind points): its value at each change of a factor
@@ -51,6 +53,7 @@ struct PointParam {
   };
   std::string key;
   std::vector<Point> points;
+  std::vector<Point> unit;  // (a knob written 0 among its factors: the track with that knob at 1, decision 123, series.ts)
 };
 
 // A note sent to a MIDI card: the card, its channel, its port and its gain.
@@ -160,6 +163,27 @@ class Planner {
 
   const std::string& error() const { return error_; }
 
+  // A table of voices a line reads (`&kit &lo &mid &hi`): each entry a voice by name; empty where it is anything else.
+  std::vector<const Cell*> voiceTable(const Cell& t) const {
+    std::vector<const Cell*> out;
+    if (t.hasStep || t.hasOver) return out;
+    for (const Atom& a : t.braid) {
+      const Cell* v = a.kind == Atom::Cellref && !a.moved() && a.repeat == 1 && a.elongate == 1 ? find(a.ref.name) : nullptr;
+      if (!v || !isVoice(*v)) return {};
+      out.push_back(v);
+    }
+    return out;
+  }
+  // The voice a step of a line over a table of voices picks: its entry, round the table.
+  const Cell* voiceOf(const Cell& line, double value, bool pitched) const {
+    const Cell* t = find(line.over.name);
+    if (!t) return nullptr;
+    const std::vector<const Cell*> vs = voiceTable(*t);
+    if (vs.empty() || pitched) return nullptr;
+    const int n = static_cast<int>(vs.size()), d = static_cast<int>(std::floor(value));
+    return vs[static_cast<size_t>(((d % n) + n) % n)];
+  }
+
   // The voices a renderer plays (render.ts heardVoices), in the order the piece first plays them. A voice sent only to
   // a MIDI card is one too: cells sounds it on the card at its MIDI gain (realize.ts heardGains).
   std::vector<std::string> heardVoices() const {
@@ -170,6 +194,9 @@ class Planner {
     for (const Cell* d : drones_) add(d->name);
     for (const Track& t : tracks_) {
       if (t.voice) add(t.voice->name);
+      if (!t.voice && t.line && t.line->hasOver)
+        if (const Cell* tb = find(t.line->over.name))
+          for (const Cell* v : voiceTable(*tb)) add(v->name);
       std::vector<std::pair<int, std::string>> kit;
       for (const auto& [name, k] : t.kit) kit.emplace_back(k, name);
       std::sort(kit.begin(), kit.end());
@@ -208,12 +235,14 @@ class Planner {
     double transpose = 0;         // grid steps after its tables, the ^$n of each reference it was spliced through
     double chance = -1;           // x?p: what drops it on a lap (realize.ts drawnIn); -1, never
     std::vector<std::pair<double, int>> options;  // [a|b|c]: one drawn a lap, value and accidental
+    int of = 1, is = 0;           // <a b>, x/n: it sounds on the laps whose number mod `of` is `is` (subseq.ts Laps)
   };
   // A line flattened: its steps over one lap, and how many steps a lap lasts.
   struct Line {
     std::vector<Step> steps;
     double length = 0;
     bool drawn = false;  // a step of it is left to chance or a choice: read only as a track's line, its notes drawn
+    bool lapped = false;  // a step of it sounds on some laps alone (<a b>, x/n): read only as a track's line
   };
   // What a mix's term is, multiplied out: the line it plays, the voice (where the line names none), its gain and the
   // cells its level is read from.
@@ -424,9 +453,14 @@ class Planner {
     }
   }
 
-  void numberVoices(const Cell& line, std::map<std::string, int>& kit, int depth) {
+  void numberVoices(const Cell& line, std::map<std::string, int>& kit, int depth) { numberAtoms(line.braid, kit, depth); }
+  void numberAtoms(const std::vector<Atom>& atoms, std::map<std::string, int>& kit, int depth) {
     if (depth > 8) return;
-    for (const Atom& a : line.braid) {
+    for (const Atom& a : atoms) {
+      if (a.kind == Atom::Seq) {
+        for (const auto& layer : a.layers) numberAtoms(layer, kit, depth + 1);
+        continue;
+      }
       if (a.kind == Atom::Mix)
         for (const Expr& e : a.terms)
           if (const Cell* v = e.kind == Expr::Cellref ? find(e.ref.name) : nullptr; v && isVoice(*v) && !kit.count(v->name)) {
@@ -733,13 +767,13 @@ class Planner {
         for (const Atom& a : c.braid) atoms.push_back(&a);
         // (a braid that is played or steps, turned by its own shift=: not read yet)
         bool good = !(c.hasShift && !c.blank) && flattenAtoms(atoms, got, 1, 0, 0, 0, tableOf(c, nullptr));
-        for (const Step& x : got.steps) got.drawn = got.drawn || x.chance >= 0 || !x.options.empty();
+        for (const Step& x : got.steps) got.drawn = got.drawn || x.chance >= 0 || !x.options.empty(), got.lapped = got.lapped || x.of > 1;
         // (a drawn line restarted would count its laps from the restart: not read yet)
-        good = good && !(got.drawn && c.hasStep && c.step.restart) && restarted(c, got);
+        good = good && !((got.drawn || got.lapped) && c.hasStep && c.step.restart) && restarted(c, got);
         it = lines_.emplace(&c, std::make_pair(good, got)).first;
       }
       l = it->second.second;
-      return it->second.first && (drawnOk || !l.drawn);
+      return it->second.first && (drawnOk || (!l.drawn && !l.lapped));
     }
     std::vector<const Atom*> atoms;
     for (const Atom& a : c.braid) atoms.push_back(&a);
@@ -804,11 +838,180 @@ class Planner {
     return out;
   }
 
+  // ---- subsequences (subseq.ts): where each leaf of a step plays, in the line's steps, and on which laps
+
+  struct Hit {
+    Step step;  // (what plays: its at and len the hit's)
+    double at = 0, dur = 0;
+    int of = 1, is = 0;
+    double keep = 1;  // (the chance it survives the x?p of the steps it is in)
+    double level = 1;
+  };
+  static int gcdOf(int a, int b) { return b == 0 ? a : gcdOf(b, a % b); }
+  static int modOf(int a, int m) { return ((a % m) + m) % m; }
+  // a⁻¹ mod m (a and m coprime)
+  static int inverseOf(int a, int m) {
+    long r0 = modOf(a, m), r1 = m, t0 = 1, t1 = 0;
+    while (r1 != 0) {
+      const long q = r0 / r1;
+      long x = r0 - q * r1;
+      r0 = r1, r1 = x;
+      x = t0 - q * t1;
+      t0 = t1, t1 = x;
+    }
+    return modOf(static_cast<int>(t0), m);
+  }
+  // A layer's length in its steps' holds and repeats.
+  static int weightOf(const std::vector<Atom>& layer) {
+    int w = 0;
+    for (const Atom& t : layer) w += t.elongate * t.repeat;
+    return w;
+  }
+  // How long a step lasts before its hold: a leaf `unit` (a splice its steps), a subsequence one, one held bare as its step.
+  double footOf(const Atom& a) const {
+    if (a.kind != Atom::Seq) {
+      if (a.kind != Atom::Cellref) return 1;
+      const Cell* c = find(a.ref.name);
+      if (!c || isVoice(*c)) return 1;
+      Atom one = a;
+      one.repeat = one.elongate = one.subdivide = 1;
+      one.chancy = false;
+      Line part;
+      std::vector<const Atom*> v{&one};
+      if (!flattenAtoms(v, part, 1, 1)) return 1;
+      return part.length > 0 ? part.length : 1;
+    }
+    if (!a.held) return 1;
+    return footOf(a.layers[0][0]) * a.layers[0][0].elongate;
+  }
+  // x/n: what a frame holds stretched over n laps, each lap playing its part.
+  static void slowed(std::vector<Hit>& hs, int n, double from, double dur) {
+    for (Hit& h : hs) {
+      const double t = n * (h.is + (h.at - from) / dur);
+      const double lap = std::floor(t + 1e-9);
+      h.of *= n;
+      h.at = from + std::max(0.0, t - lap) * dur;
+      h.dur *= n;
+      h.is = modOf(static_cast<int>(lap), h.of);
+    }
+  }
+  // x(k,n,r): a hit 1/n of the frame long where each of the k falls, playing what the step holds as it begins.
+  static std::vector<Hit> struck(const std::vector<Hit>& hs, const Atom& e, double from, double dur) {
+    std::vector<Hit> out;
+    for (int i : e.hits) {
+      const double p = static_cast<double>(i) / e.euclidN;
+      for (const Hit& h : hs) {
+        const double o = (h.at - from) / dur, d = h.dur / dur;
+        for (int m = 0; m < o + d; m++)
+          if (o <= m + p + 1e-9 && m + p < o + d - 1e-9) {
+            Hit x = h;
+            x.at = from + p * dur, x.dur = dur / e.euclidN, x.is = modOf(h.is + m, h.of);
+            out.push_back(x);
+          }
+      }
+    }
+    return out;
+  }
+  // What a step holds in one frame: a leaf's steps (a splice's own, squeezed in), a subsequence's layers.
+  bool holds(const Atom& a, double from, double dur, double keep, double lv, std::vector<Hit>* out, double level, int depth, int degree, int up,
+             const Cell* table, int mul) const {
+    if (a.kind != Atom::Seq) {
+      Atom one = a;
+      one.repeat = one.elongate = one.subdivide = 1;
+      one.chancy = false;
+      one.hasLevel = false, one.level = 1;
+      Line part;
+      std::vector<const Atom*> v{&one};
+      if (!flattenAtoms(v, part, level, depth + 1, degree, up, table, mul) || !(part.length > 0)) return false;
+      const double k = dur / part.length;
+      for (const Step& st : part.steps) {
+        Hit h;
+        h.step = st;
+        h.at = from + st.at * k, h.dur = st.len * k;
+        h.of = st.of, h.is = st.is;
+        h.keep = keep * (st.chance >= 0 ? 1 - st.chance : 1);
+        h.step.chance = -1, h.step.of = 1, h.step.is = 0;
+        h.level = lv;
+        out->push_back(h);
+      }
+      return true;
+    }
+    std::vector<Hit> hs;
+    for (const auto& layer : a.layers) {
+      const int all = weightOf(layer);
+      if (all <= 0) return false;
+      std::vector<Hit> seq;
+      int b = 0;
+      for (const Atom& t : layer) {
+        if (!place(t, from + b * dur / all, t.elongate * dur / all, keep, lv, &seq, level, depth, degree, up, table, mul)) return false;
+        b += t.elongate * t.repeat;
+      }
+      // <a b c>: [a b c]/3, a step a lap
+      if (a.alt) slowed(seq, all, from, dur);
+      hs.insert(hs.end(), seq.begin(), seq.end());
+    }
+    if (a.euclidN) hs = struck(hs, a, from, dur);
+    if (a.slow > 1) slowed(hs, a.slow, from, dur);
+    out->insert(out->end(), hs.begin(), hs.end());
+    return true;
+  }
+  // A step from `at`, each copy `foot` long (!n), ratcheted (*n: n laps of what it holds in one, lap L playing nL … nL + n − 1).
+  bool place(const Atom& u, double at, double foot, double keep, double lv, std::vector<Hit>* out, double level, int depth, int degree, int up,
+             const Cell* table, int mul) const {
+    if (u.chancy) keep *= 1 - (std::isnan(u.chance) ? u.bare : u.chance);
+    if (u.hasLevel) lv *= u.level;
+    const int n = u.subdivide;
+    const double dur = foot / n;
+    for (int r = 0; r < u.repeat; r++)
+      for (int j = 0; j < n; j++) {
+        const double from = at + r * foot + j * dur;
+        std::vector<Hit> hs;
+        if (!holds(u, from, dur, keep, lv, &hs, level, depth, degree, up, table, mul)) return false;
+        for (Hit& h : hs) {
+          if (n == 1 || h.of == 1) {
+            out->push_back(h);
+            continue;
+          }
+          // (its lap nL + j is one it sounds on: nL + j ≡ is, mod of)
+          const int g = gcdOf(n, h.of);
+          if (modOf(h.is - j, g) != 0) continue;
+          const int of = h.of / g;
+          h.is = of == 1 ? 0 : modOf(((h.is - j) / g) * inverseOf(n / g, of), of);
+          h.of = of;
+          out->push_back(h);
+        }
+      }
+    return true;
+  }
+  // A step of a line placed as subseq.ts places it: its hits laid as the line's steps, the line a foot × repeats longer.
+  bool placedAtom(const Atom& a, Line& l, double level, int depth, int degree, int up, const Cell* table, int mul) const {
+    if (depth > 8) return false;
+    std::vector<Hit> hs;
+    const double foot = footOf(a) * a.elongate;
+    if (!place(a, l.length, foot, 1, 1, &hs, level, depth, degree, up, table, mul)) return false;
+    for (const Hit& h : hs) {
+      Step s = h.step;
+      s.at = h.at, s.len = h.dur;
+      s.of = h.of, s.is = h.is;
+      s.level *= h.level;
+      if (h.keep < 1) s.chance = 1 - h.keep;
+      l.steps.push_back(s);
+    }
+    std::stable_sort(l.steps.begin(), l.steps.end(), [](const Step& x, const Step& y) { return x.at < y.at - 1e-12; });
+    l.length += foot * a.repeat;
+    return true;
+  }
+
   // (degree and up: what the references it is spliced through move it by, flatten.ts's values and transpose; a note
   // by name moved by degrees, or a voice moved at all, is refused)
   bool flattenAtoms(const std::vector<const Atom*>& atoms, Line& l, double level, int depth, int degree = 0, int up = 0,
                     const Cell* table = nullptr, int mul = 1) const {
     for (const Atom* a : atoms) {
+      // (a subsequence, an alternation, a slowed or struck step, a ratchet: placed as subseq.ts places them)
+      if (a->kind == Atom::Seq || a->subdivide != 1) {
+        if (!placedAtom(*a, l, level, depth, degree, up, table, mul)) return false;
+        continue;
+      }
       // (x?p: each step it lays dropped by chance on a lap; a bare ? by its cell's chance=)
       const double drop = !a->chancy ? -1 : std::isnan(a->chance) ? a->bare : a->chance;
       auto chanced = [&](size_t from) {
@@ -1207,6 +1410,7 @@ class Planner {
       for (long k = static_cast<long>(std::floor(sLo / l.length)) - 1; k * l.length < sEnd; k++)
         for (const Step& s : l.steps) {
           if (s.rest || k * l.length + s.at < g.s0 - TIME_SLACK) continue;
+          if (s.of > 1 && ((k % s.of) + s.of) % s.of != s.is) continue;
           // (on a clock driven from a steady root, placed as cells places it: the step over the rate to the root, over
           // the root's steps a second)
           const bool rooted = g.base > 0 && g.t0 == 0 && g.s0 == 0;
@@ -1216,9 +1420,7 @@ class Planner {
             note(t, s, at, g.rate, out);
             continue;
           }
-          char step[48];
-          std::snprintf(step, sizeof step, "%.6f", s.at);
-          const std::string key = seed + "|" + std::to_string(k) + "|" + step;
+          const std::string key = seed + "|" + std::to_string(k) + "|" + toFixed(s.at, 6);
           if (s.chance >= 0 && drawkey::chanceOf(key + "|sounds") >= 1 - s.chance) continue;
           Step d = s;
           if (!s.options.empty()) {
@@ -1235,15 +1437,26 @@ class Planner {
       {
         Note n;
         n.at = at;
-        n.dur = s.len / rate;
+        // (its line's legato=, #94: its written length's share; realize.ts shareAt)
+        n.dur = s.len / rate * (t.line && t.line->hasLegato ? t.line->legato : 1);
         const Cell* voice = s.voice ? s.voice : t.voice;
+        // (a line over a table of voices, `&g &lo &mid &hi`: its numbers pick them, each its entry's)
+        const Cell* picked = !voice && t.line && t.line->hasOver ? voiceOf(*t.line, s.value + s.alter, s.pitched) : nullptr;
+        if (picked) voice = picked;
         if (!voice) return;
         // (a oneshot voice: a hit as long as its envelope's attack and decay, whatever its step: realize.ts)
         if (voice->oneshot && voice->hasEnv)
-          if (const Cell* e = find(voice->env.name); e && e->map == "adsr" && e->braid.size() == 4) n.dur = e->braid[0].value + e->braid[1].value;
+          if (const Cell* e = find(voice->env.name); e && e->map == "adsr" && e->braid.size() == 4) {
+            double v[4];
+            if (!envAt(*e, at, v)) return;
+            n.dur = v[0] + v[1];
+          }
         n.voice = voice->name;
         n.hasValue = true;
-        if (s.voice) {
+        if (picked) {
+          n.value = s.value + s.alter;
+          n.freq = baseFreq(*voice);
+        } else if (s.voice) {
           n.value = t.kit.count(s.voice->name) ? t.kit.at(s.voice->name) : 0;
           n.freq = baseFreq(*voice);
         } else {
@@ -1323,21 +1536,49 @@ class Planner {
         }
         n.instrument = t.instrument;
         n.midi = t.midi;
-        if (s.voice && !n.midi.empty()) {
-          auto d = drums_.find(s.voice->name);
+        if ((s.voice || picked) && !n.midi.empty()) {
+          auto d = drums_.find(voice->name);
           if (d == drums_.end()) n.midi.clear();  // (a member past 127 has no note, and isn't sent)
           else n.drum = d->second;
         }
         if (voice->hasEnv)
           if (const Cell* e = find(voice->env.name); e && e->map == "adsr" && e->braid.size() == 4) {
+            double v[4];
+            if (!envAt(*e, at, v)) return;
             n.hasEnv = true;
-            n.env = {e->braid[0].value, e->braid[1].value, e->braid[2].value, e->braid[3].value};
+            n.env = {v[0], v[1], v[2], v[3]};
           }
         for (const auto& [key, pc] : voice->paramCells)
           if (!moved(key, pc, n)) return;
         out.push_back(n);
       }
     }
+  }
+
+  // An envelope's four times and level at a note's start: as written, or moved by cells (`attack=0..4 * &r`: the range
+  // across the factors' product, read where the note begins, decision 143). False, and the note unlaid, where a
+  // factor can't be read.
+  bool envAt(const Cell& e, double at, double v[4]) const {
+    static const char* const KEYS[4] = {"attack", "decay", "sustain", "release"};
+    for (int k = 0; k < 4; k++) v[k] = e.braid[static_cast<size_t>(k)].value;
+    for (const auto& [key, pc] : e.paramCells) {
+      int k = 0;
+      while (k < 4 && key != KEYS[k]) k++;
+      if (k == 4) return unlaid("&" + e.name + ": " + key + "= moved on an envelope is not read yet");
+      double x = 1;
+      for (const Ref& r : pc.factors) {
+        const Cell* f = find(r.name);
+        double y;
+        if (!f || r.moved() || !valueAt(*f, at, &y)) return unlaid("&" + e.name + ": " + key + "= moved by &" + r.name + " is not read yet");
+        x *= y;
+      }
+      v[k] = pc.hasRange ? pc.lo + (pc.hi - pc.lo) * x : x;
+    }
+    return true;
+  }
+  bool unlaid(const std::string& why) const {
+    if (unlaid_.empty()) unlaid_ = why;
+    return false;
   }
 
   // ---- a voice's parameter moved by lines under a note (series.ts paramTracks, levelSeries, rampedSeries)
@@ -1374,13 +1615,33 @@ class Planner {
       if (!factorSeries(*c, r.slot, n.at, n.at + n.dur, &series.back())) return false;
     }
     auto scaled = [&](double x) { return pc.hasRange ? pc.lo + (pc.hi - pc.lo) * x : x; };
-    auto product = [&](double time) {
+    // (a knob written 0 on a parameter a renderer turns: its notes carry their track with it at 1 beside, realize.ts zero)
+    std::vector<bool> zero;
+    bool anyZero = false;
+    {
+      static const char* const TURNED[] = {"lpf", "lpq", "hpf", "hpq", "bpf", "bpq", "delay", "room"};
+      bool turnable = false;
+      for (const char* k : TURNED) turnable = turnable || key == k;
+      turnable = turnable && pc.hasRange;
+      for (const Ref& r : pc.factors) {
+        const Cell* c = find(r.name);
+        if (c && c->map == "adsr" && r.slot.empty()) continue;
+        const bool z = turnable && c && !isVoice(*c) && !c->hasStep && c->braid.size() == 1 && c->braid[0].kind == Atom::Note && c->braid[0].value == 0 &&
+                       !c->braid[0].alter;
+        zero.push_back(z);
+        anyZero = anyZero || z;
+      }
+    }
+    auto productOf = [&](double time, bool ones) {
       double p = 1;
-      for (const auto& s : series) p *= valueThen(s, time);
+      for (size_t i = 0; i < series.size(); i++)
+        if (!(ones && zero[i])) p *= valueThen(series[i], time);
       return p;
     };
+    auto product = [&](double time) { return productOf(time, false); };
     if (env) {
-      n.params.push_back({key, pc.lo, scaled(product(n.at)), {env->braid[0].value, env->braid[1].value, env->braid[2].value, env->braid[3].value}});
+      n.params.push_back({key, pc.lo, scaled(product(n.at)), {env->braid[0].value, env->braid[1].value, env->braid[2].value, env->braid[3].value}, anyZero,
+                          scaled(productOf(n.at, true))});
       return true;
     }
     std::vector<double> times;
@@ -1399,6 +1660,7 @@ class Planner {
       const double v = scaled(product(time));
       if (!std::isfinite(v)) return false;
       m.points.push_back({time, v, ramp});
+      if (anyZero) m.unit.push_back({time, scaled(productOf(time, true)), ramp});
     }
     n.moves.push_back(std::move(m));
     return true;

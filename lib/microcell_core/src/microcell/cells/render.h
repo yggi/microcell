@@ -495,9 +495,7 @@ inline const std::vector<float>& noise(int colour, double rate) {
 
 // Where in the noise a note starts (seconds): from its seed, its place and its start.
 inline double grainOffset(long seed, const std::string& place, double at) {
-  char t[32];
-  std::snprintf(t, sizeof t, "%.6f", at);
-  return chanceOf(std::to_string(seed) + "|" + place + "|" + t + "|grain") * NOISE_SECONDS;
+  return chanceOf(std::to_string(seed) + "|" + place + "|" + toFixed(at, 6) + "|grain") * NOISE_SECONDS;
 }
 
 // ---- filters and grit
@@ -1566,7 +1564,15 @@ class Synth {
     const float left = static_cast<float>(n.left), right = static_cast<float>(n.right);
     const float gain = dryR ? 1.0f : left, toLeft = dryR ? left : 1.0f;
     amp *= gain;
-    const float dA = dAmp * gain;
+    // (each frame's level from the last as amp * m + dA: drawn straight (m 1), or, where the span is one of its
+    // envelope's falls and nothing else moves its level, that fall itself (a decay's 10 ms drawn straight over a
+    // block is a percent off, which a crush= turns into steps cells' doesn't take)
+    float m = 1.0f, dA = dAmp * gain;
+    if (!one && n.levelLines.empty()) {
+      const float since = static_cast<float>(a - n.start);
+      if (since >= n.envGate) m = std::exp(n.envRelFall), dA = 0.0f;
+      else if (n.envDecays && since + n.envOff >= n.envAttack) m = std::exp(n.envFall), dA = n.envSustain * gain * (1 - m);
+    }
     if (noise_) {
       const size_t size = noise_->size();
       size_t k = static_cast<size_t>(n.grain + (a - n.start)) % size;
@@ -1575,7 +1581,7 @@ class Synth {
         const float y = d[k] * amp;
         dry[f - blockStart] += static_cast<real>(y * toLeft);
         if (dryR) dryR[f - blockStart] += static_cast<real>(y * right);
-        amp += dA;
+        amp = amp * m + dA;
         if (++k == size) k = 0;
       }
       return;
@@ -1609,11 +1615,11 @@ class Synth {
       const uint32_t step = bendRatio_ == 1.0f ? n.inc32 : static_cast<uint32_t>(static_cast<float>(n.inc32) * bendRatio_);
       if (!table) phase += step * static_cast<uint32_t>(b - a);
       else if (!r)
-        for (long f = a; f < b; f++) l[f] += static_cast<real>(sample(table)), phase += step, amp += dA;
+        for (long f = a; f < b; f++) l[f] += static_cast<real>(sample(table)), phase += step, amp = amp * m + dA;
       else
         for (long f = a; f < b; f++) {
           const float y = sample(table);
-          l[f] += static_cast<real>(y * left), r[f] += static_cast<real>(y * right), phase += step, amp += dA;
+          l[f] += static_cast<real>(y * left), r[f] += static_cast<real>(y * right), phase += step, amp = amp * m + dA;
         }
       if (bendRatio_ == 1.0f) {
         // (what the step's lower bits add up to over the span, carried into the phase)
@@ -1667,7 +1673,7 @@ class Synth {
             l[f] += static_cast<real>(y * toLeft);
             if (r) r[f] += static_cast<real>(y * right);
           }
-          ph += static_cast<uint64_t>(inc), inc += d, amp += dA;
+          ph += static_cast<uint64_t>(inc), inc += d, amp = amp * m + dA;
         }
         inc0 = inc1, s0 = s1, c = e;
       }
