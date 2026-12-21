@@ -487,11 +487,24 @@ class Press {
       carrier = m;
     }
     for (const auto& [k, clock] : c.paramClocks) {
-      // a time driven by a cell on a steady clock: a step of it (delaytime=&time, ratio 1)
+      // a time driven by a cell on a steady clock: a step of it times its chain, to 6 decimals (clocks.ts:
+      // delaytime=&time*4/3 is 1 / (its steps a second * 4/3)); a clock driven by a steady one in turn, as a meter
+      // on a tempo, at its rate times its own chain
+      double perStep = 0;
       const Cell* d = find(clock.driver.name);
-      if (!d || !d->hasStep || d->step.kind != Step::Rate || !(d->step.perSecond > 0)) return fail("&" + c.name + " " + k + "=&" + clock.driver.name + ": a clock that isn't a steady rate");
-      const double perStep = d->step.whole ? d->step.perSecond * std::max<size_t>(1, d->braid.size()) : d->step.perSecond;
-      spec->numbers.emplace_back(k, clock.ratio / perStep);
+      for (double times = 1; d && d->hasStep;) {
+        if (d->step.kind == Step::Rate) {
+          perStep = times * (d->step.whole ? d->step.perSecond * std::max<size_t>(1, d->braid.size()) : d->step.perSecond);
+          break;
+        }
+        if (d->step.kind != Step::Driven || d->step.cycle || d->step.restart || d->step.whole) break;
+        times *= d->step.ratio;
+        d = find(d->step.driver.name);
+      }
+      if (!(perStep > 0)) return fail("&" + c.name + " " + k + "=&" + clock.driver.name + ": a clock that isn't a steady rate");
+      char six[40];
+      std::snprintf(six, sizeof six, "%.6f", 1 / (perStep * clock.ratio));
+      spec->numbers.emplace_back(k, std::strtod(six, nullptr));
     }
     for (const auto& [k, pc] : c.paramCells) {
       if (k != "s") spec->moving.emplace_back(k, pc.hasRange ? pc.lo : NAN);
