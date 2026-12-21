@@ -168,6 +168,8 @@ struct Cell {
   std::vector<double> scanSteps;
   bool hasShift = false;
   double shift = 0;
+  bool hasStride = false;  // stride=: how far each of its steps turns it (a turning table; cells: 1)
+  double stride = 1;
   bool hasTonic = false;
   Ref tonic;
   int midiPort = 0, midiChannel = 0;
@@ -581,6 +583,18 @@ class Parser {
       c.hasOver = true;
       return;
     }
+    if (key == "shift") {
+      double v;
+      if (!number(&v)) { if (ok()) fail("shift= takes a number (a cell or free(…) isn't read yet)"); return; }
+      c.hasShift = true, c.shift = v;
+      return;
+    }
+    if (key == "stride") {
+      double v;
+      if (!number(&v)) { if (ok()) fail("stride= takes a number (a cell or free(…) isn't read yet)"); return; }
+      c.hasStride = true, c.stride = v;
+      return;
+    }
     if (key == "laps") {
       double v;
       if (!number(&v) || v != std::floor(v) || v < 1) { fail("laps= takes a whole number"); return; }
@@ -619,7 +633,7 @@ class Parser {
       i_++;
       return;
     }
-    if (among(key, {"shift", "stride", "base", "show", "label", "helix", "chance", "size", "style", "about",
+    if (among(key, {"base", "show", "label", "helix", "chance", "size", "style", "about",
                     "swing", "bend", "legato", "level", "play", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 1 yet");
       return;
@@ -842,10 +856,21 @@ class Parser {
   // A step of the braid (braid.ts parseToken): its atom, then its `!n` and `@n`; a `_` lengthens the step before it.
   void step(Cell& c) {
     const At* a = peek();
+    if (c.scan) { fail("more in a braid after its scale(…) or even(…) is not read yet"); return; }
     // generators (generators.ts): a meter's levels, a scale over its key
     if (a && a->t->kind == Token::Word && isMark(peek(1), "(") && touching(a, peek(1))) {
       if (a->spelled == "meter") return meter(c);
       if (a->spelled == "scale") return scale(c);
+      if (a->spelled == "even") {
+        // a braid of even's places as intervals (a scan, as scale(…)'s): the whole braid
+        if (!c.blank) { fail("even(…) with more in its braid is not read yet"); return; }
+        int k, n, phase;
+        if (!even(&k, &n, &phase)) return;
+        evenSteps(k, n, phase, &c.scanSteps);
+        c.scan = true;
+        c.blank = false;
+        return;
+      }
       if (a->spelled == "inverse" || a->spelled == "degree") {
         Atom at;
         if (!operation(&at)) return;
@@ -1221,6 +1246,32 @@ class Parser {
     c.perBeat = static_cast<double>(sig.size()) / std::max(1, beats);
   }
 
+  // `even(k, n, p)` from its word through its `)`: k places spread evenly round n, turned by p (generators.ts).
+  bool even(int* k, int* n, int* phase) {
+    i_ += 2;
+    double args[3] = {0, 0, 0};
+    int count = 0;
+    for (;;) {
+      if (count == 3 || !number(&args[count])) { fail("even(k, n, p): whole numbers"); return false; }
+      count++;
+      if (isMark(peek(), ",")) { i_++; continue; }
+      break;
+    }
+    if (!isMark(peek(), ")") || count < 2) { fail("')' to close even(k, n, p)"); return false; }
+    i_++;
+    for (double x : args)
+      if (x != std::floor(x)) { fail("even(k, n, p): whole numbers"); return false; }
+    *k = static_cast<int>(args[0]), *n = static_cast<int>(args[1]), *phase = static_cast<int>(args[2]);
+    if (!(*k >= 1 && *k <= *n && *phase >= 0 && *phase < std::max(1, *k))) { fail("even(k, n, p): 1 ≤ k ≤ n, 0 ≤ p < k"); return false; }
+    return true;
+  }
+  // even's places, floor((j·n + p) / k), as intervals round the n
+  static void evenSteps(int k, int n, int phase, std::vector<double>* steps) {
+    std::vector<int> at;
+    for (int j = 0; j < k; j++) at.push_back((j * n + phase) / k);
+    for (int j = 0; j < k; j++) steps->push_back(j + 1 < k ? at[j + 1] - at[j] : n - at[j] + at[0]);
+  }
+
   // scale(even(k, n, p), tonic): a necklace's intervals over the key it declares (generators.ts parseScale): the key an
   // unnamed cell, `key:λ<line>_<column>`, its shift the tonic (a note's name, a number or a cell holding one).
   void scale(Cell& c) {
@@ -1228,19 +1279,8 @@ class Parser {
     const int column = open->col;
     i_ += 2;
     if (!isWord(peek(), "even") || !isMark(peek(1), "(")) { fail("scale(even(k, n, p), tonic) is read; a scale by name or scan(…) is not yet"); return; }
-    i_ += 2;
-    double args[3] = {0, 0, 0};
-    int count = 0;
-    for (;;) {
-      if (count == 3 || !number(&args[count])) { fail("even(k, n, p): whole numbers"); return; }
-      count++;
-      if (isMark(peek(), ",")) { i_++; continue; }
-      break;
-    }
-    if (!isMark(peek(), ")") || count < 2) { fail("')' to close even(k, n, p)"); return; }
-    i_++;
-    const int k = static_cast<int>(args[0]), n = static_cast<int>(args[1]), phase = static_cast<int>(args[2]);
-    if (!(k >= 1 && k <= n && phase >= 0 && phase < std::max(1, k))) { fail("even(k, n, p): 1 ≤ k ≤ n, 0 ≤ p < k"); return; }
+    int k, n, phase;
+    if (!even(&k, &n, &phase)) return;
     Cell key;
     key.name = "key:\xCE\xBB" + std::to_string(line_->number) + "_" + std::to_string(column);
     key.isLambda = true;
@@ -1264,10 +1304,7 @@ class Parser {
     if (!isMark(peek(), ")")) { fail("')' to close scale(…)"); return; }
     i_++;
     key.lambda = "shift=" + tonicText;
-    // even's places, floor((j·n + p) / k), as intervals round the n
-    std::vector<int> at;
-    for (int j = 0; j < k; j++) at.push_back((j * n + phase) / k);
-    for (int j = 0; j < k; j++) c.scanSteps.push_back(j + 1 < k ? at[j + 1] - at[j] : n - at[j] + at[0]);
+    evenSteps(k, n, phase, &c.scanSteps);
     c.scan = true;
     c.blank = false;
     c.hasOver = true;

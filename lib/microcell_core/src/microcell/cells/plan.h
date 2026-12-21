@@ -731,7 +731,8 @@ class Planner {
         Line got;
         std::vector<const Atom*> atoms;
         for (const Atom& a : c.braid) atoms.push_back(&a);
-        bool good = flattenAtoms(atoms, got, 1, 0, 0, 0, tableOf(c, nullptr));
+        // (a braid that is played or steps, turned by its own shift=: not read yet)
+        bool good = !(c.hasShift && !c.blank) && flattenAtoms(atoms, got, 1, 0, 0, 0, tableOf(c, nullptr));
         for (const Step& x : got.steps) got.drawn = got.drawn || x.chance >= 0 || !x.options.empty();
         // (a drawn line restarted would count its laps from the restart: not read yet)
         good = good && !(got.drawn && c.hasStep && c.step.restart) && restarted(c, got);
@@ -988,10 +989,39 @@ class Planner {
   }
 
   // How many degrees a table has a time round: a scale's or a cell of numbers' units, a line's own table's.
+  // A braid every step of which is a chord, or a rest between chords (helix.ts isStacks): read through, the chord in force.
+  static bool stacks(const Cell& t) {
+    bool chord = false;
+    for (const Atom& a : t.braid) {
+      if (a.kind == Atom::Chord) chord = true;
+      else if (a.kind != Atom::Rest) return false;
+    }
+    return chord;
+  }
+
   int periodOf(const Cell& t) const {
     if (t.scan) return static_cast<int>(t.scanSteps.size());
     if (!t.hasStep && !t.blank) return static_cast<int>(t.braid.size());
     return 12;
+  }
+
+  // A turning table's turn at `at` (clocking.ts shiftsAt): its steps so far times its stride (decision 113), round after
+  // its own length `own` (a bare grid's 12), or with a count's restart, `%n`, its turns begun again every n steps, climbing till then. 0
+  // where it has no clock of its own. A tap's restart is refused.
+  bool turnOf(const Cell& t, double at, int own, double* turn, std::string* why) const {
+    *turn = 0;
+    if (!t.hasStep) return true;
+    const mc::cells::Step& st = t.step;
+    if (st.restart && st.restartBars) return *why = "&" + t.name + ": a turning grid restarted on a tap is not read yet", false;
+    const Clock* ck = clockOf(t);
+    if (!ck) return *why = "&" + t.name + ": a turning grid's clock is not read yet", false;
+    double s;
+    if (!stepAt(*ck, at, &s)) return true;
+    double step = std::floor(s + 1e-9);
+    if (st.restart) step -= std::floor(step / st.restart) * st.restart;
+    const double turns = step * t.stride;
+    *turn = st.restart ? turns : turns - std::floor(turns / own) * own;
+    return true;
   }
 
   // A degree read through a table: a scale's intervals over its key, or a cell of numbers over the 12.
@@ -999,16 +1029,24 @@ class Planner {
     if (t.map == "ratios") return *why = "&" + t.name + ": a grid of ratios under another table is not read yet", false;
     std::vector<double> units;
     double period = 12;
+    bool altered = false;
+    const Cell* below = t.hasOver ? find(t.over.name) : nullptr;
+    if (t.hasOver && !below) return *why = "&" + t.over.name + " is no cell of this piece", false;
+    // (a table of numbers over a table that isn't a key climbs a lap of that table's entries: helix.ts period)
+    const bool onTable = below && !below->blank;
     if (t.scan) {
       double sum = 0;
       for (double x : t.scanSteps) units.push_back(sum), sum += x;
       period = sum;
-    } else if (!t.hasStep && !t.blank) {
+    } else if (!t.blank && (!t.hasStep || !stacks(t))) {
       for (const Atom& a : t.braid) {
         if (a.kind != Atom::Note || a.repeat != 1 || a.elongate != 1) return *why = "&" + t.name + " as a table: only numbers are read yet", false;
         units.push_back(a.value + a.alter);
+        altered = altered || a.alter != 0;
       }
+      if (onTable) period = periodOf(*below);
     } else if (!t.blank) {
+      if (t.hasShift || (t.hasStride && t.stride != 1) || (t.hasStep && t.step.restart)) return *why = "&" + t.name + ": a braid of chords turned (shift=, stride=, %n) is not read yet", false;
       // a line read as a table: the step (a chord's notes) it plays then, over its own table, an octave of that table
       // a time round (realize.ts, a table that moves)
       std::vector<Step> st;
@@ -1019,23 +1057,40 @@ class Planner {
       const int idx = ((d % n) + n) % n, oct = (d - idx) / n;
       const Step& u = st[idx];
       if (!t.hasOver) return *semis = u.value + u.alter + 12 * oct, true;
-      const Cell* below = find(t.over.name);
-      if (!below) return *why = "&" + t.over.name + " is no cell of this piece", false;
       double v;
       if (!through(*below, u.value + oct * periodOf(*below), at, &v, why)) return false;
       return *semis = v + u.alter, true;
+    } else if (!t.hasOver && t.map.empty()) {
+      // a bare grid (helix.ts lookup, a root): the degree itself, its shift and its turns added
+      double turn;
+      if (!turnOf(t, at, 12, &turn, why)) return false;
+      return *semis = degree + t.shift + turn, true;
     } else return *why = "&" + t.name + " as a table is not read yet", false;
     if (units.empty() || degree != std::floor(degree)) return *why = "&" + t.name + ": a table read at a whole degree", false;
+    // (its own shift=, `0 2 4 5 7 9 11 shift=1`: entry d + shift, those that wrap a lap up; helix.ts rotated)
+    if (t.hasShift && t.shift != std::floor(t.shift)) return *why = "&" + t.name + ": shift= a whole number", false;
     const int n = static_cast<int>(units.size());
-    const int d = static_cast<int>(degree);
+    // (a table of numbers that steps turns as it steps: its stride a step, round after its own n)
+    double turn = 0;
+    if (t.hasStep && !t.scan && !turnOf(t, at, n, &turn, why)) return false;
+    const int d = static_cast<int>(degree) + (t.hasShift ? static_cast<int>(t.shift) : 0) + static_cast<int>(turn);
     const int idx = ((d % n) + n) % n, oct = (d - idx) / n;
     double v = units[idx] + oct * period;
+    // a table below that isn't a key: read through it in turn
+    if (onTable) {
+      if (altered) return *why = "&" + t.name + ": an accidental over another table is not read yet", false;
+      return through(*below, v, at, semis, why);
+    }
     // its own table, below it: a key's shift
     if (t.hasOver) {
-      const Cell* k = find(t.over.name);
-      if (!k) return *why = "&" + t.over.name + " is no cell of this piece", false;
+      const Cell* k = below;
       if (k->map == "ratios") return *why = "&" + k->name + ": a grid of ratios under another table is not read yet", false;
       double shift = k->shift;
+      if (k->blank && k->hasStep) {
+        double keyTurn;
+        if (!turnOf(*k, at, 12, &keyTurn, why)) return false;
+        shift += keyTurn;
+      }
       if (k->hasTonic) {
         const Cell* tc = find(k->tonic.name);
         if (!tc || tc->braid.size() != 1 || tc->braid[0].kind != Atom::Note) return *why = "the tonic &" + k->tonic.name + ": a note", false;

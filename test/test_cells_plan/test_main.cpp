@@ -101,6 +101,23 @@ bool near(double a, double b) { return std::fabs(a - b) < 1e-6; }
 void setUp() {}
 void tearDown() {}
 
+// a grid turning a fifth a beat, a table of numbers turning two a half beat over its scale, even(3, 7) over that:
+// &a meter("*-+-") step=2
+// &k step=pulse stride=7
+// &s over=&k 0 2 4 5 7 9 11
+// &t over=&s step=pulse/2 stride=2 0 1 2 3 4 5 6
+// &g over=&t even(3, 7)
+// &l over=&g step=pulse*2 0 1
+// &v s=sine loop=440
+// &o map=sample [&l * &v]
+const std::vector<uint8_t> TURNING = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0xff, 0xfe, 0xad, 0xf3, 0x05, 0x02, 0x00, 0x08, 0x01, 0x61, 0x01, 0x6b, 0x01, 0x73, 0x01, 0x74,
+    0x01, 0x67, 0x01, 0x6c, 0x01, 0x76, 0x01, 0x6f, 0x00, 0x00, 0x01, 0x04, 0x2a, 0x2d, 0x2b, 0x2d, 0x00, 0x00, 0x00, 0xbd, 0x69,
+    0x08, 0x26, 0x00, 0x89, 0x55, 0x2f, 0x01, 0xbe, 0x55, 0xdd, 0x22, 0x07, 0x34, 0x01, 0xbf, 0x5c, 0xbe, 0xad, 0xaf, 0xb1, 0xb2,
+    0xb4, 0xb6, 0x38, 0x01, 0xc0, 0x5c, 0xbf, 0x55, 0x5d, 0x0e, 0xaf, 0x22, 0x07, 0xaf, 0xad, 0xae, 0xaf, 0xb0, 0xb1, 0xb2, 0x33,
+    0x01, 0xc1, 0x5c, 0xc0, 0x78, 0x08, 0x30, 0x8a, 0x34, 0x09, 0x01, 0xc2, 0x5c, 0xc1, 0x55, 0x5d, 0x0b, 0xaf, 0xad, 0x2e, 0x01,
+    0xc3, 0x58, 0xe5, 0x5a, 0x24, 0xb8, 0x03, 0x01, 0xc4, 0x56, 0xeb, 0x06, 0xc2, 0x8b, 0x43, 0x07};
+
 void test_a_line_on_a_voice_through_a_card() {
   bytecode::Bytecode b;
   Parser p;
@@ -202,6 +219,18 @@ void test_a_parameter_moved_by_a_ramp() {
   TEST_ASSERT_TRUE(near(pts[2].at, 2) && std::fabs(pts[2].value - 100.001) < 1e-9 && pts[2].ramp);
 }
 
+void test_tables_that_turn_as_they_step() {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE_MESSAGE(lay(TURNING, b, p, pl), pl.error().c_str());
+  // as cells lays it: each beat the key a fifth on, each half beat the scale's table two entries on
+  const auto n = sorted(pl.between(0, 1.9));
+  const double freq[8] = {440, 554.365262, 659.255114, 830.609395, 622.253967, 739.988845, 932.327523, 1108.730524};
+  TEST_ASSERT_EQUAL(8, n.size());
+  for (int i = 0; i < 8; i++) TEST_ASSERT_TRUE(near(n[i].at, i / 4.0) && near(n[i].freq, freq[i]));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_line_on_a_voice_through_a_card);
@@ -212,5 +241,6 @@ int main() {
   RUN_TEST(test_steps_left_to_chance_drawn_as_cells_draws_them);
   RUN_TEST(test_a_grid_of_ratios_and_a_card_of_two_sides);
   RUN_TEST(test_a_parameter_moved_by_a_ramp);
+  RUN_TEST(test_tables_that_turn_as_they_step);
   return UNITY_END();
 }
