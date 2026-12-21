@@ -17,6 +17,7 @@
 #include <esp_chip_info.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
+#include <microcell/rt/place.h>
 
 #include <microcell/cells/bytecode.h>
 #include <microcell/cells/parser.h>
@@ -34,19 +35,12 @@
 #include "display_4848.h"
 #include "life.h"
 
-// microcell's cells library's wave tables and delay lines (render.h MC_CELLS_HOT_MALLOC, set in platformio.ini):
-// internal RAM while `cellsHotKeep` of it stays free (32 KB, the test's, whose Wi-Fi check wants it; the instrument,
-// with the radio off and its arena already reserved, keeps less: main.cpp), else PSRAM, which the panel's DMA keeps
-// busy. What went where is counted for the Cells check.
-inline size_t cellsHotInternal = 0, cellsHotPsram = 0, cellsHotKeep = 32 * 1024;
-void* voxcell_hot_malloc(size_t bytes) {
-  if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) > bytes + cellsHotKeep)
-    if (void* p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) return cellsHotInternal += bytes, p;
-  void* p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (p) cellsHotPsram += bytes;
-  return p;
-}
-void voxcell_hot_free(void* p) { heap_caps_free(p); }
+// microcell's cells library's wave tables and delay lines (render.h MC_CELLS_HOT_MALLOC, set in platformio.ini), placed
+// by the library's policy (rt/place.h): internal RAM while place::keep of it stays free (32 KB, the test's, whose Wi-Fi
+// check wants it), else PSRAM, which the panel's DMA keeps busy. The instrument builds its voice's tables all in PSRAM
+// and then moves those its notes read most into internal RAM (play.h). What went where is counted for the Cells check.
+void* voxcell_hot_malloc(size_t bytes) { return mc::rt::place::hot(bytes); }
+void voxcell_hot_free(void* p) { mc::rt::place::letGo(p); }
 
 namespace voxcell {
 
@@ -537,7 +531,7 @@ struct CellsCheck : Check<Gfx> {
     }
     char d[96];
     std::snprintf(d, sizeof(d), "%d notes of %.12s; %%:%s; hot %uK int %uK ps", worstFit, worst < 0 ? "none" : cells_instruments::ALL[worst].id, each,
-                  static_cast<unsigned>(cellsHotInternal / 1024), static_cast<unsigned>(cellsHotPsram / 1024));
+                  static_cast<unsigned>(mc::rt::place::stats.fast / 1024), static_cast<unsigned>(mc::rt::place::stats.slow / 1024));
     s.set(*this, worst >= 0 && worstFit >= 24 ? Status::Pass : Status::Fail, d);  // a pad's 12 voices, twice over
   }
   void draw(Suite&, Gfx& g, const Rect& v, uint32_t) override {

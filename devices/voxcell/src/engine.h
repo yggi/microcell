@@ -205,6 +205,12 @@ public:
     cells.clock = m.clock();
   }
   uint32_t presses() const { return cells.presses; }  // the voice's notes pressed so far
+  // the voice's notes pressed and let go so far, and their time (microseconds, with a meter's clock)
+  uint32_t releases() const { return cells.releases; }
+  uint32_t pressUs() const { return cells.pressUs; }
+  uint32_t releaseUs() const { return cells.releaseUs; }
+  // The voice's tables its notes from MIDI lo to hi read, moved to fast memory (cells' Voice::warm); bytes moved
+  size_t warmVoice(float lo, float hi, bool (*isFast)(const void*)) { return voiceReady ? cells.warm(lo, hi, isFast) : 0; }
 
   // ---- what a governor sheds (rt/governor.h), on the audio task: each true where it did something
   // The voice's notes capped below what you set (voiceNotes): down to `floor`, one at a time; back up again

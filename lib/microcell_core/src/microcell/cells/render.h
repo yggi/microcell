@@ -58,6 +58,23 @@ namespace mc::cells::render {
 
 using real = MC_CELLS_REAL;
 
+#ifdef MC_CELLS_PROFILE
+// (a measurement: a press's time by its parts, on a host's clock; MC_CELLS_MARK(k) adds the time since the last mark to part k)
+inline uint64_t (*profileClock)() = nullptr;
+inline uint32_t profileUs[8] = {};
+inline uint64_t profileAt = 0;
+#define MC_CELLS_MARK(k)                                                                       \
+  do {                                                                                         \
+    if (::mc::cells::render::profileClock) {                                                   \
+      const uint64_t t_ = ::mc::cells::render::profileClock();                                 \
+      if ((k) >= 0) ::mc::cells::render::profileUs[(k)] += static_cast<uint32_t>(t_ - ::mc::cells::render::profileAt); \
+      ::mc::cells::render::profileAt = t_;                                                     \
+    }                                                                                          \
+  } while (0)
+#else
+#define MC_CELLS_MARK(k) do {} while (0)
+#endif
+
 // What a frame reads, in a board's fastest memory when it says where (MC_CELLS_HOT_MALLOC, MC_CELLS_HOT_FREE: on an
 // S3 driving an RGB panel from PSRAM, a read from PSRAM waits behind the panel's), else the heap's.
 template <typename T>
@@ -226,6 +243,14 @@ class Auto {
     for (const Event& e : events_)
       if (e.at > from && e.at < to) f(e.at);
   }
+
+  // Where its reading stands (at() moves it on), to read ahead and come back: all a copy of it would keep apart
+  struct Cursor {
+    long j;
+    double start;
+  };
+  Cursor cursor() const { return {j_, start_}; }
+  void seek(const Cursor& c) { j_ = c.j, start_ = c.start; }
 
   MC_CELLS_HOT_CODE double at(double t) {
     while (j_ + 1 < static_cast<long>(events_.size()) && events_[j_ + 1].at <= t + slack()) {
@@ -833,13 +858,20 @@ class Synth {
   // (0: nothing sounds).
   int press(const Pressed& e) {
     const int me = ++keys_;
+    MC_CELLS_MARK(-1);
     Auto::by() = me;
     closers_.clear();
     opens_.clear();
     const double size = std::max(std::fabs(e.gains[0]), std::fabs(e.gains[1]));
     if (!(size > 0)) return 0;
     const double level = e.gains[0] + e.gains[1] < 0 ? -size : size;
-    const double x = ((4 / PI_RAD) * std::atan2(std::fabs(e.gains[1]), std::fabs(e.gains[0])) - 1 + 1) / 2 * (PI_RAD / 2);
+    // (its place from its gains, as the last press with the same gains placed it: a key's gains rarely move, and an
+    // atan2, a cosine and a sine in double are a fifth of a press on a board without a double FPU)
+    if (e.gains[0] != placedFor_[0] || e.gains[1] != placedFor_[1]) {
+      const double x = ((4 / PI_RAD) * std::atan2(std::fabs(e.gains[1]), std::fabs(e.gains[0])) - 1 + 1) / 2 * (PI_RAD / 2);
+      placedFor_[0] = e.gains[0], placedFor_[1] = e.gains[1];
+      placed_[0] = std::cos(x), placed_[1] = std::sin(x);
+    }
     const Adsr env = e.hasEnv ? e.env : Adsr{};
     const double dur = std::max(0.02, e.held ? e.dur : e.dur * ARTICULATION);
     Note n;
@@ -850,8 +882,9 @@ class Synth {
     n.end = n.gateEnd + env.release * 4 + 0.05;
     n.env = env;
     n.peak = NOTE_PEAK * level * (noise_ ? NOISE_PEAK : 1);
-    n.left = std::cos(x);
-    n.right = std::sin(x);
+    n.left = placed_[0];
+    n.right = placed_[1];
+    MC_CELLS_MARK(3);  // its place: atan2, cos, sin
     n.freq = e.freq;
     if (const Track* p = e.param("pitch")) {
       n.semis = std::make_unique<Auto>(0);
@@ -867,28 +900,33 @@ class Synth {
     if (spec_.blend)
       if (const Track* s = e.param("s"); s && s->kind == Track::Points && !s->points.empty())
         n.wave = &blendWave(builtin(spec_.source), builtin(spec_.to), s->points[0].value);
+    MC_CELLS_MARK(0);  // the note: its pitch, level, index, wave
     const int by = e.held ? me : 0;
     for (auto& f : filters_) {
       if (const Track* t = e.param(f.key)) opened(e.held, e.at, f.cutoff, *t, [&] { scheduled(f.cutoff, f.key, true, *t, e.at, dur, by); });
       if (const Track* t = e.param(f.q)) opened(e.held, e.at, f.q_, *t, [&] { scheduled(f.q_, f.q, false, *t, e.at, dur, by); });
     }
+    MC_CELLS_MARK(1);  // its filters' tracks
     for (auto& sd : sends_)
       if (const Track* t = e.param(sd.key)) opened(e.held, e.at, sd.level, *t, [&] { scheduled(sd.level, sd.key, false, *t, e.at, dur, by); });
     if (noise_) {
       const std::string place = spec_.seeded ? "noise#" + std::to_string(spec_.seed) : !spec_.place.empty() ? spec_.place : spec_.name;
       n.grain = static_cast<long>(std::floor(grainOffset(spec_.seeded ? 0 : spec_.seed, place, e.at) * rate_));
     }
+    MC_CELLS_MARK(2);  // its sends, its noise
     Auto::by() = 0;
     size_t i = notes_.size();
     while (i > 0 && notes_[i - 1].at > n.at) i--;
 #if MC_CELLS_FAST
     fastCorners(n);
 #endif
+    MC_CELLS_MARK(4);  // its corners
     notes_.insert(notes_.begin() + static_cast<long>(i), std::move(n));
     if (e.held) {
       held_ = {e.at, me, env.release};
       holding_ = true;
     }
+    MC_CELLS_MARK(5);  // into the notes
     started_ = true;
     return me;
   }
@@ -1181,14 +1219,18 @@ class Synth {
     list.push_back(laid);
     // (a key held: its length is its own once it is let go, for a turn after)
     if (by) closers_.push_back([laid](double d) { laid->dur = d; });
-    std::stable_sort(list.begin(), list.end(), [](const auto& x, const auto& y) { return x->at < y->at; });
+    // (in order of when: a note laid after the last one, as nearly every note is, is in order already, and a sort
+    // that finds so still takes a buffer from the heap)
+    if (list.size() > 1 && list[list.size() - 2]->at > list.back()->at)
+      std::stable_sort(list.begin(), list.end(), [](const auto& x, const auto& y) { return x->at < y->at; });
     schedule(a, freq, scaledBy(track, *kb, ratioOf(*kb, at)), at, dur);
     // (a turn made before this note was laid that falls inside it reaches it there, as it would have reached it ringing)
-    std::vector<double> inside;
+    std::vector<double> inside;  // (empty, no allocation, unless a turn falls after it)
     for (const std::string& f : kb->factors)
       if (auto it = turned_.find(f); it != turned_.end())
         for (const Turn& x : it->second)
           if (x.at > at) inside.push_back(x.at);
+    if (inside.empty()) return;
     std::sort(inside.begin(), inside.end());
     inside.erase(std::unique(inside.begin(), inside.end()), inside.end());
     for (double t : inside) relayFrom(a, freq, *kb, *laid, t);
@@ -1402,12 +1444,13 @@ class Synth {
     n.envDecays = n.env.decay > 0;
     n.envAtGate = fastOpen(n, n.envGate + n.envOff);
     if (n.chokeAt >= 0) applyChoke(n);
-    // (its pitch and level as straight lines between its corners, read from copies of their tracks, so the tracks'
-    // own reading moves on as it did)
-    auto lines = [&](const Auto* track, std::vector<Line>* out) {
+    // (its pitch and level as straight lines between its corners, read ahead on their tracks and their reading put
+    // back where it stood, so it moves on as it did: not read from a copy, whose events are allocations)
+    auto lines = [&](Auto* track, std::vector<Line>* out) {
       out->clear();
       if (!track) return;
-      Auto copy = *track;
+      Auto& copy = *track;
+      const Auto::Cursor stood = copy.cursor();
       std::vector<long> bounds{n.start};
       for (long c : n.corners)
         if (c > bounds.back() && c < n.lastFrame) bounds.push_back(c);
@@ -1417,6 +1460,7 @@ class Synth {
         const double va = copy.at(static_cast<double>(a) / r), vb = b - a > 1 ? copy.at(static_cast<double>(b - 1) / r) : va;
         out->push_back({a, static_cast<float>(va), b - a > 1 ? static_cast<float>((vb - va) / static_cast<double>(b - 1 - a)) : 0.0f});
       }
+      copy.seek(stood);
     };
     lines(n.semis.get(), &n.semisLines);
     lines(n.level.get(), &n.levelLines);
@@ -1426,6 +1470,38 @@ class Synth {
     n.inc32 = static_cast<uint32_t>(inc64 >> 32);
     n.incLow = static_cast<uint32_t>(inc64);
   }
+ public:
+  // Its wave's tables that notes from `loHz` to `hiHz` read (the levels fastTable picks there), each copied to a new
+  // block of the board's (MC_CELLS_HOT_MALLOC) and kept there where `isFast` says the copy landed in fast memory: the
+  // middle of the range first, the tables its notes read most, till the board's hot memory says no. What a host does
+  // once its tables are built and before a note sounds (a note keeps the table it was pressed with); bytes moved.
+  size_t warm(double loHz, double hiHz, bool (*isFast)(const void*)) {
+    if (!wave_ || wave_->tables.empty() || !(loHz > 0) || !(hiHz >= loHz)) return 0;
+    auto& tables = const_cast<Wave*>(wave_)->tables;
+    const auto levelAt = [&](double hz) {
+      const double allowed = std::floor(rate_ * 0.5 / hz);
+      if (!(allowed >= 1)) return 0;
+      int e;
+      std::frexp(allowed, &e);
+      return std::min(static_cast<int>(tables.size()) - 1, e - 1);
+    };
+    const int top = levelAt(loHz), bottom = levelAt(hiHz), middle = levelAt(std::sqrt(loHz * hiHz));
+    size_t moved = 0;
+    for (int d = 0; d <= top - bottom; ++d)
+      for (int side = d ? -1 : 1; side <= 1; side += 2) {  // (the middle once, then a level either side of it)
+        const int l = middle + side * d;
+        if (l < bottom || l > top) continue;
+        auto& t = tables[static_cast<size_t>(l)];
+        if (t.empty() || isFast(t.data())) continue;
+        HotVector<TableSample> copy(t.begin(), t.end());
+        if (!isFast(copy.data())) continue;  // (no room: the copy let go, the table stays where it was)
+        t.swap(copy);
+        moved += t.size() * sizeof(TableSample);
+      }
+    return moved;
+  }
+
+ private:
   // tableFor in float: the table of the most harmonics under half the rate at `hz` (its octave by the exponent).
   MC_CELLS_HOT_CODE const TableSample* fastTable(const Wave& w, float hz) const {
     const float allowed = std::floor(static_cast<float>(rate_) * 0.5f / std::fabs(hz));
@@ -1660,6 +1736,7 @@ class Synth {
   std::vector<Note> notes_;
   std::vector<std::function<void(double)>> closers_;
   std::vector<std::pair<const Auto*, size_t>> opens_;  // (each closer's track and its cuts then)
+  double placedFor_[2] = {NAN, NAN}, placed_[2] = {1, 0};  // the gains last placed, and their place (left, right)
   Held held_{};
   bool holding_ = false, started_ = false;
   int keys_ = 0;
