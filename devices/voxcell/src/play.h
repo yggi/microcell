@@ -62,6 +62,7 @@ struct Play {
   mc::rt::Meter<4> loopTime{"screen", 16667, now};
   mc::rt::Governor gov;
   TaskHandle_t soundTask = nullptr;
+  mc::rt::Arena* arena = nullptr;  // the sound task's (main.cpp reserves it at boot; null: the heap's)
   int secControl = -1, secWait = -1, secPcm = -1, secTouch = -1, secField = -1, secDraw = -1;
   // what the loop leaves out (the parts: main.cpp): drawing, and the field (its generations and gestures)
   volatile bool drawOn = true, fieldOn = true;
@@ -1227,6 +1228,9 @@ private:
       const int64_t t0 = esp_timer_get_time();
       if (!p.engine->beginVoice(&why)) p.voiceWhy = why ? why : "the voice didn't start";
       p.voiceSetupMs = static_cast<uint32_t>((esp_timer_get_time() - t0) / 1000);
+      // from here the voice's note churn (its presses and releases' allocations) comes from the arena, not the heap: its
+      // set-up's long-lived tables stayed on the heap
+      if (p.arena && p.arena->ready()) mc::rt::memory::install(*p.arena, xTaskGetCurrentTaskHandle());
     }
     static float mix[BLOCK * 2];
     static int16_t pcm[BLOCK * 2];

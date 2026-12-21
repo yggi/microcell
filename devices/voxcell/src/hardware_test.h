@@ -35,12 +35,12 @@
 #include "life.h"
 
 // microcell's cells library's wave tables and delay lines (render.h MC_CELLS_HOT_MALLOC, set in platformio.ini):
-// internal RAM while 32 KB of it stay free (the instrument plays with the radio off), else PSRAM, which the panel's
-// DMA keeps busy.
-// What went where is counted for the Cells check.
-inline size_t cellsHotInternal = 0, cellsHotPsram = 0;
+// internal RAM while `cellsHotKeep` of it stays free (32 KB, the test's, whose Wi-Fi check wants it; the instrument,
+// with the radio off and its arena already reserved, keeps less: main.cpp), else PSRAM, which the panel's DMA keeps
+// busy. What went where is counted for the Cells check.
+inline size_t cellsHotInternal = 0, cellsHotPsram = 0, cellsHotKeep = 32 * 1024;
 void* voxcell_hot_malloc(size_t bytes) {
-  if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) > bytes + 32 * 1024)
+  if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) > bytes + cellsHotKeep)
     if (void* p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) return cellsHotInternal += bytes, p;
   void* p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (p) cellsHotPsram += bytes;

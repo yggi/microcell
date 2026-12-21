@@ -18,6 +18,7 @@
 #include <new>
 
 #include <microcell/ota/tag.h>
+#include <microcell/rt/arena.h>
 #include <microcell/rt/console.h>
 #include <microcell/rt/memory.h>
 #include <microcell/rt/parts.h>
@@ -58,6 +59,10 @@ mc::rt::Parts parts;
 mc::rt::Probe probe(console);
 volatile bool touchOn = true;
 TaskHandle_t loopTask = nullptr;
+// The sound task's arena (lib microcell/rt/arena.h): one block of internal RAM reserved at boot, before anything
+// fragments the heap; the voice's notes allocate from it (memory::install, in the task). `mem` says how much it holds.
+mc::rt::Arena soundArena;
+constexpr size_t ARENA_BYTES = 14 * 1024;
 mc::rt::Memory memSeen, probeMem;  // the memory at the last "mem", and as a probe's span began
 bool memRead = false;
 
@@ -212,6 +217,10 @@ void addCommands() {
     mc::rt::printMemory(console, m, memRead ? &memSeen : nullptr);
     memSeen = m, memRead = true;
   });
+  console.add("arena", "on|off", "the sound task's notes from its arena (on), or from the heap (off): to measure what it buys", [](const mc::rt::Console::Args& a) {
+    if (a.is(1, "on") || a.is(1, "off")) mc::rt::memory::serve(a.is(1, "on"));
+    else console.printf("arena takes on or off");
+  });
   console.add("stalls", "", "the sound's last stalls (blocks of 4 ms or more), section by section", [](const mc::rt::Console::Args&) {
     mc::rt::printStalls(console, player->sound);
     mc::rt::printStalls(console, player->loopTime);
@@ -310,11 +319,14 @@ void setup() {
   touch.begin(Wire, board::TOUCH_SDA, board::TOUCH_SCL);
   loopTask = xTaskGetCurrentTaskHandle();
   if (!prefs.getBool("test", false)) {
+    if (void* mem = heap_caps_malloc(ARENA_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) soundArena.begin(mem, ARENA_BYTES);
+    cellsHotKeep = 18 * 1024;  // (the test's 32 KB less the arena: the notes it holds came from that room before)
     // in internal RAM: the I2S driver refuses a callback context in PSRAM (CONFIG_I2S_ISR_IRAM_SAFE),
     // and a plain new of anything over 4 KB lands there (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL)
     void* mem = heap_caps_malloc(sizeof(play::Play), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     player = mem ? new (mem) play::Play() : new play::Play();
     player->prefs = &prefs;
+    player->arena = soundArena.ready() ? &soundArena : nullptr;
     player->enterTest = [] {
       prefs.putBool("test", true);
       delay(100);

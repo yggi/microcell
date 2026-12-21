@@ -1,8 +1,11 @@
 #include <unity.h>
 
+#include <cstring>
+#include <memory_resource>
 #include <string>
 #include <vector>
 
+#include <microcell/rt/arena.h>
 #include <microcell/rt/console.h>
 #include <microcell/rt/governor.h>
 #include <microcell/rt/memory.h>
@@ -169,6 +172,65 @@ void test_memory_lines() {
   TEST_ASSERT_TRUE(saw("dev memory core 1: 60 allocations, 50 let go, +1000 B kept"));
   TEST_ASSERT_TRUE(saw("dev memory core 1: 6.0 allocations a second"));
   TEST_ASSERT_TRUE(saw("dev memory task sound: 9000 B of stack"));
+}
+
+void test_arena_serves_classes_and_reuses_what_is_freed() {
+  alignas(8) static uint8_t mem[1024];
+  Arena a(mem, sizeof(mem));
+  void* p = a.allocate(20);  // the 24-byte class
+  TEST_ASSERT_NOT_NULL(p);
+  TEST_ASSERT_TRUE(a.owns(p));
+  TEST_ASSERT_EQUAL_UINT32(24, a.sizeOf(p));
+  TEST_ASSERT_EQUAL_UINT32(0, reinterpret_cast<uintptr_t>(p) % 8);
+  std::memset(p, 0x5A, 20);
+  void* q = a.allocate(100);  // 128
+  TEST_ASSERT_EQUAL_UINT32(128, a.sizeOf(q));
+  TEST_ASSERT_EQUAL_UINT32(24 + 128, a.stats().live);
+  TEST_ASSERT_TRUE(a.deallocate(p));
+  TEST_ASSERT_EQUAL_PTR(p, a.allocate(17));  // its class's freed block, again
+  TEST_ASSERT_EQUAL_UINT32(2, a.stats().inClass[Arena::classOf(24)] + a.stats().inClass[Arena::classOf(128)]);
+  TEST_ASSERT_NULL(a.allocate(4096));  // past the largest: the heap's
+  TEST_ASSERT_EQUAL_UINT32(1, a.stats().refused);
+  int x = 0;
+  TEST_ASSERT_FALSE(a.owns(&x));
+  TEST_ASSERT_FALSE(a.deallocate(&x));
+}
+
+void test_arena_when_used_up_splits_a_larger_free_block() {
+  alignas(8) static uint8_t mem[200];
+  Arena a(mem, sizeof(mem));
+  void* big = a.allocate(128);  // 136 of 200 carved
+  TEST_ASSERT_NOT_NULL(big);
+  TEST_ASSERT_NOT_NULL(a.allocate(40));  // 48 + 8: 192 carved
+  TEST_ASSERT_NULL(a.allocate(16));      // no room, nothing free
+  a.deallocate(big);
+  // the 128's block split: 16 (and its header) taken, the 112 left a free 96 (and its header), 8 bytes lost
+  void* small = a.allocate(16);
+  TEST_ASSERT_EQUAL_PTR(big, small);
+  TEST_ASSERT_EQUAL_UINT32(16, a.sizeOf(small));
+  TEST_ASSERT_EQUAL_UINT32(1, a.stats().splits);
+  TEST_ASSERT_EQUAL_UINT32(8, a.stats().lost);
+  void* mid = a.allocate(90);  // the 96 left over, not carved (there's no room)
+  TEST_ASSERT_EQUAL_PTR(static_cast<uint8_t*>(big) + 24, mid);
+  TEST_ASSERT_EQUAL_UINT32(96, a.sizeOf(mid));
+  TEST_ASSERT_TRUE(a.deallocate(small));
+  TEST_ASSERT_FALSE(a.deallocate(small));  // twice: a stray, counted
+  TEST_ASSERT_EQUAL_UINT32(1, a.stats().strays);
+  TEST_ASSERT_EQUAL_UINT32(128 + 48, a.stats().liveHigh);  // (before the split: the 128 and the 48)
+}
+
+void test_arena_as_a_pmr_resource() {
+  alignas(8) static uint8_t mem[4096];
+  Arena a(mem, sizeof(mem));
+  ArenaResource r(a);
+  {
+    std::pmr::vector<int> v(&r);
+    for (int i = 0; i < 100; ++i) v.push_back(i);
+    TEST_ASSERT_TRUE(a.owns(v.data()));
+    std::pmr::vector<char> huge(5000, 'x', &r);  // past the largest: upstream's
+    TEST_ASSERT_FALSE(a.owns(huge.data()));
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, a.stats().live);
 }
 
 void test_governor_sheds_in_order_and_gives_back_in_reverse() {
@@ -347,6 +409,9 @@ int main(int, char**) {
   RUN_TEST(test_meter_keeps_its_worst_block_and_stalls_section_by_section);
   RUN_TEST(test_meter_keeps_its_last_stalls_oldest_first);
   RUN_TEST(test_memory_lines);
+  RUN_TEST(test_arena_serves_classes_and_reuses_what_is_freed);
+  RUN_TEST(test_arena_when_used_up_splits_a_larger_free_block);
+  RUN_TEST(test_arena_as_a_pmr_resource);
   RUN_TEST(test_governor_sheds_in_order_and_gives_back_in_reverse);
   RUN_TEST(test_governor_sheds_on_an_underrun_and_shows_late);
   RUN_TEST(test_governor_sheds_every_window_while_it_is_late);
