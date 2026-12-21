@@ -36,3 +36,7 @@ g++ -std=c++17 -O2 -Wall -Wextra -DMC_CELLS_REAL=float -DMC_CELLS_FAST=1 -I"$roo
 node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/r2.ts" "$cells" "$work/r2" > /dev/null
 "$work/runner" "$work/r2"
 "$work/fast" "$work/r2"
+# microcell's own live cases (live.json: MIDI on channels and slots, bends, velocities, a kit), played live the same way
+node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/live.ts" "$cells" "$work/live" > /dev/null
+CELLS_PIECES="$work/live" "$work/runner" "$work/live"
+CELLS_PIECES="$work/live" "$work/fast" "$work/live"

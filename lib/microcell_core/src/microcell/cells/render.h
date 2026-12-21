@@ -611,22 +611,25 @@ class Compressor {
 class Return {
  public:
   virtual ~Return() = default;
-  real input[BLOCK] = {};
-  // frames [from, to) of the block at `blockStart` into `out`, its input cleared
-  virtual void run(long from, long to, long blockStart, real* out) = 0;
+  real input[BLOCK] = {}, inputR[BLOCK] = {};  // (the right only where it was made stereo)
+  // frames [from, to) of the block at `blockStart` into `out` (and the right into `outR`, where it is stereo), its
+  // input cleared
+  virtual void run(long from, long to, long blockStart, real* out, real* outR) = 0;
 };
 
 // A feedback delay heard wet: y[n] = z[n - D], z[n] = x[n] + feedback y[n], read between two frames.
 class Echo : public Return {
  public:
-  Echo(double time, double feedback, double rate) : feedback_(static_cast<real>(feedback)) {
+  Echo(double time, double feedback, double rate, bool stereo = false) : feedback_(static_cast<real>(feedback)) {
     const double d = std::max(static_cast<double>(QUANTUM), time * rate);
     whole_ = static_cast<long>(std::floor(d));
     frac_ = static_cast<real>(d - static_cast<double>(whole_));
     line_.assign(static_cast<size_t>(whole_ + 2), 0);
+    if (stereo) lineR_.assign(static_cast<size_t>(whole_ + 2), 0);
   }
-  MC_CELLS_HOT_CODE void run(long from, long to, long blockStart, real* out) override {
+  MC_CELLS_HOT_CODE void run(long from, long to, long blockStart, real* out, real* outR) override {
     const long size = whole_ + 2;
+    const bool right = outR && !lineR_.empty();
     for (long f = from; f < to; f++) {
       const long i = f - blockStart;
       // (n - whole, a lap on: the line is whole + 2 long; wrapped by a comparison, as a board divides slowly)
@@ -637,6 +640,12 @@ class Echo : public Return {
       line_[n_] = input[i] + feedback_ * y;
       out[i] = y;
       input[i] = 0;
+      if (right) {
+        const real yr = lineR_[a] * (1 - frac_) + lineR_[b] * frac_;
+        lineR_[n_] = inputR[i] + feedback_ * yr;
+        outR[i] = yr;
+        inputR[i] = 0;
+      }
       if (++n_ == size) n_ = 0;
     }
   }
@@ -645,7 +654,7 @@ class Echo : public Return {
   real feedback_;
   long whole_ = 0, n_ = 0;
   real frac_ = 0;
-  HotVector<real> line_;
+  HotVector<real> line_, lineR_;
 };
 
 // A feedback delay network of eight lines mixed by a Hadamard matrix, scaled to the convolver's wet energy.
@@ -706,27 +715,43 @@ class Network {
   real scale_ = 1;
 };
 
-// Tone's Reverb as Cell studio plays it: decay 2.8 s, pre-delay 10 ms, wet; the left side's network.
+// Tone's Reverb as Cell studio plays it: decay 2.8 s, pre-delay 10 ms, wet; a network on each side, the right one of
+// lines of its own (made only where the voice is stereo).
 class Reverb : public Return {
  public:
-  explicit Reverb(double rate) : net_(LINES, std::log(2.8 + 1) / std::log(200.0), rate, 2.81 * rate * std::pow(10.0, -5.8) * std::pow(44100 / rate, 2)) {
+  explicit Reverb(double rate, bool stereo = false) : net_(LINES, TAU, rate, wet(rate)) {
     pre_.assign(static_cast<size_t>(std::max(1L, std::lround(0.01 * rate))), 0);
+    if (stereo) {
+      netR_ = std::make_unique<Network>(LINES_R, TAU, rate, wet(rate));
+      preR_.assign(pre_.size(), 0);
+    }
   }
-  MC_CELLS_HOT_CODE void run(long from, long to, long blockStart, real* out) override {
+  MC_CELLS_HOT_CODE void run(long from, long to, long blockStart, real* out, real* outR) override {
+    const bool right = outR && netR_;
     for (long f = from; f < to; f++) {
       const long i = f - blockStart;
       const real x = pre_[n_];
       pre_[n_] = input[i];
       input[i] = 0;
       out[i] = net_.step(x);
+      if (right) {
+        const real xr = preR_[n_];
+        preR_[n_] = inputR[i];
+        inputR[i] = 0;
+        outR[i] = netR_->step(xr);
+      }
       if (++n_ == pre_.size()) n_ = 0;
     }
   }
 
  private:
+  static double wet(double rate) { return 2.81 * rate * std::pow(10.0, -5.8) * std::pow(44100 / rate, 2); }
+  static inline const double TAU = std::log(2.8 + 1) / std::log(200.0);
   static constexpr double LINES[8] = {29.7, 37.1, 41.1, 43.7, 53.3, 59.3, 61.7, 71.9};
+  static constexpr double LINES_R[8] = {31.3, 35.9, 39.7, 47.1, 51.7, 57.1, 67.3, 73.3};
   Network net_;
-  HotVector<real> pre_;
+  std::unique_ptr<Network> netR_;
+  HotVector<real> pre_, preR_;
   size_t n_ = 0;
 };
 
@@ -735,9 +760,11 @@ class Reverb : public Return {
 class Synth {
  public:
   // The voice its notes sound on, at `rate` frames a second. False where it can't (a parameter it doesn't read).
-  bool begin(const VoiceSpec& spec, double rate = 48000, double master = BUILTIN_POSTGAIN) {
+  // `stereo`: both channels rendered (render(out, outR, frames)); else the left alone, at half the work.
+  bool begin(const VoiceSpec& spec, double rate = 48000, double master = BUILTIN_POSTGAIN, bool stereo = false) {
     spec_ = spec;
     master_ = master;
+    stereo_ = stereo;
     rate_ = rate;
     Auto::slack() = NOTE_SLACK / rate;
     notes_.clear();
@@ -792,11 +819,11 @@ class Synth {
     if (time || spec.number("delay") || spec.moves("delay")) {
       const double* fb = spec.number("delayfeedback");
       const double feedback = fb ? *fb : SHARED_ECHO_FEEDBACK;
-      returns_.push_back(time ? std::make_unique<Echo>(*time, feedback, rate) : std::make_unique<Echo>(SHARED_ECHO_TIME, SHARED_ECHO_FEEDBACK, rate));
+      returns_.push_back(time ? std::make_unique<Echo>(*time, feedback, rate, stereo) : std::make_unique<Echo>(SHARED_ECHO_TIME, SHARED_ECHO_FEEDBACK, rate, stereo));
       sends_.push_back({"delay", returns_.back().get(), Auto(start("delay", time ? OWN_ECHO_SEND : 0))});
     }
     if (spec.number("room") || spec.moves("room")) {
-      returns_.push_back(std::make_unique<Reverb>(rate));
+      returns_.push_back(std::make_unique<Reverb>(rate, stereo));
       sends_.push_back({"room", returns_.back().get(), Auto(start("room", 0))});
     }
     return true;
@@ -988,22 +1015,31 @@ class Synth {
   }
 
   // The next `frames` frames of the mix's left channel, written to `out`.
-  MC_CELLS_HOT_CODE void render(float* out, long frames) {
+  MC_CELLS_HOT_CODE void render(float* out, long frames) { render(out, nullptr, frames); }
+  // The next `frames` frames, the left channel to `out` and the right to `outR` (begun stereo; else `outR` is left
+  // as it is).
+  MC_CELLS_HOT_CODE void render(float* out, float* outR, long frames) {
+    if (!stereo_) outR = nullptr;
     const long end = position_ + frames;
     for (long f = 0; f < frames; f++) out[f] = 0;
-    real wet[BLOCK];
+    if (outR)
+      for (long f = 0; f < frames; f++) outR[f] = 0;
+    real wet[BLOCK], wetR[BLOCK];
     for (long from = position_; from < end;) {
       const long blockStart = (from / BLOCK) * BLOCK;
       const long to = std::min(end, blockStart + BLOCK);
-      if (started_) voiceBlock(out, from, to, blockStart);
+      if (started_) voiceBlock(out, outR, from, to, blockStart);
       for (auto& r : returns_) {
-        r->run(from, to, blockStart, wet);
+        r->run(from, to, blockStart, wet, outR ? wetR : nullptr);
         for (long f = from; f < to; f++) out[f - position_] += static_cast<float>(wet[f - blockStart]);
+        if (outR)
+          for (long f = from; f < to; f++) outR[f - position_] += static_cast<float>(wetR[f - blockStart]);
       }
       from = to;
     }
     position_ = end;
   }
+  bool stereo() const { return stereo_; }
 
  private:
   struct Mod;
@@ -1499,7 +1535,7 @@ class Synth {
   }
 #endif
 
-  MC_CELLS_HOT_CODE void voiceBlock(float* out, long from, long to, long blockStart) {
+  MC_CELLS_HOT_CODE void voiceBlock(float* out, float* outR, long from, long to, long blockStart) {
     real sendLevel[2][BLOCK];
     for (size_t s = 0; s < sends_.size() && s < 2; s++) {
 #if MC_CELLS_FAST
@@ -1516,7 +1552,7 @@ class Synth {
     // its notes' sum
     real dry[BLOCK], dryR[BLOCK];
     for (long f = from; f < to; f++) dry[f - blockStart] = dryR[f - blockStart] = 0;
-    const bool both = compressor_ != nullptr;  // (the right channel only for the compressor, which reads the louder)
+    const bool both = compressor_ != nullptr || outR;  // (the right channel only where it is heard, or for the compressor, which reads the louder)
     for (auto& n : notes_) {
       if (n.start >= to) break;
 #if MC_CELLS_FAST
@@ -1602,11 +1638,17 @@ class Synth {
       const real l = dry[i] * static_cast<real>(VOICE_GAIN) * static_cast<real>(master_);
       for (size_t s = 0; s < sends_.size() && s < 2; s++) sends_[s].to->input[i] += l * sendLevel[s][i];
       out[f - position_] += static_cast<float>(l);
+      if (outR) {
+        const real r = dryR[i] * static_cast<real>(VOICE_GAIN) * static_cast<real>(master_);
+        for (size_t s = 0; s < sends_.size() && s < 2; s++) sends_[s].to->inputR[i] += r * sendLevel[s][i];
+        outR[f - position_] += static_cast<float>(r);
+      }
     }
   }
 
   VoiceSpec spec_;
   double rate_ = 48000, master_ = BUILTIN_POSTGAIN;
+  bool stereo_ = false;
   const Wave* wave_ = nullptr;
   Wave own_;  // a braid's own waveform (spec.braided)
   const std::vector<float>* noise_ = nullptr;

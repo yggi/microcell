@@ -61,6 +61,7 @@ struct Note {
   std::string instrument;  // the mix between it and its card, where there is one
   std::vector<Midi> midi;
   bool held = false;  // a drone
+  int drum = -1;      // a kit's member sent to a MIDI card: its General MIDI drum note (midi.ts kitNotes), else -1
 };
 
 constexpr double DEFAULT_FREQ = 261.63;  // a voice of no pitch of its own (program.ts)
@@ -82,8 +83,11 @@ class Planner {
     // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
     static const char* UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "velocity", "chance", "spread"};
     for (const Cell& c : cells) {
-      for (const char* k : UNREAD)
+      for (const char* k : UNREAD) {
+        // (a voice's own pan= as a number is read: its balance, program.ts balance)
+        if (std::string(k) == "pan" && isVoice(c) && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber) continue;
         if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + k + "= is not laid by the planner yet");
+      }
       if (c.isLambda || c.map == "adsr" || c.map == "amp" || c.map == "sample" || c.map == "midi" || c.map.empty()) continue;
       return fail("&" + c.name + ": map=" + c.map + " is not laid by the planner yet");
     }
@@ -101,6 +105,7 @@ class Planner {
         if (!levelAt(*lc, 0, &v)) return fail("&" + lc->name + " as a level is not read yet");
       }
     }
+    drums(cells);
     if (tracks_.empty()) {
       // a voice and nothing playing it: it sounds, held (a drone)
       for (const Cell& c : cells)
@@ -277,6 +282,7 @@ class Planner {
         m.card = o.name;
         m.channel = o.midiChannel ? o.midiChannel : channels[k];
         m.port = o.midiPort ? o.midiPort : 1;
+        m.gain = t.gain;  // (the gain of its product there: what its velocity reads, midi.ts velocityOf)
         tr->midi.push_back(m);
         if (!tr->heard) tr->gain = t.gain;
       } else {
@@ -292,6 +298,30 @@ class Planner {
     std::sort(x.begin(), x.end());
     std::sort(y.begin(), y.end());
     return x == y;
+  }
+
+  // Each kit member sent to a MIDI card, its drum note (midi.ts cardTable, kitNotes): the members in the order the piece
+  // declares them, each the note= it writes, else the next note from 36 no other member has, up to 127.
+  void drums(const std::vector<Cell>& cells) {
+    drums_.clear();
+    std::set<std::string> members;
+    for (const Track& t : tracks_) {
+      if (t.voice || t.midi.empty()) continue;
+      std::map<std::string, int> mine;
+      numberVoices(*t.line, mine, 0);
+      for (const auto& [name, k] : mine) members.insert(name);
+    }
+    std::set<int> taken;
+    for (const Cell& c : cells)
+      if (members.count(c.name) && c.drumNote >= 0) drums_[c.name] = c.drumNote, taken.insert(c.drumNote);
+    int next = 36;
+    for (const Cell& c : cells) {
+      if (!members.count(c.name) || drums_.count(c.name)) continue;
+      while (next <= 127 && taken.count(next)) next++;
+      if (next > 127) break;
+      drums_[c.name] = next;
+      taken.insert(next);
+    }
   }
 
   void numberVoices(const Cell& line, std::map<std::string, int>& kit, int depth) {
@@ -771,9 +801,19 @@ class Planner {
         // (times its voice's own gain=)
         const Value* vg = voice->param("gain");
         n.gains[0] = n.gains[1] = t.gain * (vg && vg->isNumber ? vg->number : 1);
+        // (its pan=, as its balance: full on the near side, the far side down to 0; realize.ts memberPan)
+        if (const Value* pan = voice->param("pan"); pan && pan->isNumber) {
+          const double p = std::min(1.0, std::max(0.0, pan->number));
+          n.gains[0] *= std::min(1.0, 2 * (1 - p));
+          n.gains[1] *= std::min(1.0, 2 * p);
+        }
         n.instrument = t.instrument;
         n.midi = t.midi;
-        for (Midi& m : n.midi) m.gain = 1;
+        if (s.voice && !n.midi.empty()) {
+          auto d = drums_.find(s.voice->name);
+          if (d == drums_.end()) n.midi.clear();  // (a member past 127 has no note, and isn't sent)
+          else n.drum = d->second;
+        }
         if (voice->hasEnv)
           if (const Cell* e = find(voice->env.name); e && e->map == "adsr" && e->braid.size() == 4) {
             n.hasEnv = true;
@@ -795,6 +835,7 @@ class Planner {
   mutable std::map<const Cell*, std::pair<bool, Line>> lines_;
   std::vector<Track> tracks_;
   std::vector<const Cell*> drones_;
+  std::map<std::string, int> drums_;
   std::string error_;
 };
 

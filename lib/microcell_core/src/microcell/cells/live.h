@@ -10,10 +10,15 @@
 // the stage counts it. Played this way, a piece sounds exactly as it does with every note pressed before the first
 // block, and as cells' own player plays it (tools/cells_vectors checks both on each piece the stage plays).
 //
-// The stage plays a synth for each voice the piece sounds (render.h: one channel, the left), summed; a voice sent only
-// to a MIDI card sounds too, as cells sounds it. MIDI itself is not sent anywhere yet.
+// The stage plays a synth for each voice the piece sounds, summed: the left channel alone, or both where it is begun
+// stereo (cells' renderer's two, each voice's notes panned by their gains, its echo and reverb a side each); a voice
+// sent only to a MIDI card sounds too, as cells sounds it. A note on a MIDI card's entries (map=midi, decision 019) goes out
+// there too, as MIDI messages at their frames: the key nearest its pitch (a kit's member, its drum note), its velocity
+// and bend as cells' midi.ts makes them, its off at its end. A piece with no MIDI card sends no MIDI here: where its
+// notes go is the host's routing, not the piece's.
 //
-// Written from yggi/cells src/engine/render.ts (createRenderer: add, the card's master) @ v0.38.0; cells is MIT.
+// Written from yggi/cells src/engine/render.ts (createRenderer: add, the card's master) and midi.ts (noteOf, bendValue,
+// velocityOf, router, midiNote) @ v0.38.0; cells is MIT.
 #pragma once
 
 #include <algorithm>
@@ -37,6 +42,46 @@ namespace mc::cells::live {
 
 constexpr long WINDOW = 2048;  // frames a window (#63)
 constexpr int MOST_PARAMS = 3;  // a cue's moving parameters, each an envelope (plan.h EnvParam)
+constexpr int MOST_SENDS = 4;   // the MIDI cards' entries a cue is sent to
+constexpr uint16_t NO_VOICE = 0xffff;  // a cue sent to MIDI alone
+constexpr uint16_t BEND_CENTRE = 8192;
+
+// What a note is as MIDI (cells' midi.ts midiNote), on one entry of a MIDI card: its key (a kit member's drum note),
+// how hard it is struck, and the bend for the cents its frequency is off that key on a synth bending 2 semitones.
+struct Send {
+  uint8_t port = 1, channel = 1, note = 0, velocity = 1;
+  uint16_t bend = BEND_CENTRE;
+};
+
+// A MIDI message out, at a frame of the stage's: a note on or off, or a pitch bend; `port` the MIDI card's output slot.
+struct Message {
+  long frame = 0;
+  uint8_t port = 1, size = 3;
+  uint8_t data[3] = {0, 0, 0};
+};
+
+// A frequency as the MIDI key nearest it from A4 (note 69), and the cents above it (midi.ts noteOf; JavaScript's
+// Math.round, halves up).
+inline int keyOf(double freq, double* cents) {
+  const double n = 69 + 12 * std::log2(freq / 440);
+  const double key = std::floor(n + 0.5);
+  *cents = (n - key) * 100;
+  return static_cast<int>(key);
+}
+
+// A note's velocity, 1 to 127 (midi.ts velocityOf): the square root of its level at its start times its gain there.
+inline uint8_t velocityOf(double level, double gain) {
+  const double amp = std::max(0.0, level * std::fabs(gain));
+  const double v = std::floor(127 * std::sqrt(std::min(1.0, amp)) + 0.5);
+  return static_cast<uint8_t>(std::max(1.0, std::min(127.0, std::isfinite(v) ? v : 1.0)));
+}
+
+// Cents of bend as 14 bits on a synth bending 2 semitones each way (midi.ts bendValue).
+inline uint16_t bendOf(double cents) {
+  if (std::fabs(cents) < 0.5 || !std::isfinite(cents)) return BEND_CENTRE;
+  const double v = std::floor(BEND_CENTRE + (cents / 200) * BEND_CENTRE + 0.5);
+  return static_cast<uint16_t>(std::max(0.0, std::min(16383.0, v)));
+}
 
 // A note on its way from the planner to the renderer: plain data, copied whole.
 struct Cue {
@@ -54,6 +99,8 @@ struct Cue {
     double from, peak;
     Adsr env;
   } param[MOST_PARAMS];
+  uint8_t sends = 0;  // its MIDI, an entry each
+  Send send[MOST_SENDS];
 };
 
 // One writer, one reader, no lock: `N` slots, a power of two. The writer's index moves only on its core, the reader's
@@ -169,8 +216,23 @@ class Score {
 
   bool cue(const plan::Note& n, Cue* c) {
     auto v = std::find(voices_.begin(), voices_.end(), n.voice);
-    if (v == voices_.end() || n.params.size() > MOST_PARAMS) return ++dropped_, false;
-    c->voice = static_cast<uint16_t>(v - voices_.begin());
+    if (n.params.size() > MOST_PARAMS || n.midi.size() > MOST_SENDS) return ++dropped_, false;
+    c->voice = v == voices_.end() ? NO_VOICE : static_cast<uint16_t>(v - voices_.begin());
+    // its MIDI (midi.ts router, midiNote): a kit's member as its drum note, unbent; else the key nearest its pitch
+    c->sends = 0;
+    for (const plan::Midi& m : n.midi) {
+      Send& d = c->send[c->sends];
+      double cents = 0;
+      const int key = n.drum >= 0 ? n.drum : n.freq > 0 && std::isfinite(n.freq) ? keyOf(n.freq, &cents) : -1;
+      if (key < 0 || key > 127) continue;  // (no key plays it)
+      d.port = static_cast<uint8_t>(m.port);
+      d.channel = static_cast<uint8_t>(m.channel);
+      d.note = static_cast<uint8_t>(key);
+      d.velocity = velocityOf(n.level, m.gain);
+      d.bend = n.drum >= 0 ? BEND_CENTRE : bendOf(cents);
+      c->sends++;
+    }
+    if (c->voice == NO_VOICE && !c->sends) return ++dropped_, false;
     c->at = n.at;
     c->dur = n.dur;
     c->held = n.held;
@@ -204,13 +266,16 @@ class Stage {
   // The voices `names` of the piece (a parsed core), each on a synth of its own at `rate`. `keys`: the score's keys of
   // moving parameters, read when a cue is pressed (the score's own, fixed once it has begun). False and `error()` where
   // a voice can't be rendered.
-  bool begin(const std::vector<Cell>& cells, const std::vector<std::string>& names, const std::vector<std::string>* keys, double rate = 48000) {
+  // `stereo`: each voice renders both channels (render with `outR`), at about twice the work of the left alone.
+  bool begin(const std::vector<Cell>& cells, const std::vector<std::string>& names, const std::vector<std::string>* keys, double rate = 48000, bool stereo = false) {
     rate_ = rate;
+    stereo_ = stereo;
     keys_ = keys;
     position_ = 0;
     pressed_ = late_ = 0;
     error_.clear();
     synths_.clear();
+    laid_.clear(), owners_.clear(), bends_.clear(), ids_ = 0;
     const double master = masterOf(cells);
     places_ = drawkey::noisePlaces(cells);
     for (const std::string& name : names) {
@@ -220,15 +285,17 @@ class Stage {
       VoiceSpec spec;
       if (!press.press(cells, name, 0, &note, &spec)) return error_ = press.error(), false;
       auto s = std::make_unique<render::Synth>();
-      if (!s->begin(spec, rate, master)) return error_ = "&" + name + ": the renderer refused its voice", false;
+      if (!s->begin(spec, rate, master, stereo)) return error_ = "&" + name + ": the renderer refused its voice", false;
       synths_.push_back(std::move(s));
     }
     mixed_.assign(static_cast<size_t>(render::BLOCK), 0.f);
+    mixedR_.assign(static_cast<size_t>(render::BLOCK), 0.f);
     return true;
   }
 
-  // A cue pressed on its voice's synth now.
+  // A cue pressed on its voice's synth now, and its MIDI laid for its frames.
   void press(const Cue& c) {
+    if (c.sends) lay(c);
     if (c.voice >= synths_.size()) return;
     Pressed p;
     p.at = c.at;
@@ -253,17 +320,33 @@ class Stage {
     synths_[c.voice]->press(p);
   }
 
-  // The next `frames` frames: every cue that has arrived pressed, then each voice rendered and summed into `out`.
+  // The next `frames` frames: every cue that has arrived pressed, then each voice rendered and summed into `out`; the
+  // MIDI messages that fall in them handed to `midi(const Message&)`, in order, each with its frame.
   template <typename Q>
   void render(Q& q, float* out, long frames) {
+    render(q, out, frames, [](const Message&) {});
+  }
+  template <typename Q, typename Midi>
+  void render(Q& q, float* out, long frames, Midi&& midi) {
+    render(q, out, nullptr, frames, midi);
+  }
+  // The same, both channels: the left to `out`, the right to `outR` (begun stereo; else `outR` is left as it is).
+  template <typename Q, typename Midi>
+  void render(Q& q, float* out, float* outR, long frames, Midi&& midi) {
+    if (!stereo_) outR = nullptr;
     Cue c;
     while (q.pop(&c)) press(c);
+    send(position_ + frames, midi);
     for (long f = 0; f < frames; f++) out[f] = 0;
+    if (outR)
+      for (long f = 0; f < frames; f++) outR[f] = 0;
     for (long from = 0; from < frames;) {
       const long n = std::min<long>(frames - from, render::BLOCK);
       for (auto& s : synths_) {
-        s->render(mixed_.data(), n);
+        s->render(mixed_.data(), outR ? mixedR_.data() : nullptr, n);
         for (long f = 0; f < n; f++) out[from + f] += mixed_[static_cast<size_t>(f)];
+        if (outR)
+          for (long f = 0; f < n; f++) outR[from + f] += mixedR_[static_cast<size_t>(f)];
       }
       from += n;
     }
@@ -271,6 +354,14 @@ class Stage {
     // (what a piece playing for hours lets go: once a second of audio)
     if (position_ / static_cast<long>(rate_) != (position_ - frames) / static_cast<long>(rate_))
       for (auto& s : synths_) s->forget();
+  }
+
+  // Every key still held let go now (a note off each), as a host stops: `midi` as render's.
+  template <typename Midi>
+  void silence(Midi&& midi) {
+    for (const Owner& o : owners_) midi(noteOff(position_, o.port, o.channel, o.note));
+    owners_.clear();
+    laid_.clear();
   }
 
   long position() const { return position_; }
@@ -284,13 +375,89 @@ class Stage {
   const std::string& error() const { return error_; }
 
  private:
+  // ---- MIDI: each note's on and off at their frames; a key struck again while it sounds is let go first, and the
+  // earlier note's own off then sends nothing; a bend sent where its channel's last differs
+  struct Laid {
+    long frame;
+    uint8_t kind;  // 0 off, 1 on (an off first, at one frame)
+    uint32_t id;
+    Send send;
+  };
+  struct Owner {
+    uint8_t port, channel, note;
+    uint32_t id;
+  };
+
+  void lay(const Cue& c) {
+    const long on = std::max(position_, static_cast<long>(std::ceil(c.at * rate_ - render::NOTE_SLACK)));
+    for (uint8_t k = 0; k < c.sends; k++) {
+      const uint32_t id = ++ids_;
+      insert({on, 1, id, c.send[k]});
+      // (a drone is held until the stage is silenced)
+      if (!c.held) insert({std::max(on + 1, static_cast<long>(std::ceil((c.at + std::max(0.0, c.dur)) * rate_ - render::NOTE_SLACK))), 0, id, c.send[k]});
+    }
+  }
+  void insert(const Laid& l) {
+    auto it = std::upper_bound(laid_.begin(), laid_.end(), l, [](const Laid& a, const Laid& b) { return a.frame < b.frame || (a.frame == b.frame && a.kind < b.kind); });
+    laid_.insert(it, l);
+  }
+  static Message noteOff(long frame, uint8_t port, uint8_t channel, uint8_t note) {
+    Message m;
+    m.frame = frame, m.port = port;
+    m.data[0] = static_cast<uint8_t>(0x80 | ((channel - 1) & 15)), m.data[1] = note, m.data[2] = 0;
+    return m;
+  }
+  template <typename Midi>
+  void send(long until, Midi& midi) {
+    size_t k = 0;
+    for (; k < laid_.size() && laid_[k].frame < until; k++) {
+      const Laid& l = laid_[k];
+      const Send& s = l.send;
+      auto owner = std::find_if(owners_.begin(), owners_.end(), [&](const Owner& o) { return o.port == s.port && o.channel == s.channel && o.note == s.note; });
+      if (l.kind == 0) {
+        if (owner != owners_.end() && owner->id == l.id) {
+          midi(noteOff(l.frame, s.port, s.channel, s.note));
+          owners_.erase(owner);
+        }
+        continue;
+      }
+      if (owner != owners_.end()) {
+        midi(noteOff(l.frame, s.port, s.channel, s.note));
+        owners_.erase(owner);
+      }
+      const int ch = (s.port << 4) | ((s.channel - 1) & 15);
+      auto b = std::find_if(bends_.begin(), bends_.end(), [&](const std::pair<int, uint16_t>& x) { return x.first == ch; });
+      const uint16_t was = b == bends_.end() ? BEND_CENTRE : b->second;
+      if (s.bend != was) {
+        Message m;
+        m.frame = l.frame, m.port = s.port;
+        m.data[0] = static_cast<uint8_t>(0xe0 | ((s.channel - 1) & 15)), m.data[1] = s.bend & 0x7f, m.data[2] = (s.bend >> 7) & 0x7f;
+        midi(m);
+        if (b == bends_.end()) bends_.emplace_back(ch, s.bend);
+        else b->second = s.bend;
+      }
+      Message m;
+      m.frame = l.frame, m.port = s.port;
+      m.data[0] = static_cast<uint8_t>(0x90 | ((s.channel - 1) & 15)), m.data[1] = s.note, m.data[2] = s.velocity;
+      midi(m);
+      owners_.push_back({s.port, s.channel, s.note, l.id});
+    }
+    laid_.erase(laid_.begin(), laid_.begin() + static_cast<long>(k));
+  }
+
+  std::vector<Laid> laid_;
+  std::vector<Owner> owners_;
+  std::vector<std::pair<int, uint16_t>> bends_;
+  uint32_t ids_ = 0;
+
   double rate_ = 48000;
   const std::vector<std::string>* keys_ = nullptr;
   long position_ = 0;
   size_t pressed_ = 0, late_ = 0;
   std::vector<std::unique_ptr<render::Synth>> synths_;
   std::map<std::string, std::string> places_;
-  std::vector<float> mixed_;
+  std::vector<float> mixed_, mixedR_;
+  bool stereo_ = false;
   std::string error_;
 };
 

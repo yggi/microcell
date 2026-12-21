@@ -15,7 +15,7 @@ pio device monitor -d tools/cells_bench
 - `s3`: any ESP32-S3 (a DevKitC, a Super Mini, a bare module), internal RAM only.
 - `s3-psram`: an S3 with 8 MB of octal PSRAM (N16R8, N8R8). Each instrument is timed twice: with its wave tables and delay lines in internal RAM, then in PSRAM. The gap between the two is PSRAM's own cost, with no panel reading it.
 
-The table prints over native USB and over UART0, at boot and again for each line you send. A run takes about four minutes (the live pieces are 2 minutes of it).
+The table prints over native USB and over UART0, at boot and again for each line you send. A run takes about five minutes (the live pieces are three and a half of it).
 
 ## What it measures
 
@@ -27,9 +27,9 @@ Each of the 40 standalone seed instruments is read from its bytecode, parsed and
 
 Then the planner (#63): each example of profile 1 or less is laid, and its first 40 s laid a window of 2,048 frames at a time, as core 0 lays them for the renderer. Its share of a core is that time over the 40 s; #63 asks at most 20 % for the heaviest.
 
-Then live play (#63): each of the 10 pieces is played for 20 s the way a board plays it.
+Then live play (#63): each of the 10 pieces is played for 10 s the way a board plays it, in mono and again in stereo.
 The planner lays each window on core 0, a window ahead, and the renderer on core 1 presses what arrives through the queue (`cells/live.h`) and renders blocks of 64 frames, paced to the clock as a sound card takes them.
-Each line gives core 1's share (rendering over the time played), core 0's (laying), the notes, and how many arrived late, after their first frame had passed. #63 asks for none late.
+Each line gives core 1's share (rendering over the time played), core 0's (laying), the notes, how many arrived late, after their first frame had passed, and the MIDI messages sent (`midi-out` sends some). #63 asks for none late.
 
 The instruments end with two summary lines: the heaviest of vox-cell's three (`ensemble_kit`, `synthstab`, `clarinet`, listed first), then the heaviest of all 40.
 
