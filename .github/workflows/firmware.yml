@@ -155,13 +155,28 @@ jobs:
       # cells' saw bass by cells itself (at cell-universe's pin) and by src/cells_note.h: -80 dB or under
       - run: devices/voxcell/tools/cells_golden/run.sh
 
+  protocell:
+    # protocell's output stage, its checks' verdicts and its controls on the computer (its build is in `build`).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-protocell-native-${{ hashFiles('devices/protocell/platformio.ini') }}
+      - run: pip install platformio
+      - run: pio test -d devices/protocell -e native
+
   cells-bench:
-    # the cells bench (tools/cells_bench) built for a bare S3, with and without PSRAM; its numbers come from a board
+    # the cells bench (tools/cells_bench) built for a bare S3, without PSRAM, with octal and with quad; its numbers come from a board
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        env: [s3, s3-psram]
+        env: [s3, s3-psram, s3-psram-quad]
     name: cells-bench / ${{ matrix.env }}
     steps:
       - uses: actions/checkout@v4

@@ -16,8 +16,9 @@ Firmware binaries never go in git. CI builds every target, checks it and describ
 | `fifth/tab5`, `fifth/tab5x` | `tab5` (ESP32-P4 v1.x), `tab5x` (v3.x) | 16 MB |
 | `cellphone/cyd` | `cyd` (classic ESP32, the Cheap Yellow Display) | 4 MB |
 | `voxcell/4848s040` | `4848s040` (ESP32-S3, the Guition 4848S040) | 16 MB |
+| `protocell/s3-zero` | `zero` (ESP32-S3-Zero, 2 MB quad PSRAM) | 4 MB |
 
-ChipCell, ChromaField and SoundPal take updates over MIDI. The companion (its configuration port is DIN), fifth (no updates over MIDI yet), cell-phone (`cellphone`: no control protocol yet; its USB is a CH340 serial bridge, so it never has USB MIDI) and vox-cell (`voxcell`: the same, on an S3) are flashed whole over USB; each still carries its tag (`MC_IMAGE_TAG`, `ota/tag.h`), so the flasher tells over serial which device a board runs. cell-phone and vox-cell declare no controls, so their builds carry no manifest, and their `model` is 0 (no identity yet). A classic ESP32's bootloader sits at 0x1000. An ESP32-P4's bootloader sits at 0x2000.
+ChipCell, ChromaField, SoundPal and protocell take updates over MIDI. The companion (its configuration port is DIN), fifth (no updates over MIDI yet), cell-phone (`cellphone`: no control protocol yet; its USB is a CH340 serial bridge, so it never has USB MIDI) and vox-cell (`voxcell`: the same, on an S3) are flashed whole over USB; each still carries its tag (`MC_IMAGE_TAG`, `ota/tag.h`), so the flasher tells over serial which device a board runs. cell-phone and vox-cell declare no controls, so their builds carry no manifest, and their `model` is 0 (no identity yet). A classic ESP32's bootloader sits at 0x1000. An ESP32-P4's bootloader sits at 0x2000.
 
 ## When
 
@@ -27,7 +28,7 @@ The workflow is `.github/workflows/firmware.yml`.
 - **A push to `main`:** built as `0.0.0-next.<run>` and published to Pages as `firmware/next/`. A `0.0.0` version sorts before every release, so nothing offers `next` as an update; it is chosen by hand.
 - **A tag `vX.Y.Z`:** built as `X.Y.Z` (one version for the whole family, since the devices share `microcell_core`), made a GitHub Release with every file as an asset, then Pages rebuilt from every release.
 
-The version is compiled in through each device's version macro (`CHIPCELL_VERSION`, `CHROMAFIELD_VERSION`, `SOUNDPAL_VERSION`, `COMPANION_VERSION`, `FIFTH_VERSION`), so the manifest and `/api/manifest` say it. The manifest's hash therefore changes with every version.
+The version is compiled in through each device's version macro (`CHIPCELL_VERSION`, `CHROMAFIELD_VERSION`, `SOUNDPAL_VERSION`, `COMPANION_VERSION`, `FIFTH_VERSION`, `PROTOCELL_VERSION`), so the manifest and `/api/manifest` say it. The manifest's hash therefore changes with every version.
 
 ## The checks
 
@@ -46,6 +47,7 @@ Pinned in each device's `platformio.ini`, from Arduino's tables:
 
 - **ChipCell:** `default.csv`, the table every unit has had so far: nvs, otadata, two 1.25 MB app slots, SPIFFS, coredump.
 - **ChromaField:** `min_spiffs.csv`: two 1.875 MB app slots and a 128 KB SPIFFS it doesn't use. Its app (about 1.32 MB) outgrew `default.csv`'s slots. nvs sits where it did, so a unit moving over keeps its settings, but the move is a full flash over USB.
+- **protocell:** its own `partitions.csv`: two 1.5 MB app slots, 896 KB of LittleFS (`library`) for the instruments and pieces it will hold, coredump.
 
 An update writes only the spare app slot; the table, the bootloader and nvs change only by a full flash over USB.
 

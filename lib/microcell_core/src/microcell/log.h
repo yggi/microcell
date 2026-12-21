@@ -1,6 +1,12 @@
 #pragma once
 #include <Arduino.h>
+// 0 in a device without a network: the ring buffer alone, and none of Wi-Fi linked for it.
+#ifndef MC_LOG_UDP
+#define MC_LOG_UDP 1
+#endif
+#if MC_LOG_UDP
 #include <WiFiUdp.h>
+#endif
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -17,6 +23,7 @@ public:
   static constexpr size_t   MAX_LINES = 64;
   static constexpr size_t   LINE_LEN  = 96;
 
+#if MC_LOG_UDP
   void setNetworkActive(bool enabled) {
     ensureUdpMutex();
     if (udpMutex) xSemaphoreTake(udpMutex, portMAX_DELAY);
@@ -28,6 +35,7 @@ public:
     }
     if (udpMutex) xSemaphoreGive(udpMutex);
   }
+#endif
 
   void clear() {
     portENTER_CRITICAL(&ringMux);
@@ -62,9 +70,12 @@ public:
     head = (head + 1) % MAX_LINES;
     if (count < MAX_LINES) ++count;
     ++seq;
+#if MC_LOG_UDP
     bool doUdp = netActive;
+#endif
     portEXIT_CRITICAL(&ringMux);
 
+#if MC_LOG_UDP
     // Non-blocking try-lock for UDP broadcast so RT MIDI/clock tasks never stall on LwIP
     if (doUdp && udpMutex && xSemaphoreTake(udpMutex, 0) == pdTRUE) {
       if (netActive && udp.beginPacket(IPAddress(255, 255, 255, 255), UDP_PORT)) {
@@ -74,6 +85,7 @@ public:
       }
       xSemaphoreGive(udpMutex);
     }
+#endif
   }
 
   void dumpTo(String& out) const {
@@ -102,14 +114,16 @@ private:
   size_t head = 0;
   size_t count = 0;
   volatile uint32_t seq = 0;
+  mutable portMUX_TYPE ringMux = portMUX_INITIALIZER_UNLOCKED;
+#if MC_LOG_UDP
   WiFiUDP udp;
   volatile bool netActive = false;
-  mutable portMUX_TYPE ringMux = portMUX_INITIALIZER_UNLOCKED;
   SemaphoreHandle_t udpMutex = nullptr;
 
   void ensureUdpMutex() {
     if (!udpMutex) udpMutex = xSemaphoreCreateMutex();
   }
+#endif
 };
 
 inline RemoteLog log;

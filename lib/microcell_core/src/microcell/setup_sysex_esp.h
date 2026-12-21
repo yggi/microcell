@@ -7,41 +7,16 @@
 // and in setup(), protocol.addExtension(&setupSysEx).
 #include <Arduino.h>
 #include <WiFi.h>
-#include <esp_chip_info.h>
-#include <esp_flash.h>
-#include <esp_mac.h>
 #include "net_shell.h"
-#include "setup_sysex.h"
+#include "setup_about_esp.h"
 
 namespace mc {
-
-#if CONFIG_IDF_TARGET_ESP32S3
-static constexpr uint8_t SETUP_CHIP_ID = 9;
-#elif CONFIG_IDF_TARGET_ESP32C3
-static constexpr uint8_t SETUP_CHIP_ID = 5;
-#elif CONFIG_IDF_TARGET_ESP32S2
-static constexpr uint8_t SETUP_CHIP_ID = 2;
-#elif CONFIG_IDF_TARGET_ESP32P4
-static constexpr uint8_t SETUP_CHIP_ID = 18;
-#else
-static constexpr uint8_t SETUP_CHIP_ID = 0;
-#endif
 
 class NetShellSetup : public SetupPort {
 public:
   explicit NetShellSetup(NetShell& n) : shell(n) {}
 
-  setup::About about() override {
-    setup::About a;
-    a.chip = SETUP_CHIP_ID;
-    esp_chip_info_t info;
-    esp_chip_info(&info);
-    a.revision = info.revision;
-    uint32_t size = 0;
-    if (esp_flash_get_size(nullptr, &size) == ESP_OK) a.flash = size;
-    esp_efuse_mac_get_default(a.mac);
-    return a;
-  }
+  setup::About about() override { return chipAbout(); }
 
   setup::Net net() override {
     setup::Net n;

@@ -170,6 +170,20 @@ void test_stage_clips_and_counts() {
   TEST_ASSERT_EQUAL_UINT32(8, s.stats().clipped);
 }
 
+// The mix alone: past full scale kept, the master left to the device's own output stage, the clock moved on
+void test_stage_mixes_alone_without_clipping() {
+  Constant a, b;
+  a.v = b.v = 1.5f;
+  Stage<2, 64> s;
+  s.add(0, a, 48000), s.add(1, b, 48000);
+  s.setMaster(0.1f);
+  s.mix(64);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 3 * 0.70710678f, s.left()[63]);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 3 * 0.70710678f, s.right()[0]);
+  TEST_ASSERT_EQUAL_UINT32(0, s.stats().clipped);
+  TEST_ASSERT_EQUAL_UINT32(64, s.clock().rendered.load());
+}
+
 void test_sine_plays_a4_at_440_hz_and_releases() {
   Sine e;
   e.begin(48000);
@@ -208,6 +222,7 @@ int main() {
   RUN_TEST(test_stage_keeps_frames_across_the_wrap);
   RUN_TEST(test_stage_pans_with_equal_power_and_sums_slots);
   RUN_TEST(test_stage_clips_and_counts);
+  RUN_TEST(test_stage_mixes_alone_without_clipping);
   RUN_TEST(test_sine_plays_a4_at_440_hz_and_releases);
   RUN_TEST(test_sine_steals_the_oldest_of_eight);
   return UNITY_END();
