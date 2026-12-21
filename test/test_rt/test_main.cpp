@@ -5,6 +5,7 @@
 
 #include <microcell/rt/console.h>
 #include <microcell/rt/governor.h>
+#include <microcell/rt/memory.h>
 #include <microcell/rt/meter.h>
 #include <microcell/rt/parts.h>
 #include <microcell/rt/probe.h>
@@ -102,6 +103,72 @@ void test_meter_hands_its_sums_to_a_reader_at_the_next_block() {
   TEST_ASSERT_FALSE(m.take(r, nullptr, 3));  // no block ran: no answer
   TEST_ASSERT_FALSE(r.answered);
   TEST_ASSERT_EQUAL_STRING("sound", r.name);
+}
+
+uint32_t fakeCount = 0;
+uint32_t fakeCounter() { return fakeCount; }
+
+void test_meter_keeps_its_worst_block_and_stalls_section_by_section() {
+  Meter<4> m("sound", 1000, fakeClock);
+  const int voice = m.add("voice"), layer = m.add("v.body", voice), verb = m.add("reverb");
+  m.setStall(3000);
+  m.setCounter("allocations", fakeCounter);
+  block(m, 800, 0, verb, 100);
+  // a stall: the voice 2000 (its layer 1500 within it), 6000 in no section, 4 allocations
+  m.blockStart();
+  m.record(voice, 2000);
+  m.record(layer, 1500);
+  fakeCount += 4;
+  m.doing = "saving";
+  fakeNow += 8000;
+  m.blockEnd();
+  m.doing = "idle";
+  block(m, 900);
+  const Report r = m.takeNow();
+  TEST_ASSERT_EQUAL_UINT32(8000, r.worst.us);
+  TEST_ASSERT_EQUAL_STRING("saving", r.worst.doing);
+  TEST_ASSERT_EQUAL_UINT32(2000, r.worst.section[voice]);
+  TEST_ASSERT_EQUAL_UINT32(4, r.worst.counted);
+  TEST_ASSERT_EQUAL_UINT32(6000, r.unaccounted(r.worst));  // the layer is the voice's: not counted twice
+  TEST_ASSERT_EQUAL_UINT32(1, r.stalls);
+  Block b[Meter<4>::STALLS];
+  TEST_ASSERT_EQUAL_INT(1, m.stalls(b, Meter<4>::STALLS));
+  TEST_ASSERT_EQUAL_UINT32(8000, b[0].us);
+  TEST_ASSERT_EQUAL_UINT32(0, b[0].section[verb]);  // each block's own sections, not the last one's
+  Console c("dev", capture);
+  printStalls(c, m);
+  TEST_ASSERT_TRUE(saw("dev sound: 1 stalls (blocks of 3000 us or more)"));
+  TEST_ASSERT_TRUE(saw("dev sound stall 8000 us while saving"));
+  TEST_ASSERT_TRUE(saw("voice 2000; 6000 in none; 4 allocations"));
+}
+
+void test_meter_keeps_its_last_stalls_oldest_first() {
+  Meter<2> m("sound", 1000, fakeClock);
+  m.setStall(2000);
+  for (uint32_t i = 0; i < 10; ++i) block(m, 2000 + i);
+  Block b[Meter<2>::STALLS];
+  TEST_ASSERT_EQUAL_INT(8, m.stalls(b, 8));
+  TEST_ASSERT_EQUAL_UINT32(2002, b[0].us);
+  TEST_ASSERT_EQUAL_UINT32(2009, b[7].us);
+  TEST_ASSERT_EQUAL_UINT32(10, m.stallCount());
+}
+
+void test_memory_lines() {
+  Console c("dev", capture);
+  Memory was, now;
+  was.internal.freeB = 45000;
+  now.internal = {36000, 100000, 18000, 30000, 400};
+  now.counted = was.counted = true;
+  was.core[1] = {100, 90, 0, 8000, 6000};
+  now.core[1] = {160, 140, 0, 12000, 9000};
+  now.atUs = 10000000, was.atUs = 0;
+  now.tasks = 1;
+  now.task[0] = {"sound", 9000};
+  printMemory(c, now, &was);
+  TEST_ASSERT_TRUE(saw("dev memory internal: 36000 B free (-9000 B since), at least 30000 B since the start, largest block 18000 B (50% fragmented)"));
+  TEST_ASSERT_TRUE(saw("dev memory core 1: 60 allocations, 50 let go, +1000 B kept"));
+  TEST_ASSERT_TRUE(saw("dev memory core 1: 6.0 allocations a second"));
+  TEST_ASSERT_TRUE(saw("dev memory task sound: 9000 B of stack"));
 }
 
 void test_governor_sheds_in_order_and_gives_back_in_reverse() {
@@ -277,6 +344,9 @@ int main(int, char**) {
   RUN_TEST(test_meter_counts_underruns_from_a_running_total);
   RUN_TEST(test_meter_closes_windows);
   RUN_TEST(test_meter_hands_its_sums_to_a_reader_at_the_next_block);
+  RUN_TEST(test_meter_keeps_its_worst_block_and_stalls_section_by_section);
+  RUN_TEST(test_meter_keeps_its_last_stalls_oldest_first);
+  RUN_TEST(test_memory_lines);
   RUN_TEST(test_governor_sheds_in_order_and_gives_back_in_reverse);
   RUN_TEST(test_governor_sheds_on_an_underrun_and_shows_late);
   RUN_TEST(test_governor_sheds_every_window_while_it_is_late);

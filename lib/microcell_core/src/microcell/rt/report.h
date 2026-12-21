@@ -12,6 +12,44 @@
 // Part of microcell's realtime backbone (rt/): meter, governor, parts, console, probe, report.
 namespace mc::rt {
 
+// A block section by section (its biggest four of the block's own, then its time in none of them), as a line:
+//   voxcell sound stall 9543 us while drawing, 2 s ago: press 2900, voice 520, reverb 90, pads 40; 5800 in none; 3 allocations
+inline void printBlock(Console& c, const Report& frame, const Block& b, const char* what, uint64_t nowUs = 0) {
+  int top[4] = {-1, -1, -1, -1};
+  for (size_t s = 0; s < frame.sections; ++s) {
+    if (frame.within[s] >= 0 || !b.section[s]) continue;
+    for (int k = 0; k < 4; ++k)
+      if (top[k] < 0 || b.section[s] > b.section[top[k]]) {
+        for (int j = 3; j > k; --j) top[j] = top[j - 1];
+        top[k] = static_cast<int>(s);
+        break;
+      }
+  }
+  char l[160];
+  size_t n = 0;
+  l[0] = '\0';
+  for (int k = 0; k < 4 && top[k] >= 0 && n + 1 < sizeof(l); ++k)
+    n += static_cast<size_t>(std::snprintf(l + n, sizeof(l) - n, "%s%s %lu", k ? ", " : "", frame.names[top[k]],
+                                           static_cast<unsigned long>(b.section[top[k]])));
+  char ago[24] = "";
+  if (nowUs > b.at) std::snprintf(ago, sizeof(ago), ", %.1f s ago", static_cast<double>(nowUs - b.at) / 1e6);
+  char counted[40] = "";
+  if (frame.counter) std::snprintf(counted, sizeof(counted), "; %lu %s", static_cast<unsigned long>(b.counted), frame.counter);
+  c.printf("%s %s %lu us while %s%s: %s; %lu in none%s", frame.name, what, static_cast<unsigned long>(b.us), b.doing ? b.doing : "?", ago, l,
+           static_cast<unsigned long>(frame.unaccounted(b)), counted);
+}
+
+// A meter's last stalls (blocks over its stall time), oldest first
+template <class M> void printStalls(Console& c, const M& m) {
+  Block b[M::STALLS];
+  const int n = m.stalls(b, M::STALLS);
+  const Report frame = m.frame();
+  c.printf("%s: %lu stalls (blocks of %lu us or more) since the start%s", m.name(), static_cast<unsigned long>(m.stallCount()),
+           static_cast<unsigned long>(m.stallUs()), n ? "; the last:" : "");
+  const uint64_t now = m.now();
+  for (int i = 0; i < n; ++i) printBlock(c, frame, b[i], "stall", now);
+}
+
 inline void printReport(Console& c, const Report& r, bool sections = true) {
   if (!r.answered) {
     c.printf("%s: no answer from its task (stalled, or not started)", r.name);
@@ -23,6 +61,8 @@ inline void printReport(Console& c, const Report& r, bool sections = true) {
            static_cast<unsigned long>(r.meanUs()), static_cast<double>(of * static_cast<float>(r.meanUs())),
            static_cast<unsigned long>(r.block.worstUs), r.worstWhile ? " while " : "", r.worstWhile ? r.worstWhile : "",
            static_cast<unsigned long>(r.over), static_cast<unsigned long>(r.underruns));
+  if (r.stalls) c.printf("%s: %lu stalls", r.name, static_cast<unsigned long>(r.stalls));
+  if (r.blocks && r.worst.us) printBlock(c, r, r.worst, "worst");
   if (!sections) return;
   for (size_t s = 0; s < r.sections; ++s) {
     if (!r.section[s].count) continue;
