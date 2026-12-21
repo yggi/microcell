@@ -476,6 +476,9 @@ bool live(const std::string& id, const std::vector<mc::cells::Cell>& cells, Play
     return false;
   }
   static Cues q, qa;
+  // (what the piece before left on the queues, laid ahead past its end, is no cue of this one)
+  for (Cue stale; q.pop(&stale) || qa.pop(&stale);) {
+  }
   const long frames = static_cast<long>(LIVE_SECONDS * 48000), BLOCK = 64;
   while (whole.ahead() < frames + WINDOW) {
     whole.fill(qa, whole.ahead());
