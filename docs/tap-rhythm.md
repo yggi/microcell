@@ -44,7 +44,7 @@ Chance steps are the model's own (the pattern code prices them); euclid() is onl
 
 ## Measured
 
-`devices/voxcell/tools/tap_bench.cpp` plays twelve scripted takes to vox-cell's instrument as the device runs it (fingers landing, held 50 ms, lifting; TapRhythm inside) and to TapRhythm bare behind the smallest host, and stops the player after every tap in turn.
+`devices/voxcell/tools/tap_bench.cpp` plays twelve scripted takes to vox-cell's instrument as the device runs it (fingers landing, held 50 ms, lifting; TapRhythm inside; a part stopped plays on as a rhythm cluster's tiles) and to TapRhythm bare behind the smallest host, and stops the player after every tap in turn.
 What each plays on over the next two loops (4 to 8 s) is scored against the pattern as written: F1 with hits matched within 60 ms on their channel.
 "Lock" is the tap from which every later stop plays on right (F1 at least 0.9; -1 never); "F1 mean" is over every stop after two loops.
 
@@ -59,11 +59,11 @@ What each plays on over the next two loops (4 to 8 s) is scored against the patt
 | shuffle | 12/8 shuffle, 90 bpm | 25 / 25 | 1.00 / 1.00 | 0.99 / 1.00 | 90.1 / 90.1 |
 | swing | swung 16ths (.62), 120 | 17 / 12 | 1.00 / 1.00 | 1.00 / 1.00 | 120.2 / 120.2 |
 | drift | 100 to 112 bpm | 44 / 44 | 1.00 / 1.00 | 0.73 / 0.76 | 111.5 / 111.4 |
-| sloppy | rock beat, 22 ms loose, 6 % dropped, strays | 76 / 23 | 0.94 / 1.00 | 0.96 / 0.99 | 110.1 / 110.1 |
+| sloppy | rock beat, 22 ms loose, 6 % dropped, strays | -1 / 23 | 0.90 / 1.00 | 0.96 / 0.99 | 110.1 / 110.1 |
 | five | 5/8, kick on 1 and 4 | 23 / 23 | 1.00 / 1.00 | 0.97 / 0.97 | 100.2 / 100.2 |
-| offone | son clave begun on its third hit | 16 / 10 | 1.00 / 1.00 | 0.85 / 1.00 | 100.2 / 100.1 |
+| offone | son clave begun on its third hit | 12 / 10 | 1.00 / 1.00 | 0.90 / 1.00 | 100.2 / 100.1 |
 
-Both play every take on at the end (vox-cell 0.94 on the sloppy take, its hits at 22 ms near the edge of a part's timing).
+Both play every take on at the end (vox-cell 0.90 on the sloppy take, its hits at 22 ms near the edge of a part's timing; run 2026-12-21, the same at main @ bebc811 and with rhythm clusters).
 Vox-cell starts its drums at 12 bits rather than 10, so it locks a tap or so later on the sparse takes; on the sloppy one a part stopping mid-bar is sometimes frozen a step early, which a bare model never is.
 The learner it replaced (a predictor ensemble per part, started by three even taps) played two of the twelve on (#123's bench; that bench also renumbered fingers as one lifted, which read as drags and cost it some takes).
 

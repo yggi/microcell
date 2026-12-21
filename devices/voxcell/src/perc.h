@@ -32,7 +32,10 @@ struct Shape {
   float noise, noiseS;
   int octave;
   float drop, dropS, dark;
+  float malletS = 0.0015f;  // the attack: how long the mallet takes to reach full
 };
+// The finger drums' mallet: soft, a felt rather than a stick
+inline constexpr float SOFT_MALLET_S = 0.006f;
 inline constexpr Shape SHAPES[BODIES] = {
     {{{1.0f, 1.0f, 0.22f}, {0, 0, 0}, {0, 0, 0}}, 0.0f, 0.0f, -1, 0.6f, 0.03f, 0},             // thump: a sine, falling into its pitch
     {{{1.0f, 1.0f, 0.14f}, {2.76f, 0.5f, 0.07f}, {5.40f, 0.25f, 0.035f}}, 0.0f, 0.0f, 1, 0, 0, 0},   // wood: a bar's partials
@@ -102,9 +105,10 @@ struct Vector {
   float pitch;
 };
 enum Corner : uint8_t { KICK, SNARE, HAT, PERC };  // bottom left, bottom right, top left, top right
-inline constexpr Shape KICK_SHAPE = {{{1.0f, 1.0f, 0.32f}, {0, 0, 0}, {0, 0, 0}}, 0.0f, 0.0f, 0, 1.5f, 0.04f, 0};
-inline constexpr Shape SNARE_SHAPE = {{{1.0f, 0.7f, 0.07f}, {1.47f, 0.35f, 0.05f}, {0, 0, 0}}, 0.8f, 0.1f, 0, 0.3f, 0.02f, 0.3f};
-inline constexpr Shape HAT_SHAPE = {{{1.0f, 0.15f, 0.02f}, {1.47f, 0.12f, 0.02f}, {2.2f, 0.1f, 0.015f}}, 0.5f, 0.035f, 0, 0, 0, 0};
+// (gentle: a kick that barely drops, a snare's noise dark and under its tone, a hat of soft, dark air)
+inline constexpr Shape KICK_SHAPE = {{{1.0f, 1.0f, 0.30f}, {0, 0, 0}, {0, 0, 0}}, 0.0f, 0.0f, 0, 0.7f, 0.05f, 0};
+inline constexpr Shape SNARE_SHAPE = {{{1.0f, 0.8f, 0.09f}, {1.47f, 0.3f, 0.06f}, {0, 0, 0}}, 0.4f, 0.09f, 0, 0.2f, 0.02f, 0.6f};
+inline constexpr Shape HAT_SHAPE = {{{1.0f, 0.12f, 0.025f}, {1.47f, 0.08f, 0.02f}, {2.2f, 0.05f, 0.015f}}, 0.28f, 0.04f, 0, 0, 0, 0.45f};
 // The blend of four vectors by weights summing to 1, then shaped by heavy and light (0 to 1 each); its pitch out
 inline Shape blend(const Vector (&v)[4], const float (&w)[4], float heavy, float light, float& pitch) {
   Shape out{};
@@ -135,7 +139,7 @@ inline Shape blend(const Vector (&v)[4], const float (&w)[4], float heavy, float
   out.noise *= (1.0f - 0.5f * heavy) * (1.0f + 0.5f * light);
   out.noiseS *= (1.0f + 0.3f * heavy) * (1.0f - 0.4f * light);
   out.dark *= 1.0f - light;
-  out.drop += 0.8f * heavy;
+  out.drop += 0.4f * heavy;
   if (out.dropS <= 0) out.dropS = 0.04f;
   return out;
 }
@@ -160,6 +164,7 @@ public:
     noise = sh.noise, bright = 1.0f - sh.dark, noiseFall = sh.noiseS > 0 ? std::exp(-1.0f / (sh.noiseS * VRATE)) : 0;
     rng = seed | 1, prev = 0;
     mallet = 0;
+    malletStep = 1.0f / ((sh.malletS > 0 ? sh.malletS : 0.0015f) * VRATE);
     const float p = (s.pan + 1.0f) * 0.25f * 3.14159265f;  // equal power
     gl = s.level * std::cos(p), gr = s.level * std::sin(p);
     fall = drop > 0 ? 1.0f : 0.0f;  // a thump starts 1.6 times higher, falling within 30 ms; a kick 2.5 times
@@ -170,7 +175,6 @@ public:
 
   // Adds m frames into interleaved stereo at VRATE
   void render(float* __restrict half, size_t m) {
-    const float malletStep = 1.0f / (0.0015f * VRATE);
     for (size_t i0 = 0; i0 < m; i0 += SUB) {
       const size_t i1 = i0 + SUB < m ? i0 + SUB : m;
       if (fall > 1e-4f) {
@@ -209,6 +213,7 @@ private:
   static constexpr float SILENT = 2e-3f;
   int modes = 0;
   float re[3] = {}, im[3] = {}, c[3] = {}, s[3] = {}, decay[3] = {};
+  float malletStep = 1;
   float hz = 0, fall = 0, drop = 0, dropFall = 0, bright = 1, noise = 0, noiseFall = 0, prev = 0, mallet = 1, gl = 0, gr = 0;
   uint32_t rng = 1;
 };

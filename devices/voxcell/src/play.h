@@ -94,6 +94,8 @@ struct Play {
   volatile bool macroFresh = false;
   volatile float bendShared = 0;  // the pinch's bend, for the sound task
   uint32_t lastLoop = 0;
+  static constexpr uint32_t FRAME_MS = 33;  // 30 frames a second at most
+  uint32_t drawnAt = 0;
   uint32_t idleSince = 0;  // the last touch: hints and demos wait for a quiet field after it
   uint16_t scaleColour[12] = {};  // the wheel's colour of each semitone over the key
   float wave[instrument::CELLS] = {};  // each cell's lag behind the breath, from the field's middle
@@ -138,7 +140,6 @@ struct Play {
         for (int i = 0; i < rings::DRUM_KNOBS; ++i) in.drumKnob[i] = (dk[i] > 100 ? 100 : dk[i]) / 100.0f;
       in.melody = std::min<uint8_t>(100, prefs->getUChar("melody", 100)) / 100.0f;
     }
-    levelsSeen = in.levelsVersion;
     board::backlight(duty());
     colours();
     // internal RAM, as its comment says: a plain new of its size would land in PSRAM, too slow for the sound
@@ -197,7 +198,6 @@ struct Play {
       voiceDirty = false;
       saveMacros();
     }
-    if (in.levelsVersion != levelsSeen) levelsSeen = in.levelsVersion, drumsDirty = true;  // a two-finger slide
     if (drumsDirty && rings.open() == rings::Corner::None && !fingerCount) {
       drumsDirty = false;
       saveDrums();
@@ -225,12 +225,16 @@ struct Play {
     hints(now, fingerCount > 0);
     loopTime.record(secField, static_cast<uint32_t>(Play::now() - fieldFrom));
     if (!drawOn) return;  // (the parts' "draw": the screen holds its last frame)
+    // a frame each FRAME_MS at most: nothing on the field moves faster, and the loop's time goes to touch and sound
+    if (drawnAt && now - drawnAt < FRAME_MS) return;
+    const uint32_t frameDt = drawnAt ? now - drawnAt : dt;
+    drawnAt = now;
     sound.doing = "drawing";
     const uint64_t drawFrom = Play::now();
     if (about) {
       if (!aboutDrawn) drawAbout(d), aboutDrawn = true;
     } else {
-      draw(d, now, dt);
+      draw(d, now, frameDt);
     }
     loopTime.record(secDraw, static_cast<uint32_t>(Play::now() - drawFrom));
     sound.doing = "idle";
@@ -361,22 +365,6 @@ private:
   // A generation's grains and thump to the audio task; with MIDI on, its births out as notes
   void ring(const instrument::Events& e, uint32_t now) {
     if (e.grains == 0 && e.pulse <= 0 && e.hits == 0) return;
-    for (int h = 0; h < e.hits; ++h) {  // each strike sends a wave over the ground: a finger's strong, the field's faint
-      const auto& s = e.hit[h];
-      if (s.cell < 0) continue;
-      const int C = Inst::CELL, x = (s.cell % instrument::COLS) * C + C / 2, y = (s.cell / instrument::COLS) * C + C / 2;
-      const int corner = Inst::cornerAt(x, y);
-      const float level = std::min(1.0f, 2.0f * in.drumKnob[0]);  // the drums' level: their light too
-      Wave& w = ripples[waveNext++ % WAVES];
-      w.x = static_cast<int16_t>(x), w.y = static_cast<int16_t>(y), w.at = now, w.corner = static_cast<uint8_t>(corner);
-      w.amp = (s.finger ? 1.0f : 0.45f) * level, w.still = in.muted[corner];
-      const room::Room rm = in.roomAt(s.cell);
-      for (int a = 0; a < room::RAYS; ++a) w.ray[a] = static_cast<int16_t>(rm.dist[a] < 0 ? -1 : rm.dist[a] * C);
-      w.walls = static_cast<uint8_t>(rm.walls);
-      for (int i = 0; i < rm.walls; ++i)
-        w.wall[i] = {static_cast<int16_t>(rm.wall[i].angle), static_cast<int16_t>(rm.wall[i].dist * C),
-                     static_cast<int16_t>(rm.wall[i].rays * 180 / room::RAYS)};
-    }
     portENTER_CRITICAL(&lock);
     if (!eventsFresh) eventsShared = instrument::Events{};
     for (int g = 0; g < e.grains && eventsShared.grains < instrument::MAX_GRAINS; ++g) eventsShared.grain[eventsShared.grains++] = e.grain[g];
@@ -516,7 +504,6 @@ private:
     prefs->putBytes("drums", m, sizeof(m));
     prefs->putUChar("melody", static_cast<uint8_t>(in.melody * 100.0f + 0.5f));
   }
-  int levelsSeen = 0;
 
   // A sound knob's value set: the volume, the light or the speed, at once
   void fade(rings::Sound f, float v) {
@@ -644,16 +631,15 @@ private:
     int16_t x0, y0, x1, y1, span0, span1, turn0, turn1;
   };
   static constexpr Demo DEMOS[] = {
-      {"Tap - Drum", 1, 1, 240, 260, 240, 260, 0, 0, 0, 0},
+      {"Tap - Soundcheck", 1, 1, 240, 260, 240, 260, 0, 0, 0, 0},
       {"Hold - Spawn", 1, 0, 300, 200, 300, 200, 0, 0, 0, 0},
       {"Hold and Drag - Draw, Hurry", 1, 0, 120, 300, 360, 220, 0, 0, 0, 0},
-      {"Two-Finger Slide - Levels", 2, 0, 160, 300, 320, 300, 80, 80, 0, 0},
-      {"Two-Finger Hold - Mute", 2, 0, 120, 360, 120, 360, 60, 60, 0, 0},
+      {"Two-Finger Drag - Move", 2, 0, 160, 300, 320, 300, 40, 40, 0, 0},
       {"Spread - Tempo, Bend", 2, 0, 240, 260, 240, 260, 80, 220, 0, 0},
       {"Twist - Key", 2, 0, 240, 260, 240, 260, 160, 160, 0, 60},
       {"Swipe - Exhale (twice: Clear)", 3, 0, 240, 160, 240, 360, 160, 160, 0, 0},
       {"Palm - Freeze", 4, 0, 240, 260, 240, 260, 220, 220, 0, 0},
-      {"Tap a Beat - Drums", 1, 3, 120, 360, 120, 360, 0, 0, 0, 0},
+      {"Tap a Rhythm - Cluster", 1, 3, 120, 360, 120, 360, 0, 0, 0, 0},
       {"Corners - Voice", 1, 0, 36, 36, 36, 36, 0, 0, 0, 0},
       {"Corners - Scale, Drums", 1, 0, 444, 36, 444, 36, 0, 0, 0, 0},
       {"Corners - Sound", 1, 0, 36, 444, 36, 444, 0, 0, 0, 0},
@@ -715,99 +701,14 @@ private:
     }
   }
 
-  // A strike's wave (ring() records them): a circle running out from where it struck, WAVE_PX a second for
-  // WAVE_MS, in its corner's colour, as solid arcs: each of the room's rays (room.h) carries its piece of the circle
-  // until it meets a living cell, where the piece stops; past each wall the wave comes back as an arc round the
-  // wall's mirror image of the strike (where its echo comes from), turned back toward it. In a muted quadrant the
-  // circle stands where it was struck, fading.
-  static constexpr uint32_t WAVE_MS = 1600;
-  static constexpr float WAVE_PX = 300;
-  static constexpr int WAVE_SHAPES = 40;  // of the overlay's: the newest waves first
-  struct Wave {
-    int16_t x, y;
-    uint32_t at;
-    uint8_t corner;
-    float amp;
-    bool still;
-    int16_t ray[room::RAYS];  // pixels each ray runs before a wall (-1: out of the field)
-    struct Wall {
-      int16_t angle, dist, half;  // degrees, pixels, degrees either side
-    } wall[room::MAX_WALLS];
-    uint8_t walls;
-  };
-  static constexpr int WAVES = 8;
-  Wave ripples[WAVES] = {};
-  uint32_t waveNext = 0;
-  // Arc shapes, `from` to `to` degrees (either may pass 360: split there), `w` thick, outer radius r
-  void arcs(int x, int y, float r, int w, float from, float to, uint16_t col) {
-    if (r < w + 1 || to <= from) return;
-    from = std::fmod(from + 720.0f, 360.0f), to = from + std::fmin(to - from, 359.0f);
-    const float end = std::fmin(to, 360.0f);
-    for (int part = 0; part < 2; ++part) {
-      const float a0 = part ? 0.0f : from, a1 = part ? to - 360.0f : end;
-      if (a1 <= a0) continue;
-      Shape& s = add(Shape::Arc, col);
-      s.x = static_cast<int16_t>(x), s.y = static_cast<int16_t>(y), s.r = static_cast<int16_t>(r), s.w = static_cast<uint8_t>(w);
-      s.x2 = static_cast<int16_t>(a0), s.y2 = static_cast<int16_t>(std::ceil(a1));
-    }
-  }
-  void waveShapes(uint32_t now) {
-    const int first = screen.shapeCount();
-    static constexpr float STEP = 360.0f / room::RAYS;
-    for (int n = 0; n < WAVES; ++n) {
-      const Wave& w = ripples[(waveNext + WAVES - 1 - n) % WAVES];  // the newest first
-      if (!w.at || now - w.at >= WAVE_MS || screen.shapeCount() - first >= WAVE_SHAPES) continue;
-      const float age = static_cast<float>(now - w.at), fade = 1.0f - age / WAVE_MS;
-      const int k = static_cast<int>(fade * w.amp * (DOT_LEVELS - 1) + 0.5f);
-      if (k <= 0) continue;
-      const uint16_t col = gestureColour[DIDS + w.corner][k > DOT_LEVELS - 1 ? DOT_LEVELS - 1 : k];
-      if (w.still) {
-        arcs(w.x, w.y, 18, 2, 0, 360, col);
-        continue;
-      }
-      const float r = WAVE_PX * age / 1000.0f;
-      // the circle's pieces still in the open: runs of rays it hasn't passed the wall of
-      int start = 0;
-      while (start < room::RAYS && !(w.ray[start] >= 0 && r >= w.ray[start])) ++start;  // from a blocked ray, if any
-      if (start == room::RAYS) {
-        arcs(w.x, w.y, r, 3, 0, 360, col);
-      } else {
-        for (int a = 0; a < room::RAYS;) {
-          const int i = (start + a) % room::RAYS;
-          if (w.ray[i] >= 0 && r >= w.ray[i]) {
-            ++a;
-            continue;
-          }
-          int run = 0;
-          while (a + run < room::RAYS) {
-            const int j = (start + a + run) % room::RAYS;
-            if (w.ray[j] >= 0 && r >= w.ray[j]) break;
-            ++run;
-          }
-          arcs(w.x, w.y, r, 3, (i - 0.5f) * STEP, (i + run - 0.5f) * STEP, col);
-          a += run;
-        }
-      }
-      // back from each wall it has reached: round the strike's mirror image in it, a little dimmer
-      const uint16_t back = gestureColour[DIDS + w.corner][std::max(1, k * 2 / 3)];
-      for (int i = 0; i < w.walls; ++i) {
-        const auto& wl = w.wall[i];
-        if (r <= wl.dist || r > wl.dist + WAVE_PX) continue;
-        const float th = wl.angle / 57.2957795f;
-        const int ix = static_cast<int>(w.x + 2.0f * wl.dist * std::cos(th)), iy = static_cast<int>(w.y + 2.0f * wl.dist * std::sin(th));
-        const float toward = static_cast<float>(wl.angle) + 180.0f;
-        arcs(ix, iy, r, 2, toward - wl.half, toward + wl.half, back);
-      }
-    }
-  }
-
   // ---------------------------------------------------------------------------------------------
   // The screen: three layers, composed tile by tile.
   //   ground   the background, and a faint dot in each empty cell, its light drifting in a slow wave
   //            across the field (DRIFT_MS a lap)
-  //   field    the living cells' squares, breathing (dimmed while a ring is out)
-  //   overlay  the drums' waves (arcs stopping at the cells, arcs coming back from them), the corner ring
-  //            sliding out of its corner (SLIDE_MS), the hint, the fingers' rings, a demo's ghosts, an error line
+  //   field    the living cells' squares, breathing (dimmed while a ring is out); the rhythm clusters' tiles as
+  //            squares' rims, still but for their pulse (filled as they strike)
+  //   overlay  the corner ring sliding out of its corner (SLIDE_MS), the hint, the fingers' rings, a tap's ripple,
+  //            a demo's ghosts, an error line
   // Each frame every layer says what it wants: each cell its square or its dot, the overlay a list of
   // shapes. A tile whose cells or shapes differ from what it shows is drawn whole into a sprite in
   // internal RAM, layer over layer, and pushed in one go: nothing a layer drew is left behind when it
@@ -819,11 +720,10 @@ private:
   // A gesture the field recognised, shown on the ground: a pattern of its own in a colour of its own, from where it
   // happened, fading over GESTURE_MS. A dot it lights is a LIT look: its kind << 8 | level.
   static constexpr uint32_t GESTURE_MS = 1400;
-  // A drum's wave lights dots in its corner's colour (the kinds after the gestures')
-  static constexpr int DIDS = instrument::DIDS, GESTURES = DIDS + 4;  // instrument::Did's, then perc::Corner's
+  static constexpr int DIDS = instrument::DIDS, GESTURES = DIDS;  // instrument::Did's
   static constexpr uint32_t GESTURE_RGB[GESTURES] = {0,        0x7CF29A, 0xF2B45A, 0x5AD6F2, 0xB98CF2, 0xDCE8FF, 0x9CD8FF, 0xFF9C6A,
-                                                     0xFF5A78, 0xFFD25A, 0x9CF2C8, 0x7CB8F2, 0x5A6A8C, 0xF2F2DC,
-                                                     0xFF6A5A, 0xF2E6C8, 0x7CE0FF, 0xB0F27C};
+                                                     0xFF5A78, 0xFFD25A, 0x9CF2C8, 0x7CB8F2, 0xC8B4FF, 0xF2F2DC,
+                                                     0xFFD25A};
   int gestureDX = 0, gestureDY = 0;
   uint16_t gestureColour[GESTURES][DOT_LEVELS] = {};
   int gestureSeen = 0;
@@ -831,9 +731,9 @@ private:
   instrument::Did gestureKind = instrument::Did::None;
   int gestureX = 0, gestureY = 0;
   lgfx::LGFX_Sprite* tile = nullptr;  // TILE x TILE, 16 bits, internal RAM
-  // A cell's look for the compositor: a square (its size and colour), a ground dot (its level), or a gesture's or a
-  // drum wave's dot (its kind and level); 0 nothing
-  static constexpr uint32_t SQUARE = 1u << 30, DOT = 2u << 30, LIT = 3u << 30;
+  // A cell's look for the compositor: a square (its size and colour; HOLLOW: a cluster's tile, its rim alone), a
+  // ground dot (its level), or a gesture's dot (its kind and level); 0 nothing
+  static constexpr uint32_t SQUARE = 1u << 30, DOT = 2u << 30, LIT = 3u << 30, HOLLOW = 1u << 24;
   static uint32_t square(int size, uint16_t colour) { return SQUARE | static_cast<uint32_t>(size) << 16 | colour; }
 
   // The overlay's shapes and the cells' looks, composed tile by tile (lib microcell/screen/compositor.h)
@@ -975,7 +875,6 @@ private:
   // This frame's overlay
   void overlay(lgfx::LGFX_Device& d, uint32_t now) {
     screen.clearShapes();
-    waveShapes(now);
     ringShapes();
     if (booting()) {  // the title under the icon, fading in and out
       const uint32_t t = now - bootAt;
@@ -1113,19 +1012,16 @@ private:
       case instrument::Did::Seed:  // a small ripple round the seed
         k = band(dist, 50) * (dist < 140 ? 1.0f : 0.0f);
         break;
-      case instrument::Did::Drums:  // a checkered ripple from the third tap
-        if ((c / 2 + r / 2) % 2 == 0) k = band(dist, 200);
+      case instrument::Did::Drums:  // a checkered ripple from the tap that found the beat
+        if ((c / 2 + r / 2) % 2 == 0) k = band(dist, 120) * (dist < 200 ? 1.0f : 0.0f);
         break;
-      case instrument::Did::Mute:
-      case instrument::Did::Unmute: {  // the held quadrant's grid: fading out (mute) or swelling in (unmute)
-        const int h = instrument::COLS / 2, gc = gestureX / C >= h, gr = gestureY / C >= h;
-        if ((c >= h) == gc && (r >= h) == gr && (c + r) % 2 == 0)
-          k = gestureKind == instrument::Did::Mute ? 1.0f : age < 0.3f ? age / 0.3f : 1.0f;
+      case instrument::Did::Cluster: {  // square rings going out from the new cluster's middle, close round it
+        const float sq = std::fmax(std::fabs(x), std::fabs(y));
+        if (sq < 140 && static_cast<int>(sq / C) % 2 == 0) k = band(sq, 80);
         break;
       }
-      case instrument::Did::Levels:  // a cross through the hand: across the melody's level, up and down the drums'
-        if (std::fabs(y) < C * 0.6f) k = in.melody;
-        else if (std::fabs(x) < C * 0.6f) k = std::min(1.0f, 2.0f * in.drumKnob[0]);
+      case instrument::Did::Move:  // the hand's grip: a disc where it took hold
+        k = dist < 50 ? 1.0f - dist / 60 : 0;
         break;
       case instrument::Did::Freeze:
       case instrument::Did::Thaw:  // the whole field's grid, at once
@@ -1151,6 +1047,13 @@ private:
       const int g = in.life.glow[i];
       int size = 0;
       uint16_t col = 0;
+      if (g && in.tileOf[i]) {  // a cluster's tile: a square's rim, still but for its pulse (filled as it strikes)
+        const int f = in.flash[i] >> 6;  // four steps: few redraws
+        const int k = static_cast<int>(static_cast<float>(7 + 2 * f + (in.tileWeight[i] >> 6)) * (dim ? 0.5f : 1.0f));
+        col = colour565[in.life.hue[i] % instrument::MAX_DEGREES][Inst::bandOf(i / instrument::COLS)][k > 15 ? 15 : k];
+        screen.want[i] = square(C - 4 + (f >= 2 ? 2 : 0), col) | (f >= 2 ? 0 : HOLLOW);
+        continue;
+      }
       if (g) {  // breathing: a slow swell, a quick lift at the breath's start, the edge behind the middle
         float q = breath - wave[i];
         q -= std::floor(q);
@@ -1198,7 +1101,13 @@ private:
       switch (look & (3u << 30)) {
         case SQUARE: {
           const int s = static_cast<int>(look >> 16 & 0xFF);
-          g.fillRect(x + (C - s) / 2, y + (C - s) / 2, s, s, static_cast<uint16_t>(look));
+          if (look & HOLLOW) {  // a tile: its rim, two pixels
+            const int o = (C - s) / 2;
+            g.drawRect(x + o, y + o, s, s, static_cast<uint16_t>(look));
+            g.drawRect(x + o + 1, y + o + 1, s - 2, s - 2, static_cast<uint16_t>(look));
+          } else {
+            g.fillRect(x + (C - s) / 2, y + (C - s) / 2, s, s, static_cast<uint16_t>(look));
+          }
           break;
         }
         case DOT: g.fillRect(x + C / 2 - 1, y + C / 2 - 1, 2, 2, p.dotColour[look & 7]); break;

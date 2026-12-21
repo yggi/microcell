@@ -66,19 +66,33 @@ static uint32_t hand(Inst& in, uint32_t t, uint32_t ms, int n, const int (*xy)[2
   return t + ms + 40;
 }
 
-// A tap is a drum: struck as it lands, nothing planted
-void test_a_tap_is_a_drum_and_plants_nothing() {
+// A quick tap is a soundcheck: nothing as it lands, its place's drum and note as it lifts, nothing planted; a touch
+// lifted later (but before a hold) sounds nothing
+void test_a_quick_tap_sounds_its_place_and_plants_nothing() {
   static Inst in;
   in.begin(1, 0);  // an empty field
   in.percussion = false;
   Finger f{0, 100, 300, 30};
   in.update(&f, 1, 1000);
+  TEST_ASSERT_EQUAL_INT(0, in.takeEvents().hits);  // landing: nothing yet
+  in.update(&f, 1, 1060);
+  in.update(nullptr, 0, 1100);  // let go within QUICK_MS
   const Events e = in.takeEvents();
   TEST_ASSERT_EQUAL_INT(1, e.hits);
   TEST_ASSERT_TRUE(e.hit[0].finger);
-  in.update(nullptr, 0, 1100);  // let go within the tap time
+  TEST_ASSERT_EQUAL_INT(1, e.grains);  // and its note
+  TEST_ASSERT_TRUE(in.did == Did::Check);
   TEST_ASSERT_EQUAL_INT(0, alive(in));
   TEST_ASSERT_EQUAL_INT(0, sounding(in));
+  // the place's note: an empty column walks the scale left to right; its band the register
+  const int deg = (100 / Inst::CELL) * in.scale.count / COLS;
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, in.pitchOf(deg * BANDS + Inst::bandOf(300 / Inst::CELL)) + 12, e.grain[0].pitch);
+  // a slow touch: lifted at 250 ms, nothing
+  in.update(&f, 1, 2000);
+  in.update(&f, 1, 2250);
+  in.update(nullptr, 0, 2260);
+  TEST_ASSERT_EQUAL_INT(0, in.takeEvents().hits);
+  TEST_ASSERT_EQUAL_INT(1, in.rhythm.model().taps);  // (only the quick one counted)
 }
 
 // A finger that holds at (x0, y) for `hold` ms, then drags to x1 in 10 steps of 20 ms, and lifts; returns after
@@ -209,22 +223,38 @@ void test_a_pinch_sets_the_rate_and_a_turn_the_key() {
   (void)two;
 }
 
-// Two fingers slid together set the levels: across the melody's, up and down the drums'; their landings no hits
-void test_two_fingers_slid_set_the_levels() {
+// Two fingers dragged together move what is under them, one cell for each cell the hand crosses, and push what is
+// in the way ahead of it; their landings sound nothing
+void test_two_fingers_dragged_move_the_cells() {
   static Inst in;
-  in.begin(1, 10);
+  in.begin(1, 0);
   in.percussion = false;
-  const int two[2][2] = {{200, 300}, {280, 300}};
-  hand(in, 1000, 400, 2, two, -160, 0);  // left: the melody down by half
-  TEST_ASSERT_TRUE(in.did == Did::Levels);
-  TEST_ASSERT_FLOAT_WITHIN(0.08f, 0.5f, in.melody);
-  TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.5f, in.drumKnob[0]);
-  TEST_ASSERT_UINT32_WITHIN(1, Inst::GENERATION_MS, in.generationMs);  // no pinch
-  hand(in, 2000, 400, 2, two, 0, -160);  // up: the drums up by half
-  TEST_ASSERT_FLOAT_WITHIN(0.08f, 1.0f, in.drumKnob[0]);
-  TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.5f, in.melody);
+  in.frozen = true;  // (the rule held still: only the move moves them)
+  in.place(10, 12, 1);       // under the hand
+  in.place(13, 12, 2);       // in its way, three cells on
+  in.place(14, 12, 3);       // and right behind that one
+  const int two[2][2] = {{200, 250}, {220, 250}};  // the hand's middle at (210, 250): cell (10, 12)
+  in.takeEvents();
+  hand(in, 1000, 400, 2, two, 60, 0);  // three cells to the right
+  TEST_ASSERT_TRUE(in.did == Did::Move);
+  TEST_ASSERT_EQUAL_INT(0, in.takeEvents().hits);
+  TEST_ASSERT_EQUAL_INT(3, alive(in));
+  TEST_ASSERT_TRUE(in.life.state[12 * COLS + 13] != 0);  // the held cell, moved three on
+  for (int c = 0; c < 13; ++c) TEST_ASSERT_TRUE(in.life.state[12 * COLS + c] == 0);
+  // the two in the way pushed on ahead of it (and taken along once in reach): none lost, still in their order
+  int ahead = 0;
+  for (int c = 14; c < COLS; ++c) ahead += in.life.state[12 * COLS + c] != 0;
+  TEST_ASSERT_EQUAL_INT(2, ahead);
   TEST_ASSERT_EQUAL_INT(0, in.rhythm.model().taps);
-  // two fingers struck together and lifted are drums
+  // pushed off the field's edge: gone
+  for (auto& c : in.life.state) c = 0;
+  in.place(21, 12, 4);
+  in.place(23, 12, 5);
+  const int edge[2][2] = {{420, 250}, {440, 250}};  // middle (430, 250): cell 21, two cells on; the cell in its reach off the edge
+  hand(in, 2000, 400, 2, edge, 30, 0);
+  TEST_ASSERT_EQUAL_INT(1, alive(in));
+  TEST_ASSERT_TRUE(in.life.state[12 * COLS + 23] != 0);
+  // two fingers struck together and lifted at once are taps
   hand(in, 3000, 60, 2, two);
   TEST_ASSERT_EQUAL_INT(2, in.rhythm.model().taps);
 }
@@ -395,9 +425,9 @@ void test_a_quick_corner_touch_reaches_the_field_as_a_tap() {
   n = r.update(nullptr, 0, 1100, out, p);  // lifted: the field gets the touch now
   TEST_ASSERT_EQUAL_INT(1, n);
   in.update(out, n, 1100);
-  TEST_ASSERT_EQUAL_INT(1, in.takeEvents().hits);  // a drum
   n = r.update(nullptr, 0, 1120, out, p);
   in.update(out, n, 1120);
+  TEST_ASSERT_EQUAL_INT(1, in.takeEvents().hits);  // a soundcheck, as it lifts
 }
 
 void test_resting_on_a_scene_slot_keeps_the_field_there() {
@@ -850,6 +880,19 @@ static uint32_t drumsAt(Inst& in, uint32_t t, uint32_t beat, int x, int y) {
   TEST_ASSERT_TRUE(in.drumming);
   return t - beat;
 }
+// The strike rung at the cell under (x, y)
+static perc::Strike hitAt(const Events& e, int x, int y) {
+  const int c = (y / Inst::CELL) * COLS + x / Inst::CELL;
+  for (int h = 0; h < e.hits; ++h)
+    if (e.hit[h].cell == c) return e.hit[h];
+  TEST_FAIL_MESSAGE("no strike there");
+  return {};
+}
+static int tilesOf(const Inst& in) {
+  int n = 0;
+  for (int i = 0; i < CELLS; ++i) n += in.tileOf[i] != 0;
+  return n;
+}
 static const perc::Strike* drumIn(const Events& e) {
   for (int h = 0; h < e.hits; ++h)
     if (e.hit[h].finger) return &e.hit[h];
@@ -915,27 +958,26 @@ void test_a_drum_hit_blends_the_corners_by_where_it_lands() {
   in.percussion = false;
   uint32_t t = drumsAt(in, 1000, 400, 240, 240);
   // far apart, a beat each: no part plays a character yet
-  const Events kick = tapAt(in, t += 400, 10, 470), snare = tapAt(in, t += 400, 470, 470);
-  const Events hat = tapAt(in, t += 400, 10, 10), body = tapAt(in, t += 400, 470, 10);
+  const perc::Strike kick = hitAt(tapAt(in, t += 400, 10, 470), 10, 470), snare = hitAt(tapAt(in, t += 400, 470, 470), 470, 470);
+  const perc::Strike hat = hitAt(tapAt(in, t += 400, 10, 10), 10, 10), body = hitAt(tapAt(in, t += 400, 470, 10), 470, 10);
   // (the steady part that started them plays on meanwhile: each one's hit is the one at its finger)
-  TEST_ASSERT_NOT_NULL(drumIn(kick));
-  TEST_ASSERT_EQUAL_INT(36, kick.hit[0].gm);
-  TEST_ASSERT_EQUAL_INT(38, snare.hit[0].gm);
-  TEST_ASSERT_EQUAL_INT(42, hat.hit[0].gm);
-  TEST_ASSERT_EQUAL_INT(0, body.hit[0].gm);  // the mood's body, tuned: its pitch goes out
-  TEST_ASSERT_TRUE(kick.hit[0].pitch < 40 && kick.hit[0].shape.noise < 0.01f && kick.hit[0].shape.drop > 1);
-  TEST_ASSERT_TRUE(snare.hit[0].shape.noise > 0.5f);
-  TEST_ASSERT_TRUE(hat.hit[0].pitch > 85);
+  TEST_ASSERT_EQUAL_INT(36, kick.gm);
+  TEST_ASSERT_EQUAL_INT(38, snare.gm);
+  TEST_ASSERT_EQUAL_INT(42, hat.gm);
+  TEST_ASSERT_EQUAL_INT(0, body.gm);  // the mood's body, tuned: its pitch goes out
+  TEST_ASSERT_TRUE(kick.pitch < 40 && kick.shape.noise < 0.03f && kick.shape.drop > 0.5f);
+  TEST_ASSERT_TRUE(snare.shape.noise > 0.25f);
+  TEST_ASSERT_TRUE(hat.pitch > 75);
   // the middle: a blend of all four, pitched between
-  const Events mid = tapAt(in, t += 400, 240, 240);
-  const auto& m = mid.hit[0];
-  TEST_ASSERT_TRUE(m.pitch > kick.hit[0].pitch && m.pitch < hat.hit[0].pitch);
+  const perc::Strike mid = hitAt(tapAt(in, t += 400, 240, 240), 240, 240);
+  const auto& m = mid;
+  TEST_ASSERT_TRUE(m.pitch > kick.pitch && m.pitch < hat.pitch);
   TEST_ASSERT_TRUE(m.shape.noise > 0.1f && m.shape.drop > 0.1f);
-  TEST_ASSERT_EQUAL_INT(0, alive(in));  // no drum seeds
+  TEST_ASSERT_EQUAL_INT(alive(in), tilesOf(in));  // no seeds: only the stopped part's tiles
   // each corner and the middle ring and fall silent
-  for (const Events* e : {&kick, &snare, &hat, &body, &mid}) {
+  for (const perc::Strike* e : {&kick, &snare, &hat, &body, &mid}) {
     perc::Perc<2> p;
-    p.add(e->hit[0]);
+    p.add(*e);
     static float half[128];
     float peak = 0;
     int blocks = 0;
@@ -991,10 +1033,12 @@ void test_hits_pull_the_beat_and_drumming_ends() {
 }
 
 // From t0 to t1 in 10 ms loops, a finger tapping (60 ms down) at each of `taps` (ms, at x, y): the drum
-// strikes rung that no finger struck (the loops'), their times into `at` (n of them at most); returns how many
+// strikes rung that no finger struck (the loops' and clusters'; a tap sounds as it lifts), their times into `at` (n
+// of them at most); returns how many
 static int loopHits(Inst& in, uint32_t t0, uint32_t t1, const uint32_t* taps, int count, int x, int y, uint32_t* at = nullptr, int n = 0) {
   int found = 0, next = 0;
   uint32_t down = 0;
+  bool was = false;
   for (uint32_t t = t0; t < t1; t += 10) {
     while (next < count && taps[next] < t) ++next;
     Finger f{0, static_cast<int16_t>(x), static_cast<int16_t>(y), 30};
@@ -1002,11 +1046,12 @@ static int loopHits(Inst& in, uint32_t t0, uint32_t t1, const uint32_t* taps, in
     if (next < count && taps[next] == t) down = t;
     if (down && t - down < 60) touching = true;
     else down = 0;
-    const bool landing = touching && t == down;
+    const bool lifting = was && !touching;
+    was = touching;
     in.update(touching ? &f : nullptr, touching ? 1 : 0, t);
     const Events e = in.takeEvents();
     for (int h = 0; h < e.hits; ++h)
-      if (e.hit[h].finger && !landing) {
+      if (e.hit[h].finger && !lifting) {
         if (at && found < n) at[found] = t;
         ++found;
       }
@@ -1051,7 +1096,7 @@ void test_a_played_pattern_plays_on_the_moment_you_stop() {
   uint32_t at[24];
   const int heard = hitsNear(in, from - 100, from + 125 * 74, taps, n, 60, 420, at, 24);
   TEST_ASSERT_EQUAL_INT(n, heard);
-  for (int i = 0; i < n; ++i) TEST_ASSERT_UINT32_WITHIN(25, taps[i], at[i]);
+  for (int i = 0; i < n; ++i) TEST_ASSERT_UINT32_WITHIN(70, taps[i] + 35, at[i]);  // on its step, or as the tap lifts
   // stopped: steps 80, 86, 96, 102, 112, 118 as they were played
   const int played = hitsNear(in, from + 125 * 74, from + 125 * 122, nullptr, 0, 60, 420, at, 24);
   TEST_ASSERT_EQUAL_INT(6, played);
@@ -1160,33 +1205,54 @@ void test_a_beat_stopped_mid_bar_plays_on() {
   TEST_ASSERT_UINT32_WITHIN(20, 500, at[2] - at[1]);
 }
 
-// Two fingers held in a quadrant mute its loops, and held there again unmute them
-void test_two_fingers_held_mute_their_quadrant() {
+// A tapped rhythm, stopped, becomes a cluster of tiles where it was played: one tile a step it strikes, round a
+// ring; the rule passes the tiles by, they pulse as they play, and tapping there again silences them until it stops
+void test_a_tapped_rhythm_becomes_a_cluster_of_tiles() {
   static Inst in;
   in.begin(1, 0);
   in.percussion = false;
   in.drumKnob[4] = 0;
-  const uint32_t bar0 = drumsAt(in, 1000, 500, 60, 420);
+  const uint32_t from = drumsAt(in, 1000, 500, 240, 240) + 500;
   uint32_t taps[16];
   int n = 0;
-  for (int k = 1; k <= 6; ++k) taps[n++] = bar0 + 500 * k;
-  loopHits(in, bar0 + 70, bar0 + 3400, taps, n, 60, 420);
-  TEST_ASSERT_TRUE(loopHits(in, bar0 + 3400, bar0 + 5000, nullptr, 0, 0, 0) >= 3);  // playing on
-  const int at[2][2] = {{60, 400}, {110, 400}};
-  hand(in, bar0 + 5000, 600, 2, at);  // held: muted
-  in.takeEvents();
-  TEST_ASSERT_TRUE(in.did == Did::Mute);
-  TEST_ASSERT_TRUE(in.muted[perc::KICK]);
-  TEST_ASSERT_EQUAL_INT(0, loopHits(in, bar0 + 5700, bar0 + 7500, nullptr, 0, 0, 0));
-  hand(in, bar0 + 7500, 600, 2, at);  // and again: unmuted
-  in.takeEvents();
-  TEST_ASSERT_TRUE(in.did == Did::Unmute);
-  TEST_ASSERT_TRUE(loopHits(in, bar0 + 8200, bar0 + 10000, nullptr, 0, 0, 0) >= 3);
-  TEST_ASSERT_TRUE(alive(in) == 0);  // nothing painted
+  for (int k : {0, 6, 8, 14, 16, 22, 24, 30}) taps[n++] = from + 125 * k;  // dum-da on each beat pair, 16ths at 120
+  loopHits(in, from - 100, from + 125 * 34, taps, n, 240, 240);
+  int k = -1;
+  for (int c = 0; c < Inst::CLUSTERS; ++c)
+    if (in.clusters[c].used) k = c;
+  uint32_t at[16];
+  const int played = loopHits(in, from + 125 * 34, from + 125 * 66, nullptr, 0, 0, 0, at, 16);
+  for (int c = 0; c < Inst::CLUSTERS; ++c)
+    if (in.clusters[c].used) k = c;
+  TEST_ASSERT_TRUE(k >= 0);
+  TEST_ASSERT_TRUE(played >= 6);
+  const int tiles = tilesOf(in);
+  TEST_ASSERT_TRUE(tiles >= 2 && tiles <= in.clusters[k].period);
+  TEST_ASSERT_EQUAL_INT(tiles, alive(in));  // tiles are the field's cells, nothing else planted
+  // round the ring about where it was played
+  for (int i = 0; i < CELLS; ++i)
+    if (in.tileOf[i]) {
+      TEST_ASSERT_TRUE(std::abs(i % COLS - 12) <= 4 && std::abs(i / COLS - 12) <= 4);
+    }
+  // the rule passes them by: many generations later they stand as they were
+  uint8_t was[CELLS];
+  std::memcpy(was, in.life.state, sizeof(was));
+  uint32_t t = from + 125 * 66;
+  bool pulsed = false;
+  for (uint32_t end = t + 8000; t < end; t += 10) {
+    in.update(nullptr, 0, t);
+    in.takeEvents();
+    for (int i = 0; i < CELLS; ++i) pulsed |= in.flash[i] > 200;
+  }
+  TEST_ASSERT_EQUAL_MEMORY(was, in.life.state, sizeof(was));
+  TEST_ASSERT_TRUE(pulsed);
+  TEST_ASSERT_TRUE(in.drumsPlaying());
+  // the pads leave the tiles to their steps
+  TEST_ASSERT_EQUAL_INT(0, sounding(in));
 }
 
-// Evolve: the loop varies and slowly fades; a swipe halves every loop, a double swipe clears them
-void test_evolve_varies_a_loop_and_a_swipe_exhales_it() {
+// Evolve: the cluster's tiles play as likely as they were played; a swipe twice clears the clusters with the field
+void test_evolve_varies_a_cluster_and_a_double_swipe_clears_it() {
   static Inst in;
   in.begin(1, 0);
   in.percussion = false;
@@ -1203,17 +1269,14 @@ void test_evolve_varies_a_loop_and_a_swipe_exhales_it() {
   for (int pass = 1; pass < 6; ++pass) varied |= per[pass] != per[0];
   TEST_ASSERT_TRUE(varied);
   TEST_ASSERT_TRUE(per[0] > 3);
-  int before = 0, after = 0;
-  for (const auto& p : in.parts) before += p.strength();
+  TEST_ASSERT_TRUE(tilesOf(in) > 0);
   const int at[3][2] = {{200, 160}, {240, 160}, {280, 160}};
   hand(in, bar0 + 40000, 300, 3, at, 0, 200);
-  for (const auto& p : in.parts) after += p.strength();
-  TEST_ASSERT_TRUE(after <= before / 2 + 32);
   hand(in, bar0 + 40500, 300, 3, at, 0, 200);  // and again soon: cleared
-  after = 0;
-  for (const auto& p : in.parts) after += p.strength();
-  TEST_ASSERT_EQUAL_INT(0, after);
+  TEST_ASSERT_EQUAL_INT(0, tilesOf(in));
+  TEST_ASSERT_FALSE(in.drumsPlaying());
 }
+
 
 // Every gesture is named twice over: its gesture and its effect, both words, as the screen captions them
 void test_every_doing_has_a_gesture_and_an_effect() {
@@ -1315,6 +1378,7 @@ void test_a_drum_rings_its_echoes_later() {
   for (int y = 0; y < ROWS; ++y) in.life.state[y * COLS + 17] = 1;  // a wall to the right
   Finger f{0, 250, 250, 30};
   in.update(&f, 1, 1000);
+  in.update(nullptr, 0, 1060);
   const Events e = in.takeEvents();
   TEST_ASSERT_EQUAL_INT(1, e.hits);
   TEST_ASSERT_TRUE(e.hit[0].echoes >= 1);
@@ -1339,7 +1403,7 @@ void test_a_drum_rings_its_echoes_later() {
 
 int main() {
   UNITY_BEGIN();
-  RUN_TEST(test_a_tap_is_a_drum_and_plants_nothing);
+  RUN_TEST(test_a_quick_tap_sounds_its_place_and_plants_nothing);
   RUN_TEST(test_a_held_drag_paints_its_path_in_one_colour);
   RUN_TEST(test_the_heaviest_notes_get_the_twelve_voices);
   RUN_TEST(test_a_gone_note_frees_its_voice_after_fading);
@@ -1348,7 +1412,7 @@ int main() {
   RUN_TEST(test_a_hold_lifted_spawns_a_glider);
   RUN_TEST(test_a_hold_is_taken_back_from_the_rhythm);
   RUN_TEST(test_a_pinch_sets_the_rate_and_a_turn_the_key);
-  RUN_TEST(test_two_fingers_slid_set_the_levels);
+  RUN_TEST(test_two_fingers_dragged_move_the_cells);
   RUN_TEST(test_three_fingers_swiped_exhale_the_field);
   RUN_TEST(test_two_swipes_clear_the_field);
   RUN_TEST(test_a_pinch_bends_and_springs_back);
@@ -1389,8 +1453,8 @@ int main() {
   RUN_TEST(test_a_beat_stopped_mid_bar_plays_on);
   RUN_TEST(test_a_loose_steady_kick_plays_on_in_time);
   RUN_TEST(test_the_dream_zooms_on_without_a_jump);
-  RUN_TEST(test_two_fingers_held_mute_their_quadrant);
-  RUN_TEST(test_evolve_varies_a_loop_and_a_swipe_exhales_it);
+  RUN_TEST(test_a_tapped_rhythm_becomes_a_cluster_of_tiles);
+  RUN_TEST(test_evolve_varies_a_cluster_and_a_double_swipe_clears_it);
   RUN_TEST(test_the_room_answers_from_the_walls);
   RUN_TEST(test_a_drum_rings_its_echoes_later);
   return UNITY_END();
