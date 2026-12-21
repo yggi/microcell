@@ -224,6 +224,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
   std::string out = "[";
   for (const auto& c : cells) {
     std::string o = "{\"name\":" + quote(c.name);
+    if (!c.tags.empty()) o += ",\"tags\":" + quote(c.tags);
     if (c.oneshot) o += ",\"oneshot\":true";
     if (c.drumNote >= 0) o += ",\"drumNote\":" + std::to_string(c.drumNote);
     if (c.off) o += ",\"off\":true";
@@ -390,6 +391,7 @@ bool events(const std::string& id, const std::string& json, const std::vector<mc
   std::set_difference(want.begin(), want.end(), got.begin(), got.end(), std::back_inserter(missing));
   std::set_difference(got.begin(), got.end(), want.begin(), want.end(), std::back_inserter(extra));
   std::printf("FAIL %s: events differ: %zu of cells' missing, %zu extra (of %zu)\n", id.c_str(), missing.size(), extra.size(), want.size());
+  if (verbose) for (size_t k = 0; k < std::min<size_t>(4, missing.size()); k++) std::printf("    want %s\n    got  %s\n", missing[k].c_str(), k < extra.size() ? extra[k].c_str() : "");
   for (size_t i = 0; i < std::min<size_t>(2, missing.size()); i++) std::printf("  want %s\n", missing[i].substr(0, 400).c_str());
   for (size_t i = 0; i < std::min<size_t>(2, extra.size()); i++) std::printf("  got  %s\n", extra[i].substr(0, 400).c_str());
   return false;

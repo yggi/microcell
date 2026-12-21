@@ -100,7 +100,7 @@ class Planner {
           const Cell* e = pc.factors.size() == 1 ? find(pc.factors[0].name) : nullptr;
           if (!e || e->map != "adsr") return fail("&" + c.name + ": " + key + "= moved by a line is not laid by the planner yet");
         }
-      if (c.isLambda || c.map == "adsr" || c.map == "amp" || c.map == "sample" || c.map == "midi" || c.map.empty()) continue;
+      if (c.isLambda || c.map == "adsr" || c.map == "amp" || c.map == "sample" || c.map == "midi" || c.map == "ratios" || c.map.empty()) continue;
       return fail("&" + c.name + ": map=" + c.map + " is not laid by the planner yet");
     }
     for (const Cell& c : cells)
@@ -203,6 +203,8 @@ class Planner {
     double offset = 0;      // the numbers of its pitch sum, in semitones
     bool heard = false;
     double gain = 1;
+    bool sided = false;  // on a card of two steps: its first heard on the left alone, its second on the right
+    double sides[2] = {0, 0};  // (there: its gain on each side)
     std::string instrument;
     std::vector<Midi> midi;
     std::map<std::string, int> kit;  // a line of voices: each voice's number, as the mix first meets it
@@ -278,8 +280,11 @@ class Planner {
     }
     if (!ok()) return;
     std::map<std::string, int> kit;
+    // (a sound card of two steps sends its first left, its second right: outs.ts)
+    const bool sides = o.map == "sample" && o.braid.size() == 2;
     for (size_t k = 0; k < terms.size(); k++) {
       Term& t = terms[k];
+      const int side = sides ? channels[k] : 0;
       if (!t.line) {
         fail("&" + o.name + ": a voice played by no line is not read yet");
         return;
@@ -298,6 +303,7 @@ class Planner {
         tr->mods = t.pitches;
         tr->offset = t.offset;
       }
+      if (side) tr->sided = true, tr->sides[side - 1] += t.gain;
       if (!t.voice) tr->kit = kit;
       if (o.map == "midi") {
         Midi m;
@@ -748,9 +754,29 @@ class Planner {
     if (s.pitched || !line.hasOver) return *semis = s.value + s.alter + s.transpose, true;
     const Cell* t = find(line.over.name);
     if (!t) return *why = "&" + line.over.name + " is no cell of this piece", false;
+    if (t->map == "ratios") return ratioSemitones(*t, s.value + s.alter + s.transpose, semis, why);
     double v;
     if (!through(*t, s.value, at, &v, why)) return false;
     *semis = v + s.alter + s.transpose;
+    return true;
+  }
+
+  // A position on a grid of ratios (helix.ts semitones): its tone's ratio in its period, times the period a lap
+  // (between tones, log-interpolated), in semitones over the grid's first tone.
+  static bool ratioSemitones(const Cell& g, double position, double* semis, std::string* why) {
+    std::vector<double> r;
+    for (const Atom& a : g.braid) {
+      if (a.kind != Atom::Note || a.repeat != 1 || a.elongate != 1 || a.alter || a.value <= 0) return *why = "&" + g.name + ": a grid of ratios is numbers above 0", false;
+      r.push_back(a.value);
+    }
+    if (r.size() < 2) return *why = "&" + g.name + ": a grid of ratios is its tones, then its period", false;
+    const int n = static_cast<int>(r.size()) - 1;
+    const double period = r[n] / r[0];
+    const double lap = std::floor(position / n), in = position - lap * n;
+    const int i = static_cast<int>(std::floor(in));
+    const double f = in - i;
+    const double ratio = std::pow(r[i] / r[0], 1 - f) * std::pow(r[i + 1] / r[0], f);
+    *semis = 12 * std::log2(std::pow(period, lap) * ratio);
     return true;
   }
 
@@ -763,6 +789,7 @@ class Planner {
 
   // A degree read through a table: a scale's intervals over its key, or a cell of numbers over the 12.
   bool through(const Cell& t, double degree, double at, double* semis, std::string* why) const {
+    if (t.map == "ratios") return *why = "&" + t.name + ": a grid of ratios under another table is not read yet", false;
     std::vector<double> units;
     double period = 12;
     if (t.scan) {
@@ -800,6 +827,7 @@ class Planner {
     if (t.hasOver) {
       const Cell* k = find(t.over.name);
       if (!k) return *why = "&" + t.over.name + " is no cell of this piece", false;
+      if (k->map == "ratios") return *why = "&" + k->name + ": a grid of ratios under another table is not read yet", false;
       double shift = k->shift;
       if (k->hasTonic) {
         const Cell* tc = find(k->tonic.name);
@@ -977,6 +1005,7 @@ class Planner {
         // (times its voice's own gain=)
         const Value* vg = voice->param("gain");
         n.gains[0] = n.gains[1] = t.gain * (vg && vg->isNumber ? vg->number : 1);
+        if (t.sided) n.gains[0] = t.sides[0] * (vg && vg->isNumber ? vg->number : 1), n.gains[1] = t.sides[1] * (vg && vg->isNumber ? vg->number : 1);
         // (its pan=, as its balance: full on the near side, the far side down to 0; realize.ts memberPan)
         if (const Value* pan = voice->param("pan"); pan && pan->isNumber) {
           const double p = std::min(1.0, std::max(0.0, pan->number));
