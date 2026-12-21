@@ -89,6 +89,7 @@ struct Free {
   double value = 0, lo = 0, hi = 0;
   std::string unit;
   bool played = true;
+  std::string param;  // key "param": the parameter it is written on (`accents=free(0, 0..1)`)
 };
 
 struct Step {
@@ -502,7 +503,7 @@ class Parser {
         attribute(c, key);
         continue;
       }
-      if (a->t->kind == Token::Word && (a->spelled == "ramp" || a->spelled == "hold" || a->spelled == "edge" || a->spelled == "off" ||
+      if ((a->t->kind == Token::Word || a->t->kind == Token::PoolWord) && (a->spelled == "ramp" || a->spelled == "hold" || a->spelled == "edge" || a->spelled == "off" ||
                                            a->spelled == "mirror")) {
         if (a->spelled == "ramp") ramp = true;
         else if (a->spelled == "mirror") c.mirror = true;
@@ -652,6 +653,16 @@ class Parser {
       c.params.emplace_back("fm", Value{false, 0, r.name});
       return;
     }
+    if (key == "play") {
+      // a gate (mix.md): the line its voices play, by name (its level=, licence= and accents= are parameters)
+      Ref r;
+      if (!ref(&r) || !r.slot.empty() || r.moved()) {
+        if (ok()) fail("play= takes a line, play=&tune");
+        return;
+      }
+      c.params.emplace_back("play", Value{false, 0, r.name});
+      return;
+    }
     if (key == "chance") {
       double v;
       if (!number(&v)) { fail("chance= a number written there; one left free or moved is not read yet"); return; }
@@ -675,7 +686,7 @@ class Parser {
       return;
     }
     if (among(key, {"base", "show", "label", "helix", "chance", "size", "style", "about",
-                    "swing", "bend", "level", "play", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
+                    "swing", "bend", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 1 yet");
       return;
     }
@@ -853,9 +864,37 @@ class Parser {
         Ref r;
         ref(&r);
         pc.factors.push_back(r);
+        // (more cells, and numbers, multiplied: `level=&accent*&solo*.5`, the numbers its value, the cells its factors)
+        bool scaled = false;
+        double by = 1;
+        while (isMark(peek(), "*")) {
+          i_++;
+          double v;
+          if (isNumber(peek()) && number(&v)) { scaled = true, by *= v; continue; }
+          Ref more;
+          if (!ref(&more)) { if (ok()) fail("a cell or a number after *"); return; }
+          pc.factors.push_back(more);
+        }
+        if (scaled) c.params.emplace_back(key, Value{true, by, ""});
         c.paramCells.emplace_back(key, pc);
         return;
       }
+    }
+    // left free, a slider: licence=free(.5, 0..1), its default playing (free.ts parseFree)
+    if (isWord(a, "free") && isMark(peek(1), "(") && among(key, {"licence", "accents"})) {
+      i_ += 2;
+      Free f;
+      f.key = "param", f.param = key;
+      if (!number(&f.value) || !isMark(peek(), ",")) { fail("free(default, lo..hi)"); return; }
+      i_++;
+      if (!number(&f.lo) || !isMark(peek(), "..")) { fail("free(…): a range lo..hi"); return; }
+      i_++;
+      if (!number(&f.hi)) { fail("free(…): a range lo..hi"); return; }
+      if (!isMark(peek(), ")")) { fail(key + "=free(…): its default and a range are read; a unit or names are not yet"); return; }
+      i_++;
+      c.params.emplace_back(key, Value{true, f.value, ""});
+      c.frees.push_back(f);
+      return;
     }
     // compressor=threshold:ratio:knee:attack:release (Strudel's): its parts as the compressor's parameters
     if (key == "compressor") {
