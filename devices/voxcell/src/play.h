@@ -76,6 +76,11 @@ struct Play {
   rings::Rings<board::W> rings;
   Preferences* prefs = nullptr;
   void (*enterTest)() = nullptr;
+  const char* version = "";  // the firmware's, for the about page
+  // The about page (the sound ring's "about"): the name, the version, the project's link as text and as a QR
+  // code, drawn once over the whole screen while the sound and the field go on; a touch that lifts closes it
+  static constexpr const char* URL = "https://github.com/yggi/microcell";
+  bool about = false, aboutDrawn = false, aboutTouched = false;
   uint8_t light = 100;  // the backlight, percent above BL_FLOOR
   bool soundDirty = false;  // a sound knob turned: kept in Preferences once the ring closes
   bool voiceDirty = false;  // a macro's knob turned: the same
@@ -169,7 +174,12 @@ struct Play {
     }
     instrument::Finger field[5];
     rings::Pick pick;
-    const int k = rings.update(fingers, fingerCount, now, field, pick);
+    if (about) {  // every finger the page's: one landing and lifting closes it
+      if (fingerCount) aboutTouched = true;
+      else if (aboutTouched) about = false, screen.invalidate();
+    }
+    const int k = rings.update(fingers, about || aboutTouched ? 0 : fingerCount, now, field, pick);
+    if (!fingerCount) aboutTouched = false;
     if (pick.knob >= 0 && pick.delta != 0) turn(rings.open(), pick.knob, pick.delta);
     sound.doing = "saving";
     if (pick.corner != rings::Corner::None && pick.index >= 0) act(pick);
@@ -209,7 +219,11 @@ struct Play {
     if (!drawOn) return;  // (the parts' "draw": the screen holds its last frame)
     sound.doing = "drawing";
     const uint64_t drawFrom = Play::now();
-    draw(d, now, dt);
+    if (about) {
+      if (!aboutDrawn) drawAbout(d), aboutDrawn = true;
+    } else {
+      draw(d, now, dt);
+    }
     loopTime.record(secDraw, static_cast<uint32_t>(Play::now() - drawFrom));
     sound.doing = "idle";
   }
@@ -308,6 +322,7 @@ private:
             if (enterTest) enterTest();
             break;
           case rings::Sound::Midi: setMidi(!midi); break;
+          case rings::Sound::About: about = true, aboutDrawn = false, aboutTouched = false; break;
           default: break;  // the knobs: set as they turned
         }
         break;
@@ -502,7 +517,7 @@ private:
   uint32_t captionAt = 0;
   void hints(uint32_t now, bool touching) {
     if (touching) idleSince = now;  // 0 until the first touch: the start is idle
-    quiet = !touching && (!idleSince || now - idleSince >= IDLE_MS) && in.field.alive == 0 && rings.open() == rings::Corner::None;
+    quiet = !touching && (!idleSince || now - idleSince >= IDLE_MS) && in.field.alive == 0 && !in.drumsPlaying() && rings.open() == rings::Corner::None;
     if (booting()) {
       hint = nullptr;
       return;
@@ -577,7 +592,7 @@ private:
   int bootDrawn = -1;
   float bootFadeDrawn = -1;
 
-  // The dream (lib microcell/screen/dream.h) on the empty ground while nobody plays: it rises as the screen goes idle (after the boot,
+  // The dream (lib microcell/screen/dream.h) on the empty ground while nothing plays (no cell alive, no drums): it rises as the screen goes idle (after the boot,
   // and IDLE_MS after the last touch once the field is empty), zooms on, and on a touch slows to a stop where it
   // is and sinks back into the ground. Drawn whole at DREAM_MS a frame at most, only while it moves or fades.
   static constexpr uint32_t DREAM_MS = 33;
@@ -1171,6 +1186,32 @@ private:
     d.endWrite();
   }
 
+  // The about page, whole: the boot's title, the version, the link's QR code and the link as text, a hint at the
+  // foot
+  void drawAbout(lgfx::LGFX_Device& d) {
+    const int W = board::W, H = board::H;
+    d.startWrite();
+    d.fillScreen(ground);
+    d.setTextDatum(lgfx::middle_center);
+    d.setTextColor(lgfx::color565(0xF0, 0xF0, 0xF0));
+    d.setFont(&fonts::Orbitron_Light_32);
+    d.drawString("Vox-Cell", W / 2, 52);
+    d.setTextColor(lgfx::color565(0xA8, 0xA8, 0xA8));
+    d.setFont(&fonts::Roboto_Thin_24);
+    d.drawString("a microcell", W / 2, 92);
+    d.setFont(&fonts::Font2);
+    d.drawString(version, W / 2, 120);
+    constexpr int QR = 248;  // the code with its quiet zone of four modules (lgfx's margin), on white
+    const int qx = (W - QR) / 2, qy = 140;
+    d.fillRoundRect(qx, qy, QR, QR, 12, 0xFFFF);
+    d.qrcode(URL, qx + 4, qy + 4, QR - 8, 3, true);
+    d.setTextColor(lgfx::color565(0xD8, 0xD8, 0xD8));
+    d.drawString("github.com/yggi/microcell", W / 2, qy + QR + 30);
+    d.setTextColor(lgfx::color565(0x80, 0x80, 0x80));
+    d.drawString("Touch to Close", W / 2, H - 24);
+    d.endWrite();
+  }
+
   // An item's icon: the corner's own for its index
   template <class G> void icon(G& d, rings::Corner c, int i, int x, int y, int r, uint16_t col) {
     switch (c) {
@@ -1203,6 +1244,7 @@ private:
           case rings::Sound::Speed: icons::speed(d, x, y, r, col); break;
           case rings::Sound::Test: icons::test(d, x, y, r, col); break;
           case rings::Sound::Midi: icons::midi(d, x, y, r, col); break;
+          case rings::Sound::About: icons::about(d, x, y, r, col); break;
         }
         break;
       default: break;

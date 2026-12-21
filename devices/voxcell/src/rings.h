@@ -9,9 +9,9 @@
 // corner opens that corner's ring, circles round it: buttons, and knobs that turn. Top left: the voice
 // (its five macros and how far the field moves them, as knobs; the moods as small buttons beyond them);
 // top right: the scale (buttons on the outer arc) and the drums (five knobs inside them); bottom left: the
-// sound (volume, light and speed as knobs, the hardware test, MIDI on H1); bottom right: the scenes (lift
-// on a slot to load it, rest on it 1.5 s to keep the field there). The overlay speaks in circles: a button
-// is a disc, a knob a disc with its value as an arc round it.
+// sound (volume, light and speed as knobs, the hardware test, MIDI on H1, about: a page with the project's
+// link); bottom right: the scenes (lift on a slot to load it, rest on it 1.5 s to keep the field there).
+// The overlay speaks in circles: a button is a disc, a knob a disc with its value as an arc round it.
 //
 // A knob is grabbed by a finger that rests on it ENGAGE_MS (one crossing it on the way elsewhere leaves it
 // be), or at once by a finger landing on it, and turns with the finger's angle round its middle (KNOB_SWEEP
@@ -24,7 +24,7 @@
 namespace voxcell::rings {
 
 enum class Corner : uint8_t { None, Voice, Scale, Sound, Scenes };
-enum class Sound : uint8_t { Volume, Light, Speed, Test, Midi };
+enum class Sound : uint8_t { Volume, Light, Speed, Test, Midi, About };
 static constexpr int SOUND_KNOBS = 3;  // the sound ring's first three items
 // The voice corner's knobs (its first six items: the macros as the engine has them, then life), the five
 // moods after them
@@ -194,10 +194,10 @@ private:
     hot = -1, grabbed = -1, kept = false, keptIndex = -1, keepProgress = 0, changed = true, turning = false;
     static const char* const VOICE[] = {"bloom", "air", "glow", "weight", "grit", "life", "garden", "tide", "moss", "rain", "coral"};
     static const char* const SCALE[] = {"pent min", "pent maj", "dorian", "lydian", "whole", "drums", "tone", "decay", "snap", "evolve"};
-    static const char* const SOUND[] = {"vol", "light", "speed", "test", "midi"};
+    static const char* const SOUND[] = {"vol", "light", "speed", "test", "midi", "about"};
     static const char* const SCENE[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
     const char* const* labels = c == Corner::Voice ? VOICE : c == Corner::Scale ? SCALE : c == Corner::Sound ? SOUND : SCENE;
-    count_ = c == Corner::Scenes ? 8 : c == Corner::Voice ? VOICE_KNOBS + MOODS : c == Corner::Scale ? SCALES + DRUM_KNOBS : 5;
+    count_ = c == Corner::Scenes ? 8 : c == Corner::Voice ? VOICE_KNOBS + MOODS : c == Corner::Scale ? SCALES + DRUM_KNOBS : 6;
     int cx, cy;
     cornerPoint(cx, cy);
     const float sx = cx ? -1.0f : 1.0f, sy = cy ? -1.0f : 1.0f;  // into the screen
@@ -220,6 +220,7 @@ private:
         for (int i = 0; i < SOUND_KNOBS; ++i) at(i, 172.0f, 15.0f + 30.0f * i, 34, true);
         at(SOUND_KNOBS, 312.0f, 30.0f, 36, false);
         at(SOUND_KNOBS + 1, 312.0f, 62.0f, 36, false);
+        at(SOUND_KNOBS + 2, 412.0f, 46.0f, 30, false);
         return;
       default:  // the scenes: four at 190, four at 320, from 12 to 78 degrees
         for (int i = 0; i < count_; ++i) at(i, i < 4 ? 190.0f : 320.0f, 12.0f + 22.0f * (i % 4), 36, false);

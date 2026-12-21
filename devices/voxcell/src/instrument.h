@@ -1308,6 +1308,17 @@ public:
     activeAt = now;
     if (resting) resting = false, restLeft = 0, loopLevel = 1;
   }
+  // Whether drums play: drumming, or a loop with a step left to play, heard (unmuted, not faded out)
+  bool drumsPlaying() const {
+    if (drumming) return true;
+    if (loopLevel <= 0) return false;
+    for (const auto& p : parts) {
+      if (!p.period || muted[p.quadrant(SCREEN / 2)]) continue;
+      for (int j = 0; j < p.period; ++j)
+        if (p.weight[j]) return true;
+    }
+    return false;
+  }
 
 private:
   uint32_t activeAt = 0;
