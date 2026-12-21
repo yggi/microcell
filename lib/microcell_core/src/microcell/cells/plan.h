@@ -17,7 +17,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -93,6 +95,7 @@ class Planner {
   // Lays `cells` (a parsed core). False and `error()` where it holds a form this planner doesn't read.
   bool lay(const std::vector<Cell>& cells) {
     cells_.clear();
+    derived_.clear();
     clocks_.clear();
     lines_.clear();
     error_.clear();
@@ -242,6 +245,31 @@ class Planner {
     auto it = cells_.find(n);
     return it == cells_.end() ? nullptr : it->second;
   }
+
+  // A cell a mix reads, turned or picked there (`&e[<<]`, `&e[0:4]`): a line of its own, the cell spliced in so turned,
+  // on the cell's clock and table (realize.ts series; read as values, `climbs` false, its wrapped units climb no lap).
+  const Cell* find(const Ref& r, bool climbs = true) const {
+    const Cell* base = find(r.name);
+    if (!base || !r.moved()) return base;
+    if (isVoice(*base) || isMix(*base) || base->blank) return nullptr;
+    const Pick& p = r.pick;
+    const std::string key = r.name + "[" + std::to_string(r.shift) + ":" + std::to_string(p.kind) + ":" + std::to_string(p.abs) + ":" +
+                            (p.hasFrom ? std::to_string(p.from) : "") + ":" + (p.hasTo ? std::to_string(p.to) : "") + ":" +
+                            std::to_string(p.step) + ":" + std::to_string(p.i) + (climbs ? "]" : "]v");
+    auto it = derived_.find(key);
+    if (it != derived_.end()) return it->second.get();
+    auto c = std::make_unique<Cell>(*base);
+    c->name = key;
+    c->mirror = false;
+    Atom a;
+    a.kind = Atom::Cellref;
+    a.ref.name = base->name;
+    a.shift = r.shift;
+    a.pick = p;
+    a.climbs = climbs;
+    c->braid.assign(1, a);
+    return derived_.emplace(key, std::move(c)).first->second.get();
+  }
   static bool isVoice(const Cell& c) {
     if (!c.map.empty()) return false;
     if (c.blank) return c.param("s") || (c.hasStep && c.step.whole) || c.drumNote >= 0 || c.hasEnv;
@@ -294,7 +322,10 @@ class Planner {
     // (each of its steps a channel on a MIDI card: a mix's terms, or a cell)
     for (size_t k = 0; k < o.braid.size(); k++) {
       std::vector<Expr> written = o.braid[k].terms;
-      if (o.braid[k].kind == Atom::Cellref) {
+      // (a step that is a mix, `&o map=sample &m &n`: its terms the card's own there, through no instrument)
+      const Cell* stepMix = o.braid[k].kind == Atom::Cellref && !o.braid[k].moved() ? find(o.braid[k].ref.name) : nullptr;
+      if (stepMix && isMix(*stepMix)) written = stepMix->braid[0].terms;
+      else if (o.braid[k].kind == Atom::Cellref) {
         Expr e;
         e.kind = Expr::Cellref;
         e.ref = o.braid[k].ref;
@@ -431,7 +462,7 @@ class Planner {
               p.offset += sign * x.value;
               continue;
             }
-            const Cell* c = x.kind == Expr::Cellref ? find(x.ref.name) : nullptr;
+            const Cell* c = x.kind == Expr::Cellref ? find(x.ref) : nullptr;
             if (!c || isVoice(*c) || isMix(*c) || !(c->map.empty() || c->map == "lin") || c->blank)
               return void(fail("a pitch sum of lines and numbers is read; " + (c ? "&" + c->name : std::string("this term")) + " in one is not yet"));
             p.pitches.push_back({c, sign});
@@ -440,8 +471,8 @@ class Planner {
           continue;
         }
         if (f->kind != Expr::Cellref) return void(fail("a group in a mix is not read yet"));
-        const Cell* c = find(f->ref.name);
-        if (!c) return void(fail("&" + f->ref.name + " is no cell of this piece"));
+        const Cell* c = find(f->ref);
+        if (!c) return void(fail("&" + f->ref.name + (f->ref.moved() ? " turned or picked: a line's is read, " : "") + " is no cell of this piece"));
         if (isVoice(*c)) {
           if (p.voice) return void(fail("two voices in one product, &" + p.voice->name + " * &" + c->name));
           p.voice = c;
@@ -676,7 +707,7 @@ class Planner {
         Line got;
         std::vector<const Atom*> atoms;
         for (const Atom& a : c.braid) atoms.push_back(&a);
-        const bool good = flattenAtoms(atoms, got, 1, 0);
+        const bool good = flattenAtoms(atoms, got, 1, 0, 0, 0, tableOf(c, nullptr)) && restarted(c, got);
         it = lines_.emplace(&c, std::make_pair(good, got)).first;
       }
       l = it->second.second;
@@ -684,12 +715,71 @@ class Planner {
     }
     std::vector<const Atom*> atoms;
     for (const Atom& a : c.braid) atoms.push_back(&a);
-    return flattenAtoms(atoms, l, level, depth);
+    return flattenAtoms(atoms, l, level, depth, 0, 0, tableOf(c, nullptr));
+  }
+
+  // A clock's restart (`%n`, a tap's `%nm`; decision 113) laid into its line: the line from its top every n of the clock's
+  // steps, its last lap cut there, so a step count reads it as cells' restarted clock does. A ramp's restart off its lap
+  // and an uneven tap's (its steps not a whole number in the bars) are refused.
+  bool restarted(const Cell& c, Line& l) const {
+    if (!c.hasStep || !c.step.restart) return true;
+    const mc::cells::Step& s = c.step;
+    // (a count's restart, `%12`, begins a turning table's turns again, which aren't read yet; a line comes round on a tap's)
+    if (s.whole || !(l.length > 0) || !s.restartBars) return false;
+    double k = s.restart;
+    {
+      const Cell* m = meter();
+      if (!m || s.kind != mc::cells::Step::Tap) return false;
+      k *= static_cast<double>(m->braid.size()) * (s.name == "beat" ? 1 / m->perBeat : 1) * s.ratio;
+      if (std::fabs(k - std::round(k)) > 1e-9) return false;
+      k = std::round(k);
+    }
+    const double laps = k / l.length;
+    if (std::fabs(laps - std::round(laps)) < 1e-9) return true;
+    if (c.map == "lin") return false;
+    Line out;
+    for (double at = 0; at < k - TIME_SLACK; at += l.length)
+      for (Step x : l.steps) {
+        x.at += at;
+        if (x.at >= k - TIME_SLACK) continue;
+        x.len = std::min(x.len, k - x.at);
+        out.steps.push_back(x);
+      }
+    out.length = k;
+    l = out;
+    return true;
+  }
+
+  // The table a cell's numbers are read through: its own over=, else the one of the line it is spliced into.
+  const Cell* tableOf(const Cell& c, const Cell* ctx) const { return c.hasOver ? find(c.over.name) : ctx; }
+
+  // The units a pick takes from n, Python's way (program.ts pickIndices); empty where it takes none.
+  static std::vector<int> pickIndices(int n, const Pick& p) {
+    std::vector<int> out;
+    if (p.kind == Pick::None) {
+      for (int i = 0; i < n; i++) out.push_back(i);
+    } else if (p.kind == Pick::At) {
+      const int i = p.i < 0 ? n + p.i : p.i;
+      if (i >= 0 && i < n) out.push_back(i);
+    } else {
+      auto norm = [&](int x) { return x < 0 ? n + x : x; };
+      if (p.step > 0) {
+        const int from = p.hasFrom ? std::max(0, std::min(n, norm(p.from))) : 0;
+        const int to = p.hasTo ? std::max(0, std::min(n, norm(p.to))) : n;
+        for (int i = from; i < to; i += p.step) out.push_back(i);
+      } else {
+        const int from = p.hasFrom ? std::max(-1, std::min(n - 1, norm(p.from))) : n - 1;
+        const int to = p.hasTo ? std::max(-1, std::min(n - 1, norm(p.to))) : -1;
+        for (int i = from; i > to; i += p.step) out.push_back(i);
+      }
+    }
+    return out;
   }
 
   // (degree and up: what the references it is spliced through move it by, flatten.ts's values and transpose; a note
   // by name moved by degrees, or a voice moved at all, is refused)
-  bool flattenAtoms(const std::vector<const Atom*>& atoms, Line& l, double level, int depth, int degree = 0, int up = 0) const {
+  bool flattenAtoms(const std::vector<const Atom*>& atoms, Line& l, double level, int depth, int degree = 0, int up = 0,
+                    const Cell* table = nullptr, int mul = 1) const {
     for (const Atom* a : atoms) {
       for (int r = 0; r < a->repeat; r++) {
         if (a->kind == Atom::Cellref) {
@@ -697,7 +787,7 @@ class Planner {
           if (!c) return false;
           const double lv = level * (a->hasLevel ? a->level : 1);
           if (isVoice(*c)) {
-            if (degree || up || a->degree || a->transpose) return false;
+            if (degree || up || mul != 1 || a->degree || a->transpose || a->mul != 1) return false;
             Step s;
             s.at = l.length;
             s.len = a->elongate;
@@ -707,20 +797,47 @@ class Planner {
             l.length += a->elongate;
             continue;
           }
-          // spliced: its own steps, read every n-th (from its end where n < 0)
+          // spliced: its own steps, picked from it or turned (flatten.ts unitsFor; a turn's units that wrap climb a lap of
+          // the table they are read through, helix.ts rotated), stretched by its @
+          const Cell* inTable = tableOf(*c, table);
           std::vector<const Atom*> inner;
-          for (const Atom& x : c->braid) inner.push_back(&x);
-          if (a->slice) {
-            std::vector<const Atom*> picked;
-            const int n = static_cast<int>(inner.size()), st = a->sliceStep;
-            if (st > 0)
-              for (int i = 0; i < n; i += st) picked.push_back(inner[i]);
-            else
-              for (int i = n - 1; i >= 0; i += st) picked.push_back(inner[i]);
-            inner.swap(picked);
+          std::deque<Atom> turned;
+          const int n = static_cast<int>(c->braid.size());
+          if (a->shift && n) {
+            const int lap = !a->climbs ? 0 : inTable ? periodOf(*inTable) : 12;
+            const int laps = static_cast<int>(std::floor(static_cast<double>(a->shift) / n)), rr = a->shift - laps * n;
+            for (int i = 0; i < n; i++) {
+              const Atom& u = c->braid[(i + rr) % n];
+              const int climb = lap * (laps + (i + rr >= n ? 1 : 0));
+              if (!climb || (u.kind != Atom::Note && u.kind != Atom::Chord)) { inner.push_back(&u); continue; }
+              if (u.pitched) return false;
+              turned.push_back(u);
+              Atom& t = turned.back();
+              t.value += climb;
+              for (size_t k = 0; k < t.notes.size(); k++) {
+                if (t.pitchedNotes[k]) return false;
+                t.notes[k] += climb;
+              }
+              inner.push_back(&t);
+            }
+          } else {
+            const std::vector<int> picked = pickIndices(n, a->pick);
+            if (picked.empty()) return false;
+            for (int i : picked) inner.push_back(&c->braid[i]);
           }
-          if (a->elongate != 1) return false;
-          if (!flattenAtoms(inner, l, lv, depth + 1, degree + a->degree, up + a->transpose)) return false;
+          if (a->elongate != 1) {
+            Line part;
+            if (!flattenAtoms(inner, part, lv, depth + 1, degree + mul * a->degree, up + a->transpose, inTable, mul * a->mul)) return false;
+            const double k = a->elongate;
+            for (Step st : part.steps) {
+              st.at = l.length + st.at * k;
+              st.len *= k;
+              l.steps.push_back(st);
+            }
+            l.length += part.length * k;
+            continue;
+          }
+          if (!flattenAtoms(inner, l, lv, depth + 1, degree + mul * a->degree, up + a->transpose, inTable, mul * a->mul)) return false;
           continue;
         }
         if (a->kind == Atom::Note || a->kind == Atom::Rest) {
@@ -728,29 +845,29 @@ class Planner {
           s.at = l.length;
           s.len = a->elongate;
           s.rest = a->kind == Atom::Rest;
-          s.value = a->value + (s.rest ? 0 : degree);
-          s.alter = a->alter;
+          s.value = s.rest ? a->value : mul * a->value + degree;
+          s.alter = mul * a->alter;
           s.pitched = a->pitched;
           s.level = level;
           s.transpose = up;
-          if (s.pitched && degree && !s.rest) return false;
+          if (s.pitched && (degree || mul != 1) && !s.rest) return false;
           l.steps.push_back(s);
         } else if (a->kind == Atom::Chord) {
           for (size_t k = 0; k < a->notes.size(); k++) {
             Step s;
             s.at = l.length;
             s.len = a->elongate;
-            s.value = a->notes[k] + degree;
-            s.alter = a->alters[k];
+            s.value = mul * a->notes[k] + degree;
+            s.alter = mul * a->alters[k];
             s.pitched = a->pitchedNotes[k];
             s.level = level;
             s.transpose = up;
-            if (s.pitched && degree) return false;
+            if (s.pitched && (degree || mul != 1)) return false;
             l.steps.push_back(s);
           }
         } else if (a->kind == Atom::Mix) {
           // [&bd, &sd]: voices struck together
-          if (degree || up) return false;
+          if (degree || up || mul != 1) return false;
           for (const Expr& e : a->terms) {
             const Cell* v = e.kind == Expr::Cellref ? find(e.ref.name) : nullptr;
             if (!v || !isVoice(*v)) return false;
@@ -896,7 +1013,7 @@ class Planner {
   bool exprAt(const Expr& e, double t, double* v, int depth) const {
     if (e.kind == Expr::Num) return *v = e.value, true;
     if (e.kind == Expr::Cellref) {
-      const Cell* c = find(e.ref.name);
+      const Cell* c = find(e.ref, false);
       if (!c) return false;
       if (c->map == "amp" || isMix(*c)) return levelAt(*c, t, v, depth + 1);
       return valueAt(*c, t, v);
@@ -1267,6 +1384,7 @@ class Planner {
   }
 
   std::map<std::string, const Cell*> cells_;
+  mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
   mutable std::map<const Cell*, std::pair<bool, Line>> lines_;
   std::vector<Track> tracks_;

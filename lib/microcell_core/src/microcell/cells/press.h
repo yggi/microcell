@@ -375,7 +375,7 @@ class Press {
       t->kind = Track::Env;
       t->from = pc.lo;
       t->peak = scaled(product(from));
-      return adsrOf(Ref{env->name, ""}, from, &t->env);
+      return adsrOf(Ref{env->name, "", 0, {}}, from, &t->env);
     }
     std::vector<double> times;
     for (const auto& s : series)
