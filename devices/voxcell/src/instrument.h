@@ -329,8 +329,8 @@ public:
   // round it, else the scale walked left to right; its row band the register) and its drum (four sounds as vectors
   // blended continuously by where it is: low and round at the bottom, high and bright at the top, tuned to that
   // note). A tap sounds the place (a soundcheck) and changes nothing; a held finger spawns or draws melodic cells;
-  // and a tapped rhythm becomes a cluster of tiles that carries it, playing each tile's place on its step, so a
-  // rhythm lives on the field as cells do.
+  // and a tapped rhythm becomes a cluster of rhythm cells that carries it, living under the same rule as the melodic
+  // ones, so a rhythm lives on the field as notes do.
   // The rhythm is recovered by tap-rhythm (lib microcell/rhythm/tap_rhythm.h, docs/tap-rhythm.md): every tap is a
   // tap to it, on the channel of its part (taps within PART_PX of each other). A touch is taken as a tap at its
   // landing, and taken back if it lasts past QUICK_MS, moves or turns out a hand's gesture; it sounds when it lifts.
@@ -338,12 +338,16 @@ public:
   // beat (two under MIN_GENERATION_MS), and a step the rhythm is surest of (AHEAD) a part plays on time while still
   // played, the player's tap landing just after it (ABSORB_MS) being that hit. The moment the player stops a part
   // (a step the rhythm was sure of passes unstruck on its channel: missed()) its pattern becomes a cluster where it
-  // was played (spawn()): one tile for each step it strikes, round a square ring (its first step at the top, on
-  // clockwise), each tile in the colour the step was tapped in, playing from the step missed, so the rhythm goes on
-  // without a gap. Tiles are cells: they sound their place on their step (drum and note) and pulse with it, are walls
-  // to the drums' echoes, and are moved, exhaled and cleared with the field; the rule of life passes them by (they
-  // neither die nor count as neighbours). Tapping a part again silences its cluster until it stops again, and its
-  // new cluster takes the old one's place. With evolve (a drum knob) each tile plays as likely as it was played.
+  // was played (spawn()): a glider of rhythm cells, heading away from the field's middle, playing from the step
+  // missed, so the rhythm goes on without a gap. Rhythm cells are cells of the Game of Life like the melodic ones,
+  // on the same grid under the same rule: they live, die and are born, and a cell born of rhythm cells (most of its
+  // parents of one cluster) joins that cluster. As a melodic cluster's cells share a note (and a voice), a rhythm
+  // cluster's cells share a pattern and the drum sounds of where it was played: on each step the pattern strikes,
+  // the cluster sounds that step's drum and note as they were tapped, as loud as the cluster is big, panned and
+  // echoing from where its cells are now, and its cells pulse. A cluster whose cells all die is gone, and its rhythm
+  // with it. Tapping a part again silences its cluster until it stops again, and its new cluster takes the old
+  // one's place. With evolve (a drum knob) each step plays as likely as it was played, now and then lending some of
+  // itself to a neighbour.
   using Rhythm = mc::rhythm::TapRhythm<4>;
   static constexpr float START_BITS = 12.0f;  // the evidence that starts the drums (tap-rhythm's bench: 0.3 % of random taps)
   static constexpr float AHEAD = 0.92f;
@@ -352,7 +356,7 @@ public:
   uint32_t beatMs = 0;
   static constexpr int PARTS = 4, GAPS = 6, LOOP = 32;
   static constexpr int PART_PX = 120;
-  static constexpr uint8_t LOOP_ON = 115;  // 0.45 of 255: a tile that plays when nothing evolves
+  static constexpr uint8_t LOOP_ON = 115;  // 0.45 of 255: a step that plays when nothing evolves
   Rhythm rhythm;
   struct Part {
     float x = 0, y = 0;
@@ -371,7 +375,8 @@ public:
   };
   Part parts[PARTS];
   // A cluster: a rhythm on the field. Its loop of `period` steps on its own grid (step n at timeOf(n)), its beat (steps),
-  // its character (how its part was played); its tiles are the cells whose tileOf is its index + 1.
+  // its character (how its part was played), each step's weight and where (and in which colour) it was tapped; its
+  // cells are those whose tileOf is its index + 1.
   static constexpr int CLUSTERS = 8;
   struct Cluster {
     bool used = false;
@@ -381,7 +386,10 @@ public:
     float step = 0, swing = 0;
     int32_t next = 0;
     float heavy = 0, light = 0;
-    int16_t cx = 0, cy = 0;  // its middle, a cell
+    int16_t cx = 0, cy = 0;  // where it began, a cell
+    uint8_t weight[LOOP] = {};
+    int16_t sx[LOOP] = {}, sy[LOOP] = {};
+    uint8_t colour[LOOP] = {};
     int position(int32_t n) const {
       const int j = static_cast<int>(n % period);
       return j < 0 ? j + period : j;
@@ -391,10 +399,8 @@ public:
     }
   };
   Cluster clusters[CLUSTERS];
-  uint8_t tileOf[CELLS] = {};      // each cell's cluster + 1, 0: a melodic cell (or none)
-  uint8_t tileStep[CELLS] = {};    // a tile's step in its cluster's loop
-  uint8_t tileWeight[CELLS] = {};  // how surely that step was played, 0 to 255
-  uint8_t flash[CELLS] = {};       // a tile's pulse: 255 as it strikes, its beat less; falling over FLASH_MS
+  uint8_t tileOf[CELLS] = {};      // each cell's rhythm cluster + 1, 0: a melodic cell (or none)
+  uint8_t flash[CELLS] = {};       // a rhythm cell's pulse: 255 as its cluster strikes, its beat less; falling over FLASH_MS
   static constexpr uint32_t FLASH_MS = 300;
   int tiles(int k) const {
     int n = 0;
@@ -470,11 +476,8 @@ private:
   void generation() {
     uint8_t before[CELLS];
     std::memcpy(before, life.state, sizeof(before));
-    for (int i = 0; i < CELLS; ++i)  // the clusters' tiles: the rule passes them by (no neighbours, never dying)
-      if (tileOf[i]) life.state[i] = 0;
     life.step();
-    for (int i = 0; i < CELLS; ++i)
-      if (tileOf[i]) life.state[i] = before[i];
+    inherit(before);
     // the exhale: over one breath, every cell goes; a share of those left each generation
     if (exhaling > 0) {
       for (int i = 0; i < CELLS; ++i)
@@ -501,6 +504,32 @@ private:
       events.pulsePitch = static_cast<float>(root - 12 + key % 12);
     }
     ++generations;
+  }
+
+  // The rhythm cells after a generation: a survivor stays in its cluster, a newborn joins the cluster most of its
+  // parents are of (melodic parents counting as one more kind; a tie to the melody), the dead let go
+  void inherit(const uint8_t* before) {
+    static uint8_t was[CELLS];
+    std::memcpy(was, tileOf, sizeof(was));
+    for (int y = 0; y < ROWS; ++y)
+      for (int x = 0; x < COLS; ++x) {
+        const int i = y * COLS + x;
+        if (!life.state[i]) {
+          tileOf[i] = 0;
+          continue;
+        }
+        if (before[i]) continue;  // a survivor
+        uint8_t count[CLUSTERS + 1] = {};
+        for (int dy = -1; dy <= 1; ++dy)
+          for (int dx = -1; dx <= 1; ++dx) {
+            const int j = ((y + dy + ROWS) % ROWS) * COLS + (x + dx + COLS) % COLS;
+            if ((dx || dy) && before[j]) ++count[was[j]];
+          }
+        int best = 0;
+        for (int k = 1; k <= CLUSTERS; ++k)
+          if (count[k] > count[best]) best = k;
+        tileOf[i] = static_cast<uint8_t>(best);
+      }
   }
 
   // The generation's field for the living macros (living.h): the living, the born, the dead, the lowest
@@ -544,7 +573,7 @@ public:
       const int i = r * COLS + c;
       const bool born = bornMask[i];
       bornMask[i] = 0;
-      if (struck || !born || !life.state[i]) continue;
+      if (struck || !born || !life.state[i] || tileOf[i]) continue;  // (a rhythm cell sounds its cluster's pattern)
       struck = true;
       const int band = bandOf(r);
       const perc::Body body = band == BANDS - 1 ? kit.top : kit.mid;
@@ -787,8 +816,9 @@ private:
     if (static_cast<int32_t>(now - start) >= by) start += static_cast<uint32_t>(by);
   }
   // A place sounded, `level` of a tap's: its drum, and its note as a short grain
-  void soundcheck(int x, int y, uint8_t colour, float heavy, float light, float level) {
-    addHit(strikeAt(x, y, colour, heavy, light, level));
+  // (here >= 0: heard from that cell instead, its pan and its room: a rhythm cluster's cells where they are now)
+  void soundcheck(int x, int y, uint8_t colour, float heavy, float light, float level, int here = -1) {
+    addHit(strikeAt(x, y, colour, heavy, light, level, here));
     const Mood& md = MOODS[moodIndex];
     const int row = std::min(ROWS - 1, std::max(0, y / CELL)), band = bandOf(row);
     if (events.grains >= MAX_GRAINS || md.grain <= 0) return;
@@ -796,12 +826,12 @@ private:
     gr.delayMs = 0;
     gr.pitch = pitchOf((colour % scale.count) * BANDS + band) + 12;
     gr.level = TAP_NOTE * level;
-    gr.pan = 0.5f * (static_cast<float>(x) / (SCREEN / 2) - 1.0f);
+    gr.pan = 0.5f * (static_cast<float>(here >= 0 ? (here % COLS) * CELL + CELL / 2 : x) / (SCREEN / 2) - 1.0f);
     gr.kind = md.kind == grains::Kind::Bell && band < 2 ? grains::Kind::Pluck : md.kind;
   }
   // The drum at (x, y) in `colour`: the four sounds blended by where, tuned to the place's note, shaped by how its
   // part is played (heavy, light) and by the drums' knobs, `level` of a played hit
-  perc::Strike strikeAt(int x, int y, uint8_t colour, float heavy, float light, float level) const {
+  perc::Strike strikeAt(int x, int y, uint8_t colour, float heavy, float light, float level, int here = -1) const {
     // the place's note; the low sound under it, the snare its fifth, the metal high, the mood's body on it
     const int row = std::min(ROWS - 1, std::max(0, y / CELL));
     const float note = pitchOf((colour % scale.count) * BANDS + bandOf(row));
@@ -835,7 +865,8 @@ private:
     s.shape.noise *= 2.0f * drumKnob[3];
     s.shape.dark = clamp01(s.shape.dark * (1.6f - 1.2f * drumKnob[3]));
     s.level = level * 2.0f * drumKnob[0] * DRUM_LEVEL * (1.0f + 0.2f * heavy - 0.4f * light);
-    s.pan = 0.5f * (static_cast<float>(x) / (SCREEN / 2) - 1.0f);
+    if (here >= 0) s.cell = static_cast<int16_t>(here);
+    s.pan = 0.5f * (static_cast<float>(here >= 0 ? (here % COLS) * CELL + CELL / 2 : x) / (SCREEN / 2) - 1.0f);
     // the room round it (room.h): its echoes off the living cells, open air ringing longer, walls close damping it
     if (echoes && s.cell >= 0) {
       const room::Room rm = roomAt(s.cell);
@@ -872,7 +903,7 @@ private:
       {1.5f, 0.2f, 0},     // coral: long, swelling
   };
   // Every loop: the parts played (a step surest of struck on time; a stop noticed and the part's pattern made a
-  // cluster), the clusters playing on, drumming ended when it went quiet, the tiles' pulses falling
+  // cluster), the clusters playing on, drumming ended when it went quiet, the rhythm cells' pulses falling
   void drums(uint32_t now, uint32_t dt) {
     const int fall = static_cast<int>(255 * dt / FLASH_MS) + 1;
     for (auto& f : flash) f = f > fall ? static_cast<uint8_t>(f - fall) : 0;
@@ -910,7 +941,7 @@ private:
     }
   }
   static constexpr uint32_t TICK_MS = 20;  // about a loop's length: the step due "now" is within it
-  // Part p (channel c) left to itself: its channel's pattern as it is now becomes a cluster of tiles round where it
+  // Part p (channel c) left to itself: its channel's pattern as it is now becomes a cluster of rhythm cells where it
   // was played, playing from step `from`; its earlier cluster gone. The cluster's index, -1 for none (nothing sure)
   int spawn(Part& p, int c, int32_t from) {
     const auto& m = rhythm.model();
@@ -925,44 +956,32 @@ private:
         if (tiles(i) < tiles(k)) k = i;
       removeCluster(k);
     }
-    // the ring: 8r places round a square 2r + 1 a side, enough for the loop's steps (a 16-step loop 5 x 5, 32 9 x 9)
-    const int r = std::min(4, std::max(1, (m.loop + 7) / 8)), places = 8 * r;
-    const int cx = std::min(COLS - 1 - r, std::max(r, static_cast<int>(p.x) / CELL));
-    const int cy = std::min(ROWS - 1 - r, std::max(r, static_cast<int>(p.y) / CELL));
     Cluster& cl = clusters[k];
     cl = Cluster{};
     cl.used = true, cl.period = m.loop, cl.beat = m.beat > 0 ? m.beat : 4, cl.anchor = m.anchor, cl.step = m.step, cl.swing = m.swing;
     cl.next = from, cl.heavy = p.heavy, cl.light = p.light;
-    cl.cx = static_cast<int16_t>(cx), cl.cy = static_cast<int16_t>(cy);
-    int placed = 0;
+    int strongest = -1;
     for (int j = 0; j < m.loop && j < LOOP; ++j) {
       const float q = m.hit[c][j];
-      if (q < 0.25f) continue;
-      int dx = 0, dy = 0;
-      ringPlace(j * places / m.loop, r, dx, dy);
-      const int i = (cy + dy) * COLS + cx + dx;
-      if (tileOf[i] == k + 1) continue;
-      const uint8_t colour = p.placed[j] ? p.pc[j] : colourNear(static_cast<int>(p.x), static_cast<int>(p.y));
-      set(cx + dx, cy + dy, colour);
-      tileOf[i] = static_cast<uint8_t>(k + 1), tileStep[i] = static_cast<uint8_t>(j);
-      tileWeight[i] = static_cast<uint8_t>(std::min(255.0f, 255.0f * q + 0.5f));
-      flash[i] = 255;
-      ++placed;
+      cl.weight[j] = q < 0.25f ? 0 : static_cast<uint8_t>(std::min(255.0f, 255.0f * q + 0.5f));
+      cl.sx[j] = p.placed[j] ? p.px[j] : static_cast<int16_t>(p.x);
+      cl.sy[j] = p.placed[j] ? p.py[j] : static_cast<int16_t>(p.y);
+      cl.colour[j] = p.placed[j] ? p.pc[j] : lastColour;
+      if (cl.weight[j] && (strongest < 0 || cl.weight[j] > cl.weight[strongest])) strongest = j;
     }
     p.cluster = static_cast<int8_t>(k);
-    if (!placed) return removeCluster(k), p.cluster = -1, -1;
-    told(Did::Cluster, cx * CELL + CELL / 2, cy * CELL + CELL / 2);
+    if (strongest < 0) return removeCluster(k), p.cluster = -1, -1;
+    // its body: a glider where it was played, heading away from the field's middle, in its strongest step's colour
+    const int x = std::min(SCREEN - 1, std::max(0, static_cast<int>(p.x))), y = std::min(SCREEN - 1, std::max(0, static_cast<int>(p.y)));
+    cl.cx = static_cast<int16_t>(x / CELL), cl.cy = static_cast<int16_t>(y / CELL);
+    glider(x, y, cl.colour[strongest], static_cast<uint8_t>(k + 1));
+    for (int i = 0; i < CELLS; ++i)
+      if (tileOf[i] == k + 1) flash[i] = 255;
+    if (!tiles(k)) return removeCluster(k), p.cluster = -1, -1;
+    told(Did::Cluster, x, y);
     return k;
   }
-  // The `idx`th of the 8r places round a square ring of radius r, from its top's middle clockwise
-  static void ringPlace(int idx, int r, int& dx, int& dy) {
-    dx = 0, dy = -r;
-    const int run[5] = {r, 2 * r, 2 * r, 2 * r, r - 1};
-    const int dir[5][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}, {1, 0}};
-    for (int s = 0; s < 5 && idx > 0; ++s)
-      for (int n = 0; n < run[s] && idx > 0; ++n, --idx) dx += dir[s][0], dy += dir[s][1];
-  }
-  // A cluster gone: its tiles with it
+  // A cluster gone: its cells with it
   void removeCluster(int k) {
     for (int i = 0; i < CELLS; ++i)
       if (tileOf[i] == k + 1) tileOf[i] = 0, life.state[i] = 0, age[i] = 0;
@@ -970,7 +989,7 @@ private:
       if (p.cluster == k) p.cluster = -1;
     clusters[k] = Cluster{};
   }
-  // Tiles whose cells went (an exhale, the rest, a spawn's blast, pushed off the field) let go; a cluster with none
+  // Rhythm cells that went (an exhale, the rest, a spawn's blast, pushed off the field) let go; a cluster with none
   // left gone
   void tidy() {
     bool any[CLUSTERS] = {};
@@ -1002,42 +1021,55 @@ private:
     const int x = p.placed[j] ? p.px[j] : static_cast<int>(p.x), y = p.placed[j] ? p.py[j] : static_cast<int>(p.y);
     soundcheck(x, y, p.placed[j] ? p.pc[j] : lastColour, p.heavy, p.light, loopLevel);
   }
-  // Cluster k's step n: each of its tiles on that step sounds its place (as likely as it was played, with evolve up),
-  // pulsing; on the beat the whole cluster pulses softly; births ghost a soft hit between a light cluster's steps
+  // Cluster k's step n: if the pattern strikes it (as surely as it was played, with evolve up), the step's drum and
+  // note as tapped, as loud as the cluster is big (a glider's five cells a played hit), heard from its cells' middle,
+  // and its cells pulse; on the beat they pulse softly. Births ghost soft hits between a light cluster's steps.
   void playStep(int k, int32_t n) {
     Cluster& cl = clusters[k];
     if (!cl.period || loopLevel <= 0) return;
     const int j = cl.position(n);
+    int cells = 0, sx = 0, sy = 0;
+    for (int i = 0; i < CELLS; ++i)
+      if (tileOf[i] == k + 1) ++cells, sx += i % COLS, sy += i / COLS;
+    if (!cells) return;
+    const int here = (sy / cells) * COLS + sx / cells;
     const float evolve = drumKnob[4];
     const float pop = clamp01(static_cast<float>(field.alive) / (CELLS * 0.3f));
     const float born = clamp01(static_cast<float>(field.born) / 12.0f);
-    const float accent = (0.85f + 0.3f * pop) * loopLevel;  // a busy field plays a little harder
+    const float churn = field.alive ? clamp01(static_cast<float>(field.born + field.died) / static_cast<float>(field.alive)) : 0;
+    const float size = std::fmin(1.4f, std::sqrt(static_cast<float>(cells) / 5.0f));
+    const float accent = (0.85f + 0.3f * pop) * loopLevel * size;  // a busy field plays a little harder
     const auto roll = [this](float chance) { return static_cast<float>(Life<COLS, ROWS>::next(rng) % 1000) < 1000.0f * chance; };
-    const bool onBeat = cl.beat > 0 && j % cl.beat == 0;
-    int any = -1;
-    bool struck = false;
-    for (int i = 0; i < CELLS; ++i) {
-      if (tileOf[i] != k + 1) continue;
-      any = i;
-      if (onBeat && flash[i] < BEAT_FLASH) flash[i] = BEAT_FLASH;
-      if (tileStep[i] != j) continue;
-      const float w = tileWeight[i] / 255.0f;
-      const float chance = (1.0f - evolve) * (tileWeight[i] >= LOOP_ON ? 1.0f : 0.0f) + evolve * w;
-      if (!roll(chance)) continue;
-      struck = true;
-      flash[i] = 255;
-      tile(i, cl, (0.7f + 0.3f * w) * accent);
+    const auto pulse = [&](uint8_t to) {
+      for (int i = 0; i < CELLS; ++i)
+        if (tileOf[i] == k + 1 && flash[i] < to) flash[i] = to;
+    };
+    if (cl.beat > 0 && j % cl.beat == 0) pulse(BEAT_FLASH);
+    if (!cl.weight[j]) {  // a ghost between a light cluster's hits, as the field gives birth
+      const float ghost = born * (0.15f + 0.35f * cl.light) * (0.5f + 0.5f * evolve) * (1.0f - cl.heavy);
+      if (ghost <= 0 || !roll(ghost)) return;
+      int near = -1;
+      for (int d = 1; d < cl.period && near < 0; ++d)
+        if (cl.weight[(j + cl.period - d) % cl.period]) near = (j + cl.period - d) % cl.period;
+      if (near >= 0) soundcheck(cl.sx[near], cl.sy[near], cl.colour[near], cl.heavy, cl.light, 0.3f * accent, here);
+      return;
     }
-    if (struck || any < 0) return;
-    const float ghost = born * (0.15f + 0.35f * cl.light) * (0.5f + 0.5f * evolve) * (1.0f - cl.heavy);
-    if (ghost > 0 && roll(ghost)) tile(any, cl, 0.3f * accent);
+    const float w = cl.weight[j] / 255.0f;
+    const float chance = (1.0f - evolve) * (cl.weight[j] >= LOOP_ON ? 1.0f : 0.0f) + evolve * w;
+    if (!roll(chance)) return;
+    pulse(255);
+    soundcheck(cl.sx[j], cl.sy[j], cl.colour[j], cl.heavy, cl.light, (0.7f + 0.3f * w) * accent, here);
+    if (evolve > 0 && cl.heavy < 0.5f) {  // evolving: a little of it to a neighbour now and then, the whole slowly fading
+      if (roll(0.08f * evolve * (0.5f + churn))) {
+        static constexpr int NEAR[4] = {-1, 1, 2, -2};
+        const int to = (j + NEAR[Life<COLS, ROWS>::next(rng) % 4] + cl.period) % cl.period;
+        cl.weight[to] = static_cast<uint8_t>(std::min(255, cl.weight[to] + cl.weight[j] * 3 / 10));
+        cl.sx[to] = cl.sx[j], cl.sy[to] = cl.sy[j], cl.colour[to] = cl.colour[j];
+      }
+      cl.weight[j] = static_cast<uint8_t>(cl.weight[j] * (1.0f - 0.01f * evolve));
+    }
   }
   static constexpr uint8_t BEAT_FLASH = 90;
-  // A tile sounds its place: the drum and its note
-  void tile(int i, const Cluster& cl, float level) {
-    const uint8_t colour = static_cast<uint8_t>((life.state[i] - 1) % scale.count);
-    soundcheck((i % COLS) * CELL + CELL / 2, (i / COLS) * CELL + CELL / 2, colour, cl.heavy, cl.light, level);
-  }
   // Every cluster gone (a double swipe, the rest)
   void clearClusters() {
     for (int k = 0; k < CLUSTERS; ++k)
@@ -1226,7 +1258,7 @@ private:
       if (x >= 0 && y >= 0 && x < COLS && y < ROWS) {  // (else off the field: gone)
         const int j = y * COLS + x;
         life.state[j] = life.state[i], life.glow[j] = life.glow[i], life.hue[j] = life.hue[i], age[j] = age[i];
-        tileOf[j] = tileOf[i], tileStep[j] = tileStep[i], tileWeight[j] = tileWeight[i], flash[j] = flash[i];
+        tileOf[j] = tileOf[i], flash[j] = flash[i];
       }
       life.state[i] = 0, life.glow[i] = 0, age[i] = 0, tileOf[i] = 0, flash[i] = 0, bornMask[i] = 0;
     }
@@ -1234,7 +1266,8 @@ private:
   }
 
   // A double tap: a glider, heading away from the field's centre
-  void glider(int x, int y, uint8_t colour) {
+  // (tag: the cells' rhythm cluster + 1, 0 melodic)
+  void glider(int x, int y, uint8_t colour, uint8_t tag = 0) {
     const int c = cellAt(x, y);
     if (c < 0) return;
     const int cx = c % COLS, cy = c / COLS;
@@ -1244,7 +1277,11 @@ private:
     const int hole = MOODS[moodIndex].carve ? 3 : 1;  // a maze's spawn blasts a 7 x 7 hole for it
     for (int dy = -hole; dy <= hole; ++dy)
       for (int dx = -hole; dx <= hole; ++dx) life.state[((cy + dy + ROWS) % ROWS) * COLS + (cx + dx + COLS) % COLS] = 0;
-    for (auto& d : CELLS_OF) set((cx + sx * d[0] + COLS) % COLS, (cy + sy * d[1] + ROWS) % ROWS, colour);
+    for (auto& d : CELLS_OF) {
+      const int gx = (cx + sx * d[0] + COLS) % COLS, gy = (cy + sy * d[1] + ROWS) % ROWS;
+      set(gx, gy, colour);
+      tileOf[gy * COLS + gx] = tag;
+    }
     tidy();
   }
 
@@ -1296,7 +1333,7 @@ private:
 
   void set(int x, int y, uint8_t colour, bool young = true) {
     const int i = y * COLS + x;
-    tileOf[i] = 0;  // drawn over, a tile is a melodic cell
+    tileOf[i] = 0;  // drawn over, a rhythm cell is a melodic one
     if (young || life.state[i] != colourCell(colour)) age[i] = 0;
     life.state[i] = colourCell(colour);
   }
@@ -1306,7 +1343,7 @@ private:
     float mass[NOTES] = {}, sumX[NOTES] = {}, sumAge[NOTES] = {};
     for (int i = 0; i < CELLS; ++i) {
       const uint8_t s = life.state[i];
-      if (!s || tileOf[i]) continue;  // (a tile sounds on its step, not in the pads)
+      if (!s || tileOf[i]) continue;  // (a rhythm cell sounds its cluster's pattern, not in the pads)
       const int note = ((s - 1) % scale.count) * BANDS + bandOf(i / COLS);
       mass[note] += 1;
       sumX[note] += static_cast<float>(i % COLS);

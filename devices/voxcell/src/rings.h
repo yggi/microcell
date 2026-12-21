@@ -8,8 +8,8 @@
 // vox-cell's settings, behind its corners (the touch scheme's corner rings): a finger held 1 s in a
 // corner opens that corner's ring, circles round it: buttons, and knobs that turn. Top left: the voice
 // (its five macros and how far the field moves them, as knobs; the moods as small buttons beyond them);
-// top right: the scale (buttons on the outer arc) and the drums (five knobs inside them); bottom left: the
-// sound (volume, light and speed as knobs, the hardware test, MIDI on H1, about: a page with the project's
+// top right: the scale (buttons on the outer arc), the drums (five knobs inside them) and the melody's level;
+// bottom left: the sound (volume, light and speed as knobs, the hardware test, MIDI on H1, about: a page with the project's
 // link); bottom right: the scenes (lift on a slot to load it, rest on it 1.5 s to keep the field there).
 // The overlay speaks in circles: a button is a disc, a knob a disc with its value as an arc round it.
 //
@@ -30,9 +30,9 @@ static constexpr int SOUND_KNOBS = 3;  // the sound ring's first three items
 // moods after them
 enum class Macro : uint8_t { Bloom, Air, Glow, Weight, Grit, Life };
 static constexpr int MACROS = 5, VOICE_KNOBS = 6, MOODS = 5;
-// The scale corner: five scales, then the drums' knobs
+// The scale corner: five scales, then the drums' knobs, then the melody's level (beside the drums')
 enum class Drum : uint8_t { Level, Tone, Decay, Snap, Evolve };
-static constexpr int SCALES = 5, DRUM_KNOBS = 5;
+static constexpr int SCALES = 5, DRUM_KNOBS = 5, MELODY_KNOB = SCALES + DRUM_KNOBS;
 
 // An item: a circle round x, y, r its size; a knob when `knob`
 struct Item {
@@ -193,11 +193,11 @@ private:
     corner_ = c;
     hot = -1, grabbed = -1, kept = false, keptIndex = -1, keepProgress = 0, changed = true, turning = false;
     static const char* const VOICE[] = {"bloom", "air", "glow", "weight", "grit", "life", "garden", "tide", "moss", "rain", "coral"};
-    static const char* const SCALE[] = {"pent min", "pent maj", "dorian", "lydian", "whole", "drums", "tone", "decay", "snap", "evolve"};
+    static const char* const SCALE[] = {"pent min", "pent maj", "dorian", "lydian", "whole", "drums", "tone", "decay", "snap", "evolve", "melody"};
     static const char* const SOUND[] = {"vol", "light", "speed", "test", "midi", "about"};
     static const char* const SCENE[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
     const char* const* labels = c == Corner::Voice ? VOICE : c == Corner::Scale ? SCALE : c == Corner::Sound ? SOUND : SCENE;
-    count_ = c == Corner::Scenes ? 8 : c == Corner::Voice ? VOICE_KNOBS + MOODS : c == Corner::Scale ? SCALES + DRUM_KNOBS : 6;
+    count_ = c == Corner::Scenes ? 8 : c == Corner::Voice ? VOICE_KNOBS + MOODS : c == Corner::Scale ? SCALES + DRUM_KNOBS + 1 : 6;
     int cx, cy;
     cornerPoint(cx, cy);
     const float sx = cx ? -1.0f : 1.0f, sy = cy ? -1.0f : 1.0f;  // into the screen
@@ -211,10 +211,9 @@ private:
         for (int i = 0; i < VOICE_KNOBS; ++i) at(i, i < 3 ? 150.0f : 272.0f, 15.0f + 30.0f * (i % 3), i < 3 ? 30 : 32, true);
         for (int i = 0; i < MOODS; ++i) at(VOICE_KNOBS + i, 388.0f, 12.0f + 66.0f * i / (MOODS - 1), 22, false);
         return;
-      case Corner::Scale:  // the scales on the outer arc, the drums' knobs inside
+      case Corner::Scale:  // the scales on the outer arc, the drums' knobs and the melody's inside, three and three
         for (int i = 0; i < SCALES; ++i) at(i, 388.0f, 12.0f + 66.0f * i / (SCALES - 1), 28, false);
-        for (int i = 0; i < DRUM_KNOBS; ++i)
-          at(SCALES + i, i < 3 ? 150.0f : 272.0f, i < 3 ? 15.0f + 30.0f * i : 28.0f + 34.0f * (i - 3), i < 3 ? 30 : 32, true);
+        for (int i = 0; i <= DRUM_KNOBS; ++i) at(SCALES + i, i < 3 ? 150.0f : 272.0f, 15.0f + 30.0f * (i % 3), i < 3 ? 30 : 32, true);
         return;
       case Corner::Sound:  // three knobs round the corner, the buttons beyond
         for (int i = 0; i < SOUND_KNOBS; ++i) at(i, 172.0f, 15.0f + 30.0f * i, 34, true);

@@ -485,6 +485,7 @@ private:
           k = by(k);
           drumsDirty = true;
         }
+        if (knob == rings::MELODY_KNOB) in.melody = by(in.melody), drumsDirty = true;
         break;
       case rings::Corner::Sound: {
         const auto f = static_cast<rings::Sound>(knob);
@@ -808,8 +809,10 @@ private:
         values[f] = static_cast<int>(macros.now[f] * 100.0f + 0.5f), ticks[f] = static_cast<int>(macros.set[f] * 100.0f + 0.5f);
       values[living::MACROS] = static_cast<int>(macros.life * 100.0f + 0.5f);
     }
-    if (c == rings::Corner::Scale)
+    if (c == rings::Corner::Scale) {
       for (int k = 0; k < rings::DRUM_KNOBS; ++k) values[rings::SCALES + k] = static_cast<int>(in.drumKnob[k] * 100.0f + 0.5f);
+      values[rings::MELODY_KNOB] = static_cast<int>(in.melody * 100.0f + 0.5f);
+    }
     int current = -1;
     if (c == rings::Corner::Voice) current = in.moodIndex + rings::VOICE_KNOBS;
     if (c == rings::Corner::Scale) current = in.scaleIndex;
@@ -1047,9 +1050,9 @@ private:
       const int g = in.life.glow[i];
       int size = 0;
       uint16_t col = 0;
-      if (g && in.tileOf[i]) {  // a cluster's tile: a square's rim, still but for its pulse (filled as it strikes)
+      if (g && in.tileOf[i]) {  // a rhythm cell: a square's rim, still but for its pulse (filled as its cluster strikes)
         const int f = in.flash[i] >> 6;  // four steps: few redraws
-        const int k = static_cast<int>(static_cast<float>(7 + 2 * f + (in.tileWeight[i] >> 6)) * (dim ? 0.5f : 1.0f));
+        const int k = static_cast<int>(static_cast<float>(9 + 2 * f) * (dim ? 0.5f : 1.0f));
         col = colour565[in.life.hue[i] % instrument::MAX_DEGREES][Inst::bandOf(i / instrument::COLS)][k > 15 ? 15 : k];
         screen.want[i] = square(C - 4 + (f >= 2 ? 2 : 0), col) | (f >= 2 ? 0 : HOLLOW);
         continue;

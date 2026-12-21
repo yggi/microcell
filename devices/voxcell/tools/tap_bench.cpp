@@ -160,6 +160,7 @@ std::vector<Hit> runInstrument(const Take& t, int last, uint32_t to, float* bpm)
   in.begin(1, 0);
   in.percussion = false;
   in.drumKnob[4] = 0;  // evolve: none, the loop as played
+  in.frozen = true;    // the field still: a stopped part's rhythm cells stay where it was played (hits are scored by place)
   std::vector<Hit> heard;
   const uint32_t t0 = t.played[0].at - 200, stop = t.played[last].at;
   int next = 0;

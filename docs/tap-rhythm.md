@@ -44,7 +44,7 @@ Chance steps are the model's own (the pattern code prices them); euclid() is onl
 
 ## Measured
 
-`devices/voxcell/tools/tap_bench.cpp` plays twelve scripted takes to vox-cell's instrument as the device runs it (fingers landing, held 50 ms, lifting; TapRhythm inside; a part stopped plays on as a rhythm cluster's tiles) and to TapRhythm bare behind the smallest host, and stops the player after every tap in turn.
+`devices/voxcell/tools/tap_bench.cpp` plays twelve scripted takes to vox-cell's instrument as the device runs it (fingers landing, held 50 ms, lifting; TapRhythm inside; a part stopped plays on as a rhythm cluster, the field held still so its cells stay where it was played) and to TapRhythm bare behind the smallest host, and stops the player after every tap in turn.
 What each plays on over the next two loops (4 to 8 s) is scored against the pattern as written: F1 with hits matched within 60 ms on their channel.
 "Lock" is the tap from which every later stop plays on right (F1 at least 0.9; -1 never); "F1 mean" is over every stop after two loops.
 
