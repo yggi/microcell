@@ -221,7 +221,7 @@ std::string ref(const mc::cells::Ref& r) {
 
 std::string freeJson(const mc::cells::Free& f) {
   return "{\"key\":" + quote(f.key) + ",\"value\":" + num(f.value) + ",\"unit\":" + quote(f.unit) + ",\"lo\":" + num(f.lo) + ",\"hi\":" + num(f.hi) +
-         (f.played ? ",\"played\":true" : "") + "}";
+         (f.param.empty() ? "" : ",\"param\":" + quote(f.param)) + (f.played ? ",\"played\":true" : "") + "}";
 }
 
 std::string clock(const mc::cells::Step& st) {
@@ -398,7 +398,9 @@ std::string event(const mc::cells::plan::Note& n) {
   for (const auto& b : n.bends) bends += std::string(bends.empty() ? "" : ",") + "{\"at\":" + num(b.at) + ",\"cents\":" + num(b.cents) + (b.ramp ? ",\"ramp\":true" : "") + "}";
   std::string o = "{\"at\":" + num(n.at) + ",\"dur\":" + num(n.dur) + ",\"voice\":" + quote(n.voice) + ",\"freq\":" + num(n.freq) + ",\"bends\":[" + bends + "]";
   if (n.hasValue) o += ",\"value\":" + num(n.value);
-  o += ",\"gains\":[" + num(n.gains[0]) + "," + num(n.gains[1]) + "],\"levels\":[{\"at\":" + num(n.at) + ",\"level\":" + num(n.level) + "}]";
+  o += ",\"gains\":[" + num(n.gains[0]) + "," + num(n.gains[1]) + "],\"levels\":[{\"at\":" + num(n.at) + ",\"level\":" + num(n.level) + "}";
+  for (const auto& l : n.levels) o += ",{\"at\":" + num(l.at) + ",\"level\":" + num(l.level) + (l.ramp ? ",\"ramp\":true" : "") + "}";
+  o += "]";
   if (n.hasEnv) o += ",\"env\":{" + adsr(n.env) + "}";
   if (!n.instrument.empty()) o += ",\"instrument\":" + quote(n.instrument);
   if (!n.params.empty() || !n.moves.empty()) {

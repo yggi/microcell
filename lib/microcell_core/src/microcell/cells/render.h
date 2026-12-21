@@ -247,6 +247,12 @@ class Auto {
     for (const Event& e : events_)
       if (e.at > from && e.at < to) f(e.at);
   }
+  // Each glide to a target (kind Target) that starts in (from, to): its start and its time constant.
+  template <typename F>
+  void glidesIn(double from, double to, F f) const {
+    for (const Event& e : events_)
+      if (e.kind == Target && e.at > from && e.at < to) f(e.at, e.tau);
+  }
 
   // Where its reading stands (at() moves it on), to read ahead and come back: all a copy of it would keep apart
   struct Cursor {
@@ -905,9 +911,15 @@ class Synth {
       n.cents->push({e.at, 0, Auto::Set});
       for (const Pressed::Bend& b : e.bends) n.cents->push({b.at, b.cents, b.ramp ? Auto::Lin : Auto::Set});
     }
-    if (e.level != 1) {
+    if (e.level != 1 || !e.levels.empty()) {
       n.level = std::make_unique<Auto>(1);
       n.level->push({e.at, e.level, Auto::Set});
+      // (each later one ramped to, or glided to over 4 ms: render.ts lvl)
+      for (const Pressed::Level& l : e.levels) {
+        Auto::Event x{l.at, l.level, l.ramp ? Auto::Lin : Auto::Target};
+        if (!l.ramp) x.tau = 0.004;
+        n.level->push(x);
+      }
     }
     // (as render.ts does, the index is laid over the note's whole sound, release rings included: its hold is then
     // not where a key's let-go looks for it, so a held key's index holds through the release)
@@ -1442,7 +1454,17 @@ class Synth {
     const double inf = std::numeric_limits<double>::infinity();
     if (n.semis) n.semis->eventsIn(-inf, inf, add);
     if (n.cents) n.cents->eventsIn(-inf, inf, add);
-    if (n.level) n.level->eventsIn(-inf, inf, add);
+    if (n.level) {
+      n.level->eventsIn(-inf, inf, add);
+      // (a glide to a level, e^-x, drawn straight between corners close where it bends most: each span short enough
+      // that its chord is within ~-70 dB of the curve, h^2/8 e^-x <= 3e-4, till it has settled, 10 of its lengths)
+      n.level->glidesIn(-inf, inf, [&](double at, double tau) {
+        for (double x = 0; x < 10;) {
+          x += std::max(0.049 * std::exp(x / 2), 1 / (tau * rate_));
+          add(at + x * tau);
+        }
+      });
+    }
     std::sort(n.corners.begin(), n.corners.end());
     // (its release cut where it has fallen ~73 dB, 2.8 of its lengths, not cells' 4: inaudible, a third less to play)
     n.lastFrame = static_cast<long>(std::ceil(std::min(n.end, n.gateEnd + n.env.release * FAST_TAIL + 0.05) * rate_));

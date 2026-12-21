@@ -66,6 +66,13 @@ struct Pressed {
     bool ramp = false;
   };
   std::vector<Bend> bends;
+  // Its level after its start, where a level line steps under it (realize.ts levels past the first): each set where
+  // it falls (a 4 ms glide, render.ts), or ramped to from the one before
+  struct Level {
+    double at = 0, level = 1;
+    bool ramp = false;
+  };
+  std::vector<Level> levels;
   std::vector<std::pair<std::string, Track>> params;
   const Track* param(const std::string& key) const {
     for (const auto& [k, t] : params)

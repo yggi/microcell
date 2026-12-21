@@ -128,6 +128,21 @@ const std::vector<uint8_t> NESTED = {
     0x96, 0x36, 0x08, 0x30, 0x0a, 0x35, 0x09, 0x01, 0xbe, 0x58, 0xe5, 0x5a, 0xa4, 0xb8, 0x03, 0x59, 0x3f, 0x01, 0xbf, 0x56, 0xd7,
     0xad, 0xa8, 0x01, 0xad, 0x28, 0x01, 0x01, 0xc0, 0x56, 0xeb, 0x06, 0xbd, 0x8b, 0x3e, 0x07};
 
+// &h step=2 0 2@2 4
+// &i map=amp step=2 1 .5 .8 .6
+// &k s=sine loop=440 env=&e
+// &e map=adsr 0 .1 .5 .1
+// &g off step=2 7
+// &o play=&h level=&i*.5 [&k]
+// &r map=sample [&o, &g * &k]
+const std::vector<uint8_t> GATED = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0xff, 0xfe, 0xad, 0xf3, 0x05, 0x01, 0x00, 0x07, 0x01, 0x68, 0x01, 0x69, 0x01, 0x6b, 0x01, 0x65,
+    0x01, 0x67, 0x01, 0x6f, 0x01, 0x72, 0x01, 0x03, 0x6f, 0x66, 0x66, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd, 0x55, 0xaf, 0xad, 0x2f,
+    0x0f, 0xaf, 0x31, 0x01, 0xbe, 0x56, 0xf7, 0x55, 0xaf, 0xae, 0xa8, 0x05, 0xa8, 0x08, 0x28, 0x06, 0x01, 0xbf, 0x58, 0xe5, 0x5a,
+    0xa4, 0xb8, 0x03, 0x59, 0x40, 0x01, 0xc0, 0x56, 0xd7, 0xad, 0xa8, 0x01, 0xa8, 0x05, 0x28, 0x01, 0x01, 0xc1, 0xa3, 0x00, 0x55,
+    0xaf, 0x34, 0x01, 0xc2, 0x22, 0x50, 0xbd, 0x22, 0x55, 0x3e, 0x0b, 0xa8, 0x05, 0x06, 0x3f, 0x07, 0x01, 0xc3, 0x56, 0xeb, 0x06,
+    0x42, 0x8a, 0xc1, 0x8b, 0x3f, 0x07};
+
 void test_a_line_on_a_voice_through_a_card() {
   bytecode::Bytecode b;
   Parser p;
@@ -256,6 +271,35 @@ void test_steps_within_steps_and_laps_held_short() {
     TEST_ASSERT_TRUE(near(n[i].at, at[i]) && near(n[i].dur, dur[i]) && near(n[i].freq, 440 * std::exp2(semis[i] / 12)));
 }
 
+void test_a_gate_its_level_moving_under_a_held_note_and_a_line_switched_off() {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE_MESSAGE(lay(GATED, b, p, pl), pl.error().c_str());
+  // as cells lays it: the gate's line through &o at its level (.5 a gain, &i its levels), the held 2@2 moved by &i
+  // under it; &g off, laid and marked, not heard
+  const auto n = sorted(pl.between(0, 1.9));
+  TEST_ASSERT_EQUAL(7, n.size());
+  int gated = 0, off = 0;
+  for (const auto& x : n) {
+    if (x.off) {
+      off++;
+      TEST_ASSERT_TRUE(near(x.freq, 659.255114) && x.instrument.empty());
+      continue;
+    }
+    gated++;
+    TEST_ASSERT_EQUAL_STRING("o", x.instrument.c_str());
+    TEST_ASSERT_TRUE(near(x.gains[0], .5));
+    if (near(x.at, .5)) {
+      TEST_ASSERT_TRUE(near(x.dur, 1) && near(x.level, .5));
+      TEST_ASSERT_EQUAL(1, x.levels.size());
+      TEST_ASSERT_TRUE(near(x.levels[0].at, 1) && near(x.levels[0].level, .8) && !x.levels[0].ramp);
+    } else TEST_ASSERT_EQUAL(0, x.levels.size());
+  }
+  TEST_ASSERT_EQUAL(3, gated);
+  TEST_ASSERT_EQUAL(4, off);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_line_on_a_voice_through_a_card);
@@ -268,5 +312,6 @@ int main() {
   RUN_TEST(test_a_parameter_moved_by_a_ramp);
   RUN_TEST(test_tables_that_turn_as_they_step);
   RUN_TEST(test_steps_within_steps_and_laps_held_short);
+  RUN_TEST(test_a_gate_its_level_moving_under_a_held_note_and_a_line_switched_off);
   return UNITY_END();
 }
