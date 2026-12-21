@@ -1,6 +1,6 @@
 // The planner, profile 1 (yggi/microcell#63). Every example of profile 1 or less in yggi/cells' native vectors is laid
 // and its 40 s of events compared with cells' own by tools/cells_vectors/run.sh; these are cores written out by
-// cells' `encode` at v0.38.0 (again at v0.40.0, and a third there), their notes as cells lays them (eventsOf, run there).
+// cells' `encode` at v0.38.0 (again at v0.40.0, and the later ones there), their notes as cells lays them (eventsOf, run there).
 #include <unity.h>
 #include <algorithm>
 #include <cmath>
@@ -44,6 +44,16 @@ const std::vector<uint8_t> MOVED = {
     0x01, 0x63, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd, 0xad, 0xaf, 0xb1, 0xb2, 0xb4, 0xb6, 0x38, 0x01, 0xbe, 0xad, 0x2f, 0x01,
     0xbf, 0x5c, 0xbd, 0x55, 0xb3, 0xbe, 0x3e, 0x11, 0xae, 0x3e, 0x02, 0x0d, 0x2f, 0x01, 0xc0, 0x58, 0xe5, 0x5a, 0x24, 0xb8, 0x03,
     0x01, 0xc1, 0x56, 0xeb, 0x06, 0xbf, 0x8b, 0x40, 0x07};
+
+// &j map=ratios 1 9/8 5/4 3/2 2
+// &a over=&j step=4 0 1 4 5
+// &v s=sine loop=200
+// &c map=sample [&a * &v] [&a * &v * .5]
+const std::vector<uint8_t> RATIOS = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0xff, 0xfe, 0xad, 0xf3, 0x05, 0x01, 0x00, 0x04, 0x01, 0x6a, 0x01, 0x61, 0x01, 0x76, 0x01, 0x63,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd, 0x56, 0xa1, 0xf8, 0x01, 0xae, 0x36, 0x0e, 0xb5, 0x32, 0x0e, 0xb1, 0x30, 0x0e, 0xaf,
+    0x2f, 0x01, 0xbe, 0x5c, 0xbd, 0x55, 0xb1, 0xad, 0xae, 0xb1, 0x32, 0x01, 0xbf, 0x58, 0xe5, 0x5a, 0x24, 0xc8, 0x01, 0x01, 0xc0,
+    0x56, 0xeb, 0x06, 0xbe, 0x8b, 0x3f, 0x87, 0x06, 0xbe, 0x8b, 0xbf, 0x8b, 0x28, 0x05, 0x07};
 
 bool lay(const std::vector<uint8_t>& bytes, bytecode::Bytecode& b, Parser& p, plan::Planner& pl) {
   return b.read(bytes.data(), bytes.size()) && p.parse(b) && pl.lay(p.cells);
@@ -108,11 +118,24 @@ void test_a_reference_moved_by_degrees_and_by_semitones() {
   for (int i = 0; i < 6; i++) TEST_ASSERT_TRUE(near(n[i].at, i / 6.0) && near(n[i].freq, freq[i]));
 }
 
+void test_a_grid_of_ratios_and_a_card_of_two_sides() {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE_MESSAGE(lay(RATIOS, b, p, pl), pl.error().c_str());
+  // positions on the grid: its ratios a lap, the period (2) a lap up; the card's first step left, its second right
+  const auto n = sorted(pl.between(0, 1));
+  const double freq[4] = {200, 225, 400, 450};
+  TEST_ASSERT_EQUAL(4, n.size());
+  for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE(near(n[i].freq, freq[i]) && near(n[i].gains[0], 1) && near(n[i].gains[1], 0.5));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_line_on_a_voice_through_a_card);
   RUN_TEST(test_a_section_counts_from_its_start);
   RUN_TEST(test_windows_lay_what_the_whole_lays);
   RUN_TEST(test_a_reference_moved_by_degrees_and_by_semitones);
+  RUN_TEST(test_a_grid_of_ratios_and_a_card_of_two_sides);
   return UNITY_END();
 }

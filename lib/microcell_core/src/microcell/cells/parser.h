@@ -147,6 +147,7 @@ struct Cell {
   int midiPort = 0, midiChannel = 0;
   bool isLambda = false;
   std::string lambda;  // an unnamed cell's body as written
+  std::string tags;    // `tags="bass, x"`: its clusters in the graph, as written; it plays nothing
 
   const Value* param(const std::string& key) const {
     for (const auto& [k, v] : params)
@@ -365,6 +366,12 @@ class Parser {
     std::vector<std::pair<std::string, double>> adsr;  // an envelope's slots by name, as their values
     std::vector<std::pair<std::string, double>> axes;  // a style's axes by name
     bool ramp = false;
+    struct Restore {
+      bool& f;
+      bool was;
+      ~Restore() { f = was; }
+    } restore{fractions_, fractions_};
+    fractions_ = false;
     while (ok() && !done()) {
       const At* a = peek();
       std::string key;
@@ -460,12 +467,13 @@ class Parser {
     }
     if (key == "map") {
       const At* a = peek();
-      if (!a || a->t->kind != Token::Word || !among(a->spelled, {"adsr", "style", "lin", "amp", "sample", "midi"})) {
+      if (!a || a->t->kind != Token::Word || !among(a->spelled, {"adsr", "style", "lin", "amp", "sample", "midi", "ratios"})) {
         fail("map=" + (a ? a->spelled : std::string()) + " is not profile 1");
         return;
       }
       c.map = a->spelled;
       i_++;
+      if (c.map == "ratios") fractions_ = true;
       if (c.map == "midi") {
         // map=midi, map=midi(10): a channel, port 1; map=midi(10, 2): channel 10 on output slot 2
         c.midiPort = 1;
@@ -513,7 +521,15 @@ class Parser {
       c.seed = static_cast<long>(v);
       return;
     }
-    if (among(key, {"shift", "stride", "base", "show", "label", "tags", "helix", "chance", "size", "style", "about",
+    if (key == "tags") {
+      const At* t = peek();
+      if (!t || t->t->kind != Token::Text) { fail("tags= takes a text, tags=\"bass\""); return; }
+      c.tags = t->spelled;
+      if (c.tags.size() >= 2 && c.tags.front() == '"') c.tags = c.tags.substr(1, c.tags.size() - 2);
+      i_++;
+      return;
+    }
+    if (among(key, {"shift", "stride", "base", "show", "label", "helix", "chance", "size", "style", "about",
                     "swing", "bend", "legato", "level", "play", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 1 yet");
       return;
@@ -746,6 +762,14 @@ class Parser {
     double v;
     if (number(&v)) {
       at->kind = Atom::Note;
+      // (in a grid of ratios, `9/8`: a fraction, its value 1.125)
+      double d;
+      if (fractions_ && isMark(peek(), "/") && touching(&line_->tokens[i_ - 1], peek()) && isNumber(peek(1)) && touching(peek(), peek(1))) {
+        i_++;
+        number(&d);
+        if (d == 0) { fail("a fraction n/d: d not 0"); return false; }
+        v /= d;
+      }
       at->value = v;
       // its accidentals, written against it: # or s up, b or f down (`4####`, `6s`)
       while (peek() && touching(&line_->tokens[i_ - 1], peek())) {
@@ -1069,6 +1093,7 @@ class Parser {
   const Line* line_ = nullptr;
   size_t i_ = 0, end_ = 0;
   int groups_ = 0;  // (groups open in the term being read)
+  bool fractions_ = false;  // (the braid being read is a grid of ratios: `9/8` a fraction there)
   std::vector<Cell> lambdas_;
   std::string error_;
 };
