@@ -19,6 +19,7 @@
 #include <microcell/midi.h>
 #include <microcell/out/audio_i2s.h>
 #include <microcell/rt/governor.h>
+#include <microcell/rt/memory.h>
 #include <microcell/rt/meter.h>
 #include <microcell/rt/parts.h>
 #include <cctype>
@@ -60,6 +61,7 @@ struct Play {
   Engine::Meter sound{"sound", 1333, now};
   mc::rt::Meter<4> loopTime{"screen", 16667, now};
   mc::rt::Governor gov;
+  TaskHandle_t soundTask = nullptr;
   int secControl = -1, secWait = -1, secPcm = -1, secTouch = -1, secField = -1, secDraw = -1;
   // what the loop leaves out (the parts: main.cpp): drawing, and the field (its generations and gestures)
   volatile bool drawOn = true, fieldOn = true;
@@ -136,6 +138,10 @@ struct Play {
     engine->beginPads();
     if (prefs) engine->setVoiceNotes(prefs->getUChar("voice", 4));
     sound.setWindow(188);  // a quarter of a second
+    // a block of 4 ms or more (three blocks' time) kept section by section, with the allocations made on core 1 in it
+    sound.setStall(4000);
+    sound.setCounter("allocations", mc::rt::memory::core1Events);
+    loopTime.setStall(100000);
     secControl = sound.add("control"), secPcm = sound.add("pcm"), secWait = sound.add("wait");
     engine->useMeter(sound);
     secTouch = loopTime.add("touch"), secField = loopTime.add("field"), secDraw = loopTime.add("draw");
@@ -151,7 +157,7 @@ struct Play {
     gov.add("voice", [this](bool s) { return engine->shedVoiceNote(s, 0); });
     publish();
     if (!out.begin(48000, board::I2S_BCK, board::I2S_WS, board::I2S_DOUT, BLOCK, 8)) return false;
-    xTaskCreatePinnedToCore(task, "sound", 16384, this, configMAX_PRIORITIES - 2, nullptr, 1);
+    xTaskCreatePinnedToCore(task, "sound", 16384, this, configMAX_PRIORITIES - 2, &soundTask, 1);
     return true;
   }
 

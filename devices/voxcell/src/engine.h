@@ -119,8 +119,7 @@ public:
   // How many of the loudest targets the voice plays (0: the pads alone): its cost on the S3 grows with it
   void setVoiceNotes(int n) {
     voiceNotes = n < 0 ? 0 : n > MAX_NOTES ? MAX_NOTES : n;
-    for (int s = voiceNotes; s < MAX_NOTES; ++s) letGo(s);
-    if (voiceReady) set(last);  // (more notes pressed now, not at the next targets: a held chord has none)
+    if (voiceReady) set(last);  // (pressed and let go from now, one at a time, not at the next targets: a held chord has none)
   }
   int notesOfVoice() const { return voiceNotes; }
   bool hasVoice() const { return voiceReady; }
@@ -157,37 +156,37 @@ public:
   // VRATE, upsampled, into the reverb; each part timed where a meter is given (useMeter), each skipped where off
   void render(float* out, size_t n) {
     using Scope = Meter::Scope;
-    if (pressWait > 0) --pressWait;
-    if (pressMore && pressWait == 0) {  // the next of the notes the voice waits to take
-      Scope s(*meter_, sec.press);
-      pressMore = false;
+    if (noteMore && noteWait == 0) {  // the next of the notes the voice waits to press or let go
+      Scope s(meter_, sec.press);
+      noteMore = false;
       set(last);
     }
     const size_t m = n / 2;
     float* half = pad.half;
     std::memset(half, 0, m * 2 * sizeof(float));
     if (on.pads) {
-      Scope s(*meter_, sec.pads);
+      Scope s(meter_, sec.pads);
       for (int v = 0; v < pad.count; ++v) pad.voice[v].render(half, m);
     }
     if (on.grains) {
-      Scope s(*meter_, sec.grains);
+      Scope s(meter_, sec.grains);
       grain.render(half, m);
       grain.pulse.render(half, m);
     }
     if (on.perc) {
-      Scope s(*meter_, sec.perc);
+      Scope s(meter_, sec.perc);
       drums.render(half, m);
     }
     if (voiceReady && on.voice) renderVoice(half, m);
     {
-      Scope s(*meter_, sec.up);
+      Scope s(meter_, sec.up);
       pad.up.process(half, out, m);
     }
     if (on.reverb) {
-      Scope s(*meter_, sec.reverb);
+      Scope s(meter_, sec.reverb);
       pad.reverb.process(out, n);
     }
+    if (noteWait > 0) --noteWait;  // (at the end: an event the loop's hand-off made this block counts as this block's)
   }
 
   // The engine's parts, each on or off (the host's Parts: rt/parts.h); a part off costs nothing and sounds nothing
@@ -200,8 +199,8 @@ public:
   using Meter = mc::rt::Meter<16>;
   void useMeter(Meter& m) {
     meter_ = &m;
-    sec.press = m.add("press"), sec.pads = m.add("pads"), sec.grains = m.add("grains"), sec.perc = m.add("perc"), sec.voice = m.add("voice"), sec.turn = m.add("v.turn");
-    for (int l = 0; l < LAYERS; ++l) sec.layer[l] = m.add(LAYER_SECTIONS[l]);
+    sec.press = m.add("notes"), sec.pads = m.add("pads"), sec.grains = m.add("grains"), sec.perc = m.add("perc"), sec.voice = m.add("voice"), sec.turn = m.add("v.turn", sec.voice);
+    for (int l = 0; l < LAYERS; ++l) sec.layer[l] = m.add(LAYER_SECTIONS[l], sec.voice);
     sec.up = m.add("upsample"), sec.reverb = m.add("reverb");
     cells.clock = m.clock();
   }
@@ -214,8 +213,7 @@ public:
       const int now = effectiveNotes();
       if (now <= floor) return false;
       cap = now - 1;
-      for (int s = cap; s < MAX_NOTES; ++s) letGo(s);
-      set(last);  // the notes let go back on the pads
+      set(last);  // the note let go (from this block) back on the pads
       return true;
     }
     if (cap >= MAX_NOTES) return false;
@@ -262,17 +260,15 @@ private:
     int press = -1, pads = -1, grains = -1, perc = -1, voice = -1, turn = -1, layer[LAYERS] = {-1, -1, -1}, up = -1, reverb = -1;
   } sec;
   static constexpr const char* LAYER_SECTIONS[LAYERS] = {"v.body", "v.sub", "v.glass"};  // voice_cells::LAYERS' order
-  static Meter& untimed() {  // (no clock: its scopes cost a test of a null pointer)
-    static Meter m;
-    return m;
-  }
-  Meter* meter_ = &untimed();
+  Meter* meter_ = nullptr;  // (none: nothing timed)
   int cap = MAX_NOTES, tails = TAILS, thin = 0;
-  // A press costs about 1.5 ms on the S3 (cells' Synth::press: in double, from flash), more than a block's 1.33: eight
-  // at once (a chord, a new key) stalled the sound 12 ms and broke it up. So one press each PRESS_GAP blocks (5 ms).
-  static constexpr int PRESS_GAP = 4;
-  int pressWait = 0;
-  bool pressMore = false;
+  // A press costs 1.5 to 3.7 ms on the S3 (cells' Synth::press: in double, from flash, about 100 allocations), a release
+  // about 1.1 ms (about 50), more than a block's 1.33: eight at once (a chord, a new key, the voice let go of a chord)
+  // stalled the sound 9 to 12 ms and broke it up. So one press each PRESS_GAP blocks (5 ms), a release each block; the
+  // notes waiting meanwhile sound on the pads, or a block or two longer on the voice.
+  static constexpr int PRESS_GAP = 4, RELEASE_GAP = 1;
+  int noteWait = 0;
+  bool noteMore = false;
   instrument::Target last[instrument::VOICES];  // the targets set last (a shed or given-back note sets them again)
   uint32_t struck = 0;
   struct Slot {
@@ -325,18 +321,17 @@ private:
   // The loudest targets on the voice: a slot keeps its target while it sounds at its pitch; a free slot takes the
   // loudest target left over VOICE_ON
   void voice(const instrument::Target* t) {
-    if (hasMood && moodNow.level < 0.05f) {  // a mood without the pads (rain): nor the voice
-      for (int s = 0; s < MAX_NOTES; ++s) letGo(s);
-      return;
-    }
     bool taken[instrument::VOICES] = {};
-    const int notes = effectiveNotes();
-    for (int s = 0; s < notes; ++s) {
+    // (a mood without the pads, rain: nor the voice)
+    const int notes = hasMood && moodNow.level < 0.05f ? 0 : effectiveNotes();
+    // every slot let go of its note where it's no longer wanted (or past `notes`): one each block at most
+    for (int s = 0; s < MAX_NOTES; ++s) {
       Slot& sl = slot[s];
       if (sl.target < 0) continue;
       const auto& tt = t[sl.target];
-      if (tt.note < 0 || tt.level < VOICE_OFF || tt.pitch != sl.pitch) letGo(s);
-      else taken[sl.target] = true;
+      if (s < notes && tt.note >= 0 && tt.level >= VOICE_OFF && tt.pitch == sl.pitch) taken[sl.target] = true;
+      else if (noteWait > 0) taken[sl.target] = true, noteMore = true;  // (held a block or two longer: one event a block)
+      else letGo(s), noteWait = RELEASE_GAP;
     }
     for (int s = 0; s < notes; ++s) {
       if (slot[s].target >= 0) continue;
@@ -344,13 +339,13 @@ private:
       for (int v = 0; v < instrument::VOICES; ++v)
         if (!taken[v] && t[v].note >= 0 && t[v].level >= VOICE_ON && (best < 0 || t[v].level > t[best].level)) best = v;
       if (best < 0) break;
-      if (pressWait > 0) {  // (one press each PRESS_GAP blocks: the rest wait on the pads, then render() comes back)
-        pressMore = true;
+      if (noteWait > 0) {  // (one press each PRESS_GAP blocks: the rest wait on the pads, then render() comes back)
+        noteMore = true;
         break;
       }
       taken[best] = true;
       pressSlot(s, best, t[best]);
-      pressWait = PRESS_GAP;
+      noteWait = PRESS_GAP;
     }
     // (tails beyond TAILS faded out quickly: a key's change moves every note at once, and each tail rings 5 s)
     cells.choke(static_cast<size_t>(notes + tails));
@@ -358,12 +353,14 @@ private:
 
   // m frames of the voice at VRATE, mono, onto both channels of `half`
   VOX_HOT void renderVoice(float* __restrict half, size_t m) {
-    Meter::Scope timed(*meter_, sec.voice);
+    Meter::Scope timed(meter_, sec.voice);
     const float share[LAYERS] = {BODY, SUB * macro.weight, GLASS * glowGain()};
     for (int l = 0; l < LAYERS; ++l) cells.mix(l, share[l] * VOICE_GAIN);
     cells.render(sum, m);
-    for (int l = 0; l < LAYERS; ++l) meter_->record(sec.layer[l], cells.layerUs[l]);
-    meter_->record(sec.turn, cells.turnUs);
+    if (meter_) {
+      for (int l = 0; l < LAYERS; ++l) meter_->record(sec.layer[l], cells.layerUs[l]);
+      meter_->record(sec.turn, cells.turnUs);
+    }
     const float d = drive();
     if (d > 0) {  // grit: a soft clip, x (1 + d) / (1 + d |x|), its quiet gain (1 + d)^0.2
       const float pre = 1.0f + d, post = std::pow(pre, -0.8f) / (1.0f + d / 7.0f);  // (and the body's resonance, louder, evened)

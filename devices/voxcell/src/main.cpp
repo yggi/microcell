@@ -19,6 +19,7 @@
 
 #include <microcell/ota/tag.h>
 #include <microcell/rt/console.h>
+#include <microcell/rt/memory.h>
 #include <microcell/rt/parts.h>
 #include <microcell/rt/probe.h>
 #include <microcell/rt/report.h>
@@ -31,6 +32,7 @@
 #endif
 
 MC_IMAGE_TAG("voxcell");
+MC_RT_COUNT_ALLOCATIONS()
 
 namespace {
 
@@ -55,6 +57,14 @@ mc::rt::Console console("voxcell", printLine);
 mc::rt::Parts parts;
 mc::rt::Probe probe(console);
 volatile bool touchOn = true;
+TaskHandle_t loopTask = nullptr;
+mc::rt::Memory memSeen, probeMem;  // the memory at the last "mem", and as a probe's span began
+bool memRead = false;
+
+mc::rt::Memory readMemory() {
+  const TaskHandle_t tasks[] = {player ? player->soundTask : nullptr, loopTask};
+  return mc::rt::memory::read(tasks, 2);
+}
 uint32_t keptPclk = 12000000;  // the pixel clock prefs keep ("pclk"); the parts' "scan" off lowers it
 static constexpr uint32_t SCAN_OFF_HZ = 2000000;
 
@@ -82,6 +92,11 @@ void printLoad() {
   takeReports(s, f);
   mc::rt::printReport(console, s);
   mc::rt::printReport(console, f);
+  const mc::rt::Memory m = readMemory();
+  console.printf("memory: internal %lu B free (at least %lu, largest block %lu), psram %lu B free; stalls: %lu (stalls lists them)",
+                 static_cast<unsigned long>(m.internal.freeB), static_cast<unsigned long>(m.internal.minFreeB),
+                 static_cast<unsigned long>(m.internal.largestB), static_cast<unsigned long>(m.psram.freeB),
+                 static_cast<unsigned long>(player->sound.stallCount()));
   mc::rt::printGovernor(console, player->gov);
   char l[160];
   parts.describe(l, sizeof(l));
@@ -124,6 +139,11 @@ const mc::rt::Probe::Step GOVERNOR_STEPS[] = {
     {"overload", "fix 12; notes 8"},
     {"calm again", "fix 4; notes 4"},
 };
+const mc::rt::Probe::Step MEMORY_STEPS[] = {
+    {"field", "fix 0; notes kept"}, {"12 notes", "fix 12; notes 8"}, {"field 2", "fix 0; notes kept"}, {"12 notes 2", "fix 12; notes 8"},
+    {"field 3", "fix 0; notes kept"}, {"12 notes 3", "fix 12; notes 8"}, {"field 4", "fix 0; notes kept"}, {"12 notes 4", "fix 12; notes 8"},
+    {"field 5", "fix 0; notes kept"},
+};
 constexpr const char* TEARDOWN = "on all; scan kept; fix 0; notes kept; gov auto";
 
 void addProbes() {
@@ -133,10 +153,13 @@ void addProbes() {
   probe.columns[3] = "shed";
   probe.columns[4] = "underruns";
   probe.columns[5] = "draw";
-  probe.columnCount = 6;
+  probe.columns[6] = "int KB";
+  probe.columns[7] = "c1 alloc/s";
+  probe.columnCount = 8;
   probe.start = [] {
     mc::rt::Report s, f;
     takeReports(s, f);
+    probeMem = readMemory();
   };
   probe.finish = [](const char*, float* v) {
     mc::rt::Report s, f;
@@ -149,6 +172,10 @@ void addProbes() {
     v[4] = static_cast<float>(s.underruns);
     const int draw = f.find("draw");
     v[5] = draw >= 0 && f.section[draw].count ? static_cast<float>(f.section[draw].sumUs / f.section[draw].count) : 0;
+    const mc::rt::Memory m = readMemory();
+    v[6] = static_cast<float>(m.internal.freeB) / 1024.0f;
+    const float secs = static_cast<float>(m.atUs - probeMem.atUs) / 1e6f;
+    v[7] = secs > 0 ? static_cast<float>(m.core[1].allocs - probeMem.core[1].allocs) / secs : 0;
   };
   probe.plan({"parts", "each part alone, then added up to the whole device (fixture: 4 notes)", "gov hold; fix 4; notes 4", TEARDOWN,
               PARTS_STEPS, sizeof(PARTS_STEPS) / sizeof(PARTS_STEPS[0])});
@@ -159,6 +186,8 @@ void addProbes() {
               sizeof(SCAN_STEPS) / sizeof(SCAN_STEPS[0])});
   probe.plan({"governor", "the governor on its own through an overload: 12 notes, 8 on the voice, the whole device (probe governor 2000 12000)",
               "gov reset; gov auto; on all", TEARDOWN, GOVERNOR_STEPS, sizeof(GOVERNOR_STEPS) / sizeof(GOVERNOR_STEPS[0])});
+  probe.plan({"memory", "the field and 12 notes in turn, five times: whether internal RAM comes back (a leak) or holds (the governor held)",
+              "gov hold; on all", TEARDOWN, MEMORY_STEPS, sizeof(MEMORY_STEPS) / sizeof(MEMORY_STEPS[0])});
   probe.attach();
 }
 
@@ -178,6 +207,15 @@ void addParts() {
 }
 
 void addCommands() {
+  console.add("mem", "", "the heaps, what each core allocated and kept since the last mem, the tasks' stacks", [](const mc::rt::Console::Args&) {
+    const mc::rt::Memory m = readMemory();
+    mc::rt::printMemory(console, m, memRead ? &memSeen : nullptr);
+    memSeen = m, memRead = true;
+  });
+  console.add("stalls", "", "the sound's last stalls (blocks of 4 ms or more), section by section", [](const mc::rt::Console::Args&) {
+    mc::rt::printStalls(console, player->sound);
+    mc::rt::printStalls(console, player->loopTime);
+  });
   console.add("load", "", "the sound's and the screen's load since the last load, the governor, the parts", [](const mc::rt::Console::Args&) { printLoad(); });
   console.add("vol", "N", "the volume, 0-100 (kept)", [](const mc::rt::Console::Args& a) {
     long v;
@@ -270,6 +308,7 @@ void setup() {
   display.fillScreen(pal::BG);
   board::backlight(1023);
   touch.begin(Wire, board::TOUCH_SDA, board::TOUCH_SCL);
+  loopTask = xTaskGetCurrentTaskHandle();
   if (!prefs.getBool("test", false)) {
     // in internal RAM: the I2S driver refuses a callback context in PSRAM (CONFIG_I2S_ISR_IRAM_SAFE),
     // and a plain new of anything over 4 KB lands there (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL)

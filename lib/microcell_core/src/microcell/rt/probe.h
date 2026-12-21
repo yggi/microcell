@@ -21,7 +21,7 @@ namespace mc::rt {
 
 class Probe {
 public:
-  static constexpr int MAX_PLANS = 8, MAX_STEPS = 32, MAX_COLUMNS = 6;
+  static constexpr int MAX_PLANS = 8, MAX_STEPS = 32, MAX_COLUMNS = 8;
   struct Step {
     const char* label;
     const char* commands;  // console commands, ';' between them ("" for none)
