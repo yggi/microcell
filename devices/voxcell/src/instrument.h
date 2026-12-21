@@ -10,6 +10,8 @@
 #include "perc.h"
 #include <microcell/rhythm/tap_rhythm.h>
 
+#include "room.h"
+
 // vox-cell, the instrument: a 24 x 24 field of the coloured Game of Life that is its score. A cell's
 // colour is a degree of the scale (its pitch class), its row band a register, its column a place
 // in the stereo field, its age how bright it sounds. Each generation the living cells are counted
@@ -53,7 +55,7 @@ struct Mood {
   grains::Kind kind;  // what they ring like (a pluck in the lower two bands where it is Bell: see births())
   float shimmer;      // the reverb's octave-up feedback
   float pulse;        // the breath's thump at its loudest, 0 to 1
-  bool carve;         // a rule that settles into a still maze: a hold digs round the finger, a spawn blasts a hole
+  bool carve;         // a rule that settles into a still maze: a spawn blasts a hole for its glider
 };
 static constexpr uint16_t B(int a, int b = -1, int c = -1, int d = -1, int e = -1) {
   return static_cast<uint16_t>((a >= 0 ? 1u << a : 0) | (b >= 0 ? 1u << b : 0) | (c >= 0 ? 1u << c : 0) | (d >= 0 ? 1u << d : 0) |
@@ -110,16 +112,16 @@ struct Events {
 };
 
 // What a gesture just did, for the device to say on screen
-enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw, Clear, Drums, Seed, Draw, Mute, Unmute };
+enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw, Clear, Drums, Seed, Draw, Mute, Unmute, Levels };
 // Each one's gesture and its effect, as the screen and the README name them
 struct DidName {
   const char *gesture, *effect;
 };
 inline constexpr DidName DID_NAMES[] = {
-    {"", ""},           {"Double Tap", "Spawn"},  {"Hold", "Paint"},   {"Spread", "Tempo"},
+    {"", ""},           {"Hold", "Spawn"},        {"Hold", "Paint"},   {"Spread", "Tempo"},
     {"Twist", "Key"},   {"Swipe", "Exhale"},      {"Palm", "Freeze"},  {"Palm", "Thaw"},
-    {"Double Swipe", "Clear"}, {"Tap a Beat", "Drums"}, {"Tap", "Seed"}, {"Drag", "Draw"},
-    {"Hold", "Mute"},   {"Hold", "Unmute"},
+    {"Double Swipe", "Clear"}, {"Tap a Beat", "Drums"}, {"Tap", "Seed"}, {"Hold and Drag", "Draw"},
+    {"Two-Finger Hold", "Mute"}, {"Two-Finger Hold", "Unmute"}, {"Two-Finger Slide", "Levels"},
 };
 static constexpr int DIDS = sizeof(DID_NAMES) / sizeof(DID_NAMES[0]);
 
@@ -148,11 +150,11 @@ public:
   static constexpr int BREATH = 6;                 // generations a breath
   static constexpr int SWEEP = BREATH / 2;         // generations the scan line takes across the field
   static constexpr uint32_t TAP_MS = 350;          // a touch shorter than this that hardly moved is a tap
-  static constexpr uint32_t DOUBLE_TAP_MS = 450;   // a second tap landing this soon after the first lifted, this near: a glider
-  static constexpr int DOUBLE_TAP_SLOP = 64;
   static constexpr int TAP_SLOP = 20;              // pixels a tap may move (the GT911 reads a quick tap a little apart)
   static constexpr uint32_t HOLD_MS = 300;         // still this long: a hold
-  static constexpr uint32_t MUTE_MS = 450;         // held this long while drumming: its quadrant muted or unmuted
+  static constexpr uint32_t MUTE_MS = 500;         // two fingers held still this long: their quadrant muted or unmuted
+  static constexpr int SLIDE_PX = 24;              // two fingers moved together this far: a slide (the levels)
+  static constexpr float SLIDE_RANGE = 320;        // pixels of slide from silent to full
   static constexpr uint32_t FREEZE_MS = 1200;      // four fingers or more held this long freeze the field (a palm)
   static constexpr int PALM = 4;
   static constexpr int SWIPE = 80;                 // pixels three fingers travel to exhale
@@ -384,6 +386,10 @@ public:
   bool muted[4] = {};  // by quadrant (perc::Corner): a muted quadrant's loops are silent
   // The drums' knobs (rings::Drum), 0 to 1: level, tone (an octave either way), decay, snap (noise), evolve
   float drumKnob[5] = {0.5f, 0.5f, 0.5f, 0.5f, 0.3f};
+  // The melody's level (the field's pads, voice and grains, and its light), 0 to 1: a two-finger slide across; the
+  // drums' is drumKnob[0], a slide up and down. levelsVersion counts their changes by hand.
+  float melody = 1;
+  int levelsVersion = 0;
   // The corners' weights at (x, y): bilinear, eased so each quadrant is mostly its own corner
   static void cornerWeights(int x, int y, float (&w)[4]) {
     const auto ease = [](float t) {
@@ -434,8 +440,10 @@ private:
     int x0 = 0, y0 = 0, x = 0, y = 0, lastCell = -1;
     int hx = 0, hy = 0;     // where it began holding
     bool dragging = false;  // moved past the tap's slop
-    bool holding = false;   // held still, then perhaps moved: a living brush
-    bool muting = false;    // held while drumming: muted (or unmuted) its quadrant
+    bool holding = false;   // held still (its hit taken back): lifted there a glider, moved a drawing
+    bool flicked = false;   // moved before it held: nothing
+    int8_t part = -1;       // the part its landing struck (-1: none, or taken back), and whether that was live
+    bool partLive = false;
     uint8_t colour = 0;     // a degree
     uint8_t first = 0;      // its colour when it landed
     uint16_t size0 = 0;
@@ -461,18 +469,6 @@ private:
         if (life.state[i] && Life<COLS, ROWS>::next(rng) % restLeft == 0) life.state[i] = 0;
       --restLeft;
     }
-    // held fingers keep the cells under them alive (a plus of five in their colour)
-    for (auto& t : touches)
-      if (t.down && t.holding && !gesture) {
-        const int c = cellAt(t.x, t.y);
-        if (c < 0) continue;
-        static constexpr int PLUS[5][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        if (MOODS[moodIndex].carve)  // in a maze, the finger digs: the 5 x 5 round it (but its corners) cleared
-          for (int dy = -2; dy <= 2; ++dy)
-            for (int dx = -2; dx <= 2; ++dx)
-              if (std::abs(dx) + std::abs(dy) < 4) life.state[cellOf(c % COLS + dx, c / COLS + dy)] = 0;
-        for (auto& d : PLUS) set((c % COLS + d[0] + COLS) % COLS, (c / COLS + d[1] + ROWS) % ROWS, t.colour, false);
-      }
     for (int i = 0; i < CELLS; ++i)
       age[i] = !life.state[i] ? 0 : (before[i] == life.state[i] && age[i] < 255) ? age[i] + 1 : 0;
     counted(before);
@@ -584,9 +580,12 @@ private:
     }
   }
 
-  // The fingers. One finger alone taps, drags and holds; once a second lands, the contact is a
-  // gesture of the hand until every finger lifts: two pinch (the rate) and turn (the key), three or
-  // more swipe (the exhale), five held still freeze.
+  // The fingers. Every finger landing is a drum (struck at once, a tap to the rhythm); one alone that stays
+  // HOLD_MS is a hold instead (its hit taken back from the rhythm): lifted where it is, it spawns a glider, moved, it
+  // draws. A quick move is nothing. Once a second lands the contact is a gesture of the hand until every finger lifts:
+  // two held still mute their quadrant, slid together set the levels (melody across, drums up and down), pinched and
+  // turned the rate and the key; three or more swipe (the exhale), four held still freeze. Fingers struck together and
+  // lifted at once stay drums.
   bool fingers(const Finger* f, int n, uint32_t now) {
     bool any = false;
     const int was = downCount();
@@ -597,11 +596,11 @@ private:
       for (int i = 0; i < n; ++i)
         if (f[i].id == t.id) k = i;
       if (k < 0) {  // lifted
-        const bool quick = now - t.at < TAP_MS;
-        if (!gesture && !t.dragging && !t.holding && !t.muting && quick) any |= tap(t, now);
-        // fingers struck together and lifted at once are no hand's gesture (those move or stay): the rhythm's taps
-        else if (gesture && quick && !drumming && std::abs(t.x - t.x0) <= TAP_SLOP && std::abs(t.y - t.y0) <= TAP_SLOP)
-          any |= beat(t, now);
+        if (!gesture && t.holding && !t.dragging) {  // a hold let go where it was: a glider
+          glider(t.x0, t.y0, t.colour);
+          told(Did::Glider, t.x0, t.y0);
+          any = true;
+        }
         t.down = false;
         continue;
       }
@@ -611,41 +610,25 @@ private:
       }
       const int dx = f[k].x - t.x, dy = f[k].y - t.y;
       const bool far = std::abs(f[k].x - t.x0) > TAP_SLOP || std::abs(f[k].y - t.y0) > TAP_SLOP;
-      if (t.muting) {  // a hold that muted: nothing more until it lifts
-        t.x = f[k].x, t.y = f[k].y;
-        continue;
-      }
-      if (drumming && far) drumming = false;  // a drag: the field's again
-      if (drumming && now - t.at >= MUTE_MS) {  // a hold while drumming: its quadrant muted or unmuted
-        t.muting = true;
-        toggleMute(t.x0, t.y0);
+      if (!t.holding && far && !t.flicked) t.flicked = true, unstrike(t);  // moved before it held: no hit, nothing
+      if (!t.holding && !t.flicked && now - t.at >= HOLD_MS) {
+        t.holding = true, t.hx = f[k].x, t.hy = f[k].y;
+        unstrike(t);
         any = true;
-        continue;
       }
-      if (!drumming && !t.holding && !t.dragging && !far && now - t.at >= HOLD_MS) {
-        t.holding = true, t.hx = f[k].x, t.hy = f[k].y, told(Did::Brush, f[k].x, f[k].y);
+      if (t.holding && far && !t.dragging) {  // a hold moved: drawing, from where it held
+        t.dragging = true, told(Did::Draw, f[k].x, f[k].y);
+        any |= stroke(t, t.x0, t.y0);
+      }
+      if (t.dragging && (dx || dy)) {
         any |= stroke(t, f[k].x, f[k].y);
-      }
-      if (!t.holding && !t.dragging && far) t.dragging = true, told(Did::Draw, f[k].x, f[k].y);
-      if (t.holding) {
-        // a held finger moved up or down steps its colour, a scale step a cell of travel
-        const int steps = (t.hy - f[k].y) / CELL;
-        const uint8_t c = static_cast<uint8_t>(((t.colour0() + steps) % scale.count + scale.count) % scale.count);
-        if (c != t.colour) t.colour = c, any = true;
-        const float p = pressureOf(t, f[k].size);
-        if (std::fabs(p - t.pressure) > 0.05f) t.pressure = p, any = true;
-      }
-      if ((t.dragging || t.holding) && (dx || dy)) {
-        any |= stroke(t, f[k].x, f[k].y);
-        if (t.dragging) {
-          const float speed = std::sqrt(static_cast<float>(dx * dx + dy * dy));  // pixels a loop
-          sparkle = std::fmin(1.0f, sparkle + speed / 400.0f);
-          hurry = std::fmin(1.0f, hurry + speed / 600.0f);
-        }
+        const float speed = std::sqrt(static_cast<float>(dx * dx + dy * dy));  // pixels a loop
+        sparkle = std::fmin(1.0f, sparkle + speed / 400.0f);
+        hurry = std::fmin(1.0f, hurry + speed / 600.0f);
       }
       t.x = f[k].x, t.y = f[k].y;
     }
-    // new fingers
+    // new fingers: each a drum
     for (int i = 0; i < n; ++i) {
       bool known = false;
       for (auto& t : touches) known |= t.down && t.id == f[i].id;
@@ -658,15 +641,21 @@ private:
           t.size0 = f[i].size;
           t.colour = colourNear(t.x, t.y);
           t.first = t.colour;
-          if (drumming) drum(t.x0, t.y0, t.colour, now), any = true;
+          drum(t, now);
+          any = true;
           break;
         }
     }
     const int count = downCount();
-    if (count >= 2 && !gesture && !gestureDone && !drumming) startGesture(count, now);
+    if (count >= 2 && !gesture && !gestureDone) startGesture(count, now);
     if (gesture) any |= handGesture(count, was, now);
     if (count == 0) gesture = gestureDone = false;  // every finger up: the next contact starts afresh
     return any;
+  }
+  // Every finger down: its hit taken back (the hand's gesture it turned out to be)
+  void unstrikeAll() {
+    for (auto& t : touches)
+      if (t.down) unstrike(t);
   }
 
   int downCount() const {
@@ -683,80 +672,17 @@ private:
     return k < 0 ? 0 : k > 1 ? 1 : k;
   }
 
-  bool tap(const Touch& t, uint32_t now) {
-    if (drumming) return false;  // struck as it landed
-    remember(t);
-    if (beat(t, now)) return true;
-    const bool twice = lastTapAt && t.at - lastTapAt < DOUBLE_TAP_MS && std::abs(t.x0 - lastTapX) < DOUBLE_TAP_SLOP &&
-                       std::abs(t.y0 - lastTapY) < DOUBLE_TAP_SLOP;
-    tapX = t.x0, tapY = t.y0, tapColour = t.colour, ++tapVersion;
-    if (twice) {
-      glider(t.x0, t.y0, t.colour);
-      lastTapAt = 0;
-      told(Did::Glider, t.x0, t.y0);
-    } else {
-      plant(t.x0, t.y0, t.colour);
-      lastTapAt = now, lastTapX = t.x0, lastTapY = t.y0;
-      told(Did::Seed, t.x0, t.y0);
-    }
-    return true;
-  }
-
-  // Every tap is the rhythm's too: once they are evidently one, the drums (true when they start)
-  bool beat(const Touch& t, uint32_t now) {
-    rhythm.tap(t.at, static_cast<uint8_t>(channelFor(t.x0, t.y0)));
-    if (!rhythm.locked() || rhythm.model().gain() < START_BITS) return false;
-    // the seeds its taps planted taken back, the latest first (those in its window: the last SPAN_MS)
-    for (int i = BEFORE - 1; i >= 0; --i)
-      if (beforeTap[i].at && t.at - beforeTap[i].at <= Rhythm::SPAN_MS) takeBack(beforeTap[i]);
-    for (auto& b : beforeTap) b = Before{};
-    lastTapAt = 0;
-    startDrums(t, now);
-    return true;
-  }
-
-  // What the 5 x 5 round a tap held before it planted there (or launched a glider), the latest BEFORE of them, to
-  // take back when the taps turn out to be drums (5 x 5: a seed may have grown a generation or two since)
-  struct Before {
-    uint32_t at = 0;  // its landing (0: none)
-    int cx = 0, cy = 0;
-    uint8_t state[25] = {}, age[25] = {};
-  };
-  static constexpr int BEFORE = 10;
-  Before beforeTap[BEFORE];
-  void remember(const Touch& t) {
-    for (int i = 1; i < BEFORE; ++i) beforeTap[i - 1] = beforeTap[i];
-    Before& b = beforeTap[BEFORE - 1];
-    b = Before{};
-    const int c = cellAt(t.x0, t.y0);
-    if (c < 0) return;
-    b.at = t.at ? t.at : 1, b.cx = c % COLS, b.cy = c / COLS;
-    for (int k = 0; k < 25; ++k) {
-      const int i = cellOf(b.cx + k % 5 - 2, b.cy + k / 5 - 2);
-      b.state[k] = life.state[i], b.age[k] = age[i];
-    }
-  }
-  void takeBack(const Before& b) {
-    if (!b.at) return;
-    for (int k = 0; k < 25; ++k) {
-      const int i = cellOf(b.cx + k % 5 - 2, b.cy + k / 5 - 2);
-      life.state[i] = b.state[k], age[i] = b.age[k];
-    }
-  }
   static int cellOf(int x, int y) { return ((y + ROWS) % ROWS) * COLS + (x + COLS) % COLS; }
-  // The rhythm locked: the drums, the parts its taps were on played now, the tap that locked it a hit
-  void startDrums(const Touch& t, uint32_t now) {
+  // The rhythm locked: drumming, the parts its taps were on live, the field's generation on its beat
+  void startDrums(int x, int y, uint32_t at, uint32_t now) {
     drumming = wasDrumming = true;
     hurry = 0;
-    lastHitAt = 0, lastDrumAt = now, undo.part = -1;
+    lastHitAt = 0, lastDrumAt = now;
     for (int c = 0; c < PARTS; ++c)
       if (rhythm.model().used >> c & 1u) parts[c].live = true, parts[c].period = 0, parts[c].spokeAt = 0;
-    follow(t.at);
-    lastGen = rhythm.timeOf(rhythm.stepAt(t.at - static_cast<uint32_t>(rhythm.model().step / 2)));  // a generation on its beat
-    told(Did::Drums, t.x0, t.y0);
-    Part& p = parts[channelFor(t.x0, t.y0)];
-    place(p, t.x0, t.y0, t.colour, t.at);
-    addHit(strikeAt(t.x0, t.y0, t.colour, p, 1.0f));
+    follow(at);
+    lastGen = rhythm.timeOf(rhythm.stepAt(at - static_cast<uint32_t>(rhythm.model().step / 2)));  // a generation on its beat
+    told(Did::Drums, x, y);
   }
   // The field's generation: the beat, or two under the shortest generation
   void followBeat() {
@@ -782,21 +708,30 @@ private:
       p.anchor = at + static_cast<uint32_t>(d) - static_cast<uint32_t>(static_cast<int32_t>(std::lround(static_cast<float>(p.next) * p.step + ((p.next & 1) ? p.swing : 0.0f))));
     }
   }
-  // A finger drum at (x, y) while drumming: sounded at once in its part's character, a tap to the rhythm
-  void drum(int x, int y, uint8_t colour, uint32_t now) {
+  // A finger landing: a drum, sounded at once in its part's character, a tap to the rhythm (which, once it is
+  // evidently a rhythm, starts drumming: the loops played ahead and on)
+  void drum(Touch& t, uint32_t now) {
     lastHitAt = lastDrumAt = now;
-    Part& p = partOf(x, y, now);
+    Part& p = partOf(t.x0, t.y0, now);
     const int c = static_cast<int>(&p - parts);
-    undo = {c, p.live, now};
-    if (!p.live) p.live = true, p.spokeAt = 0;  // taken back from its loop
+    t.part = static_cast<int8_t>(c), t.partLive = p.live;
+    if (drumming && !p.live) p.live = true, p.spokeAt = 0;  // taken back from its loop
     rhythm.tap(now, static_cast<uint8_t>(c));
+    if (!drumming && rhythm.locked() && rhythm.model().gain() >= START_BITS) startDrums(t.x0, t.y0, now, now);
     follow(now);
-    place(p, x, y, colour, now);
+    place(p, t.x0, t.y0, t.colour, now);
     if (p.spokeAt && now - p.spokeAt < std::max(ABSORB_MS, static_cast<uint32_t>(rhythm.late()))) {
       p.spokeAt = 0;  // the hit the part played for it: counted, not sounded again
       return;
     }
-    addHit(strikeAt(x, y, colour, p, 1.0f));
+    addHit(strikeAt(t.x0, t.y0, t.colour, p, 1.0f));
+  }
+  // A touch's hit taken back from the rhythm: it turned out to be a hold or a hand's gesture (it has sounded)
+  void unstrike(Touch& t) {
+    if (t.part < 0) return;
+    rhythm.untap(t.at, static_cast<uint8_t>(t.part));
+    parts[t.part].live = t.partLive;
+    t.part = -1;
   }
   // Where a hit of p at `at` was struck, kept for its step of the rhythm's loop; that step heard
   void place(Part& p, int x, int y, uint8_t colour, uint32_t at) {
@@ -852,11 +787,30 @@ private:
     s.shape.dark = clamp01(s.shape.dark * (1.6f - 1.2f * drumKnob[3]));
     s.level = level * 2.0f * drumKnob[0] * DRUM_LEVEL * (1.0f + 0.2f * p.heavy - 0.4f * p.light);
     s.pan = 0.5f * (static_cast<float>(x) / (SCREEN / 2) - 1.0f);
+    // the room round it (room.h): its echoes off the living cells, open air ringing longer, walls close damping it
+    if (echoes && s.cell >= 0) {
+      const room::Room rm = roomAt(s.cell);
+      for (auto& m : s.shape.mode) m.decayS *= rm.decay;
+      s.shape.noiseS *= rm.decay;
+      s.echoes = static_cast<uint8_t>(rm.echoes);
+      for (int k = 0; k < rm.echoes; ++k)
+        s.echo[k] = {rm.echo[k].delayMs, static_cast<uint8_t>(std::fmin(255.0f, 255.0f * rm.echo[k].gain)),
+                     static_cast<int8_t>(std::lround(127.0f * rm.echo[k].pan))};
+    }
     // its General MIDI note: by how it is played, else by its nearest corner
     static constexpr uint8_t GM[4] = {36, 38, 42, 0};
     s.gm = p.heavy > 0.5f ? 36 : p.light > 0.5f ? (s.shape.noiseS > 0.1f ? 46 : 42) : GM[cornerAt(x, y)];
     return s;
   }
+public:
+  // The room a drum struck at cell `c` hears: the living cells its walls (room.h)
+  room::Room roomAt(int c) const {
+    return room::hear(static_cast<float>(c % COLS) + 0.5f, static_cast<float>(c / COLS) + 0.5f, COLS, ROWS,
+                      [this](int x, int y) { return life.state[y * COLS + x] != 0; });
+  }
+  bool echoes = true;  // the drums' echoes off the field (prefs/serial "room")
+
+private:
   // Each mood's drum kit over the corners' blend: its tails stretched (decay), darkened, tuned (semitones)
   struct DrumKit {
     float decay, dark, tone;
@@ -929,32 +883,12 @@ private:
       }
     }
     rhythm.reset();
-    for (auto& b : beforeTap) b = Before{};
   }
   // Part p's loop step `j`, struck where it was learnt (a step played ahead of the player)
   void sound(Part& p, int j, float level) {
     if (muted[p.quadrant(SCREEN / 2)] || loopLevel <= 0) return;
     const int x = p.placed[j] ? p.px[j] : static_cast<int>(p.x), y = p.placed[j] ? p.py[j] : static_cast<int>(p.y);
     addHit(strikeAt(x, y, p.placed[j] ? p.pc[j] : lastColour, p, level * loopLevel));
-  }
-  // The rhythm's channel a tap at (x, y) goes to when no drums play yet: the nearest part within PART_PX, else one
-  // with nothing (claimed here), else the nearest (no loop is lost to a tap on the field)
-  int channelFor(int x, int y) {
-    int near = -1, free = -1, any = 0;
-    float nearest = PART_PX, closest = 1e9f;
-    for (int c = 0; c < PARTS; ++c) {
-      const Part& p = parts[c];
-      const float d = std::hypot(p.x - static_cast<float>(x), p.y - static_cast<float>(y));
-      if ((p.last || p.period) && d < nearest) nearest = d, near = c;
-      if (!p.last && !p.period && free < 0) free = c;
-      if (d < closest) closest = d, any = c;
-    }
-    if (near >= 0) return near;
-    if (free >= 0) {
-      parts[free].x = static_cast<float>(x), parts[free].y = static_cast<float>(y), parts[free].last = lastNow ? lastNow : 1;
-      return free;
-    }
-    return any;
   }
   // A loop's step n: played as learnt, varied by evolve, ghosted by births
   void playStep(Part& p, int32_t n) {
@@ -990,19 +924,8 @@ private:
       p.weight[j] = static_cast<uint8_t>(p.weight[j] * (1.0f - 0.01f * evolve));
     }
   }
-  // The hit a hold began with, taken back when the hold mutes (it was no hit of the pattern)
-  struct Undo {
-    int part = -1;
-    bool live = false;
-    uint32_t at = 0;
-  } undo;
-  // A hold while drumming: its quadrant muted, or unmuted
+  // Two fingers held still: the quadrant between them muted, or unmuted (its loops silent, its waves still)
   void toggleMute(int x, int y) {
-    if (undo.part >= 0) {
-      rhythm.untap(undo.at, static_cast<uint8_t>(undo.part));
-      parts[undo.part].live = undo.live;
-      undo.part = -1;
-    }
     const int q = cornerAt(x, y);
     muted[q] = !muted[q];
     told(muted[q] ? Did::Mute : Did::Unmute, x, y);
@@ -1025,10 +948,16 @@ private:
         const float d = std::hypot(p.x - x, p.y - y);
         if (d < nearest) nearest = d, best = &p;
       }
-    if (!best) {  // a new part: in place of the weakest loop the player isn't playing
-      best = &parts[0];
+    if (!best) {  // a new part: a free one, else in place of the weakest loop the player isn't playing (the oldest of equals)
       for (auto& p : parts)
-        if (!p.live && (best->live || p.strength() < best->strength())) best = &p;
+        if (!best && !p.last && !p.period && !p.live) best = &p;
+      if (!best) {
+        best = &parts[0];
+        for (auto& p : parts)
+          if (!p.live && (best->live || p.strength() < best->strength() ||
+                          (p.strength() == best->strength() && static_cast<int32_t>(p.last - best->last) < 0)))
+            best = &p;
+      }
       *best = Part{};
       best->x = static_cast<float>(x), best->y = static_cast<float>(y);
     }
@@ -1062,42 +991,59 @@ private:
     pairFrom(span0, angle0);
     rate0 = generationMs, key0 = key;
     centroid(cx0, cy0);
-    swiped = false, froze = false;
+    swiped = false, froze = false, broken = false, pair = Pair::Open;
+    melody0 = melody, drums0 = drumKnob[0];
   }
   bool handGesture(int count, int was, uint32_t now) {
     bool any = false;
     if (count > gestureCount) {  // more fingers came: the gesture begins again with them
-      gestureCount = count;
+      gestureCount = count, broken = false;
       pairFrom(span0, angle0);
       rate0 = generationMs, key0 = key;
       centroid(cx0, cy0);
       gestureAt = now;
     }
     if (count < was && count < 2) gestureDone = true;  // fingers lifted: no new gesture until all are up
-    if (gestureCount == 2 && count == 2) {
+    if (count < gestureCount) broken = true;  // a finger of it lifted: drumming fingers overlapping, no hand's gesture
+    if (gestureCount == 2 && count == 2 && !broken) {
       float span, angle;
       pairFrom(span, angle);
-      if (span0 > 20 && span > 20) {
+      int x, y;
+      centroid(x, y);
+      float turn = angle - angle0;
+      while (turn > 180) turn -= 360;
+      while (turn < -180) turn += 360;
+      const float stretch = span0 > 20 && span > 20 ? std::fabs(std::log2(span / span0)) : 0.0f;
+      const int moved = std::max(std::abs(x - cx0), std::abs(y - cy0));
+      if (pair == Pair::Open) {  // which it is: the first of a pinch or turn, a slide, or stillness held
+        if (stretch > 0.2f || std::fabs(turn) > 15.0f) pair = Pair::Pinch, unstrikeAll();
+        else if (moved > SLIDE_PX) pair = Pair::Slide, unstrikeAll(), told(Did::Levels, x, y);
+        else if (now - gestureAt >= MUTE_MS) pair = Pair::Mute, unstrikeAll(), toggleMute(x, y), any = true;
+      }
+      if (pair == Pair::Slide) {  // across the melody (the field's sound and light), up and down the drums
+        const float m = clamp01(melody0 + static_cast<float>(x - cx0) / SLIDE_RANGE);
+        const float d = clamp01(drums0 + static_cast<float>(cy0 - y) / SLIDE_RANGE);
+        if (m != melody || d != drumKnob[0]) melody = m, drumKnob[0] = d, ++levelsVersion, any = true;
+      }
+      if (pair == Pair::Pinch && span0 > 20 && span > 20) {
         // apart is slower (time stretched), together faster
         float ms = rate0 * span / span0;
         ms = ms < MIN_GENERATION_MS ? MIN_GENERATION_MS : ms > MAX_GENERATION_MS ? MAX_GENERATION_MS : ms;
         if (static_cast<uint32_t>(ms) != generationMs) generationMs = static_cast<uint32_t>(ms), told(Did::Rate);
         bendPull = std::fmax(-BEND_MOST, std::fmin(BEND_MOST, BEND_PER_OCTAVE * std::log2(span / span0)));
         // a turn of 30 degrees is a fifth
-        float turn = angle - angle0;
-        while (turn > 180) turn -= 360;
-        while (turn < -180) turn += 360;
         const int fifths = static_cast<int>(std::lround(turn / 30.0f));
         const int k = ((key0 + 7 * fifths) % 12 + 12) % 12;
         if (k != key) key = k, ++keyVersion, retune(), any = true, told(Did::Key);
       }
     }
-    if (gestureCount >= 3 && count >= 3) {
+    if (gestureCount >= 3 && count == gestureCount && !broken) {
       int x, y;
       centroid(x, y);
       const int moved = std::abs(x - cx0) + std::abs(y - cy0);
       if (!swiped && moved > SWIPE) {
         swiped = true;
+        unstrikeAll();
         didDX = static_cast<int16_t>(x - cx0), didDY = static_cast<int16_t>(y - cy0);
         if (lastSwipeAt && now - lastSwipeAt < DOUBLE_SWIPE_MS) {  // the second swipe soon after: every cell gone
           std::memset(life.state, 0, sizeof(life.state));
@@ -1112,7 +1058,7 @@ private:
         }
       }
       if (count >= PALM && !froze && !swiped && moved < SWIPE / 2 && now - gestureAt >= FREEZE_MS)
-        froze = true, frozen = !frozen, any = true, told(frozen ? Did::Freeze : Did::Thaw);
+        froze = true, frozen = !frozen, any = true, unstrikeAll(), told(frozen ? Did::Freeze : Did::Thaw);
     }
     return any;
   }
@@ -1287,9 +1233,9 @@ private:
   uint32_t since[VOICES] = {};
   Touch touches[5];
   uint8_t lastColour = 0;
-  uint32_t lastTapAt = 0;
-  int lastTapX = 0, lastTapY = 0;
-  bool gesture = false, gestureDone = false, swiped = false, froze = false;
+  bool gesture = false, gestureDone = false, swiped = false, froze = false, broken = false;
+  enum class Pair : uint8_t { Open, Mute, Slide, Pinch } pair = Pair::Open;  // what two fingers turned out to be
+  float melody0 = 1, drums0 = 0.5f;
   int gestureCount = 0, cx0 = 0, cy0 = 0, key0 = 0;
   uint32_t gestureAt = 0;
   float span0 = 0, angle0 = 0, rate0 = GENERATION_MS;

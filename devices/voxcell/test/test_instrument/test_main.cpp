@@ -29,33 +29,81 @@ static int sounding(const Inst& in) {
   return n;
 }
 
-void test_a_tap_plants_and_sounds_at_once() {
+// The melody's level glides the pads (and the voice and grains) down
+void test_the_melody_level_quiets_the_field() {
   static Inst in;
-  in.begin(1, 0);  // an empty field
-  TEST_ASSERT_EQUAL_INT(0, sounding(in));
-  Finger f{0, 100, 300, 30};  // row 15
-  in.update(&f, 1, 1000);
-  TEST_ASSERT_TRUE(in.update(nullptr, 0, 1100));  // let go within the tap time
-  TEST_ASSERT_TRUE(alive(in) >= 5 && alive(in) <= 7);
-  TEST_ASSERT_EQUAL_INT(1, sounding(in));
-  const Target* t = in.voices();
-  for (int v = 0; v < VOICES; ++v)
-    if (t[v].note >= 0) {
-      TEST_ASSERT_EQUAL_INT(1, t[v].note % BANDS);  // rows 12-17 are the second band from the bottom
-      TEST_ASSERT_TRUE(t[v].pan < 0);               // the left side
-      TEST_ASSERT_TRUE(t[v].tau < 0.2f);            // a touch glides fast
+  static Engine engine;
+  in.begin(7, 25);
+  engine.begin();
+  engine.set(in.voices());
+  float buf[64 * 2];
+  const auto peak = [&](int blocks) {
+    float p = 0;
+    for (int b = 0; b < blocks; ++b) {
+      engine.render(buf, 64);
+      for (float v : buf) p = std::fmax(p, std::fabs(v));
     }
+    return p;
+  };
+  const float full = peak(48000 / 64);
+  engine.melody = 0;
+  peak(48000 / 64 / 4);  // glided down, the reverb's tail let go
+  peak(48000 / 64 * 3);
+  TEST_ASSERT_TRUE(full > 0.05f);
+  TEST_ASSERT_TRUE(peak(48000 / 64 / 2) < full * 0.01f);
 }
 
-void test_a_drag_paints_its_path_in_one_colour() {
+// a hand of fingers, each at its place, played for `ms` in 20 ms loops from `t`
+static uint32_t hand(Inst& in, uint32_t t, uint32_t ms, int n, const int (*xy)[2], int dx = 0, int dy = 0) {
+  for (uint32_t e = 0; e <= ms; e += 20) {
+    Finger f[5];
+    for (int i = 0; i < n; ++i)
+      f[i] = {static_cast<uint8_t>(i), static_cast<int16_t>(xy[i][0] + dx * static_cast<int>(e) / static_cast<int>(ms ? ms : 1)),
+              static_cast<int16_t>(xy[i][1] + dy * static_cast<int>(e) / static_cast<int>(ms ? ms : 1)), 30};
+    in.update(f, n, t + e);
+  }
+  in.update(nullptr, 0, t + ms + 20);
+  return t + ms + 40;
+}
+
+// A tap is a drum: struck as it lands, nothing planted
+void test_a_tap_is_a_drum_and_plants_nothing() {
+  static Inst in;
+  in.begin(1, 0);  // an empty field
+  in.percussion = false;
+  Finger f{0, 100, 300, 30};
+  in.update(&f, 1, 1000);
+  const Events e = in.takeEvents();
+  TEST_ASSERT_EQUAL_INT(1, e.hits);
+  TEST_ASSERT_TRUE(e.hit[0].finger);
+  in.update(nullptr, 0, 1100);  // let go within the tap time
+  TEST_ASSERT_EQUAL_INT(0, alive(in));
+  TEST_ASSERT_EQUAL_INT(0, sounding(in));
+}
+
+// A finger that holds at (x0, y) for `hold` ms, then drags to x1 in 10 steps of 20 ms, and lifts; returns after
+static uint32_t paint(Inst& in, uint32_t t, int x0, int y, int x1, uint32_t hold = 400) {
+  Finger f{0, static_cast<int16_t>(x0), static_cast<int16_t>(y), 30};
+  for (uint32_t e = 0; e <= hold; e += 20) in.update(&f, 1, t + e);
+  t += hold;
+  for (int k = 1; k <= 10; ++k) {
+    f.x = static_cast<int16_t>(x0 + (x1 - x0) * k / 10);
+    in.update(&f, 1, t += 20);
+  }
+  in.update(nullptr, 0, t += 20);
+  return t + 20;
+}
+
+// A hold that drags paints its path, in one colour; a quick drag (no hold first) paints nothing
+void test_a_held_drag_paints_its_path_in_one_colour() {
   static Inst in;
   in.begin(1, 0);
-  for (int k = 0; k <= 10; ++k) {
-    Finger f{0, static_cast<int16_t>(20 + 40 * k), 250, 30};
-    in.update(&f, 1, 1000 + 20 * k);
-  }
-  in.update(nullptr, 0, 1300);
+  const int at[1][2] = {{20, 250}};
+  hand(in, 500, 200, 1, at, 400, 0);
+  TEST_ASSERT_EQUAL_INT(0, alive(in));
+  paint(in, 1000, 20, 250, 420);
   TEST_ASSERT_TRUE(alive(in) >= 10);
+  TEST_ASSERT_TRUE(in.did == Did::Draw);
   uint8_t colour = 0;
   for (int i = 0; i < CELLS; ++i)
     if (in.life.state[i]) {
@@ -81,18 +129,16 @@ void test_the_heaviest_notes_get_the_twelve_voices() {
 void test_a_gone_note_frees_its_voice_after_fading() {
   static Inst in;
   in.begin(1, 0);
-  Finger f{0, 240, 60, 30};
-  in.update(&f, 1, 1000);
-  in.update(nullptr, 0, 1100);
+  paint(in, 1000, 240, 60, 250, 400);  // one cell, held and nudged
   int voice = -1;
   for (int v = 0; v < VOICES; ++v)
     if (in.voices()[v].note >= 0) voice = v;
   TEST_ASSERT_TRUE(voice >= 0);
   std::memset(in.life.state, 0, sizeof(in.life.state));  // the field cleared
-  in.update(nullptr, 0, 2000);                            // a generation: fading
+  in.update(nullptr, 0, 2700);                            // a generation: fading
   TEST_ASSERT_EQUAL_FLOAT(0, in.voices()[voice].level);
   TEST_ASSERT_TRUE(in.voices()[voice].note >= 0);  // still its note while it fades
-  for (uint32_t t = 2900; t < 6000; t += 900) in.update(nullptr, 0, t);
+  for (uint32_t t = 3600; t < 7000; t += 900) in.update(nullptr, 0, t);
   TEST_ASSERT_EQUAL_INT(-1, in.voices()[voice].note);
 }
 
@@ -114,58 +160,28 @@ void test_the_engine_plays_the_targets() {
   TEST_ASSERT_TRUE(peak > 0.05f && peak < 3.0f);
 }
 
-// a hand of fingers, each at its place, played for `ms` in 20 ms loops from `t`
-static uint32_t hand(Inst& in, uint32_t t, uint32_t ms, int n, const int (*xy)[2], int dx = 0, int dy = 0) {
-  for (uint32_t e = 0; e <= ms; e += 20) {
-    Finger f[5];
-    for (int i = 0; i < n; ++i)
-      f[i] = {static_cast<uint8_t>(i), static_cast<int16_t>(xy[i][0] + dx * static_cast<int>(e) / static_cast<int>(ms ? ms : 1)),
-              static_cast<int16_t>(xy[i][1] + dy * static_cast<int>(e) / static_cast<int>(ms ? ms : 1)), 30};
-    in.update(f, n, t + e);
-  }
-  in.update(nullptr, 0, t + ms + 20);
-  return t + ms + 40;
-}
-
-void test_a_double_tap_launches_a_glider() {
+// A hold let go where it was spawns a glider, which keeps its five cells as it walks
+void test_a_hold_lifted_spawns_a_glider() {
   static Inst in;
   in.begin(1, 0);
   const int at[1][2] = {{100, 100}};
-  uint32_t t = hand(in, 1000, 60, 1, at);
-  hand(in, t + 100, 60, 1, at);
+  hand(in, 1000, 400, 1, at);
+  TEST_ASSERT_TRUE(in.did == Did::Glider);
   TEST_ASSERT_EQUAL_INT(5, alive(in));
-  const int before = alive(in);
   for (int g = 0; g < 8; ++g) in.update(nullptr, 0, 2000 + 900 * g);
-  TEST_ASSERT_EQUAL_INT(before, alive(in));  // a glider keeps its five cells as it walks
+  TEST_ASSERT_EQUAL_INT(5, alive(in));
 }
 
-// a loose double tap as fingers make it: the second a little apart, a little slow, sliding a little
-void test_a_loose_double_tap_still_launches_a_glider() {
+// A hold's landing sounded, but it is no hit of the rhythm: taken back as it became a hold
+void test_a_hold_is_taken_back_from_the_rhythm() {
   static Inst in;
   in.begin(1, 0);
-  const int first[1][2] = {{100, 100}}, second[1][2] = {{140, 130}};
-  uint32_t t = hand(in, 1000, 120, 1, first);
-  const int seen = in.didVersion;
-  hand(in, t + 380, 200, 1, second, 15, 0);
-  TEST_ASSERT_EQUAL_INT(seen + 1, in.didVersion);
-  TEST_ASSERT_EQUAL_INT(static_cast<int>(instrument::Did::Glider), static_cast<int>(in.did));
-  TEST_ASSERT_EQUAL_INT(140, in.didX);
-}
-
-void test_a_hold_keeps_cells_alive_and_swells_its_note() {
-  static Inst in;
-  in.begin(1, 0);
-  const int at[1][2] = {{240, 240}};
-  // held for four generations: its plus survives them
-  for (uint32_t e = 0; e <= 4000; e += 20) {
-    Finger f{0, 240, 240, static_cast<uint16_t>(e < 1000 ? 30 : 75)};  // pressed harder after a second
-    in.update(&f, 1, 1000 + e);
-  }
-  (void)at;
-  TEST_ASSERT_TRUE(alive(in) >= 5);
-  float most = 0;
-  for (int v = 0; v < VOICES; ++v) most = std::fmax(most, in.voices()[v].cutoff);
-  TEST_ASSERT_TRUE(most > 0.8f);  // pressed: open
+  in.percussion = false;
+  const int at[1][2] = {{100, 100}};
+  hand(in, 1000, 400, 1, at);
+  TEST_ASSERT_EQUAL_INT(0, in.rhythm.model().taps);
+  hand(in, 2000, 60, 1, at);  // a tap stays
+  TEST_ASSERT_EQUAL_INT(1, in.rhythm.model().taps);
 }
 
 void test_a_pinch_sets_the_rate_and_a_turn_the_key() {
@@ -191,6 +207,26 @@ void test_a_pinch_sets_the_rate_and_a_turn_the_key() {
   in.update(nullptr, 0, 3000);
   TEST_ASSERT_EQUAL_INT(7, in.key);
   (void)two;
+}
+
+// Two fingers slid together set the levels: across the melody's, up and down the drums'; their landings no hits
+void test_two_fingers_slid_set_the_levels() {
+  static Inst in;
+  in.begin(1, 10);
+  in.percussion = false;
+  const int two[2][2] = {{200, 300}, {280, 300}};
+  hand(in, 1000, 400, 2, two, -160, 0);  // left: the melody down by half
+  TEST_ASSERT_TRUE(in.did == Did::Levels);
+  TEST_ASSERT_FLOAT_WITHIN(0.08f, 0.5f, in.melody);
+  TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.5f, in.drumKnob[0]);
+  TEST_ASSERT_UINT32_WITHIN(1, Inst::GENERATION_MS, in.generationMs);  // no pinch
+  hand(in, 2000, 400, 2, two, 0, -160);  // up: the drums up by half
+  TEST_ASSERT_FLOAT_WITHIN(0.08f, 1.0f, in.drumKnob[0]);
+  TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.5f, in.melody);
+  TEST_ASSERT_EQUAL_INT(0, in.rhythm.model().taps);
+  // two fingers struck together and lifted are drums
+  hand(in, 3000, 60, 2, two);
+  TEST_ASSERT_EQUAL_INT(2, in.rhythm.model().taps);
 }
 
 void test_three_fingers_swiped_exhale_the_field() {
@@ -233,16 +269,18 @@ void test_a_pinch_bends_and_springs_back() {
   TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, in.bend);
 }
 
-// a fast drag hurries the generations, which slow back once it stops
+// a fast drag (after its hold) hurries the generations, which slow back once it stops
 void test_a_drag_hurries_the_pulse() {
   static Inst in;
   in.begin(1, 10);
+  Finger f{0, 60, 240, 30};
+  for (uint32_t e = 0; e <= 400; e += 20) in.update(&f, 1, 1000 + e);  // held first
   for (uint32_t e = 0; e <= 400; e += 20) {
-    Finger f{0, static_cast<int16_t>(60 + e), 240, 30};
-    in.update(&f, 1, 1000 + e);
+    f.x = static_cast<int16_t>(60 + e);
+    in.update(&f, 1, 1400 + e);
   }
   TEST_ASSERT_TRUE(in.period() < in.generationMs * 3 / 4);
-  for (uint32_t e = 20; e <= 6000; e += 20) in.update(nullptr, 0, 1400 + e);
+  for (uint32_t e = 20; e <= 6000; e += 20) in.update(nullptr, 0, 1800 + e);
   TEST_ASSERT_UINT32_WITHIN(5, in.generationMs, in.period());
 }
 
@@ -357,9 +395,9 @@ void test_a_quick_corner_touch_reaches_the_field_as_a_tap() {
   n = r.update(nullptr, 0, 1100, out, p);  // lifted: the field gets the touch now
   TEST_ASSERT_EQUAL_INT(1, n);
   in.update(out, n, 1100);
+  TEST_ASSERT_EQUAL_INT(1, in.takeEvents().hits);  // a drum
   n = r.update(nullptr, 0, 1120, out, p);
   in.update(out, n, 1120);
-  TEST_ASSERT_TRUE(alive(in) >= 5);
 }
 
 void test_resting_on_a_scene_slot_keeps_the_field_there() {
@@ -788,11 +826,8 @@ void test_gestures_say_what_they_did() {
   static Inst in;
   in.begin(1, 0);
   const int v = in.didVersion;
-  Finger f{0, 240, 240, 30};
-  in.update(&f, 1, 1000);
-  in.update(nullptr, 0, 1050);
-  in.update(&f, 1, 1200);
-  in.update(nullptr, 0, 1250);  // a double tap
+  const int at[1][2] = {{240, 240}};
+  hand(in, 1000, 400, 1, at);  // a hold
   TEST_ASSERT_TRUE(in.did == Did::Glider);
   TEST_ASSERT_TRUE(in.didVersion > v);
 }
@@ -838,22 +873,21 @@ void test_drums_play_while_drumming_and_while_loops_go_on() {
 }
 
 // Taps that are evidently a rhythm start the drums: tap-rhythm locked on them (a steady beat by its 6th or 7th tap,
-// here moving about the bottom left), the seeds they planted taken back, the field on its beat
-void test_steady_taps_start_the_drums_and_take_back_their_seeds() {
+// here moving about the bottom left), the field on its beat
+void test_steady_taps_start_the_drums() {
   static Inst in;
   in.begin(1, 0);
   in.percussion = false;  // the scan line's own strikes aside
-  tapAt(in, 1000, 100, 380);
-  TEST_ASSERT_TRUE(alive(in) > 0);  // a seed, as ever
   static const int X[] = {100, 120, 90, 110, 100, 120, 95, 105};
   uint32_t t = 1000;
-  Events e{};
+  Events e = tapAt(in, t, X[0], 380);
+  TEST_ASSERT_NOT_NULL(drumIn(e));  // a drum from the first tap
   int taps = 1;
   for (; taps < 8 && !in.drumming; ++taps) e = tapAt(in, t += 500 + (taps % 2 ? 5 : -5), X[taps], 380 + 10 * (taps % 3));
   TEST_ASSERT_TRUE(in.drumming);
   TEST_ASSERT_TRUE(taps >= 5 && taps <= 8);
   TEST_ASSERT_TRUE(in.did == Did::Drums);
-  TEST_ASSERT_EQUAL_INT(0, alive(in));  // the seeds taken back, the last never planted
+  TEST_ASSERT_EQUAL_INT(0, alive(in));
   TEST_ASSERT_UINT32_WITHIN(5, 500, in.beatMs);
   TEST_ASSERT_UINT32_WITHIN(5, 500, in.generationMs);  // the field follows the beat
   const perc::Strike* s = drumIn(e);
@@ -861,14 +895,18 @@ void test_steady_taps_start_the_drums_and_take_back_their_seeds() {
   TEST_ASSERT_EQUAL_INT(36, s->gm);  // bottom left: the kick
 }
 
-void test_uneven_taps_stay_seeds() {
+// Uneven taps are drums, each heard, and no rhythm yet
+void test_uneven_taps_sound_but_start_nothing() {
   static Inst in;
   in.begin(1, 0);
-  tapAt(in, 1000, 100, 380);
-  tapAt(in, 1300, 300, 380);
-  tapAt(in, 1900, 300, 100);  // gaps 300 and 600
+  in.percussion = false;
+  int hits = 0;
+  hits += tapAt(in, 1000, 100, 380).hits;
+  hits += tapAt(in, 1300, 300, 380).hits;
+  hits += tapAt(in, 1900, 300, 100).hits;  // gaps 300 and 600
+  TEST_ASSERT_EQUAL_INT(3, hits);
   TEST_ASSERT_FALSE(in.drumming);
-  TEST_ASSERT_TRUE(alive(in) >= 10);
+  TEST_ASSERT_EQUAL_INT(0, alive(in));
 }
 
 void test_a_drum_hit_blends_the_corners_by_where_it_lands() {
@@ -945,11 +983,10 @@ void test_hits_pull_the_beat_and_drumming_ends() {
   // two bars of quiet end it
   for (uint32_t q = 0; q <= 8 * 540 + 100; q += 50) in.update(nullptr, 0, t + 100 + q);
   TEST_ASSERT_FALSE(in.drumming);
-  // as does a drag
+  // a drawing beside them leaves them be
   const uint32_t t1 = drumsAt(in, 30000, 500, 240, 240);
-  const int at[1][2] = {{100, 100}};
-  hand(in, t1 + 500, 300, 1, at, 120, 0);
-  TEST_ASSERT_FALSE(in.drumming);
+  paint(in, t1 + 100, 100, 100, 220, 400);
+  TEST_ASSERT_TRUE(in.drumming);
   TEST_ASSERT_TRUE(alive(in) > 0);  // the drag drew
 }
 
@@ -1123,8 +1160,8 @@ void test_a_beat_stopped_mid_bar_plays_on() {
   TEST_ASSERT_UINT32_WITHIN(20, 500, at[2] - at[1]);
 }
 
-// Holding a quadrant while drumming mutes its loops, and holding it again unmutes them
-void test_a_hold_while_drumming_mutes_its_quadrant() {
+// Two fingers held in a quadrant mute its loops, and held there again unmute them
+void test_two_fingers_held_mute_their_quadrant() {
   static Inst in;
   in.begin(1, 0);
   in.percussion = false;
@@ -1135,17 +1172,17 @@ void test_a_hold_while_drumming_mutes_its_quadrant() {
   for (int k = 1; k <= 6; ++k) taps[n++] = bar0 + 500 * k;
   loopHits(in, bar0 + 70, bar0 + 3400, taps, n, 60, 420);
   TEST_ASSERT_TRUE(loopHits(in, bar0 + 3400, bar0 + 5000, nullptr, 0, 0, 0) >= 3);  // playing on
-  const int at[1][2] = {{80, 400}};
-  hand(in, bar0 + 5000, 600, 1, at);  // held: muted
+  const int at[2][2] = {{60, 400}, {110, 400}};
+  hand(in, bar0 + 5000, 600, 2, at);  // held: muted
   in.takeEvents();
   TEST_ASSERT_TRUE(in.did == Did::Mute);
   TEST_ASSERT_TRUE(in.muted[perc::KICK]);
   TEST_ASSERT_EQUAL_INT(0, loopHits(in, bar0 + 5700, bar0 + 7500, nullptr, 0, 0, 0));
-  hand(in, bar0 + 7500, 600, 1, at);  // and again: unmuted
+  hand(in, bar0 + 7500, 600, 2, at);  // and again: unmuted
   in.takeEvents();
   TEST_ASSERT_TRUE(in.did == Did::Unmute);
   TEST_ASSERT_TRUE(loopHits(in, bar0 + 8200, bar0 + 10000, nullptr, 0, 0, 0) >= 3);
-  TEST_ASSERT_TRUE(alive(in) == 0);  // no brush painted
+  TEST_ASSERT_TRUE(alive(in) == 0);  // nothing painted
 }
 
 // Evolve: the loop varies and slowly fades; a swipe halves every loop, a double swipe clears them
@@ -1187,38 +1224,25 @@ void test_every_doing_has_a_gesture_and_an_effect() {
   }
   static Inst in;
   in.begin(1, 0);
-  tapAt(in, 1000, 200, 200);
-  TEST_ASSERT_TRUE(in.did == Did::Seed);
-  const int at[1][2] = {{100, 100}};
-  hand(in, 3000, 300, 1, at, 120, 0);
+  paint(in, 3000, 100, 100, 220);
   TEST_ASSERT_TRUE(in.did == Did::Draw);
 }
 
-// Moss settles into a still maze: there a hold digs round the finger and a spawn blasts a hole
-void test_moss_lets_a_hold_dig_and_a_spawn_blast() {
+// Moss settles into a still maze: there a spawn blasts a hole for its glider
+void test_moss_lets_a_spawn_blast() {
   static Inst in;
   in.begin(1, 0);
   for (int m = 0; m < MOOD_COUNT; ++m)
     if (std::strcmp(MOODS[m].name, "moss") == 0) in.setMood(m);
   TEST_ASSERT_TRUE(in.mood().carve);
   for (int i = 0; i < CELLS; ++i) in.life.state[i] = 1;  // a full field
-  // a double tap in the middle: a 7 x 7 hole, a glider in it
+  // a hold lifted in the middle: a 7 x 7 hole, a glider in it
   const int mid[1][2] = {{240, 240}};
-  uint32_t t = hand(in, 1000, 60, 1, mid);
-  hand(in, t + 100, 60, 1, mid);
+  hand(in, 1000, 400, 1, mid);
   int empty = 0;
   for (int dy = -3; dy <= 3; ++dy)
     for (int dx = -3; dx <= 3; ++dx) empty += in.life.state[(12 + dy) * COLS + 12 + dx] ? 0 : 1;
   TEST_ASSERT_EQUAL_INT(49 - 5, empty);
-  // a hold elsewhere, over a generation: the cells round it cleared but its own plus
-  for (int i = 0; i < CELLS; ++i) in.life.state[i] = 1;
-  Finger f{0, 100, 100, 30};
-  for (uint32_t u = 3000; u < 3000 + 400 + in.generationMs + 100; u += 20) in.update(&f, 1, u);
-  const int c = 100 / Inst::CELL;
-  TEST_ASSERT_EQUAL_INT(0, in.life.state[(c + 2) * COLS + c]);
-  TEST_ASSERT_EQUAL_INT(0, in.life.state[(c + 1) * COLS + c + 1]);
-  TEST_ASSERT_TRUE(in.life.state[c * COLS + c] != 0);
-  TEST_ASSERT_TRUE(in.life.state[(c + 1) * COLS + c] != 0);
 }
 
 // Untouched for REST_MS, the device winds down: the field dissolves, the loops fade and are let go; a touch wakes it
@@ -1247,20 +1271,84 @@ void test_left_alone_the_field_dissolves_and_the_loops_fade() {
   tapAt(in, gone + 10000, 240, 240);  // a touch wakes it
   TEST_ASSERT_FALSE(in.resting);
   TEST_ASSERT_EQUAL_FLOAT(1, in.loopLevel);
-  TEST_ASSERT_TRUE(alive(in) > 0);  // its seed
+}
+
+// The room a drum hears (room.h): open air rings long (a late, wide tail), a wall alone answers once from its side,
+// two walls facing each other bounce it side to side
+void test_the_room_answers_from_the_walls() {
+  static uint8_t field[24 * 24];
+  const auto solid = [](int x, int y) { return field[y * 24 + x] != 0; };
+  std::memset(field, 0, sizeof(field));
+  room::Room open = room::hear(12.5f, 12.5f, 24, 24, solid);
+  TEST_ASSERT_EQUAL_FLOAT(1.0f, open.open);
+  TEST_ASSERT_EQUAL_INT(0, open.walls);
+  TEST_ASSERT_EQUAL_INT(4, open.echoes);
+  TEST_ASSERT_TRUE(open.echo[3].delayMs > 600 && open.decay > 1.2f);
+  TEST_ASSERT_TRUE(open.echo[0].pan * open.echo[1].pan < 0);  // wide
+  // a wall five cells to the right: its echo 2 x 4.5 cells x 3 m at 343 m/s later, from the right
+  for (int y = 0; y < 24; ++y) field[y * 24 + 17] = 1;
+  room::Room one = room::hear(12.5f, 12.5f, 24, 24, solid);
+  TEST_ASSERT_TRUE(one.walls >= 1);
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, 0.0f, std::fmod(one.wall[0].angle + 180.0f, 360.0f) - 180.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 4.5f, one.wall[0].dist);
+  TEST_ASSERT_UINT32_WITHIN(3, 79, one.echo[0].delayMs);
+  TEST_ASSERT_TRUE(one.echo[0].pan > 0.5f && one.echo[0].gain > 0.2f);
+  TEST_ASSERT_TRUE(one.decay < open.decay);
+  // and one four cells to the left: a ping-pong, each bounce later, the sides taking turns
+  for (int y = 0; y < 24; ++y) field[y * 24 + 8] = 1;
+  room::Room two = room::hear(12.5f, 12.5f, 24, 24, solid);
+  TEST_ASSERT_TRUE(two.echoes >= 6);
+  int lefts = 0, rights = 0;
+  for (int k = 0; k < 6; ++k) lefts += two.echo[k].pan < 0, rights += two.echo[k].pan > 0;
+  TEST_ASSERT_EQUAL_INT(3, lefts);
+  TEST_ASSERT_EQUAL_INT(3, rights);
+  TEST_ASSERT_UINT32_WITHIN(4, 64, two.echo[0].delayMs);  // 2 x 3.5 cells (rays a quarter cell a step): the left wall first
+  TEST_ASSERT_TRUE(two.echo[0].pan < 0 && two.echo[1].pan > 0);
+  TEST_ASSERT_TRUE(two.echo[4].delayMs > two.echo[2].delayMs && two.echo[4].gain < two.echo[2].gain);
+}
+
+// A drum struck in the field carries its room's echoes; the engine sounds each later, from its side
+void test_a_drum_rings_its_echoes_later() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  for (int y = 0; y < ROWS; ++y) in.life.state[y * COLS + 17] = 1;  // a wall to the right
+  Finger f{0, 250, 250, 30};
+  in.update(&f, 1, 1000);
+  const Events e = in.takeEvents();
+  TEST_ASSERT_EQUAL_INT(1, e.hits);
+  TEST_ASSERT_TRUE(e.hit[0].echoes >= 1);
+  perc::Perc<4> p;
+  const perc::Strike echo = perc::echoOf(e.hit[0], e.hit[0].echo[0]);
+  TEST_ASSERT_TRUE(echo.level < e.hit[0].level && echo.pan > 0.5f);
+  p.later(echo, 2400);  // 0.1 s at 24 kHz
+  static float half[128];
+  for (int b = 0; b < 2400 / 64 - 1; ++b) {
+    std::memset(half, 0, sizeof(half));
+    p.render(half, 64);
+    for (float v : half) TEST_ASSERT_EQUAL_FLOAT(0, v);
+  }
+  float right = 0, left = 0;
+  for (int b = 0; b < 8; ++b) {
+    std::memset(half, 0, sizeof(half));
+    p.render(half, 64);
+    for (int i = 0; i < 64; ++i) left = std::fmax(left, std::fabs(half[2 * i])), right = std::fmax(right, std::fabs(half[2 * i + 1]));
+  }
+  TEST_ASSERT_TRUE(right > 0.01f && right > 2 * left);
 }
 
 int main() {
   UNITY_BEGIN();
-  RUN_TEST(test_a_tap_plants_and_sounds_at_once);
-  RUN_TEST(test_a_drag_paints_its_path_in_one_colour);
+  RUN_TEST(test_a_tap_is_a_drum_and_plants_nothing);
+  RUN_TEST(test_a_held_drag_paints_its_path_in_one_colour);
   RUN_TEST(test_the_heaviest_notes_get_the_twelve_voices);
   RUN_TEST(test_a_gone_note_frees_its_voice_after_fading);
   RUN_TEST(test_the_engine_plays_the_targets);
-  RUN_TEST(test_a_double_tap_launches_a_glider);
-  RUN_TEST(test_a_loose_double_tap_still_launches_a_glider);
-  RUN_TEST(test_a_hold_keeps_cells_alive_and_swells_its_note);
+  RUN_TEST(test_the_melody_level_quiets_the_field);
+  RUN_TEST(test_a_hold_lifted_spawns_a_glider);
+  RUN_TEST(test_a_hold_is_taken_back_from_the_rhythm);
   RUN_TEST(test_a_pinch_sets_the_rate_and_a_turn_the_key);
+  RUN_TEST(test_two_fingers_slid_set_the_levels);
   RUN_TEST(test_three_fingers_swiped_exhale_the_field);
   RUN_TEST(test_two_swipes_clear_the_field);
   RUN_TEST(test_a_pinch_bends_and_springs_back);
@@ -1287,21 +1375,23 @@ int main() {
   RUN_TEST(test_the_field_moves_the_macros);
   RUN_TEST(test_the_scan_line_strikes_births_and_thumps);
   RUN_TEST(test_every_body_rings_and_falls_silent);
-  RUN_TEST(test_steady_taps_start_the_drums_and_take_back_their_seeds);
+  RUN_TEST(test_steady_taps_start_the_drums);
   RUN_TEST(test_drums_play_while_drumming_and_while_loops_go_on);
-  RUN_TEST(test_uneven_taps_stay_seeds);
+  RUN_TEST(test_uneven_taps_sound_but_start_nothing);
   RUN_TEST(test_a_drum_hit_blends_the_corners_by_where_it_lands);
   RUN_TEST(test_how_a_part_is_played_gives_its_role);
   RUN_TEST(test_hits_pull_the_beat_and_drumming_ends);
   RUN_TEST(test_every_doing_has_a_gesture_and_an_effect);
-  RUN_TEST(test_moss_lets_a_hold_dig_and_a_spawn_blast);
+  RUN_TEST(test_moss_lets_a_spawn_blast);
   RUN_TEST(test_left_alone_the_field_dissolves_and_the_loops_fade);
   RUN_TEST(test_a_played_pattern_plays_on_the_moment_you_stop);
   RUN_TEST(test_an_unrepeated_hit_is_left_out_of_the_loop);
   RUN_TEST(test_a_beat_stopped_mid_bar_plays_on);
   RUN_TEST(test_a_loose_steady_kick_plays_on_in_time);
   RUN_TEST(test_the_dream_zooms_on_without_a_jump);
-  RUN_TEST(test_a_hold_while_drumming_mutes_its_quadrant);
+  RUN_TEST(test_two_fingers_held_mute_their_quadrant);
   RUN_TEST(test_evolve_varies_a_loop_and_a_swipe_exhales_it);
+  RUN_TEST(test_the_room_answers_from_the_walls);
+  RUN_TEST(test_a_drum_rings_its_echoes_later);
   return UNITY_END();
 }
