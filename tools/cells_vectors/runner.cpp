@@ -152,7 +152,9 @@ std::string canon(const std::string& s, size_t& i) {
   std::string word = s.substr(i, j - i);
   i = j;
   if (word == "true" || word == "false" || word == "null") return word;
-  return num(std::strtod(word.c_str(), nullptr));
+  // (9 digits, and below 1e-9 a 0: cells' sums land a rounding away from 0 where its clocks' arithmetic differs, 1e-12 cents)
+  const double x = std::strtod(word.c_str(), nullptr);
+  return num(std::fabs(x) < 1e-9 ? 0 : x);
 }
 
 std::string canon(const std::string& s) {
@@ -335,16 +337,22 @@ std::string adsr(const mc::cells::plan::Adsr& e) {
 
 std::string event(const mc::cells::plan::Note& n) {
   std::string bends;
-  for (const auto& b : n.bends) bends += std::string(bends.empty() ? "" : ",") + "{\"at\":" + num(b.at) + ",\"cents\":" + num(b.cents) + "}";
+  for (const auto& b : n.bends) bends += std::string(bends.empty() ? "" : ",") + "{\"at\":" + num(b.at) + ",\"cents\":" + num(b.cents) + (b.ramp ? ",\"ramp\":true" : "") + "}";
   std::string o = "{\"at\":" + num(n.at) + ",\"dur\":" + num(n.dur) + ",\"voice\":" + quote(n.voice) + ",\"freq\":" + num(n.freq) + ",\"bends\":[" + bends + "]";
   if (n.hasValue) o += ",\"value\":" + num(n.value);
   o += ",\"gains\":[" + num(n.gains[0]) + "," + num(n.gains[1]) + "],\"levels\":[{\"at\":" + num(n.at) + ",\"level\":" + num(n.level) + "}]";
   if (n.hasEnv) o += ",\"env\":{" + adsr(n.env) + "}";
   if (!n.instrument.empty()) o += ",\"instrument\":" + quote(n.instrument);
-  if (!n.params.empty()) {
+  if (!n.params.empty() || !n.moves.empty()) {
     std::string p;
     for (const auto& e : n.params)
       p += (p.empty() ? "" : ",") + quote(e.key) + ":{\"kind\":\"env\",\"from\":" + num(e.from) + ",\"peak\":" + num(e.peak) + "," + adsr(e.env) + "}";
+    for (const auto& m : n.moves) {
+      std::string pts;
+      for (const auto& x : m.points)
+        pts += std::string(pts.empty() ? "" : ",") + "{\"at\":" + num(x.at) + ",\"value\":" + num(x.value) + (x.ramp ? ",\"ramp\":true" : "") + "}";
+      p += (p.empty() ? "" : ",") + quote(m.key) + ":{\"kind\":\"points\",\"points\":[" + pts + "]}";
+    }
     o += ",\"params\":{" + p + "}";
   }
   if (!n.midi.empty()) {
