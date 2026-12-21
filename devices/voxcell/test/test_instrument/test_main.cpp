@@ -495,10 +495,15 @@ void test_the_voice_takes_the_loudest_notes() {
   e.setVoiceNotes(2);
   Target t[VOICES];
   for (int v = 0; v < 4; ++v) t[v].note = static_cast<int8_t>(v), t[v].pitch = 50.0f + 4 * v, t[v].level = 0.2f + 0.2f * v;
+  static float buf[128];
+  // (the voice presses one note each PRESS_GAP blocks; the rest wait on the pads)
+  auto settle = [&] {
+    for (int b = 0; b < 16; ++b) e.render(buf, 64);  // (PRESS_GAP is 4)
+  };
   e.set(t);
+  settle();
   TEST_ASSERT_EQUAL(2, e.voiceSounding());
   TEST_ASSERT_EQUAL_UINT32(2, e.presses());
-  static float buf[128];
   float peak = 0;
   for (int b = 0; b < 48000 / 64; ++b) {
     e.render(buf, 64);
@@ -515,6 +520,7 @@ void test_the_voice_takes_the_loudest_notes() {
   TEST_ASSERT_EQUAL_UINT32(3, e.presses());
   t[2].level = 0;  // silent: let go, the next loudest taken
   e.set(t);
+  settle();
   TEST_ASSERT_EQUAL(2, e.voiceSounding());
   TEST_ASSERT_EQUAL_UINT32(4, e.presses());
   e.setVoiceNotes(0);

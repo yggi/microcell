@@ -1,7 +1,8 @@
 // The cells bench on a bare ESP32-S3 (README.md): every standalone seed instrument timed on core 1, with nothing else
 // running on the board, then the planner laying the examples of profile 1 or less, then each piece the renderer plays
-// played live: the planner on core 0, the renderer on core 1, 20 s each, paced to the clock. No display, no radio, no
-// sound out. The table goes to the serial port, at boot and again for each line sent to it.
+// played live: the planner on core 0, the renderer on core 1, 10 s each in mono and again in stereo, paced to the
+// clock. No display, no radio, no sound out. The table goes to the serial port, at boot and again for each line sent
+// to it.
 //
 // Where a board has PSRAM (the psram build), each instrument is timed twice: once with its wave tables and delay lines
 // in internal RAM, then once with them in PSRAM. The gap between the two is PSRAM's own cost, with no panel reading it.
@@ -31,7 +32,7 @@ using namespace cells_bench;
 
 volatile bool asked = true;  // the first run, at boot
 
-constexpr double LIVE_SECONDS = 20;
+constexpr double LIVE_SECONDS = 10;  // a piece, mono and again stereo
 
 // Core 0's side of a piece played live: the windows laid each millisecond until core 1 is done.
 struct Laying {
@@ -118,31 +119,36 @@ void run() {
   say(l);
   // live: the planner on core 0 beside Arduino's loop, the renderer here on core 1, paced to the clock
   say(LIVE_HEAD);
-  static LiveResult played[PIECE_COUNT];
-  LiveSummary ls;
+  static LiveResult played[2][PIECE_COUNT];
+  LiveSummary ls[2];
+  ls[1].what = "live, stereo";
   auto wait = [](int64_t us) {
     const int64_t until = esp_timer_get_time() + us;
     if (us > 2000) vTaskDelay(pdMS_TO_TICKS(us / 1000 - 1));
     while (esp_timer_get_time() < until) {
     }
   };
-  for (int i = 0; i < PIECE_COUNT; ++i) {
-    played[i] = LiveResult{};
-    auto* live = new Live();
-    if (live->begin(PIECES[i], &played[i])) {
-      Laying laying{live, false};
-      xTaskCreatePinnedToCore(layTask, "lay", 16384, &laying, configMAX_PRIORITIES - 3, nullptr, 0);
-      live->play(LIVE_SECONDS, clock, wait, &played[i]);
-      while (!laying.stopped) vTaskDelay(1);
-      live->finish(&played[i]);
+  for (int i = 0; i < PIECE_COUNT; ++i)
+    for (int st = 0; st < 2; ++st) {
+      LiveResult& r = played[st][i];
+      r = LiveResult{};
+      auto* live = new Live();
+      if (live->begin(PIECES[i], &r, st == 1)) {
+        Laying laying{live, false};
+        xTaskCreatePinnedToCore(layTask, "lay", 16384, &laying, configMAX_PRIORITIES - 3, nullptr, 0);
+        live->play(LIVE_SECONDS, clock, wait, &r);
+        while (!laying.stopped) vTaskDelay(1);
+        live->finish(&r);
+      }
+      delete live;
+      liveLine(l, sizeof(l), r);
+      say(l);
+      ls[st].add(r);
     }
-    delete live;
-    liveLine(l, sizeof(l), played[i]);
+  for (auto& x : ls) {
+    x.text(l, sizeof(l));
     say(l);
-    ls.add(played[i]);
   }
-  ls.text(l, sizeof(l));
-  say(l);
   say("cells bench: done; send any line to run it again");
 }
 

@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include <microcell/cells/voice.h>
+#include <microcell/rt/meter.h>
 
 #include "bench.h"
 #include "grains.h"
@@ -71,6 +72,7 @@ public:
   // The latest targets: applied at the next block
   // (a target the voice plays fades from the pads: the voice is its sound, and a silent pad voice costs nothing)
   void set(const instrument::Target* t) {
+    if (t != last) std::memcpy(last, t, sizeof(last));
     bool onVoice[instrument::VOICES] = {};
     if (voiceReady) {
       voice(t);
@@ -117,7 +119,7 @@ public:
   // How many of the loudest targets the voice plays (0: the pads alone): its cost on the S3 grows with it
   void setVoiceNotes(int n) {
     voiceNotes = n < 0 ? 0 : n > MAX_NOTES ? MAX_NOTES : n;
-    for (int s = voiceNotes; s < MAX_NOTES; ++s) letGo(s);
+    if (voiceReady) set(last);  // (pressed and let go from now, one at a time, not at the next targets: a held chord has none)
   }
   int notesOfVoice() const { return voiceNotes; }
   bool hasVoice() const { return voiceReady; }
@@ -143,29 +145,102 @@ public:
     }
     if (e.pulse > 0) grain.pulse.start(e.pulsePitch, e.pulse * PULSE_GAIN);
     for (int h = 0; h < e.hits; ++h) {
+      if (thin && ++struck % (1u << thin) != 0) continue;  // thinned by the governor (shedStrikes)
       perc::Strike s = e.hit[h];
       s.level *= PERC_GAIN;
       drums.add(s);
     }
   }
 
-  // n frames (even, MAX_BLOCK at most) of interleaved stereo at 48 kHz
+  // n frames (even, MAX_BLOCK at most) of interleaved stereo at 48 kHz: the pads, grains, drums and voice at
+  // VRATE, upsampled, into the reverb; each part timed where a meter is given (useMeter), each skipped where off
   void render(float* out, size_t n) {
-    pad.render(out, n, [this](float* half, size_t m) {
+    using Scope = Meter::Scope;
+    if (noteMore && noteWait == 0) {  // the next of the notes the voice waits to press or let go
+      Scope s(meter_, sec.press);
+      noteMore = false;
+      set(last);
+    }
+    const size_t m = n / 2;
+    float* half = pad.half;
+    std::memset(half, 0, m * 2 * sizeof(float));
+    if (on.pads) {
+      Scope s(meter_, sec.pads);
+      for (int v = 0; v < pad.count; ++v) pad.voice[v].render(half, m);
+    }
+    if (on.grains) {
+      Scope s(meter_, sec.grains);
       grain.render(half, m);
       grain.pulse.render(half, m);
-      const uint64_t t0 = clock ? clock() : 0;
+    }
+    if (on.perc) {
+      Scope s(meter_, sec.perc);
       drums.render(half, m);
-      if (clock) percUsSum = percUsSum + static_cast<uint32_t>(clock() - t0);
-      if (voiceReady) renderVoice(half, m);
-    });
+    }
+    if (voiceReady && on.voice) renderVoice(half, m);
+    {
+      Scope s(meter_, sec.up);
+      pad.up.process(half, out, m);
+    }
+    if (on.reverb) {
+      Scope s(meter_, sec.reverb);
+      pad.reverb.process(out, n);
+    }
+    if (noteWait > 0) --noteWait;  // (at the end: an event the loop's hand-off made this block counts as this block's)
   }
 
-  // (the host's clock in microseconds, to time the voice: "load"; null: untimed)
-  uint64_t (*clock)() = nullptr;
-  volatile uint32_t voiceUsSum = 0;  // the voice's time since the host last cleared it
-  volatile uint32_t percUsSum = 0;   // the percussion's
+  // The engine's parts, each on or off (the host's Parts: rt/parts.h); a part off costs nothing and sounds nothing
+  struct On {
+    volatile bool pads = true, grains = true, perc = true, voice = true, reverb = true;
+  } on;
+
+  // Its time, section by section, on `m` (made with the host's clock): pads, grains, perc, voice and its layers,
+  // up (the upsampler), reverb. The meter outlives the engine; without one nothing is timed.
+  using Meter = mc::rt::Meter<16>;
+  void useMeter(Meter& m) {
+    meter_ = &m;
+    sec.press = m.add("notes"), sec.pads = m.add("pads"), sec.grains = m.add("grains"), sec.perc = m.add("perc"), sec.voice = m.add("voice"), sec.turn = m.add("v.turn", sec.voice);
+    for (int l = 0; l < LAYERS; ++l) sec.layer[l] = m.add(LAYER_SECTIONS[l], sec.voice);
+    sec.up = m.add("upsample"), sec.reverb = m.add("reverb");
+    cells.clock = m.clock();
+  }
   uint32_t presses() const { return cells.presses; }  // the voice's notes pressed so far
+
+  // ---- what a governor sheds (rt/governor.h), on the audio task: each true where it did something
+  // The voice's notes capped below what you set (voiceNotes): down to `floor`, one at a time; back up again
+  bool shedVoiceNote(bool shed, int floor) {
+    if (shed) {
+      const int now = effectiveNotes();
+      if (now <= floor) return false;
+      cap = now - 1;
+      set(last);  // the note let go (from this block) back on the pads
+      return true;
+    }
+    if (cap >= MAX_NOTES) return false;
+    cap = cap + 1 >= voiceNotes ? MAX_NOTES : cap + 1;
+    set(last);
+    return true;
+  }
+  // The voice's tails (notes let go, ringing out beside the held ones): choked at once instead of TAILS more
+  bool shedTails(bool shed) {
+    if (shed == (tails == 0)) return false;
+    tails = shed ? 0 : TAILS;
+    return true;
+  }
+  // The drums thinned: every other strike dropped (shed twice: three of four)
+  bool shedStrikes(bool shed) {
+    if (shed ? thin >= 2 : thin == 0) return false;
+    thin += shed ? 1 : -1;
+    return true;
+  }
+  // The grains' pool made smaller by four (the grains past it fade out at once), down to `floor`; back up again
+  bool shedGrains(bool shed, int floor) {
+    const int now = grain.sizeLimit();
+    if (shed ? now - 4 < floor : now >= GRAINS) return false;
+    grain.setLimit(shed ? now - 4 : now + 4);
+    return true;
+  }
+  int effectiveNotes() const { return cap < voiceNotes ? cap : voiceNotes; }
 
   static constexpr int GRAINS = 12;  // sounding at once: a generation's eight, and the last ones' tails
   bench::Pad<instrument::VOICES> pad;
@@ -181,6 +256,21 @@ public:
 
 private:
   static constexpr float GAIN = 0.35f;  // twelve full voices stay under the soft clip's knee
+  struct Sections {
+    int press = -1, pads = -1, grains = -1, perc = -1, voice = -1, turn = -1, layer[LAYERS] = {-1, -1, -1}, up = -1, reverb = -1;
+  } sec;
+  static constexpr const char* LAYER_SECTIONS[LAYERS] = {"v.body", "v.sub", "v.glass"};  // voice_cells::LAYERS' order
+  Meter* meter_ = nullptr;  // (none: nothing timed)
+  int cap = MAX_NOTES, tails = TAILS, thin = 0;
+  // A press costs 1.5 to 3.7 ms on the S3 (cells' Synth::press: in double, from flash, about 100 allocations), a release
+  // about 1.1 ms (about 50), more than a block's 1.33: eight at once (a chord, a new key, the voice let go of a chord)
+  // stalled the sound 9 to 12 ms and broke it up. So one press each PRESS_GAP blocks (5 ms), a release each block; the
+  // notes waiting meanwhile sound on the pads, or a block or two longer on the voice.
+  static constexpr int PRESS_GAP = 4, RELEASE_GAP = 1;
+  int noteWait = 0;
+  bool noteMore = false;
+  instrument::Target last[instrument::VOICES];  // the targets set last (a shed or given-back note sets them again)
+  uint32_t struck = 0;
   struct Slot {
     int target = -1;  // the target it plays (-1: free)
     float pitch = 0;
@@ -231,44 +321,52 @@ private:
   // The loudest targets on the voice: a slot keeps its target while it sounds at its pitch; a free slot takes the
   // loudest target left over VOICE_ON
   void voice(const instrument::Target* t) {
-    if (hasMood && moodNow.level < 0.05f) {  // a mood without the pads (rain): nor the voice
-      for (int s = 0; s < MAX_NOTES; ++s) letGo(s);
-      return;
-    }
     bool taken[instrument::VOICES] = {};
-    for (int s = 0; s < voiceNotes; ++s) {
+    // (a mood without the pads, rain: nor the voice)
+    const int notes = hasMood && moodNow.level < 0.05f ? 0 : effectiveNotes();
+    // every slot let go of its note where it's no longer wanted (or past `notes`): one each block at most
+    for (int s = 0; s < MAX_NOTES; ++s) {
       Slot& sl = slot[s];
       if (sl.target < 0) continue;
       const auto& tt = t[sl.target];
-      if (tt.note < 0 || tt.level < VOICE_OFF || tt.pitch != sl.pitch) letGo(s);
-      else taken[sl.target] = true;
+      if (s < notes && tt.note >= 0 && tt.level >= VOICE_OFF && tt.pitch == sl.pitch) taken[sl.target] = true;
+      else if (noteWait > 0) taken[sl.target] = true, noteMore = true;  // (held a block or two longer: one event a block)
+      else letGo(s), noteWait = RELEASE_GAP;
     }
-    for (int s = 0; s < voiceNotes; ++s) {
+    for (int s = 0; s < notes; ++s) {
       if (slot[s].target >= 0) continue;
       int best = -1;
       for (int v = 0; v < instrument::VOICES; ++v)
         if (!taken[v] && t[v].note >= 0 && t[v].level >= VOICE_ON && (best < 0 || t[v].level > t[best].level)) best = v;
       if (best < 0) break;
+      if (noteWait > 0) {  // (one press each PRESS_GAP blocks: the rest wait on the pads, then render() comes back)
+        noteMore = true;
+        break;
+      }
       taken[best] = true;
       pressSlot(s, best, t[best]);
+      noteWait = PRESS_GAP;
     }
     // (tails beyond TAILS faded out quickly: a key's change moves every note at once, and each tail rings 5 s)
-    cells.choke(static_cast<size_t>(voiceNotes + TAILS));
+    cells.choke(static_cast<size_t>(notes + tails));
   }
 
   // m frames of the voice at VRATE, mono, onto both channels of `half`
   VOX_HOT void renderVoice(float* __restrict half, size_t m) {
-    const uint64_t t0 = clock ? clock() : 0;
+    Meter::Scope timed(meter_, sec.voice);
     const float share[LAYERS] = {BODY, SUB * macro.weight, GLASS * glowGain()};
     for (int l = 0; l < LAYERS; ++l) cells.mix(l, share[l] * VOICE_GAIN);
     cells.render(sum, m);
+    if (meter_) {
+      for (int l = 0; l < LAYERS; ++l) meter_->record(sec.layer[l], cells.layerUs[l]);
+      meter_->record(sec.turn, cells.turnUs);
+    }
     const float d = drive();
     if (d > 0) {  // grit: a soft clip, x (1 + d) / (1 + d |x|), its quiet gain (1 + d)^0.2
       const float pre = 1.0f + d, post = std::pow(pre, -0.8f) / (1.0f + d / 7.0f);  // (and the body's resonance, louder, evened)
       for (size_t i = 0; i < m; ++i) sum[i] = post * pre * sum[i] / (1.0f + d * std::fabs(sum[i]));
     }
     for (size_t i = 0; i < m; ++i) half[2 * i] += sum[i], half[2 * i + 1] += sum[i];
-    if (clock) voiceUsSum = voiceUsSum + static_cast<uint32_t>(clock() - t0);
   }
 
   bool voiceReady = false, hasMood = false;

@@ -60,6 +60,11 @@ public:
   }
   bool sounding() const { return rising || amp > 0.0005f; }
   float loudness() const { return rising ? peak : amp; }
+  // Faded out over 30 ms (a pool made smaller)
+  void choke() {
+    rising = false;
+    fall = std::exp(-1.0f / (0.03f * VRATE));
+  }
 
   // Adds n frames at VRATE into interleaved stereo `out`
   VOX_HOT void render(float* __restrict out, size_t n) {
@@ -135,14 +140,14 @@ public:
   // Rings `midiNote` after `delayFrames` frames at VRATE; with all N sounding, the quietest makes room
   void add(float midiNote, float level, float pan, Kind kind, uint32_t delayFrames) {
     int slot = -1;
-    for (int i = 0; i < N; ++i)
+    for (int i = 0; i < limit; ++i)
       if (!due[i].pending && !voice[i].sounding()) {
         slot = i;
         break;
       }
     if (slot < 0) {
       float least = 2;
-      for (int i = 0; i < N; ++i) {
+      for (int i = 0; i < limit; ++i) {
         const float l = due[i].pending ? due[i].level : voice[i].loudness();
         if (l < least) least = l, slot = i;
       }
@@ -170,6 +175,12 @@ public:
       voice[i].render(out, n);
     }
   }
+  // At most `n` grains sounding (1 to N; a governor's: rt/governor.h): those past it fade out at once
+  void setLimit(int n) {
+    limit = n < 1 ? 1 : n > N ? N : n;
+    for (int i = limit; i < N; ++i) due[i].pending = false, voice[i].choke();
+  }
+  int sizeLimit() const { return limit; }
   int sounding() const {
     int k = 0;
     for (int i = 0; i < N; ++i) k += voice[i].sounding() || due[i].pending ? 1 : 0;
@@ -187,6 +198,7 @@ private:
     uint32_t wait;
   };
   Due due[N] = {};
+  int limit = N;
 };
 
 }  // namespace voxcell::grains

@@ -95,8 +95,9 @@ int main(int argc, char** argv) {
   const char* why = nullptr;
   if (!engine.begin(&why)) std::fprintf(stderr, "no voice: %s\n", why);
   if (argc > 3) engine.setVoiceNotes(std::atoi(argv[3]));
-  engine.clock = [] { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
-  const uint64_t began = engine.clock();
+  static Engine::Meter meter("sound", 1333, [] { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); });
+  engine.useMeter(meter);
+  const uint64_t began = meter.now();
   engine.mood(in.mood());
   static living::Macros macros;  // the voice's, moved by the field as on the board
   if (argc > 4) {  // the macros' settings, "bloom,air,glow,weight,grit" in percent
@@ -154,12 +155,16 @@ int main(int argc, char** argv) {
         ++nextShot;
       }
     }
+    meter.blockStart();
     engine.render(buf, block);
+    meter.blockEnd();
     bench::toPcm(buf, pcm.data() + f * 2, block, 0.9f);
   }
-  const double took = static_cast<double>(engine.clock() - began);
+  const double took = static_cast<double>(meter.now() - began);
+  const mc::rt::Report r = meter.takeNow();
+  const double voiceUs = static_cast<double>(r.section[r.find("voice")].sumUs);
   std::printf("%s: %u voice notes pressed (%d at most), the voice %.1f%% of the sound's time on this computer (%.1f ms a second of sound)\n", mood.c_str(),
-              static_cast<unsigned>(engine.presses()), engine.notesOfVoice(), 100.0 * engine.voiceUsSum / took, took / 1000.0 / seconds);
+              static_cast<unsigned>(engine.presses()), engine.notesOfVoice(), 100.0 * voiceUs / took, took / 1000.0 / seconds);
   const std::string wav = dir + (argc > 4 ? "/session-" + mood + "-" + argv[4] + ".wav" : argc > 2 ? "/session-" + mood + ".wav" : "/session.wav");
   FILE* out = std::fopen(wav.c_str(), "wb");
   if (!out) return 1;
