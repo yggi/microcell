@@ -46,6 +46,7 @@ public:
         return false;
       }
       share[l] = 1;
+      base[l] = note[l].freq;
     }
     this->rate = rate;
     ready = true;
@@ -72,22 +73,38 @@ public:
   void press(int s, float pitch, float level) {
     if (!ready || s < 0 || s >= NOTES) return;
     release(s);
+    const uint64_t t0 = clock ? clock() : 0;
     const double at = seconds(), freq = 440.0 * std::pow(2.0, (pitch - 69.0) / 12.0);
     for (int l = 0; l < layers; ++l) {
-      Pressed n = note[l];
-      n.at = at, n.freq = freq * (note[l].freq / note[0].freq);  // (each layer at its own octave over the first)
+      // (the layer's note as pressed in place: a copy is its name and every track's points, dozens of allocations)
+      Pressed& n = note[l];
+      n.at = at, n.freq = freq * (base[l] / base[0]);  // (each layer at its own octave over the first)
       n.level = level;
       key[s][l] = layer[l].press(n);
     }
     held[s] = true;
     presses = presses + 1;
+    if (clock) pressUs = pressUs + static_cast<uint32_t>(clock() - t0);
   }
   void release(int s) {
     if (s < 0 || s >= NOTES || !held[s]) return;
+    const uint64_t t0 = clock ? clock() : 0;
     const double at = seconds();
     for (int l = 0; l < layers; ++l)
       if (key[s][l]) layer[l].release(key[s][l], at);
     held[s] = false;
+    releases = releases + 1;
+    if (clock) releaseUs = releaseUs + static_cast<uint32_t>(clock() - t0);
+  }
+
+  // The tables its notes from MIDI `lo` to `hi` read, each layer at its own octave, moved to fast memory (Synth::warm):
+  // once it has begun, before a note sounds; bytes moved
+  size_t warm(float lo, float hi, bool (*isFast)(const void*)) {
+    if (!ready) return 0;
+    size_t moved = 0;
+    const double loHz = 440.0 * std::pow(2.0, (lo - 69.0) / 12.0), hiHz = 440.0 * std::pow(2.0, (hi - 69.0) / 12.0);
+    for (int l = 0; l < layers; ++l) moved += layer[l].warm(loHz * base[l] / base[0], hiHz * base[l] / base[0], isFast);
+    return moved;
   }
   bool holding(int s) const { return s >= 0 && s < NOTES && held[s]; }
   int holding() const {
@@ -127,6 +144,8 @@ public:
   uint32_t turnUs = 0;  // the knobs' turn and the history's forgetting, its last render's
   int layerCount() const { return layers; }
   volatile uint32_t presses = 0;  // notes pressed so far
+  volatile uint32_t releases = 0;
+  volatile uint32_t pressUs = 0, releaseUs = 0;  // their time so far, where the host gives a clock
   mc::cells::render::Synth& synth(int l) { return layer[l]; }
 
 private:
@@ -155,6 +174,7 @@ private:
   double rate = 48000;
   mc::cells::render::Synth layer[LAYERS];
   Pressed note[LAYERS];
+  double base[LAYERS] = {};  // each layer's note as written: its octave over the first's
   float share[LAYERS] = {};
   int key[NOTES][LAYERS] = {};
   bool held[NOTES] = {};

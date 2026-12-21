@@ -108,11 +108,17 @@ void printLoad() {
   console.printf("parts: %s; fixture %d notes; pixel clock %lu MHz", l, player->fixWanted,
                  static_cast<unsigned long>(display.panel.pclkHz / 1000000));
   const Engine& e = *player->engine;
+  static uint32_t pressSeen = 0, pressUsSeen = 0, releaseSeen = 0, releaseUsSeen = 0;
+  const uint32_t p = e.presses() - pressSeen, r = e.releases() - releaseSeen;
+  console.printf("voice notes since the last load: %lu pressed, %lu us each; %lu let go, %lu us each", static_cast<unsigned long>(p),
+                 static_cast<unsigned long>(p ? (e.pressUs() - pressUsSeen) / p : 0), static_cast<unsigned long>(r),
+                 static_cast<unsigned long>(r ? (e.releaseUs() - releaseUsSeen) / r : 0));
+  pressSeen = e.presses(), pressUsSeen = e.pressUs(), releaseSeen = e.releases(), releaseUsSeen = e.releaseUs();
   if (player->voiceWhy) console.printf("no voice: %s", player->voiceWhy);
   else
-    console.printf("voice: %d of %d notes sounding (%d now, with what is shed); set up in %lu ms on core 1; its tables %u KB in internal RAM, %u KB in PSRAM; internal RAM free %u KB",
+    console.printf("voice: %d of %d notes sounding (%d now, with what is shed); set up in %lu ms on core 1; its tables %u KB in internal RAM (%u KB moved there by heat), %u KB in PSRAM; internal RAM free %u KB",
                    e.voiceSounding(), e.notesOfVoice(), e.effectiveNotes(), static_cast<unsigned long>(player->voiceSetupMs),
-                   static_cast<unsigned>(cellsHotInternal / 1024), static_cast<unsigned>(cellsHotPsram / 1024),
+                   static_cast<unsigned>(mc::rt::place::stats.fast / 1024), static_cast<unsigned>(player->voiceWarmed / 1024), static_cast<unsigned>(mc::rt::place::stats.slow / 1024),
                    static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
 }
 
@@ -221,6 +227,17 @@ void addCommands() {
     if (a.is(1, "on") || a.is(1, "off")) mc::rt::memory::serve(a.is(1, "on"));
     else console.printf("arena takes on or off");
   });
+  console.add("profile", "", "a press's time by its parts since the last profile (MC_CELLS_PROFILE)", [](const mc::rt::Console::Args&) {
+#ifdef MC_CELLS_PROFILE
+    static const char* const PART[] = {"note", "filters", "sends", "place", "corners", "insert", "", ""};
+    static uint32_t seen = 0;
+    const uint32_t n = (player->engine->presses() - seen) * Engine::LAYERS;
+    seen = player->engine->presses();
+    for (int k = 0; k < 6; ++k)
+      console.printf("profile %-8s %6lu us a layer's press (%lu presses)", PART[k], static_cast<unsigned long>(n ? mc::cells::render::profileUs[k] / n : 0), static_cast<unsigned long>(n));
+    for (auto& u : mc::cells::render::profileUs) u = 0;
+#endif
+  });
   console.add("stalls", "", "the sound's last stalls (blocks of 4 ms or more), section by section", [](const mc::rt::Console::Args&) {
     mc::rt::printStalls(console, player->sound);
     mc::rt::printStalls(console, player->loopTime);
@@ -318,9 +335,12 @@ void setup() {
   board::backlight(1023);
   touch.begin(Wire, board::TOUCH_SDA, board::TOUCH_SCL);
   loopTask = xTaskGetCurrentTaskHandle();
+#ifdef MC_CELLS_PROFILE
+  mc::cells::render::profileClock = [] { return static_cast<uint64_t>(esp_timer_get_time()); };
+#endif
   if (!prefs.getBool("test", false)) {
     if (void* mem = heap_caps_malloc(ARENA_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) soundArena.begin(mem, ARENA_BYTES);
-    cellsHotKeep = 18 * 1024;  // (the test's 32 KB less the arena: the notes it holds came from that room before)
+    mc::rt::place::keep = SIZE_MAX;  // the voice's tables built in PSRAM, then the hot ones moved in by heat (play.h)
     // in internal RAM: the I2S driver refuses a callback context in PSRAM (CONFIG_I2S_ISR_IRAM_SAFE),
     // and a plain new of anything over 4 KB lands there (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL)
     void* mem = heap_caps_malloc(sizeof(play::Play), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);

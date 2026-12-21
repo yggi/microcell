@@ -22,6 +22,7 @@
 #include <microcell/rt/memory.h>
 #include <microcell/rt/meter.h>
 #include <microcell/rt/parts.h>
+#include <microcell/rt/place.h>
 #include <cctype>
 #include <microcell/screen/compositor.h>
 #include <microcell/screen/dream.h>
@@ -63,6 +64,7 @@ struct Play {
   mc::rt::Governor gov;
   TaskHandle_t soundTask = nullptr;
   mc::rt::Arena* arena = nullptr;  // the sound task's (main.cpp reserves it at boot; null: the heap's)
+  volatile size_t voiceWarmed = 0;  // bytes of the voice's tables moved into internal RAM
   int secControl = -1, secWait = -1, secPcm = -1, secTouch = -1, secField = -1, secDraw = -1;
   // what the loop leaves out (the parts: main.cpp): drawing, and the field (its generations and gestures)
   volatile bool drawOn = true, fieldOn = true;
@@ -1228,6 +1230,10 @@ private:
       const int64_t t0 = esp_timer_get_time();
       if (!p.engine->beginVoice(&why)) p.voiceWhy = why ? why : "the voice didn't start";
       p.voiceSetupMs = static_cast<uint32_t>((esp_timer_get_time() - t0) / 1000);
+      // its tables built in PSRAM (place::keep at its most: main.cpp), the ones the field's notes read (D2 to D5, a
+      // bend either side) moved into the internal RAM it can spare, the most read first
+      mc::rt::place::keep = 24 * 1024;
+      p.voiceWarmed = p.engine->warmVoice(36, 76, mc::rt::place::isFast);
       // from here the voice's note churn (its presses and releases' allocations) comes from the arena, not the heap: its
       // set-up's long-lived tables stayed on the heap
       if (p.arena && p.arena->ready()) mc::rt::memory::install(*p.arena, xTaskGetCurrentTaskHandle());
