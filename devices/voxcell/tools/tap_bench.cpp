@@ -1,6 +1,6 @@
 // Tap-rhythm's bench: scripted finger drumming (patterns, tempos, a hand's looseness, swing, drift, slips) played to
-// vox-cell's current learner (the instrument's parts, as the device runs them) and to mc::rhythm::TapRhythm (the
-// library's MDL learner, behind a small host that plays the loop on once the player stops), stopped after every tap
+// vox-cell's instrument (fingers landing and lifting, as the device runs it, mc::rhythm::TapRhythm inside) and to
+// TapRhythm bare (behind a small host that plays the loop on once the player stops), stopped after every tap
 // in turn: what each plays on is scored against the pattern as written.
 //   g++ -std=c++17 -O2 -I src -I ../../lib/microcell_core/src tools/tap_bench.cpp -o /tmp/tap_bench && /tmp/tap_bench
 //   /tmp/tap_bench <scenario> prints that one's taps, models and continuations
@@ -166,10 +166,12 @@ std::vector<Hit> runInstrument(const Take& t, int last, uint32_t to, float* bpm)
   struct Down {
     uint32_t at;
     int ch;
+    uint8_t id;  // a finger keeps its id while down, as the touch panel's do
   };
+  uint8_t ids = 0;
   std::vector<Down> down;
   for (uint32_t now = t0 / TICK * TICK; now <= to; now += TICK) {
-    while (next <= last && t.played[next].at <= now) down.push_back({now, t.played[next].ch}), ++next;
+    while (next <= last && t.played[next].at <= now) down.push_back({now, t.played[next].ch, static_cast<uint8_t>(ids++ % 10)}), ++next;
     Finger f[5];
     int n = 0;
     for (auto it = down.begin(); it != down.end();) {
@@ -177,12 +179,12 @@ std::vector<Hit> runInstrument(const Take& t, int last, uint32_t to, float* bpm)
         it = down.erase(it);
         continue;
       }
-      if (n < 5) f[n] = {static_cast<uint8_t>(n), static_cast<int16_t>(PLACE[it->ch][0]), static_cast<int16_t>(PLACE[it->ch][1]), 30}, ++n;
+      if (n < 5) f[n] = {it->id, static_cast<int16_t>(PLACE[it->ch][0]), static_cast<int16_t>(PLACE[it->ch][1]), 30}, ++n;
       ++it;
     }
     in.update(n ? f : nullptr, n, now);
     const Events e = in.takeEvents();
-    if (now > stop + 20)
+    if (now > stop + 60)  // past the last finger's lift (a tap that starts the drums sounds as it lifts)
       for (int h = 0; h < e.hits; ++h)
         if (e.hit[h].finger) heard.push_back({now, channelOf(e.hit[h].cell)});
   }

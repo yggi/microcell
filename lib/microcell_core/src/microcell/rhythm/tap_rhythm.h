@@ -198,6 +198,29 @@ class TapRhythm {
       if (wanted(n) >= SURE) return n;
     return INT32_MIN;
   }
+  // The player stopped playing one channel: the first step after its latest tap that the model wanted of it, passed
+  // late() ago without a tap on it; INT32_MIN while none (or the channel has no tap in the window)
+  int32_t missed(uint32_t now, int channel) const {
+    if (!model_.locked || channel < 0 || channel >= CHANNELS) return INT32_MIN;
+    int i = count_ - 1;
+    while (i >= 0 && taps_[i].channel != channel) --i;
+    if (i < 0) return INT32_MIN;
+    const uint32_t lateMs = static_cast<uint32_t>(late());
+    for (int32_t n = stepAt(taps_[i].at + lateMs + 1); static_cast<int32_t>(now - timeOf(n) - lateMs) >= 0; ++n)
+      if (chance(channel, n) >= SURE) return n;
+    return INT32_MIN;
+  }
+  // A tap taken back (the latest at `at` on `channel`: it turned out to be something else), the model fitted again
+  void untap(uint32_t at, uint8_t channel) {
+    for (int i = count_ - 1; i >= 0; --i)
+      if (taps_[i].at == at && taps_[i].channel == channel) {
+        for (int j = i + 1; j < count_; ++j) taps_[j - 1] = taps_[j];
+        --count_;
+        if (count_) fit();
+        else model_ = Model{};
+        return;
+      }
+  }
 
   // The model as cells text: a tempo, and a line per channel used, its braid over the loop from its first step
   // (names[c] the channel's line, "&c0" … when null). Returns the length written (snprintf's: may exceed `size`).

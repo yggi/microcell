@@ -803,26 +803,38 @@ static Events tapAt(Inst& in, uint32_t t, int x, int y) {
   for (int h = 0; h < lift.hits && e.hits < MAX_HITS; ++h) e.hit[e.hits++] = lift.hit[h];
   return e;
 }
+// Steady taps of `beat` ms at (x, y) from t until the rhythm is evident and the drums start (12 at most); the
+// landing of the tap that started them
+static uint32_t drumsAt(Inst& in, uint32_t t, uint32_t beat, int x, int y) {
+  for (int i = 0; i < 12 && !in.drumming; ++i, t += beat) tapAt(in, t, x, y);
+  TEST_ASSERT_TRUE(in.drumming);
+  return t - beat;
+}
 static const perc::Strike* drumIn(const Events& e) {
   for (int h = 0; h < e.hits; ++h)
     if (e.hit[h].finger) return &e.hit[h];
   return nullptr;
 }
 
-void test_three_steady_taps_start_the_drums_and_take_back_their_seeds() {
+// Taps that are evidently a rhythm start the drums: tap-rhythm locked on them (a steady beat by its 6th or 7th tap,
+// here moving about the bottom left), the seeds they planted taken back, the field on its beat
+void test_steady_taps_start_the_drums_and_take_back_their_seeds() {
   static Inst in;
   in.begin(1, 0);
   in.percussion = false;  // the scan line's own strikes aside
   tapAt(in, 1000, 100, 380);
   TEST_ASSERT_TRUE(alive(in) > 0);  // a seed, as ever
-  tapAt(in, 1500, 300, 380);
-  TEST_ASSERT_FALSE(in.drumming);
-  const Events e = tapAt(in, 2010, 120, 400);  // gaps 500 and 510: a beat
+  static const int X[] = {100, 120, 90, 110, 100, 120, 95, 105};
+  uint32_t t = 1000;
+  Events e{};
+  int taps = 1;
+  for (; taps < 8 && !in.drumming; ++taps) e = tapAt(in, t += 500 + (taps % 2 ? 5 : -5), X[taps], 380 + 10 * (taps % 3));
   TEST_ASSERT_TRUE(in.drumming);
+  TEST_ASSERT_TRUE(taps >= 5 && taps <= 8);
   TEST_ASSERT_TRUE(in.did == Did::Drums);
-  TEST_ASSERT_EQUAL_INT(0, alive(in));  // both seeds taken back, the third never planted
-  TEST_ASSERT_UINT32_WITHIN(5, 505, in.beatMs);
-  TEST_ASSERT_UINT32_WITHIN(5, 505, in.generationMs);  // the field follows the beat
+  TEST_ASSERT_EQUAL_INT(0, alive(in));  // the seeds taken back, the last never planted
+  TEST_ASSERT_UINT32_WITHIN(5, 500, in.beatMs);
+  TEST_ASSERT_UINT32_WITHIN(5, 500, in.generationMs);  // the field follows the beat
   const perc::Strike* s = drumIn(e);
   TEST_ASSERT_NOT_NULL(s);
   TEST_ASSERT_EQUAL_INT(36, s->gm);  // bottom left: the kick
@@ -842,13 +854,12 @@ void test_a_drum_hit_blends_the_corners_by_where_it_lands() {
   static Inst in;
   in.begin(1, 0);
   in.percussion = false;
-  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 400 * i, 240, 240);
-  TEST_ASSERT_TRUE(in.drumming);
-  uint32_t t = 1800;
+  uint32_t t = drumsAt(in, 1000, 400, 240, 240);
   // far apart, a beat each: no part plays a character yet
   const Events kick = tapAt(in, t += 400, 10, 470), snare = tapAt(in, t += 400, 470, 470);
   const Events hat = tapAt(in, t += 400, 10, 10), body = tapAt(in, t += 400, 470, 10);
-  TEST_ASSERT_EQUAL_INT(1, kick.hits);
+  // (the steady part that started them plays on meanwhile: each one's hit is the one at its finger)
+  TEST_ASSERT_NOT_NULL(drumIn(kick));
   TEST_ASSERT_EQUAL_INT(36, kick.hit[0].gm);
   TEST_ASSERT_EQUAL_INT(38, snare.hit[0].gm);
   TEST_ASSERT_EQUAL_INT(42, hat.hit[0].gm);
@@ -883,8 +894,7 @@ void test_how_a_part_is_played_gives_its_role() {
   static Inst in;
   in.begin(1, 0);
   in.percussion = false;
-  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 240, 240);  // a beat of 0.5 s
-  uint32_t t = 2000;
+  uint32_t t = drumsAt(in, 1000, 500, 240, 240);  // a beat of 0.5 s
   // slow and steady in the top right (where the mood's body sits): heavy, a kick's note
   Events slow;
   for (int i = 0; i < 5; ++i) slow = tapAt(in, t += 1000, 400, 80);
@@ -908,19 +918,16 @@ void test_how_a_part_is_played_gives_its_role() {
 void test_hits_pull_the_beat_and_drumming_ends() {
   static Inst in;
   in.begin(1, 0);
-  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 240, 240);
-  TEST_ASSERT_TRUE(in.drumming);
-  uint32_t t = 2000;
+  uint32_t t = drumsAt(in, 1000, 500, 240, 240);
   for (int i = 0; i < 12; ++i) tapAt(in, t += 540, 60, 420);  // a little slower
   TEST_ASSERT_TRUE(in.beatMs > 520 && in.beatMs <= 540);
   // two bars of quiet end it
   for (uint32_t q = 0; q <= 8 * 540 + 100; q += 50) in.update(nullptr, 0, t + 100 + q);
   TEST_ASSERT_FALSE(in.drumming);
   // as does a drag
-  for (int i = 0; i < 3; ++i) tapAt(in, 20000 + 500 * i, 240, 240);
-  TEST_ASSERT_TRUE(in.drumming);
+  const uint32_t t1 = drumsAt(in, 30000, 500, 240, 240);
   const int at[1][2] = {{100, 100}};
-  hand(in, 21500, 300, 1, at, 120, 0);
+  hand(in, t1 + 500, 300, 1, at, 120, 0);
   TEST_ASSERT_FALSE(in.drumming);
   TEST_ASSERT_TRUE(alive(in) > 0);  // the drag drew
 }
@@ -949,27 +956,50 @@ static int loopHits(Inst& in, uint32_t t0, uint32_t t1, const uint32_t* taps, in
   return found;
 }
 
-// A pattern keeps playing the moment the player stops, wherever that is: its next step a moment late, then on
+// From t0 to t1 in 10 ms loops, a finger tapping (60 ms down) at each of `taps` at (x, y): every drum strike rung
+// near (x, y), its time into `at`; returns how many
+static int hitsNear(Inst& in, uint32_t t0, uint32_t t1, const uint32_t* taps, int count, int x, int y, uint32_t* at, int n) {
+  int found = 0, next = 0;
+  uint32_t down = 0;
+  for (uint32_t t = t0; t < t1; t += 10) {
+    while (next < count && taps[next] < t) ++next;
+    if (next < count && taps[next] == t) down = t;
+    const bool touching = down && t - down < 60;
+    if (!touching) down = 0;
+    Finger f{0, static_cast<int16_t>(x), static_cast<int16_t>(y), 30};
+    in.update(touching ? &f : nullptr, touching ? 1 : 0, t);
+    const Events e = in.takeEvents();
+    for (int h = 0; h < e.hits; ++h) {
+      const int c = e.hit[h].cell, cx = (c % COLS) * Inst::CELL, cy = (c / COLS) * Inst::CELL;
+      if (!e.hit[h].finger || std::abs(cx - x) > 60 || std::abs(cy - y) > 60) continue;
+      if (found < n) at[found] = t;
+      ++found;
+    }
+  }
+  return found;
+}
+
+// A pattern keeps playing the moment the player stops: each step it is sure of on time, the rest as it was played;
+// while played, every hit sounds once (a step the part played ahead of the finger is that finger's hit)
 void test_a_played_pattern_plays_on_the_moment_you_stop() {
   static Inst in;
   in.begin(1, 0);
   in.percussion = false;
   in.drumKnob[4] = 0;  // evolve: none, the loop as played
-  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);  // a beat of 500 ms: steps of 125
-  TEST_ASSERT_TRUE(in.drumming);
-  const uint32_t bar0 = in.loopAt;
+  const uint32_t from = drumsAt(in, 1000, 500, 60, 60) + 500;  // the drums started by a steady hat (which plays on)
   uint32_t taps[16];
   int n = 0;
-  for (int k : {0, 6, 16, 22, 32, 38, 48}) taps[n++] = bar0 + 4000 + 125 * k;  // a lub-dub, stopped after the 3rd
-  TEST_ASSERT_EQUAL_INT(0, loopHits(in, bar0 + 3000, bar0 + 4000 + 125 * 54, taps, n, 60, 420));  // while played: no echo
-  // stopped: step 54 a third of a step late, then steps 64, 70, 80, ...
-  uint32_t at[16];
-  const int played = loopHits(in, bar0 + 4000 + 125 * 54, bar0 + 4000 + 125 * 120, nullptr, 0, 60, 420, at, 16);
-  TEST_ASSERT_EQUAL_INT(9, played);  // 54 64 70 80 86 96 102 112 118
-  TEST_ASSERT_UINT32_WITHIN(30, bar0 + 4000 + 125 * 54 + 50, at[0]);
-  TEST_ASSERT_UINT32_WITHIN(20, bar0 + 4000 + 125 * 64, at[1]);
-  TEST_ASSERT_UINT32_WITHIN(20, 125 * 16, at[3] - at[1]);  // a repeat later, again
-  TEST_ASSERT_UINT32_WITHIN(20, 125 * 6, at[2] - at[1]);
+  for (int k : {0, 6, 16, 22, 32, 38, 48, 54, 64, 70}) taps[n++] = from + 125 * k;  // a lub-dub (16ths at 120), five rounds
+  uint32_t at[24];
+  const int heard = hitsNear(in, from - 100, from + 125 * 74, taps, n, 60, 420, at, 24);
+  TEST_ASSERT_EQUAL_INT(n, heard);
+  for (int i = 0; i < n; ++i) TEST_ASSERT_UINT32_WITHIN(25, taps[i], at[i]);
+  // stopped: steps 80, 86, 96, 102, 112, 118 as they were played
+  const int played = hitsNear(in, from + 125 * 74, from + 125 * 122, nullptr, 0, 60, 420, at, 24);
+  TEST_ASSERT_EQUAL_INT(6, played);
+  static const int STEPS[] = {80, 86, 96, 102, 112, 118};
+  TEST_ASSERT_UINT32_WITHIN(60, from + 125 * 80, at[0]);
+  for (int i = 1; i < 6; ++i) TEST_ASSERT_UINT32_WITHIN(25, from + 125 * STEPS[i], at[i]);
 }
 
 // The loop is what the predictors trust: a hit played once, never repeated, doesn't play on
@@ -978,8 +1008,7 @@ void test_an_unrepeated_hit_is_left_out_of_the_loop() {
   in.begin(1, 0);
   in.percussion = false;
   in.drumKnob[4] = 0;
-  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);
-  const uint32_t from = in.loopAt + 4000;
+  const uint32_t from = drumsAt(in, 1000, 500, 60, 420) + 4000;
   uint32_t taps[16];
   int n = 0;
   for (int k : {0, 6, 10, 16, 22, 32, 38, 48, 54, 64, 70}) taps[n++] = from + 125 * k;  // step 10 once
@@ -1030,15 +1059,15 @@ void test_a_loose_steady_kick_plays_on_in_time() {
     in.begin(1, 0);
     in.percussion = false;
     in.drumKnob[4] = 0;
-    for (int i = 0; i < 3; ++i) tapAt(in, 1000 + beat * i, 60, 420);
+    const uint32_t t0 = drumsAt(in, 1000, beat, 60, 420);
     uint32_t rng = 12345, taps[24];
     for (int k = 0; k < 24; ++k) {
       rng = rng * 1664525u + 1013904223u;
       const int jitter = static_cast<int>(rng >> 16) % 37 - 18;
-      taps[k] = static_cast<uint32_t>(1000 + 2 * beat + beat * (k + 1) + 20 + jitter) / 10 * 10;
+      taps[k] = static_cast<uint32_t>(static_cast<int>(t0) + beat * (k + 1) + 20 + jitter) / 10 * 10;
     }
     int sounded = 0;
-    for (uint32_t t = 1000 + 2 * beat + 70; t < taps[23] + 100; t += 10) {
+    for (uint32_t t = t0 + 70; t < taps[23] + 100; t += 10) {
       bool touching = false;
       for (uint32_t tap : taps) touching |= t >= tap && t < tap + 60;
       Finger f{0, 60, 420, 30};
@@ -1061,8 +1090,7 @@ void test_a_beat_stopped_mid_bar_plays_on() {
   in.begin(1, 0);
   in.percussion = false;
   in.drumKnob[4] = 0;
-  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 420, 420);
-  const uint32_t bar0 = in.loopAt;
+  const uint32_t bar0 = drumsAt(in, 1000, 500, 420, 420);
   uint32_t taps[16];
   int n = 0;
   for (int k = 1; k <= 5; ++k) taps[n++] = bar0 + 500 * k;  // five more beats, then nothing
@@ -1080,8 +1108,7 @@ void test_a_hold_while_drumming_mutes_its_quadrant() {
   in.begin(1, 0);
   in.percussion = false;
   in.drumKnob[4] = 0;
-  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);
-  const uint32_t bar0 = in.loopAt;
+  const uint32_t bar0 = drumsAt(in, 1000, 500, 60, 420);
   uint32_t taps[16];
   int n = 0;
   for (int k = 1; k <= 6; ++k) taps[n++] = bar0 + 500 * k;
@@ -1106,8 +1133,7 @@ void test_evolve_varies_a_loop_and_a_swipe_exhales_it() {
   in.begin(1, 0);
   in.percussion = false;
   in.drumKnob[4] = 1;
-  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);
-  const uint32_t bar0 = in.loopAt;
+  const uint32_t bar0 = drumsAt(in, 1000, 500, 60, 420);
   uint32_t taps[16];
   int n = 0;
   for (int pass = 1; pass <= 2; ++pass)
@@ -1180,8 +1206,7 @@ void test_left_alone_the_field_dissolves_and_the_loops_fade() {
   in.begin(1, 0);
   in.percussion = false;
   in.drumKnob[4] = 0;
-  for (int i = 0; i < 3; ++i) tapAt(in, 1000 + 500 * i, 60, 420);
-  const uint32_t bar0 = in.loopAt;
+  const uint32_t bar0 = drumsAt(in, 1000, 500, 60, 420);
   uint32_t taps[16];
   int n = 0;
   for (int k : {0, 6, 16, 22, 32, 38, 48}) taps[n++] = bar0 + 4000 + 125 * k;
@@ -1241,7 +1266,7 @@ int main() {
   RUN_TEST(test_the_field_moves_the_macros);
   RUN_TEST(test_the_scan_line_strikes_births_and_thumps);
   RUN_TEST(test_every_body_rings_and_falls_silent);
-  RUN_TEST(test_three_steady_taps_start_the_drums_and_take_back_their_seeds);
+  RUN_TEST(test_steady_taps_start_the_drums_and_take_back_their_seeds);
   RUN_TEST(test_uneven_taps_stay_seeds);
   RUN_TEST(test_a_drum_hit_blends_the_corners_by_where_it_lands);
   RUN_TEST(test_how_a_part_is_played_gives_its_role);

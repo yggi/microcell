@@ -5,9 +5,9 @@ Vox-cell's finger drumming is its first user; anything with pads, keys or a touc
 
 ## Why from first principles
 
-Vox-cell's learner (`devices/voxcell/src/instrument.h`, the parts and their predictor ensemble, PRs #107 to #113) decides in the wrong order.
-It fixes the tempo from the first three taps (their gaps within 12 %), lays a grid of four steps a beat on it, and only then learns which steps are struck.
-Whatever the first three taps get wrong stays wrong: a tresillo (gaps 3, 3, 2) or a clave sets a beat of three sixteenths, swing and triplets fall between its steps, two fingers landing together never start it, and a tempo that drifts is nudged a tap at a time.
+Vox-cell's learner before it (`devices/voxcell/src/instrument.h`, the parts and their predictor ensemble, PRs #107 to #113, now removed) decided in the wrong order.
+It fixed the tempo from the first three taps (their gaps within 12 %), laid a grid of four steps a beat on it, and only then learnt which steps were struck.
+Whatever the first three taps got wrong stayed wrong: a tresillo (gaps 3, 3, 2) or a clave sets a beat of three sixteenths, swing and triplets fall between its steps, two fingers landing together never started it, and a tempo that drifted was nudged a tap at a time.
 
 Tap-rhythm decides everything at once, again on every tap: the grid, the loop and the pattern are one hypothesis, and the hypotheses compete on one currency, bits.
 
@@ -44,27 +44,28 @@ Chance steps are the model's own (the pattern code prices them); euclid() is onl
 
 ## Measured
 
-`devices/voxcell/tools/tap_bench.cpp` plays twelve scripted takes to both learners, vox-cell's instrument as the device runs it and TapRhythm behind the smallest host, and stops the player after every tap in turn.
+`devices/voxcell/tools/tap_bench.cpp` plays twelve scripted takes to vox-cell's instrument as the device runs it (fingers landing, held 50 ms, lifting; TapRhythm inside) and to TapRhythm bare behind the smallest host, and stops the player after every tap in turn.
 What each plays on over the next two loops (4 to 8 s) is scored against the pattern as written: F1 with hits matched within 60 ms on their channel.
 "Lock" is the tap from which every later stop plays on right (F1 at least 0.9; -1 never); "F1 mean" is over every stop after two loops.
 
-| take | what | lock (now / new) | F1 at the end | F1 mean | bpm found |
+| take | what | lock (vox-cell / bare) | F1 at the end | F1 mean | bpm found |
 |---|---|---|---|---|---|
-| floor | four on the floor, 120 bpm | 8 / 7 | 1.00 / 1.00 | 0.82 / 0.71 | 119.5 / 120.0 |
-| heart | a slow beat, 60 bpm | 8 / 6 | 1.00 / 1.00 | 0.68 / 0.62 | 60.2 / 60.1 |
-| lubdub | lub-dub, 16ths at 120 | never / 7 | 0.00 / 1.00 | 0.00 / 0.67 | none / 120.4 |
-| tresillo | 3-3-2, 16ths at 100 | never / 8 | 0.74 / 1.00 | 0.64 / 1.00 | 132.7 / 100.2 |
-| clave | son clave, 16ths at 100 | never / 12 | 0.32 / 1.00 | 0.27 / 0.90 | 133.0 / 100.2 |
-| rock | kick, snare, hats, 8ths at 110 | never / 22 | 0.65 / 1.00 | 0.67 / 1.00 | 109.1 / 110.3 |
-| shuffle | 12/8 shuffle, 90 bpm | never / 25 | 0.24 / 1.00 | 0.19 / 1.00 | 90.2 / 90.1 |
-| swing | swung 16ths (.62), 120 | never / 12 | 0.00 / 1.00 | 0.00 / 1.00 | none / 120.2 |
-| drift | 100 to 112 bpm | never / 44 | 0.36 / 1.00 | 0.49 / 0.76 | 215.8 / 111.4 |
-| sloppy | rock beat, 22 ms loose, 6 % dropped, strays | never / 23 | 0.27 / 1.00 | 0.32 / 0.99 | 129.0 / 110.1 |
-| five | 5/8, kick on 1 and 4 | never / 23 | 0.66 / 1.00 | 0.60 / 0.97 | 203.4 / 100.2 |
-| offone | son clave begun on its third hit | never / 10 | 0.08 / 1.00 | 0.10 / 1.00 | 134.8 / 100.1 |
+| floor | four on the floor, 120 bpm | 7 / 7 | 1.00 / 1.00 | 0.71 / 0.71 | 120.0 / 120.0 |
+| heart | a slow beat, 60 bpm | 7 / 6 | 1.00 / 1.00 | 0.50 / 0.62 | 60.1 / 60.1 |
+| lubdub | lub-dub, 16ths at 120 | 8 / 7 | 1.00 / 1.00 | 0.33 / 0.67 | 120.5 / 120.4 |
+| tresillo | 3-3-2, 16ths at 100 | 9 / 8 | 1.00 / 1.00 | 0.90 / 1.00 | 100.2 / 100.2 |
+| clave | son clave, 16ths at 100 | 12 / 12 | 1.00 / 1.00 | 0.90 / 0.90 | 100.2 / 100.2 |
+| rock | kick, snare, hats, 8ths at 110 | 22 / 22 | 1.00 / 1.00 | 0.99 / 1.00 | 110.3 / 110.3 |
+| shuffle | 12/8 shuffle, 90 bpm | 25 / 25 | 1.00 / 1.00 | 0.99 / 1.00 | 90.1 / 90.1 |
+| swing | swung 16ths (.62), 120 | 17 / 12 | 1.00 / 1.00 | 1.00 / 1.00 | 120.2 / 120.2 |
+| drift | 100 to 112 bpm | 44 / 44 | 1.00 / 1.00 | 0.73 / 0.76 | 111.5 / 111.4 |
+| sloppy | rock beat, 22 ms loose, 6 % dropped, strays | 76 / 23 | 0.94 / 1.00 | 0.96 / 0.99 | 110.1 / 110.1 |
+| five | 5/8, kick on 1 and 4 | 23 / 23 | 1.00 / 1.00 | 0.97 / 0.97 | 100.2 / 100.2 |
+| offone | son clave begun on its third hit | 16 / 10 | 1.00 / 1.00 | 0.85 / 1.00 | 100.2 / 100.1 |
 
-TapRhythm plays every take on correctly at the end; the current learner plays two (the steady beats).
-Its F1 mean is lower only on the steady beats, where it locks a tap or two later than the current learner starts (that is its evidence threshold).
+Both play every take on at the end (vox-cell 0.94 on the sloppy take, its hits at 22 ms near the edge of a part's timing).
+Vox-cell starts its drums at 12 bits rather than 10, so it locks a tap or so later on the sparse takes; on the sloppy one a part stopping mid-bar is sometimes frozen a step early, which a bare model never is.
+The learner it replaced (a predictor ensemble per part, started by three even taps) played two of the twelve on (#123's bench; that bench also renumbered fingers as one lifted, which read as drags and cost it some takes).
 
 Random taps (gaps of 100 to 1000 ms, 50 runs of 60) lock it 1 % of the time on one channel and never on three; `lockBits` 12 brings that to 0.3 % (the bench prints both, with the taps a steady beat needs).
 A fit costs 0.5 ms a tap on average on a desktop core and 1.6 ms at worst (64 taps in the window); not yet measured on an S3, where tens of times that is likely, on core 0, once a tap.
@@ -77,6 +78,5 @@ A fit costs 0.5 ms a tap on average on a desktop core and 1.6 ms at worst (64 ta
 
 ## Next
 
-1. Vox-cell plays from it: each part a channel (by place, as now), the drums started when the model locks rather than on three taps, the loop played on from `missed()` (or on the step where the model is sure), the field's generation from its beat, a tap within its tolerance of a step the loop just played counted as that step. The current learner goes.
-2. Measured on the S3: a fit's worst time with a full window.
-3. The cells text sent where it is wanted: saved with a scene, shown, or played by the cells interpreter as the loop itself.
+1. Measured on the S3: a fit's worst time with a full window.
+2. The cells text sent where it is wanted: saved with a scene, shown, or played by the cells interpreter as the loop itself.
