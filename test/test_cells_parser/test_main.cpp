@@ -142,6 +142,15 @@ void test_a_choice_of_numbers() {
   TEST_ASSERT_TRUE(c.kind == Atom::Choice && c.notes.size() == 2 && c.notes[0] == 2 && c.notes[1] == 4);
 }
 
+void test_numbers_written_as_javascript_writes_them() {
+  // (the keys cells draws chance and noise on: a tie rounds up, where printf rounds it to even)
+  TEST_ASSERT_EQUAL_STRING("1.898438", toFixed(1.8984375, 6).c_str());
+  TEST_ASSERT_EQUAL_STRING("-1.898438", toFixed(-1.8984375, 6).c_str());
+  TEST_ASSERT_EQUAL_STRING("0.000000", toFixed(-0.0, 6).c_str());
+  TEST_ASSERT_EQUAL_STRING("1.000000", toFixed(0.9999995, 6).c_str());
+  TEST_ASSERT_EQUAL_STRING("10", toFixed(9.5, 0).c_str());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_voice_its_lambda_and_its_envelope);
@@ -149,5 +158,6 @@ int main() {
   RUN_TEST(test_profile_1s_forms);
   RUN_TEST(test_refuses_a_form_past_what_it_reads);
   RUN_TEST(test_a_choice_of_numbers);
+  RUN_TEST(test_numbers_written_as_javascript_writes_them);
   return UNITY_END();
 }

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <functional>
 #include <map>
 #include <sstream>
 #include <string>
@@ -280,9 +281,10 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.hasTonic) o += ",\"tonic\":" + ref(c.tonic);
     if (c.hasSeed) o += ",\"seed\":" + std::to_string(c.seed);
     if (c.hasChance) o += ",\"chance\":" + num(c.chance);
-    if (!c.params.empty()) {
+    if (!c.params.empty() || c.hasLegato) {
       std::string p;
       for (const auto& [k, v] : c.params) p += (p.empty() ? "" : ",") + quote(k) + ":" + (v.isNumber ? num(v.number) : quote(v.text));
+      if (c.hasLegato) p += (p.empty() ? "" : ",") + std::string("\"legato\":") + num(c.legato);
       o += ",\"params\":{" + p + "}";
     }
     if (!c.paramCells.empty()) {
@@ -302,11 +304,25 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     }
     if (c.blank) o += ",\"braid\":{\"kind\":\"blank\"}";
     else {
-      std::string t;
-      for (const auto& a : c.braid) {
+      std::function<std::string(const Atom&)> token = [&](const Atom& a) -> std::string {
         std::string atom;
         if (a.kind == Atom::Note) atom = "{\"kind\":\"note\",\"value\":" + num(a.value) + ",\"alter\":" + std::to_string(a.alter) + (a.pitched ? ",\"pitched\":true" : "") + "}";
         else if (a.kind == Atom::Rest) atom = "{\"kind\":\"rest\"}";
+        else if (a.kind == Atom::Seq) {
+          std::string ls;
+          for (const auto& l : a.layers) {
+            std::string ts;
+            for (const Atom& x : l) ts += (ts.empty() ? "" : ",") + token(x);
+            ls += (ls.empty() ? "" : ",") + ("[" + ts + "]");
+          }
+          atom = "{\"kind\":\"seq\",\"layers\":[" + ls + "]" + (a.alt ? ",\"mode\":\"alt\"" : "") + (a.slow != 1 ? ",\"slow\":" + std::to_string(a.slow) : "");
+          if (a.euclidN) {
+            std::string h;
+            for (int x : a.hits) h += (h.empty() ? "" : ",") + std::to_string(x);
+            atom += ",\"euclid\":{\"k\":" + std::to_string(a.euclidK) + ",\"n\":" + std::to_string(a.euclidN) + ",\"r\":" + std::to_string(a.euclidR) + ",\"hits\":[" + h + "]}";
+          }
+          atom += std::string(a.held ? ",\"bare\":true" : "") + "}";
+        }
         else if (a.kind == Atom::Cellref)
           atom = "{\"kind\":\"ref\",\"name\":" + quote(a.ref.name) + ",\"shift\":" + std::to_string(a.shift) + (a.ref.slot.empty() ? "" : ",\"slot\":" + quote(a.ref.slot)) +
                  pickJson(a.pick) +
@@ -332,9 +348,12 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
         if (a.repeat != 1) tok += ",\"repeat\":" + std::to_string(a.repeat);
         if (a.elongate != 1) tok += ",\"elongate\":" + std::to_string(a.elongate);
         if (a.hasLevel) tok += ",\"level\":" + num(a.level);
+        if (a.subdivide != 1) tok += ",\"subdivide\":" + std::to_string(a.subdivide);
         if (a.chancy && !std::isnan(a.chance)) tok += ",\"chance\":" + num(a.chance);
-        t += std::string(t.empty() ? "" : ",") + tok + "}";
-      }
+        return tok + "}";
+      };
+      std::string t;
+      for (const auto& a : c.braid) t += std::string(t.empty() ? "" : ",") + token(a);
       if (c.scan) {
         std::string st;
         for (double x : c.scanSteps) st += (st.empty() ? "" : ",") + num(x);
@@ -385,13 +404,16 @@ std::string event(const mc::cells::plan::Note& n) {
   if (!n.params.empty() || !n.moves.empty()) {
     std::string p;
     for (const auto& e : n.params)
-      p += (p.empty() ? "" : ",") + quote(e.key) + ":{\"kind\":\"env\",\"from\":" + num(e.from) + ",\"peak\":" + num(e.peak) + "," + adsr(e.env) + "}";
-    for (const auto& m : n.moves) {
+      p += (p.empty() ? "" : ",") + quote(e.key) + ":{\"kind\":\"env\",\"from\":" + num(e.from) + ",\"peak\":" + num(e.peak) + "," + adsr(e.env) +
+           (e.hasUnit ? ",\"unit\":{\"kind\":\"env\",\"from\":" + num(e.from) + ",\"peak\":" + num(e.unitPeak) + "," + adsr(e.env) + "}" : "") + "}";
+    auto points = [&](const std::vector<mc::cells::plan::PointParam::Point>& ps) {
       std::string pts;
-      for (const auto& x : m.points)
+      for (const auto& x : ps)
         pts += std::string(pts.empty() ? "" : ",") + "{\"at\":" + num(x.at) + ",\"value\":" + num(x.value) + (x.ramp ? ",\"ramp\":true" : "") + "}";
-      p += (p.empty() ? "" : ",") + quote(m.key) + ":{\"kind\":\"points\",\"points\":[" + pts + "]}";
-    }
+      return "{\"kind\":\"points\",\"points\":[" + pts + "]";
+    };
+    for (const auto& m : n.moves)
+      p += (p.empty() ? "" : ",") + quote(m.key) + ":" + points(m.points) + (m.unit.empty() ? "" : ",\"unit\":" + points(m.unit) + "}") + "}";
     o += ",\"params\":{" + p + "}";
   }
   if (!n.midi.empty()) {

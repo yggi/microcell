@@ -118,6 +118,16 @@ const std::vector<uint8_t> TURNING = {
     0x01, 0xc1, 0x5c, 0xc0, 0x78, 0x08, 0x30, 0x8a, 0x34, 0x09, 0x01, 0xc2, 0x5c, 0xc1, 0x55, 0x5d, 0x0b, 0xaf, 0xad, 0x2e, 0x01,
     0xc3, 0x58, 0xe5, 0x5a, 0x24, 0xb8, 0x03, 0x01, 0xc4, 0x56, 0xeb, 0x06, 0xc2, 0x8b, 0x43, 0x07};
 
+// &a step=2 legato=.5 0 [2 4] <5 7> 9(3,8)
+// &v s=sine loop=440 env=&e
+// &e map=adsr 0 .1 0 .1
+// &o map=sample [&a * &v]
+const std::vector<uint8_t> NESTED = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0xff, 0xfe, 0xad, 0xf3, 0x05, 0x01, 0x00, 0x04, 0x01, 0x61, 0x01, 0x76, 0x01, 0x65, 0x01, 0x6f,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd, 0x55, 0xaf, 0x22, 0x27, 0xa8, 0x05, 0xad, 0x06, 0xaf, 0x31, 0x87, 0x15, 0xb2, 0x34,
+    0x96, 0x36, 0x08, 0x30, 0x0a, 0x35, 0x09, 0x01, 0xbe, 0x58, 0xe5, 0x5a, 0xa4, 0xb8, 0x03, 0x59, 0x3f, 0x01, 0xbf, 0x56, 0xd7,
+    0xad, 0xa8, 0x01, 0xad, 0x28, 0x01, 0x01, 0xc0, 0x56, 0xeb, 0x06, 0xbd, 0x8b, 0x3e, 0x07};
+
 void test_a_line_on_a_voice_through_a_card() {
   bytecode::Bytecode b;
   Parser p;
@@ -231,6 +241,21 @@ void test_tables_that_turn_as_they_step() {
   for (int i = 0; i < 8; i++) TEST_ASSERT_TRUE(near(n[i].at, i / 4.0) && near(n[i].freq, freq[i]));
 }
 
+void test_steps_within_steps_and_laps_held_short() {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE_MESSAGE(lay(NESTED, b, p, pl), pl.error().c_str());
+  // as cells lays it: [2 4] halves its step, <5 7> takes one a lap, 9(3,8) strikes 3 of 8, each held half its step
+  const auto n = sorted(pl.between(0, 3.9));
+  const double at[14] = {0, .5, .75, 1, 1.5, 1.6875, 1.875, 2, 2.5, 2.75, 3, 3.5, 3.6875, 3.875};
+  const double dur[14] = {.25, .125, .125, .25, .03125, .03125, .03125, .25, .125, .125, .25, .03125, .03125, .03125};
+  const double semis[14] = {0, 2, 4, 5, 9, 9, 9, 0, 2, 4, 7, 9, 9, 9};
+  TEST_ASSERT_EQUAL(14, n.size());
+  for (int i = 0; i < 14; i++)
+    TEST_ASSERT_TRUE(near(n[i].at, at[i]) && near(n[i].dur, dur[i]) && near(n[i].freq, 440 * std::exp2(semis[i] / 12)));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_line_on_a_voice_through_a_card);
@@ -242,5 +267,6 @@ int main() {
   RUN_TEST(test_a_grid_of_ratios_and_a_card_of_two_sides);
   RUN_TEST(test_a_parameter_moved_by_a_ramp);
   RUN_TEST(test_tables_that_turn_as_they_step);
+  RUN_TEST(test_steps_within_steps_and_laps_held_short);
   return UNITY_END();
 }
