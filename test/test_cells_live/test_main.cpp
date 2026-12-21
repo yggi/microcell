@@ -106,7 +106,7 @@ void test_played_live_it_sounds_as_pressed_whole() {
   while (whole.ahead() < FRAMES + live::WINDOW) {
     whole.fill(qa, whole.ahead());
     live::Cue c;
-    while (qa.pop(&c)) all.press(c);
+    while (qa.pop(&c)) all.take(c);
   }
   live::Queue<live::Cue, 2> q;
   std::vector<float> a(BLOCK), b(BLOCK);

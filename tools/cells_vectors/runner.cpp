@@ -321,7 +321,9 @@ std::string adsr(const mc::cells::plan::Adsr& e) {
 }
 
 std::string event(const mc::cells::plan::Note& n) {
-  std::string o = "{\"at\":" + num(n.at) + ",\"dur\":" + num(n.dur) + ",\"voice\":" + quote(n.voice) + ",\"freq\":" + num(n.freq) + ",\"bends\":[]";
+  std::string bends;
+  for (const auto& b : n.bends) bends += std::string(bends.empty() ? "" : ",") + "{\"at\":" + num(b.at) + ",\"cents\":" + num(b.cents) + "}";
+  std::string o = "{\"at\":" + num(n.at) + ",\"dur\":" + num(n.dur) + ",\"voice\":" + quote(n.voice) + ",\"freq\":" + num(n.freq) + ",\"bends\":[" + bends + "]";
   if (n.hasValue) o += ",\"value\":" + num(n.value);
   o += ",\"gains\":[" + num(n.gains[0]) + "," + num(n.gains[1]) + "],\"levels\":[{\"at\":" + num(n.at) + ",\"level\":" + num(n.level) + "}]";
   if (n.hasEnv) o += ",\"env\":{" + adsr(n.env) + "}";
@@ -406,7 +408,12 @@ struct Wire {
   void operator()(const mc::cells::live::Message& m) {
     const long ch = (m.port << 4) | (m.data[0] & 15), key = (ch << 7) | m.data[1];
     const int kind = m.data[0] & 0xf0;
-    if (kind == 0xe0) bend[ch] = m.data[1] | (m.data[2] << 7);
+    if (kind == 0xe0) {
+      bend[ch] = m.data[1] | (m.data[2] << 7);
+      // (a bend while a note of its channel sounds: that note's)
+      for (const auto& [k, i] : open)
+        if ((k >> 7) == ch) notes[i].push_back(m.frame), notes[i].push_back(bend[ch]);
+    }
     else if (kind == 0x90) {
       open[key] = notes.size();
       notes.push_back({m.port, (m.data[0] & 15) + 1, m.data[1], m.data[2], bend.count(ch) ? bend[ch] : 8192, m.frame, -1});
@@ -451,7 +458,7 @@ bool live(const std::string& id, const std::vector<mc::cells::Cell>& cells, Play
   while (whole.ahead() < frames + WINDOW) {
     whole.fill(qa, whole.ahead());
     Cue c;
-    while (qa.pop(&c)) all.press(c);
+    while (qa.pop(&c)) all.take(c);
   }
   std::vector<float> a(frames), ar(frames), b(BLOCK), br(BLOCK);
   long first = -1;

@@ -2,7 +2,7 @@
 // as a host plays a piece: loaded at 0, the mix rendered 2,048 frames at a time for 10 s at 48 kHz, its left channel
 // into <out>/<id>.f32 and its right into <out>/<id>.right.f32; and the MIDI its MIDI cards send in that time into
 // <out>/<id>.midi.json (each note's port, channel, key, velocity, bend, and its frames on and off; -1: held, or still
-// sounding at the end). The runner holds microcell's live stage (live.h) to these (#63).
+// sounding at the end; then its bends while it sounds, a frame and a value each). The runner holds microcell's live stage (live.h) to these (#63).
 //   node --experimental-transform-types --import <cells>/tools/node-ts.mjs pieces.ts <cells> <out> [<vectors>]
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -55,7 +55,9 @@ for (const f of readdirSync(folder).sort()) {
         const m = midiNote(e, r);
         if (!m) continue;
         const off = Math.max(frame(m.at) + 1, frame(m.end));
-        sent.push([r.port ?? 1, m.channel, m.note, m.velocity, m.bend, frame(m.at), e.held || off >= SECONDS * RATE ? -1 : off]);
+        // (then its bends while it sounds, each its frame and value, those inside the render)
+        const bends = m.bends.filter((x) => frame(x.at) < SECONDS * RATE).flatMap((x) => [frame(x.at), x.value]);
+        sent.push([r.port ?? 1, m.channel, m.note, m.velocity, m.bend, frame(m.at), e.held || off >= SECONDS * RATE ? -1 : off, ...bends]);
       }
   }
   sent.sort((a, b) => { for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return a[k]! - b[k]!; return 0; });

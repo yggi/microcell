@@ -62,6 +62,12 @@ struct Note {
   std::vector<Midi> midi;
   bool held = false;  // a drone
   int drum = -1;      // a kit's member sent to a MIDI card: its General MIDI drum note (midi.ts kitNotes), else -1
+  // what bends it after its start (realize.ts bends): the held terms of its pitch sum moving under it, in cents from
+  // its pitch where it starts
+  struct Bend {
+    double at = 0, cents = 0;
+  };
+  std::vector<Bend> bends;
 };
 
 constexpr double DEFAULT_FREQ = 261.63;  // a voice of no pitch of its own (program.ts)
@@ -175,12 +181,19 @@ class Planner {
     double gain = 1;
     std::vector<const Cell*> levels;
     std::string instrument;
+    // a pitch sum's (`(&tune + &bass + 12) * &lead`): its lines besides `line`, each with its sign, then its numbers
+    std::vector<std::pair<const Cell*, int>> pitches;
+    double offset = 0;
   };
+  // A held term of a pitch sum under the line that starts the notes: its sign.
+  using Mod = std::pair<const Cell*, int>;
   // One line on one voice (or a line of voices), as the outputs that play it hear it: on a card, and on MIDI cards.
   struct Track {
     const Cell* line = nullptr;
     const Cell* voice = nullptr;
     std::vector<const Cell*> levels;
+    std::vector<Mod> mods;  // the held terms of its pitch sum, read under its notes
+    double offset = 0;      // the numbers of its pitch sum, in semitones
     bool heard = false;
     double gain = 1;
     std::string instrument;
@@ -268,13 +281,15 @@ class Planner {
       if (!t.voice) numberVoices(*t.line, kit, 0);
       Track* tr = nullptr;
       for (Track& x : tracks_)
-        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels)) tr = &x;
+        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset) tr = &x;
       if (!tr) {
         tracks_.push_back({});
         tr = &tracks_.back();
         tr->line = t.line;
         tr->voice = t.voice;
         tr->levels = t.levels;
+        tr->mods = t.pitches;
+        tr->offset = t.offset;
       }
       if (!t.voice) tr->kit = kit;
       if (o.map == "midi") {
@@ -356,6 +371,24 @@ class Planner {
           next.push_back(p);
           continue;
         }
+        if (f->kind == Expr::Sum) {
+          // a pitch sum, `(&tune + &bass - 12)`: its lines pitch terms, its numbers semitones
+          if (p.pitches.size() > 8) return void(fail("a pitch sum of more than eight terms is not read yet"));
+          for (size_t i = 0; i < f->items.size(); i++) {
+            const Expr& x = f->items[i];
+            const int sign = f->signs[i];
+            if (x.kind == Expr::Num) {
+              p.offset += sign * x.value;
+              continue;
+            }
+            const Cell* c = x.kind == Expr::Cellref ? find(x.ref.name) : nullptr;
+            if (!c || isVoice(*c) || isMix(*c) || !c->map.empty() || c->blank)
+              return void(fail("a pitch sum of lines and numbers is read; " + (c ? "&" + c->name : std::string("this term")) + " in one is not yet"));
+            p.pitches.push_back({c, sign});
+          }
+          next.push_back(p);
+          continue;
+        }
         if (f->kind != Expr::Cellref) return void(fail("a group in a mix is not read yet"));
         const Cell* c = find(f->ref.name);
         if (!c) return void(fail("&" + f->ref.name + " is no cell of this piece"));
@@ -382,8 +415,8 @@ class Planner {
           p.levels.push_back(c);
           next.push_back(p);
         } else if (!c->blank && c->map.empty()) {
-          if (p.line) return void(fail("two lines in one product, &" + p.line->name + " * &" + c->name + " (a line as a level is not read yet)"));
-          p.line = c;
+          // (a line times a line: transposing twice adds, a pitch sum)
+          p.pitches.push_back({c, 1});
           next.push_back(p);
         } else return void(fail("&" + c->name + " in a mix is not read yet"));
         if (!ok()) return;
@@ -391,7 +424,60 @@ class Planner {
       partial.swap(next);
     }
     (void)instrument;
+    for (Term& p : partial)
+      if (!lead(p)) return;
     out.insert(out.end(), partial.begin(), partial.end());
+  }
+
+  // Of a product's pitch terms, the one that starts its notes (outputs.ts): a line that steps (step=, not loop=, not
+  // hold or ramp), of several the finest; the others held under it. Moves it to `line`, the rest stay its pitches.
+  bool lead(Term& p) {
+    if (p.pitches.empty()) return true;
+    if (p.pitches.size() == 1 && p.offset == 0 && p.pitches[0].second > 0) {
+      // (a line alone: it plays, as before any sum)
+      p.line = p.pitches[0].first;
+      p.pitches.clear();
+      return true;
+    }
+    for (const Mod& m : p.pitches)
+      if (m.first->map == "lin") return fail("&" + m.first->name + ": a ramped term in a pitch sum is not read yet");
+    auto starts = [](const Cell& c) { return c.hasStep && !c.step.whole && !c.hold; };
+    int best = -1;
+    double bestRate = -1, secondRate = -1;
+    for (size_t k = 0; k < p.pitches.size(); k++) {
+      const Cell& c = *p.pitches[k].first;
+      if (!starts(c)) continue;
+      Clock ck;
+      if (!clock(c, &ck) || ck.empty()) return fail("&" + c.name + "'s clock (step=) is not read yet");
+      const double r = ck[0].rate;
+      if (r > bestRate) secondRate = bestRate, bestRate = r, best = static_cast<int>(k);
+      else if (r > secondRate) secondRate = r;
+    }
+    if (best < 0) return fail("a pitch sum with nothing that starts notes (a drone bent by it) is not read yet");
+    if (secondRate >= 0 && bestRate - secondRate <= 1e-9 * bestRate)
+      return fail("two terms of a pitch sum start notes at the same rate");
+    if (p.pitches[best].second < 0) return fail("&" + p.pitches[best].first->name + " subtracted, starting the notes, is not read yet");
+    p.line = p.pitches[best].first;
+    p.pitches.erase(p.pitches.begin() + best);
+    for (const Mod& m : p.pitches) {
+      Line l;
+      if (!flatten(*m.first, l, 1, 0)) return fail("&" + m.first->name + ": a step it holds is not read yet");
+      for (size_t i = 1; i < l.steps.size(); i++)
+        if (std::fabs(l.steps[i].at - l.steps[i - 1].at) < TIME_SLACK && !l.steps[i].rest && !l.steps[i - 1].rest)
+          return fail("&" + m.first->name + ": a chord held in a pitch sum is not read yet");
+      for (const Step& x : l.steps)
+        if (x.voice) return fail("&" + m.first->name + ": a line of voices in a pitch sum is not read yet");
+      if (m.first->hasStep) {
+        Clock ck;
+        if (!clock(*m.first, &ck)) return fail("&" + m.first->name + "'s clock (step=) is not read yet");
+        if (ck.size() != 1 || ck[0].t0 != 0 || ck[0].s0 != 0) return fail("&" + m.first->name + ": a held term on a section's clock is not read yet");
+      }
+    }
+    Line led;
+    if (flatten(*p.line, led, 1, 0))
+      for (const Step& x : led.steps)
+        if (x.voice) return fail("&" + p.line->name + ": a line of voices in a pitch sum is not read yet");
+    return true;
   }
 
   // ---- lines and clocks
@@ -748,6 +834,55 @@ class Planner {
     return true;
   }
 
+  // ---- a pitch sum's held terms (series.ts modulation): each in semitones, held from its last step (a rest holds the
+  // one before; nothing yet, 0), a term of no clock its first step
+
+  bool modAt(const Mod& m, double t, double* semis) const {
+    *semis = 0;
+    const Line* lp = lineOf(*m.first);
+    if (!lp || lp->length <= 0) return true;
+    const Line& l = *lp;
+    const Step* last = nullptr;
+    if (!m.first->hasStep) {
+      for (const Step& x : l.steps)
+        if (!x.rest) { last = &x; break; }
+    } else {
+      const Clock* ck = clockOf(*m.first);
+      double c;
+      if (!ck || !stepAt(*ck, std::max(0.0, t), &c)) return true;
+      const double lap0 = std::floor((c + TIME_SLACK) / l.length);
+      for (double lap : {lap0, lap0 - 1}) {
+        for (const Step& x : l.steps)
+          if (!x.rest && lap * l.length + x.at <= c + TIME_SLACK) last = &x;
+        if (last) break;
+      }
+    }
+    if (!last) return true;
+    std::string why;
+    double v;
+    if (!semitones(*m.first, *last, t, &v, &why)) return false;
+    *semis = m.second * v;
+    return true;
+  }
+
+  // Where a held term steps strictly inside (from, to): each time, in order.
+  void modChanges(const Mod& m, double from, double to, std::vector<double>* out) const {
+    if (!m.first->hasStep) return;
+    const Clock* ck = clockOf(*m.first);
+    const Line* lp = lineOf(*m.first);
+    if (!ck || ck->empty() || !lp || lp->length <= 0) return;
+    const Seg& g = (*ck)[0];
+    double c0, c1;
+    if (!stepAt(*ck, std::max(0.0, from), &c0)) return;
+    if (!stepAt(*ck, std::max(0.0, to), &c1)) c1 = c0;
+    for (double lap = std::floor(c0 / lp->length); lap * lp->length < c1; lap++)
+      for (const Step& x : lp->steps) {
+        const double s = lap * lp->length + x.at;
+        if (x.rest || s <= c0 + TIME_SLACK || s >= c1 - TIME_SLACK) continue;
+        out->push_back(g.t0 + (s - g.s0) / g.rate);
+      }
+  }
+
   // ---- notes
 
   void notes(const Track& t, double from, double to, std::vector<Note>& out) const {
@@ -788,6 +923,31 @@ class Planner {
           std::string why;
           if (!semitones(*t.line, s, at, &semis, &why)) return;
           n.value = s.value;
+          // (a pitch sum: its numbers, and its held terms where the note starts; where they move under it, bends)
+          // (summed as realize.ts sums them: the line's pitch and the numbers, then the held terms from 0)
+          semis += t.offset;
+          double start = 0;
+          for (const Mod& m : t.mods) {
+            double v;
+            if (!modAt(m, at, &v)) return;
+            start += v;
+          }
+          if (!t.mods.empty()) {
+            std::vector<double> times;
+            for (const Mod& m : t.mods) modChanges(m, at, at + n.dur, &times);
+            std::sort(times.begin(), times.end());
+            times.erase(std::unique(times.begin(), times.end(), [](double a, double b) { return std::fabs(a - b) < TIME_SLACK; }), times.end());
+            for (double time : times) {
+              double total = 0;
+              for (const Mod& m : t.mods) {
+                double v;
+                if (!modAt(m, time, &v)) return;
+                total += v;
+              }
+              n.bends.push_back({time, 100 * (total - start)});
+            }
+          }
+          semis += start;
           n.freq = baseFreq(*voice) * std::pow(2.0, semis / 12);
         }
         double level = s.level;

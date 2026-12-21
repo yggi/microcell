@@ -59,6 +59,13 @@ struct Pressed {
   double level = 1;  // its velocity, squared
   bool hasEnv = false;
   Adsr env;
+  // What bends it after its start, in cents from its pitch there (a pitch sum's held terms moving under it): each
+  // set where it falls, or ramped to from the one before
+  struct Bend {
+    double at = 0, cents = 0;
+    bool ramp = false;
+  };
+  std::vector<Bend> bends;
   std::vector<std::pair<std::string, Track>> params;
   const Track* param(const std::string& key) const {
     for (const auto& [k, t] : params)
