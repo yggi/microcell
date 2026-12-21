@@ -276,6 +276,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.hasOver) o += ",\"over\":" + ref(c.over);
     if (c.laps) o += ",\"laps\":" + std::to_string(c.laps);
     if (c.hasShift) o += ",\"shift\":" + num(c.shift);
+    if (c.hasStride) o += ",\"stride\":" + num(c.stride);
     if (c.hasTonic) o += ",\"tonic\":" + ref(c.tonic);
     if (c.hasSeed) o += ",\"seed\":" + std::to_string(c.seed);
     if (c.hasChance) o += ",\"chance\":" + num(c.chance);

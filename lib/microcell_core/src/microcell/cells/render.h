@@ -1628,17 +1628,33 @@ class Synth {
       const float sa = lineAt(n.semisLines, &n.semisAt, a), sb = one ? sa : lineAt(n.semisLines, &n.semisAt, b - 1);
       const float slope = one ? 0.0f : (sb - sa) * perFrame;
       auto semisAt = [&](long f) { return sa + slope * static_cast<float>(f - a); };
+      // (the note's own step exact in 64 bits, and what the bend adds to it in float: a float step alone is 24 bits, a
+      // constant error a held drone's phase gathers over seconds)
+      const int64_t base = static_cast<int64_t>((static_cast<uint64_t>(n.inc32) << 32) | n.incLow);
+      const float bent = bendRatio_ == 1.0f ? 0.0f : 12 * std::log2(bendRatio_);
       auto stepOf = [&](float semis) {
-        return static_cast<int64_t>(std::min(n.inc * std::exp2(semis * (1 / 12.0f)) * bendRatio_ * 4294967296.0f, 4.6e18f));
+        const float more = std::expm1((semis + bent) * (0.69314718f / 12));
+        return base + static_cast<int64_t>(std::min(static_cast<float>(base) * more, 4.6e18f));
       };
       uint64_t ph = (static_cast<uint64_t>(phase) << 32) | n.phaseLow;
       float s0 = sa;
       int64_t inc0 = stepOf(s0);
       for (long c = a; c < b;) {
-        const long e = std::min(b, c + BEND_CHUNK);
+        long e = std::min(b, c + BEND_CHUNK);
+        // (its table the one its pitch picks at the chunk's first frame; the chunk cut where the pitch crosses into
+        // another, as cells picks one a frame: a vibrato over a level's edge flips a saw's top octave of harmonics)
+        auto hzAt = [&](long f) { return static_cast<float>(n.freq) * std::exp2(semisAt(f) * (1 / 12.0f)) * bendRatio_; };
+        const TableSample* table = fastTable(wave, hzAt(c));
+        if (e - c > 1 && fastTable(wave, hzAt(e - 1)) != table) {
+          long lo = c, hi = e - 1;
+          while (hi - lo > 1) {
+            const long mid = lo + (hi - lo) / 2;
+            (fastTable(wave, hzAt(mid)) == table ? lo : hi) = mid;
+          }
+          e = hi;
+        }
         const float s1 = semisAt(e);
         const int64_t inc1 = stepOf(s1);
-        const TableSample* table = fastTable(wave, static_cast<float>(n.freq) * std::exp2((s0 + s1) * (1 / 24.0f)) * bendRatio_);
         use(table);
         // (the exponential's mean over the chunk is (e^x - 1)/x of its start, the chord's (1 + e^x)/2: x^2/12 apart)
         const float x = (s1 - s0) * (0.69314718f / 12);
