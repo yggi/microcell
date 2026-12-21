@@ -122,8 +122,11 @@ constexpr double NOISE_SECONDS = 4;
 constexpr int QUANTUM = 128;  // the shortest echo, in frames
 constexpr double SHARED_ECHO_TIME = 0.375, SHARED_ECHO_FEEDBACK = 0.35, OWN_ECHO_SEND = 0.3;
 constexpr double PI_RAD = 3.14159265358979323846;
-// The sound card's master (postgain=) where a piece writes no card: Strudel's default gain (compiler/builtin.ts).
-constexpr double BUILTIN_POSTGAIN = 0.8;
+// The card's scale (render.ts CARD_SCALE, cells #359): what a card's postgain= of 1 hears, after everything.
+constexpr double CARD_SCALE = 2.5;
+// The sound card's master where a piece writes no card: its postgain= of .32 at the card's scale, Strudel's default
+// gain (compiler/builtin.ts).
+constexpr double BUILTIN_POSTGAIN = 0.32 * CARD_SCALE;
 
 // ---- automation: a parameter's value over time, set, ramped or approaching a target (render.ts Auto)
 

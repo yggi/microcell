@@ -1,14 +1,15 @@
 // A cells piece's core as bytecode (yggi/cells decision 139, docs/language/bytecode.md): the reader. It takes the
 // bytes cell-universe sends (or a vector of yggi/cells fixtures/native/) and gives the header (version, dictionary,
-// profile, cells version), the instrument table (each head's range as MIDI notes and its oneshot), the free() table
-// and the body as tokens, each number and word already decoded, for the core grammar's parser (yggi/microcell#62).
+// profile, cells version), the instrument table (each head's range as MIDI notes and its oneshot), the piece's
+// interface (version 2, cells decision 143: its signature's parameters and every control as cells' `controlsOf`
+// gives it) and the body as tokens, each number and word already decoded, for the core grammar's parser (yggi/microcell#62).
 // `text()` writes the tokens back as the core text, byte for byte, which is how the vectors check this reader.
 //
 // It refuses another bytecode version, another dictionary (the parser's tables at another cells tag) and an opcode
 // it lacks, naming the opcode and the byte. Plain C++17, no Arduino; the pools are views into the caller's bytes,
 // which must outlive the Bytecode.
 //
-// Written from yggi/cells src/engine/core/bytecode.ts @ v0.37.2 (decode, read); cells is MIT.
+// Written from yggi/cells src/engine/core/bytecode.ts @ v0.40.0 (decode, read); cells is MIT.
 #pragma once
 
 #include <cmath>
@@ -23,7 +24,7 @@
 
 namespace mc::cells::bytecode {
 
-// A run of bytes inside the bytecode: a pool's entry, the cells version, a free()'s unit.
+// A run of bytes inside the bytecode: a pool's entry, the cells version, a control's address or unit.
 struct View {
   const char* data = nullptr;
   uint32_t size = 0;
@@ -52,10 +53,28 @@ struct Instrument {
   double oneshot = 0;
 };
 
-struct Free {
+// A parameter of the piece's signature: a stand-in a host replaces (&in, &bar) or a panel's knob (&cutoff), with what
+// its default's line stands for.
+struct Parameter {
+  enum Kind : uint8_t { Meter, Level, Notes, Harmony, Value };
   uint32_t name = 0;  // into names
+  Kind kind = Meter;
+};
+
+// A control a device binds, as cells' `controlsOf` gives it: drawn without parsing the body. Its address is stable
+// under edits elsewhere ("arp/param:legato", "steps/braid"); a braid's high is its length in steps.
+struct Control {
+  enum Kind : uint8_t { Number, Choice, Note, Braid, Text };
+  View address;
+  Kind kind = Number;
+  bool played = false;  // moved while the piece plays, with no compile
+  bool whole = false;   // a whole number: a count, an index, a turn
+  bool log = false;     // a knob that multiplies as it turns
   double value = 0, lo = 0, hi = 0;
   View unit;
+  std::vector<View> choices;  // a choice's or a note's names
+  View braid;                 // a braid's steps as written
+  View text;                  // a text's value
 };
 
 class Bytecode {
@@ -66,7 +85,7 @@ class Bytecode {
     end_ = bytes + size;
     error_.clear();
     names.clear(); words.clear(); numbers.clear(); texts.clear();
-    instruments.clear(); frees.clear(); tokens.clear();
+    instruments.clear(); parameters.clear(); controls.clear(); tokens.clear();
     static const uint8_t MAGIC[4] = {'C', 'E', 'L', 'B'};
     for (uint8_t m : MAGIC)
       if (byte() != m) return fail("no CELB at its start");
@@ -92,13 +111,32 @@ class Bytecode {
       instruments.push_back(e);
     }
     for (uint64_t n = varint(); n > 0 && ok(); n--) {
-      Free f;
-      f.name = static_cast<uint32_t>(varint());
-      f.value = number();
-      f.lo = number();
-      f.hi = number();
-      f.unit = view();
-      frees.push_back(f);
+      Parameter e;
+      e.name = static_cast<uint32_t>(varint());
+      const uint8_t kind = byte();
+      if (ok() && kind > Parameter::Value) return fail("a parameter of a kind this reader doesn't know (" + std::to_string(kind) + ")");
+      e.kind = static_cast<Parameter::Kind>(kind);
+      parameters.push_back(e);
+    }
+    for (uint64_t n = varint(); n > 0 && ok(); n--) {
+      Control c;
+      c.address = view();
+      const uint8_t kind = byte();
+      if (ok() && kind > Control::Text) return fail("control " + c.address.str() + " is of a kind this reader doesn't know (" + std::to_string(kind) + ")");
+      c.kind = static_cast<Control::Kind>(kind);
+      const uint8_t flags = byte();
+      c.played = flags & 1;
+      c.whole = flags & 2;
+      c.log = flags & 4;
+      c.value = number();
+      c.lo = number();
+      c.hi = number();
+      c.unit = view();
+      if (c.kind == Control::Choice || c.kind == Control::Note)
+        for (uint64_t k = varint(); k > 0 && ok(); k--) c.choices.push_back(view());
+      else if (c.kind == Control::Braid) c.braid = view();
+      else if (c.kind == Control::Text) c.text = view();
+      controls.push_back(std::move(c));
     }
     while (ok() && p_ < end_) body();
     return ok();
@@ -180,7 +218,8 @@ class Bytecode {
   View cells;
   std::vector<View> names, words, numbers, texts;
   std::vector<Instrument> instruments;
-  std::vector<Free> frees;
+  std::vector<Parameter> parameters;
+  std::vector<Control> controls;
   std::vector<Token> tokens;
 
  private:

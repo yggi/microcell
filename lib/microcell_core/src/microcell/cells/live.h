@@ -135,12 +135,13 @@ class Queue {
 
 using Cues = Queue<Cue, 128>;  // two windows of notes, and more; what doesn't fit waits on core 0
 
-// The card's master (render.ts: postgain= on the sound card, else 1; a piece with no card plays on cells' built-in one).
+// The card's master (render.ts: postgain= on the sound card, else 1, at the card's scale; a piece with no card plays on
+// cells' built-in one). A piece's trim (its file's frontmatter, cells #1215) is the host's, multiplied in after.
 inline double masterOf(const std::vector<Cell>& cells) {
   for (const Cell& c : cells)
     if (c.map == "sample") {
       const Value* g = c.param("postgain");
-      return g && g->isNumber ? g->number : 1;
+      return (g && g->isNumber ? g->number : 1) * render::CARD_SCALE;
     }
   return render::BUILTIN_POSTGAIN;
 }
