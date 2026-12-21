@@ -2,5 +2,8 @@
   {"id": "live-bends", "core": "&l step=4 0 3 7 ~ 5\n&v s=saw loop=445 env=&e\n&e map=adsr .01 .1 .5 .1\n&a map=amp step=1 1 .5\n&o map=sample [&l * &v * .5]\n&m map=midi(3, 2) [&l * &v * &a]"},
   {"id": "live-kit", "core": "&b step=4 &bd ~ &sn &hh &cl ~ &hh &bd\n&bd note=36 s=sine loop=55 env=&e\n&sn s=white seed=4 hpf=1200 env=&e\n&hh s=white seed=7 hpf=7000 env=&e\n&cl s=square loop=800 env=&e\n&e map=adsr 0 .08 0 .05\n&o map=sample [&b * .6]\n&m map=midi(10) &b"},
   {"id": "live-two-cards", "core": "&l step=2 0 4 7 12\n&h step=3 7 ~ 5\n&v s=tri loop=261.6255653005986 env=&e\n&w s=sine loop=392 env=&e\n&e map=adsr .02 .2 .3 .2\n&o map=sample [&l * &v * .4, &h * &w * .3]\n&m map=midi [&l * &v * .8] [&h * &w * .25]"},
-  {"id": "live-stereo", "core": "&l step=4 0 4 7 ~ 2 ~\n&h step=2 7 ~ 12 5\n&v s=saw loop=220 lpf=1800 pan=.15 room=.4 env=&e\n&w s=square loop=330 pan=.9 delay=.35 delaytime=.25 env=&f\n&e map=adsr .01 .15 .4 .2\n&f map=adsr .005 .1 .2 .1\n&o map=sample [&l * &v * .4, &h * &w * .2]"}
+  {"id": "live-stereo", "core": "&l step=4 0 4 7 ~ 2 ~\n&h step=2 7 ~ 12 5\n&v s=saw loop=220 lpf=1800 pan=.15 room=.4 env=&e\n&w s=square loop=330 pan=.9 delay=.35 delaytime=.25 env=&f\n&e map=adsr .01 .15 .4 .2\n&f map=adsr .005 .1 .2 .1\n&o map=sample [&l * &v * .4, &h * &w * .2]"},
+  {"id": "live-hold", "core": "&a step=2 0 4 7 ~\n&d hold step=8 0 1 2 3 ~ 5 6 7\n&v s=tri loop=220 env=&e\n&e map=adsr .01 .1 .4 .1\n&o map=sample [(&a + &d) * &v * .5]"},
+  {"id": "live-sum", "core": "&k scale(even(7, 12, 2), D)\n&a over=&k step=4 0 2 4 ~ 6 4@2\n&b step=1.5 0 5 ~ 7\n&c 3\n&v s=saw loop=220 env=&e lpf=1800\n&e map=adsr .01 .2 .5 .2\n&o map=sample [(&a + &b + &c - 12) * &v * .4, (7 + &a) * &v * .2]"},
+  {"id": "live-bent-midi", "core": "&a step=2 0 4 7 ~\n&d hold step=8 0 1 2 3 ~ 5 6 7\n&v s=tri loop=220 env=&e\n&e map=adsr .01 .1 .4 .1\n&o map=sample [(&a + &d) * &v * .5]\n&m map=midi(4) [(&a + &d + .3) * &v]"}
 ]

@@ -321,6 +321,7 @@ class Parser {
   void line(const Line& l) {
     line_ = &l;
     i_ = 0;
+    groups_ = 0;
     end_ = l.tokens.size();
     lambdas_.clear();
     if (done()) return;
@@ -894,7 +895,19 @@ class Parser {
       e->kind = Expr::Num;
       return true;
     }
-    if (isMark(a, "(")) { fail("a group in a mix, ( … ), is not read yet"); return false; }
+    if (isMark(a, "(")) {
+      // a group: a pitch sum, `(&tune + &bass - 12)`, 32 deep at most (mix.md)
+      if (++groups_ > 32) { fail("groups nest 32 deep at most"); return false; }
+      i_++;
+      Expr inner;
+      const bool good = sum(&inner);
+      groups_--;
+      if (!good) return false;
+      if (!isMark(peek(), ")")) { fail("a group in a mix ends with )"); return false; }
+      i_++;
+      *e = inner;
+      return true;
+    }
     fail("a cell or a number in the mix");
     return false;
   }
@@ -988,6 +1001,7 @@ class Parser {
   std::vector<Line> lines_;
   const Line* line_ = nullptr;
   size_t i_ = 0, end_ = 0;
+  int groups_ = 0;  // (groups open in the term being read)
   std::vector<Cell> lambdas_;
   std::string error_;
 };

@@ -101,6 +101,10 @@ struct Cue {
   } param[MOST_PARAMS];
   uint8_t sends = 0;  // its MIDI, an entry each
   Send send[MOST_SENDS];
+  // A note's bends (a pitch sum's held terms moving under it) travel as cues of their own just before it, each its
+  // time in `at` and its cents in `freq`: a note keeps its size however often it bends.
+  bool isBend = false;
+  uint16_t bends = 0;  // a note's: the bend cues before it
 };
 
 // One writer, one reader, no lock: `N` slots, a power of two. The writer's index moves only on its core, the reader's
@@ -187,7 +191,15 @@ class Score {
       });
       for (const plan::Note& n : notes) {
         Cue c;
-        if (cue(n, &c)) pending_.push_back(c);
+        if (!cue(n, &c)) continue;
+        for (const plan::Note::Bend& b : n.bends) {
+          Cue bend;
+          bend.isBend = true;
+          bend.at = b.at;
+          bend.freq = b.cents;
+          pending_.push_back(bend);
+        }
+        pending_.push_back(c);
       }
       laid_ += notes.size();
       pushed += flush(q);
@@ -217,7 +229,7 @@ class Score {
 
   bool cue(const plan::Note& n, Cue* c) {
     auto v = std::find(voices_.begin(), voices_.end(), n.voice);
-    if (n.params.size() > MOST_PARAMS || n.midi.size() > MOST_SENDS) return ++dropped_, false;
+    if (n.params.size() > MOST_PARAMS || n.midi.size() > MOST_SENDS || n.bends.size() > 0xffff) return ++dropped_, false;
     c->voice = v == voices_.end() ? NO_VOICE : static_cast<uint16_t>(v - voices_.begin());
     // its MIDI (midi.ts router, midiNote): a kit's member as its drum note, unbent; else the key nearest its pitch
     c->sends = 0;
@@ -243,6 +255,7 @@ class Score {
     c->level = n.level;
     c->hasEnv = n.hasEnv;
     c->env = {n.env.attack, n.env.decay, n.env.sustain, n.env.release};
+    c->bends = static_cast<uint16_t>(n.bends.size());
     c->params = 0;
     for (const plan::EnvParam& p : n.params) {
       auto k = std::find(keys_.begin(), keys_.end(), p.key);
@@ -276,7 +289,7 @@ class Stage {
     pressed_ = late_ = 0;
     error_.clear();
     synths_.clear();
-    laid_.clear(), owners_.clear(), bends_.clear(), ids_ = 0;
+    laid_.clear(), owners_.clear(), bends_.clear(), bent_.clear(), ids_ = 0;
     const double master = masterOf(cells);
     places_ = drawkey::noisePlaces(cells);
     for (const std::string& name : names) {
@@ -294,10 +307,16 @@ class Stage {
     return true;
   }
 
-  // A cue pressed on its voice's synth now, and its MIDI laid for its frames.
+  // A cue as the queue brings it: a bend kept for the note it comes before, a note pressed.
+  void take(const Cue& c) {
+    if (c.isBend) bent_.push_back({c.at, c.freq, false});
+    else press(c);
+  }
+
+  // A cue pressed on its voice's synth now, and its MIDI laid for its frames (its bends taken before it).
   void press(const Cue& c) {
     if (c.sends) lay(c);
-    if (c.voice >= synths_.size()) return;
+    if (c.voice >= synths_.size()) return bent_.clear();
     Pressed p;
     p.at = c.at;
     p.dur = c.dur;
@@ -308,6 +327,10 @@ class Stage {
     p.level = c.level;
     p.hasEnv = c.hasEnv;
     p.env = c.env;
+    // (its bends, arrived before it)
+    const size_t from = bent_.size() >= c.bends ? bent_.size() - c.bends : 0;
+    p.bends.assign(bent_.begin() + static_cast<long>(from), bent_.end());
+    bent_.clear();
     for (uint8_t k = 0; k < c.params; k++) {
       Track t;
       t.kind = Track::Env;
@@ -336,7 +359,7 @@ class Stage {
   void render(Q& q, float* out, float* outR, long frames, Midi&& midi) {
     if (!stereo_) outR = nullptr;
     Cue c;
-    while (q.pop(&c)) press(c);
+    while (q.pop(&c)) take(c);
     send(position_ + frames, midi);
     for (long f = 0; f < frames; f++) out[f] = 0;
     if (outR)
@@ -380,7 +403,7 @@ class Stage {
   // earlier note's own off then sends nothing; a bend sent where its channel's last differs
   struct Laid {
     long frame;
-    uint8_t kind;  // 0 off, 1 on (an off first, at one frame)
+    uint8_t kind;  // 0 off, 1 on, 2 a bend (in that order at one frame)
     uint32_t id;
     Send send;
   };
@@ -394,6 +417,23 @@ class Stage {
     for (uint8_t k = 0; k < c.sends; k++) {
       const uint32_t id = ++ids_;
       insert({on, 1, id, c.send[k]});
+      // (its bends while it sounds, each a change from the one before, as midi.ts midiNote sends them; a drum unbent)
+      if (c.bends && bent_.size() >= c.bends) {
+        double cents = 0;
+        keyOf(c.freq, &cents);
+        const double off = std::fabs(cents) < 0.5 ? 0 : cents;
+        const double end = c.at + std::max(0.0, c.dur);
+        uint16_t last = bendOf(off);
+        for (size_t b = bent_.size() - c.bends; b < bent_.size(); b++) {
+          if (bent_[b].at >= end) break;
+          const uint16_t v = bendOf(off + bent_[b].cents);
+          if (v == last) continue;
+          last = v;
+          Send bend = c.send[k];
+          bend.bend = v;
+          insert({std::max(on, static_cast<long>(std::ceil(std::max(c.at, bent_[b].at) * rate_ - render::NOTE_SLACK))), 2, id, bend});
+        }
+      }
       // (a drone is held until the stage is silenced)
       if (!c.held) insert({std::max(on + 1, static_cast<long>(std::ceil((c.at + std::max(0.0, c.dur)) * rate_ - render::NOTE_SLACK))), 0, id, c.send[k]});
     }
@@ -422,21 +462,16 @@ class Stage {
         }
         continue;
       }
+      if (l.kind == 2) {
+        // a bend while its note sounds (not once another took its key)
+        if (owner != owners_.end() && owner->id == l.id) bendTo(l.frame, s, midi);
+        continue;
+      }
       if (owner != owners_.end()) {
         midi(noteOff(l.frame, s.port, s.channel, s.note));
         owners_.erase(owner);
       }
-      const int ch = (s.port << 4) | ((s.channel - 1) & 15);
-      auto b = std::find_if(bends_.begin(), bends_.end(), [&](const std::pair<int, uint16_t>& x) { return x.first == ch; });
-      const uint16_t was = b == bends_.end() ? BEND_CENTRE : b->second;
-      if (s.bend != was) {
-        Message m;
-        m.frame = l.frame, m.port = s.port;
-        m.data[0] = static_cast<uint8_t>(0xe0 | ((s.channel - 1) & 15)), m.data[1] = s.bend & 0x7f, m.data[2] = (s.bend >> 7) & 0x7f;
-        midi(m);
-        if (b == bends_.end()) bends_.emplace_back(ch, s.bend);
-        else b->second = s.bend;
-      }
+      bendTo(l.frame, s, midi);
       Message m;
       m.frame = l.frame, m.port = s.port;
       m.data[0] = static_cast<uint8_t>(0x90 | ((s.channel - 1) & 15)), m.data[1] = s.note, m.data[2] = s.velocity;
@@ -446,8 +481,24 @@ class Stage {
     laid_.erase(laid_.begin(), laid_.begin() + static_cast<long>(k));
   }
 
+  // Its channel's bend moved to the send's, where it isn't there already.
+  template <typename Midi>
+  void bendTo(long frame, const Send& s, Midi& midi) {
+    const int ch = (s.port << 4) | ((s.channel - 1) & 15);
+    auto b = std::find_if(bends_.begin(), bends_.end(), [&](const std::pair<int, uint16_t>& x) { return x.first == ch; });
+    const uint16_t was = b == bends_.end() ? BEND_CENTRE : b->second;
+    if (s.bend == was) return;
+    Message m;
+    m.frame = frame, m.port = s.port;
+    m.data[0] = static_cast<uint8_t>(0xe0 | ((s.channel - 1) & 15)), m.data[1] = s.bend & 0x7f, m.data[2] = (s.bend >> 7) & 0x7f;
+    midi(m);
+    if (b == bends_.end()) bends_.emplace_back(ch, s.bend);
+    else b->second = s.bend;
+  }
+
   std::vector<Laid> laid_;
   std::vector<Owner> owners_;
+  std::vector<Pressed::Bend> bent_;  // the bends of the note the queue brings next
   std::vector<std::pair<int, uint16_t>> bends_;
   uint32_t ids_ = 0;
 

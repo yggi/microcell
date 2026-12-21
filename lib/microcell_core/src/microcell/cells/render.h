@@ -893,6 +893,12 @@ class Synth {
       n.semis = std::make_unique<Auto>(0);
       opened(e.held, e.at, *n.semis, *p, [&] { pitchShape(*n.semis, *p, e.at, dur); });
     }
+    if (!e.bends.empty()) {
+      // (cents from where it starts, render.ts cents: each bend set where it falls, or ramped to)
+      n.cents = std::make_unique<Auto>(0);
+      n.cents->push({e.at, 0, Auto::Set});
+      for (const Pressed::Bend& b : e.bends) n.cents->push({b.at, b.cents, b.ramp ? Auto::Lin : Auto::Set});
+    }
     if (e.level != 1) {
       n.level = std::make_unique<Auto>(1);
       n.level->push({e.at, e.level, Auto::Set});
@@ -1014,6 +1020,7 @@ class Synth {
     for (auto& sd : sends_) tidy(sd.level);
     for (auto& n : notes_) {
       if (n.semis) tidy(*n.semis);
+      if (n.cents) tidy(*n.cents);
       if (n.level) tidy(*n.level);
     }
   }
@@ -1095,7 +1102,7 @@ class Synth {
     double at = 0, end = 0, gateEnd = 0, peak = 0, left = 1, right = 1, freq = 0;
     Adsr env;
     const Wave* wave = nullptr;
-    std::unique_ptr<Auto> semis, level;
+    std::unique_ptr<Auto> semis, cents, level;  // (cents: its bends)
     std::unique_ptr<Mod> fm;
     double phase = 0;
     long grain = 0;
@@ -1426,6 +1433,7 @@ class Synth {
     add(n.gateEnd);
     const double inf = std::numeric_limits<double>::infinity();
     if (n.semis) n.semis->eventsIn(-inf, inf, add);
+    if (n.cents) n.cents->eventsIn(-inf, inf, add);
     if (n.level) n.level->eventsIn(-inf, inf, add);
     std::sort(n.corners.begin(), n.corners.end());
     // (its release cut where it has fallen ~73 dB, 2.8 of its lengths, not cells' 4: inaudible, a third less to play)
@@ -1466,6 +1474,16 @@ class Synth {
       copy.seek(stood);
     };
     lines(n.semis.get(), &n.semisLines);
+    if (n.cents) {
+      // (its bends in semitones on the same corners, added to its shape's: one line of pitch)
+      std::vector<Line> bent;
+      lines(n.cents.get(), &bent);
+      if (n.semisLines.empty())
+        for (Line& x : bent) x.value /= 100, x.slope /= 100;
+      else
+        for (size_t i = 0; i < bent.size() && i < n.semisLines.size(); i++) bent[i].value = n.semisLines[i].value + bent[i].value / 100, bent[i].slope = n.semisLines[i].slope + bent[i].slope / 100;
+      n.semisLines.swap(bent);
+    }
     lines(n.level.get(), &n.levelLines);
     n.semisAt = n.levelAt = 0;
     n.inc = static_cast<float>(n.freq / rate_ * 4294967296.0);
@@ -1652,6 +1670,7 @@ class Synth {
           double hz = n.freq;
           if (n.semis) hz *= std::pow(2.0, n.semis->at(t) / 12);
           if (n.fm) hz += swing(*n.fm, t, rate_);
+          if (n.cents) hz *= std::pow(2.0, n.cents->at(t) / 1200);
           const TableSample* table = tableFor(n.wave ? *n.wave : *wave_, hz, rate_);
           if (table) {
             const long N = 1L << tableBits(table);
