@@ -3,7 +3,7 @@
 // noise, its rate (`loop=`), its envelope and pitch cells, its parameters (a number, a word, a range moved by cells, a
 // time driven by a cell), an envelope's or a style's slots, a note= and oneshot=, unnamed cells `&( … )`, and braids of
 // numbers, rests and mixes. Profile 1's stepped braids (#63): a step's `!n` and `@n` and `_`, accidentals and notes by
-// name, chords of numbers, cells spliced in (sliced `&a[::n]`, a hit's gain `&bd:0:.4`), mixes of sums and products,
+// name, chords of numbers, cells spliced in (picked `&a[0:4]`, turned `&a[>>2]`, a hit's gain `&bd:0:.4`), mixes of sums and products,
 // clocks driven by a cell or the meter's taps times their chain (`step=pulse*4`), `over=`, `laps=`, `map=midi(n)`, and
 // two generators: meter("levels") and scale(even(k, n, p), tonic) with the key it declares. A form it doesn't read yet
 // is refused, naming it and its line, never guessed.
@@ -29,9 +29,22 @@
 namespace mc::cells {
 
 // A cell named where it is read: `&env`, `&style[bite]` (a slot of a style or an envelope).
+// A pick from a cell spliced in (program.ts Pick): one unit, `&a[-1]`, or a slice, `&a[0:4]`, `&a[::-1]`, Python's
+// way; relative to the cell as it is turned unless `$` (as written).
+struct Pick {
+  enum Kind : uint8_t { None, At, Slice };
+  Kind kind = None;
+  bool abs = false;
+  bool hasFrom = false, hasTo = false;
+  int i = 0, from = 0, to = 0, step = 1;
+};
+
 struct Ref {
   std::string name;
   std::string slot;
+  int shift = 0;  // in a mix: `&a[<<]`, `&a[>>2]`, turned, or picked, `&a[0:4]` (an Atom's own, in a braid)
+  Pick pick;
+  bool moved() const { return shift || pick.kind != Pick::None; }
 };
 
 // A parameter moved by cells: `lpf=60..3000 * &cutoff`, or one cell, `lpf=&sweep`; `s=tri..square * &x` blends to `to`.
@@ -65,6 +78,8 @@ struct Step {
   std::vector<std::pair<char, double>> chain;  // Driven, Tap: each `*n` or `/n` as written
   bool hasFree = false;  // Rate: a slider's default (step=free(2.1, 1.5..2.5, unit=bpm))
   Free free;
+  int restart = 0;            // Driven, Tap: `%n`, from its top every n of its steps (decision 113); 0: never
+  bool restartBars = false;   // Tap: `%nm`, every n bars of the meter
 };
 
 // A parameter's value as written: a number or a word (`s=saw`, `range=E1..G3`).
@@ -102,11 +117,14 @@ struct Atom {
   std::vector<std::vector<Factor>> exprs;  // Mix: each term a product of factors, where it is one (profile 0's)
   std::vector<Expr> terms;                 // Mix: each term as written
   Ref ref;                                 // Cellref
-  bool slice = false;                      // Cellref: `&a[::n]`, read every n-th from its end where n < 0
-  int sliceStep = 1;
+  Pick pick;                               // Cellref: `&a[i]`, `&a[from:to:step]` (`$` as written), program.ts Pick
+  int shift = 0;                           // Cellref: `&a[>>n]`, `&a[<<n]`: turned n units, those that wrap a lap up
+  bool moved() const { return shift || pick.kind != Pick::None || degree || mul != 1 || transpose; }
+  bool climbs = true;                      // Cellref turned: false where read as values (a planner's own, never parsed)
   bool hasLevel = false;  // Cellref: a hit's own gain, `&bd:0:.4`
   double level = 1;
-  int degree = 0;     // Cellref: `&a^n`, its values n degrees up the table it is read through
+  int degree = 0;     // Cellref: `&a^n`, its values n degrees up the table it is read through (degree(&a, n): the add)
+  int mul = 1;        // Cellref: -1 under inverse(&a), its values mirrored round 0 before that (ast.ts ValueMap)
   int transpose = 0;  // Cellref: `&a^$n`, n steps of the grid after its tables (semitones on the 12)
   std::vector<double> notes;  // Chord
   std::vector<int> alters;
@@ -119,6 +137,7 @@ struct Cell {
   bool oneshot = false;
   int drumNote = -1;
   bool off = false, edge = false, hold = false;
+  bool mirror = false;  // its braid there and back, each end once a lap (#1030)
   bool hasStep = false;
   Step step;
   std::vector<Free> frees;  // its sliders, as written (cells' Cell.frees)
@@ -281,8 +300,50 @@ class Parser {
     return false;
   }
 
-  // `&name` or `&name[slot]`, or an unnamed cell `&( … )`.
-  bool ref(Ref* r) {
+  // After `&name[`: a turn, `>>n` or `<<n`, or a pick, `i` or `from:to:step` (`$` first: as written), through its `]`.
+  bool pickOrTurn(const std::string& name, Pick* pick, int* shift) {
+    const std::string what = "&" + name + "[…]";
+      if (isMark(peek(), "<<") || isMark(peek(), ">>")) {
+        const int dir = peek()->spelled == "<<" ? -1 : 1;
+        i_++;
+        double n = 1;
+        if (!isMark(peek(), "]") && (!number(&n) || n != std::floor(n) || n < 0)) { fail(what + ": a turn by a whole number written there"); return false; }
+        *shift = dir * static_cast<int>(n);
+      } else {
+        Pick& p = *pick;
+        if (isMark(peek(), "$")) p.abs = true, i_++;
+        auto index = [&](bool* has, int* v) {
+          double n;
+          if (isMark(peek(), ":") || isMark(peek(), "]")) return true;
+          if (!number(&n) || n != std::floor(n)) return false;
+          *has = true, *v = static_cast<int>(n);
+          return true;
+        };
+        bool hasA = false;
+        int a0 = 0;
+        if (!index(&hasA, &a0)) { fail(what + ": an index or a slice written as whole numbers; one left free is not read yet"); return false; }
+        if (isMark(peek(), ":")) {
+          i_++;
+          p.kind = Pick::Slice, p.hasFrom = hasA, p.from = a0;
+          if (!index(&p.hasTo, &p.to)) { fail(what + ": a slice of whole numbers"); return false; }
+          if (isMark(peek(), ":")) {
+            i_++;
+            bool hasStep = false;
+            if (!index(&hasStep, &p.step) || (hasStep && p.step == 0)) { fail(what + ": a slice's step, a whole number but 0"); return false; }
+            if (!hasStep) p.step = 1;
+          }
+        } else {
+          if (!hasA) { fail(what + ": an index like [0] or a slice like [1:]"); return false; }
+          p.kind = Pick::At, p.i = a0;
+        }
+      }
+      if (!isMark(peek(), "]")) { fail("']' to close " + what); return false; }
+      i_++;
+    return true;
+  }
+
+  // `&name` or `&name[slot]`, or an unnamed cell `&( … )`; where `turned`, also `&name[<<]` or a pick `&name[0:4]`.
+  bool ref(Ref* r, bool turned = false) {
     const At* a = peek();
     if (a && a->t->kind == Token::Char && a->spelled == "&" && isMark(peek(1), "(")) {
       r->name = lambda();
@@ -293,6 +354,10 @@ class Parser {
     i_++;
     if (isMark(peek(), "[") && touching(a, peek())) {
       const At* slot = peek(1);
+      if (turned && !(slot && (slot->t->kind == Token::Word || slot->t->kind == Token::PoolWord) && isMark(peek(2), "]"))) {
+        i_++;
+        return pickOrTurn(r->name, &r->pick, &r->shift);
+      }
       if (!slot || !isMark(peek(2), "]")) { fail("a pick of a cell, &" + r->name + "[…], is profile 2"); return false; }
       if (slot->t->kind != Token::Word && slot->t->kind != Token::PoolWord) { fail("a pick of a cell, &" + r->name + "[…], is profile 2"); return false; }
       r->slot = slot->spelled;
@@ -394,8 +459,10 @@ class Parser {
         attribute(c, key);
         continue;
       }
-      if (a->t->kind == Token::Word && (a->spelled == "ramp" || a->spelled == "hold" || a->spelled == "edge" || a->spelled == "off")) {
+      if (a->t->kind == Token::Word && (a->spelled == "ramp" || a->spelled == "hold" || a->spelled == "edge" || a->spelled == "off" ||
+                                           a->spelled == "mirror")) {
         if (a->spelled == "ramp") ramp = true;
+        else if (a->spelled == "mirror") c.mirror = true;
         else if (a->spelled == "hold") c.hold = true;
         else if (a->spelled == "edge") c.edge = true;
         else c.off = true;
@@ -434,6 +501,14 @@ class Parser {
     if (ramp) {
       if (!c.map.empty() && c.map != "amp") { fail("ramp with map=" + c.map); return; }
       c.map = "lin";
+    }
+    // mirror: the braid read out and back (cell.ts, #1030): held steps reflect at its end, each end twice; ramped values
+    // reflect at the last one, each end once
+    if (c.mirror) {
+      if (c.blank || c.braid.empty()) { fail("mirror reflects a list of steps"); return; }
+      if (ramp && c.edge) { fail("mirror ramps back to where it began, so it has no edge"); return; }
+      const size_t n = c.braid.size();
+      for (size_t k = ramp ? n - 1 : n; k-- > (ramp ? 1 : 0);) c.braid.push_back(c.braid[k]);
     }
   }
 
@@ -588,6 +663,21 @@ class Parser {
         st.chain.emplace_back(op, v);
         st.ratio = op == '*' ? st.ratio * v : st.ratio / v;
       }
+      // %n: from its top every n steps; a tap's %nm, every n bars
+      if (isMark(peek(), "%") && touching(&line_->tokens[i_ - 1], peek())) {
+        i_++;
+        const At* n = peek();
+        std::string w = n ? n->spelled : "";
+        if (n && isNumber(n) && isWord(peek(1), "m") && touching(n, peek(1))) w = w + "m", i_++;
+        i_++;
+        const bool bars = !w.empty() && w.back() == 'm';
+        if (bars) w.pop_back();
+        char* end = nullptr;
+        const long k = std::strtol(w.c_str(), &end, 10);
+        if (w.empty() || *end || k < 1 || (bars && st.kind != Step::Tap)) { fail("%n restarts a clock every n of its steps (a tap's %nm, every n bars)"); return; }
+        st.restart = static_cast<int>(k);
+        st.restartBars = bars;
+      }
       return;
     }
     if (isWord(a, "free") && isMark(peek(1), "(")) {
@@ -724,6 +814,15 @@ class Parser {
     if (a && a->t->kind == Token::Word && isMark(peek(1), "(") && touching(a, peek(1))) {
       if (a->spelled == "meter") return meter(c);
       if (a->spelled == "scale") return scale(c);
+      if (a->spelled == "inverse" || a->spelled == "degree") {
+        Atom at;
+        if (!operation(&at)) return;
+        modifiers(&at);
+        if (!ok()) return;
+        c.braid.push_back(at);
+        c.blank = false;
+        return;
+      }
       fail(a->spelled + "(…) is not profile 1 yet");
       return;
     }
@@ -840,25 +939,39 @@ class Parser {
     return true;
   }
 
-  // A cell spliced in: `&a`, its slice `&a[::-1]`, moved `&a^1` or `&a^$-2`, a hit's gain `&bd:0:.4`.
+  // inverse(&a), degree(&a, n), nested (braid.ts parseRefOrOperation): the values of a cell spliced in, v -> mul·v + add,
+  // the outer after the inner.
+  bool operation(Atom* at) {
+    const At* a = peek();
+    if (!a || a->t->kind != Token::Word || !isMark(peek(1), "(") || !touching(a, peek(1))) return cellStep(at);
+    const bool inverse = a->spelled == "inverse";
+    if (!inverse && a->spelled != "degree") { fail(a->spelled + "(…) of a cell is not read yet"); return false; }
+    i_ += 2;
+    if (!operation(at)) return false;
+    if (inverse) at->mul = -at->mul, at->degree = -at->degree;
+    else {
+      double n;
+      if (!isMark(peek(), ",")) { fail("degree(&cell, n): a cell, then how many steps of its table up"); return false; }
+      i_++;
+      if (!number(&n) || n != std::floor(n)) { fail("degree(&" + at->ref.name + ", n) moves it n whole steps; one left free is not read yet"); return false; }
+      at->degree += static_cast<int>(n);
+    }
+    if (!isMark(peek(), ")")) { fail("')' to close " + a->spelled + "(…)"); return false; }
+    i_++;
+    return true;
+  }
+
+  // A cell spliced in: `&a`, a pick `&a[::-1]` or turn `&a[<<]`, moved `&a^1` or `&a^$-2`, a hit's gain `&bd:0:.4`.
   bool cellStep(Atom* at) {
     at->kind = Atom::Cellref;
     const At* a = peek();
-    if (a->t->kind == Token::Name && isMark(peek(1), "[") && touching(a, peek(1)) && isMark(peek(2), ":")) {
-      // &a[::n] (a pick or a slice otherwise is profile 2)
+    const At* slot = peek(2);
+    const bool named = slot && (slot->t->kind == Token::Word || slot->t->kind == Token::PoolWord) && isMark(peek(3), "]");
+    if (a->t->kind == Token::Name && isMark(peek(1), "[") && touching(a, peek(1)) && !named) {
+      // &a[>>n], &a[<<n]: turned; &a[i], &a[from:to:step], `$` before them as written (scanner.ts ref)
       at->ref.name = a->spelled.substr(1);
       i_ += 2;
-      double n = 1;
-      bool sliced = isMark(peek(), ":") && isMark(peek(1), ":");
-      if (sliced) i_ += 2;
-      sliced = sliced && number(&n) && isMark(peek(), "]") && n == std::floor(n) && n != 0;
-      if (!sliced) {
-        fail("a slice of a cell is &" + at->ref.name + "[::n] here; another pick is profile 2");
-        return false;
-      }
-      i_++;
-      at->slice = true;
-      at->sliceStep = static_cast<int>(n);
+      if (!pickOrTurn(at->ref.name, &at->pick, &at->shift)) return false;
     } else if (!ref(&at->ref)) return false;
     // moved: `^n` degrees, `^$n` grid steps (scanner.ts transposition), one per reference
     if ((isMark(peek(), "^") || isMark(peek(), "^$")) && touching(&line_->tokens[i_ - 1], peek())) {
@@ -989,7 +1102,7 @@ class Parser {
     const At* a = peek();
     if (a && (a->t->kind == Token::Name || (a->t->kind == Token::Char && a->spelled == "&"))) {
       e->kind = Expr::Cellref;
-      return ref(&e->ref);
+      return ref(&e->ref, true);
     }
     if (number(&e->value)) {
       e->kind = Expr::Num;

@@ -65,6 +65,18 @@ const std::vector<uint8_t> SWEPT = {
     0x5a, 0xa4, 0xdc, 0x01, 0x66, 0x24, 0x64, 0x03, 0xa4, 0xcc, 0x08, 0x8b, 0x3d, 0x01, 0xc0, 0x56, 0xeb, 0x06, 0xbe, 0x8b, 0x3f,
     0x07};
 
+// &s 0 2 4 5 7 9 11
+// &m 0 1 2
+// &a over=&s step=6 &m[>>] &m[::-1] inverse(&m[0:2])
+// &v s=sine loop=440
+// &c map=sample [&a * &v]
+const std::vector<uint8_t> TURNED = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0xff, 0xfe, 0xad, 0xf3, 0x05, 0x02, 0x00, 0x05, 0x01, 0x73, 0x01, 0x6d, 0x01, 0x61, 0x01, 0x76,
+    0x01, 0x63, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd, 0xad, 0xaf, 0xb1, 0xb2, 0xb4, 0xb6, 0x38, 0x01, 0xbe, 0xad, 0xae, 0x2f,
+    0x01, 0xbf, 0x5c, 0xbd, 0x55, 0xb3, 0x3e, 0x06, 0x05, 0x87, 0x3e, 0x06, 0x17, 0x17, 0x0d, 0x2e, 0x87, 0x21, 0x91, 0x02, 0x08,
+    0x3e, 0x06, 0x2d, 0x17, 0x2f, 0x07, 0x09, 0x01, 0xc0, 0x58, 0xe5, 0x5a, 0x24, 0xb8, 0x03, 0x01, 0xc1, 0x56, 0xeb, 0x06, 0xbf,
+    0x8b, 0x40, 0x07};
+
 bool lay(const std::vector<uint8_t>& bytes, bytecode::Bytecode& b, Parser& p, plan::Planner& pl) {
   return b.read(bytes.data(), bytes.size()) && p.parse(b) && pl.lay(p.cells);
 }
@@ -128,6 +140,18 @@ void test_a_reference_moved_by_degrees_and_by_semitones() {
   for (int i = 0; i < 6; i++) TEST_ASSERT_TRUE(near(n[i].at, i / 6.0) && near(n[i].freq, freq[i]));
 }
 
+void test_a_reference_turned_picked_and_inverted() {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE_MESSAGE(lay(TURNED, b, p, pl), pl.error().c_str());
+  // turned a unit on (its first wraps a lap of the scale up), backwards, then its first two mirrored round 0, as cells lays it
+  const auto n = sorted(pl.between(0, 1.3));
+  const double freq[8] = {493.883301, 554.365262, 880, 554.365262, 493.883301, 440, 440, 415.304698};
+  TEST_ASSERT_EQUAL(8, n.size());
+  for (int i = 0; i < 8; i++) TEST_ASSERT_TRUE(near(n[i].at, i / 6.0) && near(n[i].freq, freq[i]));
+}
+
 void test_a_grid_of_ratios_and_a_card_of_two_sides() {
   bytecode::Bytecode b;
   Parser p;
@@ -163,6 +187,7 @@ int main() {
   RUN_TEST(test_a_section_counts_from_its_start);
   RUN_TEST(test_windows_lay_what_the_whole_lays);
   RUN_TEST(test_a_reference_moved_by_degrees_and_by_semitones);
+  RUN_TEST(test_a_reference_turned_picked_and_inverted);
   RUN_TEST(test_a_grid_of_ratios_and_a_card_of_two_sides);
   RUN_TEST(test_a_parameter_moved_by_a_ramp);
   return UNITY_END();

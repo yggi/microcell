@@ -181,8 +181,24 @@ std::string value(const std::string& json, const std::string& key) {
 }
 
 // A parsed cell as cells' vectors write it: bare (no field at its default).
+
+// a pick as cells' tree has it (program.ts Pick; a slice's absent ends and step left out)
+std::string pickJson(const mc::cells::Pick& p) {
+  if (p.kind == mc::cells::Pick::None) return "";
+  std::string o = ",\"pick\":{\"kind\":";
+  if (p.kind == mc::cells::Pick::At) o += "\"at\",\"i\":" + std::to_string(p.i);
+  else {
+    o += "\"slice\"";
+    if (p.hasFrom) o += ",\"from\":" + std::to_string(p.from);
+    if (p.hasTo) o += ",\"to\":" + std::to_string(p.to);
+    if (p.step != 1) o += ",\"step\":" + std::to_string(p.step);
+  }
+  return o + (p.abs ? ",\"abs\":true}" : "}");
+}
+
 std::string ref(const mc::cells::Ref& r) {
-  return "{\"name\":" + quote(r.name) + ",\"shift\":0" + (r.slot.empty() ? "" : ",\"slot\":" + quote(r.slot)) + "}";
+  return "{\"name\":" + quote(r.name) + ",\"shift\":" + std::to_string(r.shift) + (r.slot.empty() ? "" : ",\"slot\":" + quote(r.slot)) +
+         pickJson(r.pick) + "}";
 }
 
 std::string freeJson(const mc::cells::Free& f) {
@@ -205,6 +221,7 @@ std::string clock(const mc::cells::Step& st) {
       for (const auto& [op, n] : st.chain) c += std::string(c.empty() ? "" : ",") + "{\"op\":\"" + (op == '*' ? "\u00d7" : "\u00f7") + "\",\"n\":" + num(n) + "}";
       out += ",\"chain\":[" + c + "]";
     }
+    if (st.restart) out += ",\"restart\":{\"n\":" + std::to_string(st.restart) + (st.restartBars ? ",\"bars\":true}" : "}");
   }
   return out + "}";
 }
@@ -232,6 +249,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.off) o += ",\"off\":true";
     if (c.edge) o += ",\"edge\":true";
     if (c.hold) o += ",\"hold\":true";
+    if (c.mirror) o += ",\"mirror\":true";
     if (c.hasStep) o += ",\"step\":" + clock(c.step);
     if (c.hasEnv) o += ",\"env\":" + ref(c.env);
     if (c.hasPitch) o += ",\"pitch\":" + ref(c.pitch);
@@ -271,10 +289,10 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
         if (a.kind == Atom::Note) atom = "{\"kind\":\"note\",\"value\":" + num(a.value) + ",\"alter\":" + std::to_string(a.alter) + (a.pitched ? ",\"pitched\":true" : "") + "}";
         else if (a.kind == Atom::Rest) atom = "{\"kind\":\"rest\"}";
         else if (a.kind == Atom::Cellref)
-          atom = "{\"kind\":\"ref\",\"name\":" + quote(a.ref.name) + ",\"shift\":0" + (a.ref.slot.empty() ? "" : ",\"slot\":" + quote(a.ref.slot)) +
-                 (a.slice ? ",\"pick\":{\"kind\":\"slice\",\"step\":" + std::to_string(a.sliceStep) + "}" : "") +
+          atom = "{\"kind\":\"ref\",\"name\":" + quote(a.ref.name) + ",\"shift\":" + std::to_string(a.shift) + (a.ref.slot.empty() ? "" : ",\"slot\":" + quote(a.ref.slot)) +
+                 pickJson(a.pick) +
                  (a.transpose ? ",\"transpose\":" + std::to_string(a.transpose) : "") +
-                 (a.degree ? ",\"values\":{\"mul\":1,\"add\":" + std::to_string(a.degree) + "}" : "") + "}";
+                 (a.degree || a.mul != 1 ? ",\"values\":{\"mul\":" + std::to_string(a.mul) + ",\"add\":" + std::to_string(a.degree) + "}" : "") + "}";
         else if (a.kind == Atom::Chord) {
           std::string n, al, p;
           bool pitched = false;

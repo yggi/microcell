@@ -111,7 +111,7 @@ void test_profile_1s_forms() {
   TEST_ASSERT_EQUAL(6, d.braid.size());
   TEST_ASSERT_TRUE(d.braid[0].kind == Atom::Chord && d.braid[0].alters[2] == 1 && d.braid[0].elongate == 2);
   TEST_ASSERT_TRUE(d.braid[1].repeat == 2 && d.braid[2].value == 3 && d.braid[2].elongate == 2);  // 3 _ is 3@2
-  TEST_ASSERT_TRUE(d.braid[4].kind == Atom::Cellref && d.braid[4].slice && d.braid[4].sliceStep == -1);
+  TEST_ASSERT_TRUE(d.braid[4].kind == Atom::Cellref && d.braid[4].pick.kind == Pick::Slice && d.braid[4].pick.step == -1 && !d.braid[4].pick.hasFrom);
   TEST_ASSERT_TRUE(d.braid[5].hasLevel && d.braid[5].level == 0.5);
   const Atom& mix = p.cells[5].braid[0];
   TEST_ASSERT_EQUAL(2, mix.terms.size());
