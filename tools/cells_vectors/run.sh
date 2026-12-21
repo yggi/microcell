@@ -29,10 +29,12 @@ node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts
 export CELLS_PIECES="$work/pieces"
 # every vector's header (its parameters and controls) as cells reads it, for the runner to hold bytecode.h to
 node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/headers.ts" "$cells" "$cells/fixtures/native" "$work/headers.txt" > /dev/null
-g++ -std=c++17 -O2 -Wall -Wextra -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/runner"
+# (no fused multiply-adds, -ffp-contract=off: cells is JavaScript, which rounds each product, and a compiler that fuses
+# some of them, as one targeting x86-64-v3 does, rounds the same sum two ways where it inlines it twice)
+g++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/runner"
 CELLS_HEADERS="$work/headers.txt" "$work/runner" "$cells/fixtures/native"
 # the same as a board builds it (float, its pitch and level drawn per block: render.h MC_CELLS_FAST), to -70 dB
-g++ -std=c++17 -O2 -Wall -Wextra -DMC_CELLS_REAL=float -DMC_CELLS_FAST=1 -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/fast"
+g++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -DMC_CELLS_REAL=float -DMC_CELLS_FAST=1 -I"$root/lib/microcell_core/src" "$here/runner.cpp" -o "$work/fast"
 CELLS_HEADERS="$work/headers.txt" "$work/fast" "$cells/fixtures/native"
 # microcell's own cases (r2.json): the forms no seed instrument uses, rendered by cells at the tag and checked the same way
 node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/r2.ts" "$cells" "$work/r2" > /dev/null

@@ -180,8 +180,9 @@ class Press {
       note->held = false;
       note->dur = note->hasEnv ? note->env.attack + note->env.decay : Adsr{}.attack + Adsr{}.decay;
     }
-    // its moving parameters
+    // its moving parameters (where a planner lays them, its own)
     for (const auto& [key, pc] : c->paramCells) {
+      if (planned_) break;
       Track t;
       if (!track(pc, at, at + note->dur, &t, false)) return false;
       if (turnable(*c, key, pc) && zeroKnob(pc)) {
@@ -195,6 +196,8 @@ class Press {
   }
 
   const std::string& error() const { return error_; }
+  // A note pressed for its voice alone, its moving parameters laid by a planner (live.h): not worked out here.
+  void planned(bool on) { planned_ = on; }
 
   // The places of a piece's noise voices of no seed= (drawkey.h noisePlaces), which a voice's spec then carries; null:
   // such a voice is refused, as an instrument pressed alone has no piece to be keyed in.
@@ -525,6 +528,7 @@ class Press {
   const std::vector<Cell>* cells_ = nullptr;
   const std::map<std::string, std::string>* places_ = nullptr;
   std::string error_;
+  bool planned_ = false;
 };
 
 }  // namespace mc::cells

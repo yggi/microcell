@@ -60,6 +60,7 @@ struct Step {
   double perSecond = 0;
   std::string name;  // Env; Tap: the tap, `pulse` or `beat`
   Ref driver;        // Driven
+  bool cycle = false;  // Driven: a step a lap of the driver, step=cycle(&theme)
   double ratio = 1;  // Driven, Tap: the chain multiplied out
   std::vector<std::pair<char, double>> chain;  // Driven, Tap: each `*n` or `/n` as written
   bool hasFree = false;  // Rate: a slider's default (step=free(2.1, 1.5..2.5, unit=bpm))
@@ -562,9 +563,17 @@ class Parser {
       st.name = name;
       return;
     }
-    if (a && (a->t->kind == Token::Name || (a->t->kind == Token::Word && (a->spelled == "pulse" || a->spelled == "beat")))) {
-      // a cell, or the meter's pulse or beat (profile 1), times its chain: step=&bar/2, step=pulse*4
-      if (a->t->kind == Token::Name) {
+    const bool cycle = isWord(a, "cycle") && isMark(peek(1), "(") && touching(a, peek(1));
+    if (cycle || (a && (a->t->kind == Token::Name || (a->t->kind == Token::Word && (a->spelled == "pulse" || a->spelled == "beat"))))) {
+      // a cell, its laps, or the meter's pulse or beat (profile 1), times its chain: step=&bar/2, step=pulse*4,
+      // loop=cycle(&bar)/4
+      if (cycle) {
+        i_ += 2;
+        st.kind = Step::Driven;
+        st.cycle = true;
+        if (!ref(&st.driver) || !isMark(peek(), ")")) { if (ok()) fail("cycle(&x): a step each time &x comes round"); return; }
+        i_++;
+      } else if (a->t->kind == Token::Name) {
         st.kind = Step::Driven;
         ref(&st.driver);
       } else {

@@ -55,6 +55,16 @@ const std::vector<uint8_t> RATIOS = {
     0x2f, 0x01, 0xbe, 0x5c, 0xbd, 0x55, 0xb1, 0xad, 0xae, 0xb1, 0x32, 0x01, 0xbf, 0x58, 0xe5, 0x5a, 0x24, 0xc8, 0x01, 0x01, 0xc0,
     0x56, 0xeb, 0x06, 0xbe, 0x8b, 0x3f, 0x87, 0x06, 0xbe, 0x8b, 0xbf, 0x8b, 0x28, 0x05, 0x07};
 
+// &s ramp loop=1 0 1
+// &a step=1 0
+// &v s=saw loop=220 lpf=100..1100 * &s
+// &c map=sample [&a * &v]
+const std::vector<uint8_t> SWEPT = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0xff, 0xfe, 0xad, 0xf3, 0x05, 0x03, 0x00, 0x04, 0x01, 0x73, 0x01, 0x61, 0x01, 0x76, 0x01, 0x63,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd, 0xee, 0x5a, 0xae, 0xad, 0x2e, 0x01, 0xbe, 0x55, 0xae, 0x2d, 0x01, 0xbf, 0x58, 0xf0,
+    0x5a, 0xa4, 0xdc, 0x01, 0x66, 0x24, 0x64, 0x03, 0xa4, 0xcc, 0x08, 0x8b, 0x3d, 0x01, 0xc0, 0x56, 0xeb, 0x06, 0xbe, 0x8b, 0x3f,
+    0x07};
+
 bool lay(const std::vector<uint8_t>& bytes, bytecode::Bytecode& b, Parser& p, plan::Planner& pl) {
   return b.read(bytes.data(), bytes.size()) && p.parse(b) && pl.lay(p.cells);
 }
@@ -130,6 +140,23 @@ void test_a_grid_of_ratios_and_a_card_of_two_sides() {
   for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE(near(n[i].freq, freq[i]) && near(n[i].gains[0], 1) && near(n[i].gains[1], 0.5));
 }
 
+void test_a_parameter_moved_by_a_ramp() {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE_MESSAGE(lay(SWEPT, b, p, pl), pl.error().c_str());
+  // lpf= over each note: where it starts, ramping to the ramp's next step, then to just before the note's end
+  const auto n = sorted(pl.between(0, 2));
+  TEST_ASSERT_EQUAL(2, n.size());
+  TEST_ASSERT_EQUAL(1, n[1].moves.size());
+  const auto& pts = n[1].moves[0].points;
+  TEST_ASSERT_EQUAL_STRING("lpf", n[1].moves[0].key.c_str());
+  TEST_ASSERT_EQUAL(3, pts.size());
+  TEST_ASSERT_TRUE(near(pts[0].at, 1) && near(pts[0].value, 100) && !pts[0].ramp);
+  TEST_ASSERT_TRUE(near(pts[1].at, 1.5) && near(pts[1].value, 1100) && pts[1].ramp);
+  TEST_ASSERT_TRUE(near(pts[2].at, 2) && std::fabs(pts[2].value - 100.001) < 1e-9 && pts[2].ramp);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_line_on_a_voice_through_a_card);
@@ -137,5 +164,6 @@ int main() {
   RUN_TEST(test_windows_lay_what_the_whole_lays);
   RUN_TEST(test_a_reference_moved_by_degrees_and_by_semitones);
   RUN_TEST(test_a_grid_of_ratios_and_a_card_of_two_sides);
+  RUN_TEST(test_a_parameter_moved_by_a_ramp);
   return UNITY_END();
 }

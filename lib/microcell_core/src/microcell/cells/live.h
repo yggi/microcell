@@ -102,9 +102,13 @@ struct Cue {
   uint8_t sends = 0;  // its MIDI, an entry each
   Send send[MOST_SENDS];
   // A note's bends (a pitch sum's held terms moving under it) travel as cues of their own just before it, each its
-  // time in `at` and its cents in `freq`: a note keeps its size however often it bends.
+  // time in `at`, its cents in `freq` and whether it ramps there in `held`: a note keeps its size however often it bends.
   bool isBend = false;
   uint16_t bends = 0;  // a note's: the bend cues before it
+  // Its parameters moved by lines travel the same way, a cue a point: its key's place in Score::keys() in `voice`, its
+  // time in `at`, its value in `freq`, whether it ramps to it in `held`.
+  bool isPoint = false;
+  uint16_t points = 0;  // a note's: the point cues before it
 };
 
 // One writer, one reader, no lock: `N` slots, a power of two. The writer's index moves only on its core, the reader's
@@ -197,8 +201,19 @@ class Score {
           bend.isBend = true;
           bend.at = b.at;
           bend.freq = b.cents;
+          bend.held = b.ramp;
           pending_.push_back(bend);
         }
+        for (const plan::PointParam& m : n.moves)
+          for (const plan::PointParam::Point& x : m.points) {
+            Cue point;
+            point.isPoint = true;
+            point.voice = static_cast<uint16_t>(std::find(keys_.begin(), keys_.end(), m.key) - keys_.begin());
+            point.at = x.at;
+            point.freq = x.value;
+            point.held = x.ramp;
+            pending_.push_back(point);
+          }
         pending_.push_back(c);
       }
       laid_ += notes.size();
@@ -229,7 +244,12 @@ class Score {
 
   bool cue(const plan::Note& n, Cue* c) {
     auto v = std::find(voices_.begin(), voices_.end(), n.voice);
-    if (n.params.size() > MOST_PARAMS || n.midi.size() > MOST_SENDS || n.bends.size() > 0xffff) return ++dropped_, false;
+    size_t points = 0;
+    for (const plan::PointParam& m : n.moves) {
+      if (std::find(keys_.begin(), keys_.end(), m.key) == keys_.end()) return ++dropped_, false;
+      points += m.points.size();
+    }
+    if (n.params.size() > MOST_PARAMS || n.midi.size() > MOST_SENDS || n.bends.size() > 0xffff || points > 0xffff) return ++dropped_, false;
     c->voice = v == voices_.end() ? NO_VOICE : static_cast<uint16_t>(v - voices_.begin());
     // its MIDI (midi.ts router, midiNote): a kit's member as its drum note, unbent; else the key nearest its pitch
     c->sends = 0;
@@ -256,6 +276,7 @@ class Score {
     c->hasEnv = n.hasEnv;
     c->env = {n.env.attack, n.env.decay, n.env.sustain, n.env.release};
     c->bends = static_cast<uint16_t>(n.bends.size());
+    c->points = static_cast<uint16_t>(points);
     c->params = 0;
     for (const plan::EnvParam& p : n.params) {
       auto k = std::find(keys_.begin(), keys_.end(), p.key);
@@ -289,12 +310,13 @@ class Stage {
     pressed_ = late_ = 0;
     error_.clear();
     synths_.clear();
-    laid_.clear(), owners_.clear(), bends_.clear(), bent_.clear(), ids_ = 0;
+    laid_.clear(), owners_.clear(), bends_.clear(), bent_.clear(), pointed_.clear(), ids_ = 0;
     const double master = masterOf(cells);
     places_ = drawkey::noisePlaces(cells);
     for (const std::string& name : names) {
       Press press;
       press.places(&places_);
+      press.planned(true);  // (its moving parameters come with each cue)
       Pressed note;
       VoiceSpec spec;
       if (!press.press(cells, name, 0, &note, &spec)) return error_ = press.error(), false;
@@ -309,14 +331,15 @@ class Stage {
 
   // A cue as the queue brings it: a bend kept for the note it comes before, a note pressed.
   void take(const Cue& c) {
-    if (c.isBend) bent_.push_back({c.at, c.freq, false});
+    if (c.isBend) bent_.push_back({c.at, c.freq, c.held});
+    else if (c.isPoint) pointed_.push_back({c.voice, {c.at, c.freq, c.held}});
     else press(c);
   }
 
   // A cue pressed on its voice's synth now, and its MIDI laid for its frames (its bends taken before it).
   void press(const Cue& c) {
     if (c.sends) lay(c);
-    if (c.voice >= synths_.size()) return bent_.clear();
+    if (c.voice >= synths_.size()) return bent_.clear(), pointed_.clear();
     Pressed p;
     p.at = c.at;
     p.dur = c.dur;
@@ -339,6 +362,17 @@ class Stage {
       t.env = c.param[k].env;
       p.params.emplace_back((*keys_)[c.param[k].key], std::move(t));
     }
+    // (its parameters moved by lines, their points arrived before it, a key's together)
+    const size_t first = pointed_.size() >= c.points ? pointed_.size() - c.points : 0;
+    for (size_t k = first; k < pointed_.size(); k++) {
+      if (k == first || pointed_[k].first != pointed_[k - 1].first) {
+        Track t;
+        t.kind = Track::Points;
+        p.params.emplace_back((*keys_)[pointed_[k].first], std::move(t));
+      }
+      p.params.back().second.points.push_back(pointed_[k].second);
+    }
+    pointed_.clear();
     if (std::ceil(c.at * rate_ - render::NOTE_SLACK) < static_cast<double>(position_)) late_++;
     pressed_++;
     synths_[c.voice]->press(p);
@@ -499,6 +533,7 @@ class Stage {
   std::vector<Laid> laid_;
   std::vector<Owner> owners_;
   std::vector<Pressed::Bend> bent_;  // the bends of the note the queue brings next
+  std::vector<std::pair<uint16_t, Track::Point>> pointed_;  // the points of its moving parameters, by key
   std::vector<std::pair<int, uint16_t>> bends_;
   uint32_t ids_ = 0;
 
