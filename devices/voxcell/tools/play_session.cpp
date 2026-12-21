@@ -30,17 +30,17 @@ struct Move {
   float still = 0;                   // seconds it stays where it landed before it moves (a hold, then a drag)
 };
 const Move SCRIPT[] = {
-    {4.0f, 4.15f, 1, 120, 400, 120, 400},                 // a tap low left: a drum
+    {4.0f, 4.15f, 1, 120, 400, 120, 400},                 // a tap low left: a soundcheck (its drum and note)
     {8.0f, 8.5f, 1, 360, 140, 360, 140},                  // a hold high right, let go: a glider
     {12.0f, 15.0f, 1, 40, 300, 440, 260, 0, 0, 0, 0, 30, 30, 0.4f},  // held, then a slow stroke across the middle
     {18.0f, 18.5f, 1, 240, 330, 240, 330},                // a hold in the middle: a glider
     {26.0f, 27.0f, 1, 60, 460, 420, 340, 0, 0, 0, 0, 30, 30, 0.4f},  // held, then a fast stroke low
     {30.0f, 32.0f, 2, 240, 240, 240, 240, 120, 240},      // two fingers spread: slower
     {36.0f, 38.0f, 2, 240, 240, 240, 240, 160, 160, 0, 30},  // turned: a fifth up
-    {44.0f, 44.5f, 1, 200, 220, 200, 220},                // taps
+    {44.0f, 44.12f, 1, 200, 220, 200, 220},               // taps: soundchecks
     {45.0f, 45.15f, 1, 280, 260, 280, 260},
     {52.0f, 52.4f, 3, 240, 160, 240, 360, 200, 200},      // three fingers swiped down: the exhale
-    {53.0f, 53.1f, 1, 120, 360, 120, 360},                // taps on a beat of 0.5 s: the drums
+    {53.0f, 53.1f, 1, 120, 360, 120, 360},                // taps on a beat of 0.5 s: the beat, then patterns
     {53.5f, 53.6f, 1, 120, 360, 120, 360},
     {54.0f, 54.1f, 1, 120, 360, 120, 360},
     {54.5f, 54.6f, 1, 120, 360, 120, 360},
@@ -51,8 +51,10 @@ const Move SCRIPT[] = {
       {t + 1.0f, t + 1.1f, 1, 80, 400, 80, 400}, {t + 1.125f, t + 1.2f, 1, 230, 250, 230, 250},          \
       {t + 1.25f, t + 1.35f, 1, 20, 20, 20, 20}, {t + 1.5f, t + 1.6f, 1, 400, 400, 400, 400},          \
       {t + 1.75f, t + 1.85f, 1, 400, 80, 400, 80}
-    VOX_DRUM_BAR(55.5f), VOX_DRUM_BAR(57.5f),             // kick, hat, snare, hat; a soft kick, an open hat, a wood
+    VOX_DRUM_BAR(55.5f), VOX_DRUM_BAR(57.5f),             // low, high, low right, high; a soft low, a high corner, the middle
 #undef VOX_DRUM_BAR
+    // stopped: each part's pattern a cluster of tiles, playing on; then two fingers push the low-left one right
+    {64.0f, 65.5f, 2, 70, 400, 230, 400, 30, 30},
 };
 // MIDI in: notes (seeds in their colour and register) and CC 1 (the rate), when (seconds)
 struct Midi {
@@ -74,7 +76,9 @@ void ppm(const std::string& path, const Inst& in, const look::Palette<Inst>& pal
     for (int x = 0; x < 480; ++x) {
       const int cx = x / Inst::CELL, cy = y / Inst::CELL, i = cy * instrument::COLS + cx;
       const bool inner = x % Inst::CELL >= 1 && x % Inst::CELL < Inst::CELL - 1 && y % Inst::CELL >= 1 && y % Inst::CELL < Inst::CELL - 1;
-      const uint32_t c = inner ? pal.at(in, i) : look::GROUND;
+      // a cluster's tile: a square's rim (filled as it strikes)
+      const bool rim = x % Inst::CELL < 3 || x % Inst::CELL >= Inst::CELL - 3 || y % Inst::CELL < 3 || y % Inst::CELL >= Inst::CELL - 3;
+      const uint32_t c = !inner ? look::GROUND : in.tileOf[i] && !rim && in.flash[i] < 128 ? look::GROUND : pal.at(in, i);
       row[3 * x] = static_cast<unsigned char>(c >> 16), row[3 * x + 1] = static_cast<unsigned char>(c >> 8), row[3 * x + 2] = static_cast<unsigned char>(c);
     }
     std::fwrite(row, 1, sizeof(row), f);
@@ -110,11 +114,11 @@ int main(int argc, char** argv) {
   uint32_t fieldSeen = 0;
   size_t nextMidi = 0;
   int grains = 0, pulses = 0, hits = 0;
-  const float seconds = 60;
+  const float seconds = 70;
   const size_t total = static_cast<size_t>(48000 * seconds), block = 64;
   std::vector<int16_t> pcm(total * 2);
   float buf[block * 2];
-  const int shots[] = {9, 16, 24, 40, 58};
+  const int shots[] = {9, 16, 24, 40, 58, 63, 67};
   size_t nextShot = 0;
   uint32_t lastLoop = 0;
   for (size_t f = 0; f < total; f += block) {

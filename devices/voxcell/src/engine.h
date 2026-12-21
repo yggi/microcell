@@ -175,7 +175,7 @@ public:
       grain.render(half, m);
       grain.pulse.render(half, m);
     }
-    // the melody's level (a two-finger slide), glided over a few blocks: the pads and grains so far, the voice below
+    // the melody's level (prefs "melody"), glided over a few blocks: the pads and grains so far, the voice below
     melodyFrom = melodyTo;
     melodyTo += (std::fmin(1.0f, std::fmax(0.0f, melody)) - melodyTo) * 0.2f;
     if (melodyFrom != 1.0f || melodyTo != 1.0f) ramp(half, m, melodyFrom, melodyTo);
