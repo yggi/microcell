@@ -33,7 +33,10 @@ in
   profile = ''
     export MICROCELL_ROOT="${root}"
     export PLATFORMIO_CORE_DIR="$HOME/.platformio"
-    if [ ! -d "$MICROCELL_ROOT/.pio-venv" ]; then
+    # A venv hardcodes its absolute path and python version, so moving the
+    # repo or a nixpkgs python bump leaves it dead: rebuild when pio won't run.
+    if ! "$MICROCELL_ROOT/.pio-venv/bin/pio" --version >/dev/null 2>&1; then
+      rm -rf "$MICROCELL_ROOT/.pio-venv"
       python3 -m venv "$MICROCELL_ROOT/.pio-venv"
       "$MICROCELL_ROOT/.pio-venv/bin/pip" install --upgrade pip platformio
     fi
