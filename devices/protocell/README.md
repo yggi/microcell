@@ -1,11 +1,11 @@
 # protocell
 
 microcell's reference device: a Waveshare **ESP32-S3-Zero** and a **MAX98357A** amplifier with a speaker, for writing sound engines, running cells' microcode, measuring both, and trying cell-universe against something small.
-The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX8C) (approved 2026-12-21). This is its step 1, the sound path and its proof; a sine stands where the cells instruments go in step 2.
+The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX8C) (approved 2026-12-21). It is at step 2: the sound path and its proof, and cells instruments played over USB MIDI. Sending it instruments from cell-universe comes next.
 
 It has no Wi-Fi: the radio's tasks and interrupts would be in every measurement.
 
-Not yet run on hardware.
+Step 1 has run on hardware ([runs](runs/README.md)); the cells instruments have not yet.
 
 ## Wiring
 
@@ -36,9 +36,30 @@ The first flash: hold BOOT while plugging it in, then upload. Once protocell run
 
 ## Playing it
 
-The USB-C carries two MIDI ports and a serial port. **protocell** plays: notes on any channel reach the engine, CC 7 is the volume. **protocell Config** is the control protocol's configuration port ([control-protocol.md](../../docs/control-protocol.md)): identity model 7, the manifest, NRPNs, updates.
+The USB-C carries two MIDI ports and a serial port. **protocell** plays: notes on any channel reach the engine, with velocity, the sustain pedal and pitch bend (2 semitones); a program change picks the instrument, CC 70 to 77 turn its knobs, CC 7 is the volume. **protocell Config** is the control protocol's configuration port ([control-protocol.md](../../docs/control-protocol.md)): identity model 7, the manifest, NRPNs, updates.
 
-A tap on BOOT plays a short phrase; holding it silences everything. The LED is the sound's health: green, amber under strain (over 80 % of a block), red late; it brightens as something plays.
+A tap on BOOT plays a short phrase, two take the next instrument, holding it silences everything. The LED is the sound's health: green, amber under strain (over 80 % of a block), red late; it brightens as something plays, and is blue while an instrument is being built.
+
+## The instruments
+
+Eight of cells' seed instruments are built in (`tools/instruments.py` writes `src/instruments.h` from cells at microcell's pin; its list is the program numbers):
+
+| Program | Instrument | What it is there for | Knobs from CC 70 |
+| --- | --- | --- | --- |
+| 0 | ensemble_keys | two voices mixed, a room | bright, bite |
+| 1 | synthbass | a saw through a filter | cutoff, res |
+| 2 | synthlead | an echo and a room | cutoff, echo, space |
+| 3 | synthpad | long notes, a room | cutoff, space |
+| 4 | synthstab | the dearest voice of the bench | cutoff, res, space |
+| 5 | clarinet | a plain pitched note | |
+| 6 | ensemble_kit | the dearest note; drums on 36, 38, 42 | snap, tone |
+| 7 | drumkit | six drums on 36 to 40 and 42 | snare, hats, space |
+
+Programs count from 0, as MIDI sends them; many hosts show them from 1. The one chosen is kept over a restart.
+An instrument is built on core 0 while nothing sounds: the first with a new wave or noise takes seconds, the same again far less.
+At most 12 keys sound at once (`keys N`, up to 32); past that the oldest is let go.
+A key's start is expected to cost a block or more (the bench), so a chord's keys start one after another as the blocks allow, a few milliseconds apart; `load` says how long one waited.
+`engine sine` puts the test sine on the keys instead, to compare; the hardware test always plays the sine.
 
 ## The hardware test
 
@@ -60,8 +81,13 @@ A tap on BOOT plays a short phrase; holding it silences everything. The LED is t
 
 - `load`: what the audio task's blocks cost since the last look (mean, worst, the engines and the output stage apart), its stalls, its health.
 - `mem`: the heaps, the allocations of each core, the stacks.
-- `probe voices`: a table of 0, 1, 4 and 8 sine voices, then 8 with every touch pin read beside them.
+- `probe notes`: the instrument playing, from silence to 32 keys held, and 8 with every touch pin read beside them. Its last column, `fit`, is how many keys like these half a core holds, the bench's measure; the row where underruns start is how many really play. `key us` is the dearest key's start.
+- `probe seeds`: every instrument with 8 keys held (a kit: each of its drums once).
+- `probe sine`: the same for 0, 1, 4 and 8 sine voices.
+- `instrument [N|NAME|list]`, `knob N PERCENT`, `keys N`, `engine cells|sine`: what plays; `instrument` alone also says how long it took to build and where its memory went.
 - `chord N`, `note N`, `volume`, `gain`, `touch`, `scan on|off`, `log`.
+
+A run worth comparing with goes into [`runs/`](runs/README.md), with its commit and board.
 
 [docs/realtime.md](../../docs/realtime.md) says what the figures are. For cells' own cost on this board, `pio run -d tools/cells_bench -e s3-psram-quad -t upload` ([the cells bench](../../tools/cells_bench/README.md)).
 
@@ -72,7 +98,9 @@ A tap on BOOT plays a short phrase; holding it silences everything. The LED is t
 | `src/board.h` | the pins |
 | `src/controls.h` | the controls and the identity |
 | `src/output.h` | the output stage: mono, volume, limiter; pure |
-| `src/audio.h` | the audio task: the library's engine stage (two slots, the sine in the second), the output stage, I2S |
+| `src/audio.h` | the audio task: the library's engine stage (the cells engine in the first slot, the sine in the second), the output stage, I2S |
+| `src/loader.h` | an instrument built on core 0, its memory placed, handed to the cells engine |
+| `src/instruments.h` | the built-in instruments' bytecode, generated |
 | `src/checks.h`, `src/hardware_test.h` | the checks' verdicts (pure), and the measuring |
 | `src/main.cpp` | the tasks, MIDI, the console, the LED, the button |
 

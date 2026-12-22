@@ -1,0 +1,309 @@
+// The cells engine and its instruments (cells/instrument.h, cells/engine.h) on the seed instruments the bench carries:
+// how keys reach an instrument's voices, what a silent one costs, and the engine's notes, knobs, limits and exchange.
+#include <unity.h>
+
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+#define MC_CELLS_FAST 1  // as a board builds it: choke and bend act only there
+#include <microcell/cells/engine.h>
+#include <microcell/engine/stage.h>
+
+#include "../../tools/cells_bench/src/instruments.h"
+
+using mc::MidiMsg;
+using mc::cells::Engine;
+using mc::cells::Instrument;
+
+void setUp() {}
+void tearDown() {}
+
+static constexpr size_t BLOCK = 64;
+
+static std::unique_ptr<Instrument> make(const char* id) {
+  for (const auto& i : cells_bench::ALL)
+    if (std::strcmp(i.id, id) == 0) {
+      auto in = std::make_unique<Instrument>();
+      if (!in->begin(i.bytecode, i.size, 48000)) TEST_FAIL_MESSAGE(in->why().c_str());
+      return in;
+    }
+  TEST_FAIL_MESSAGE("no such instrument");
+  return nullptr;
+}
+
+static float rms(Instrument& in, double seconds) {
+  float b[BLOCK], sum = 0;
+  const int blocks = static_cast<int>(seconds * 48000 / BLOCK);
+  for (int k = 0; k < blocks; ++k) {
+    in.render(b, BLOCK);
+    for (float x : b) sum += x * x;
+  }
+  return std::sqrt(sum / static_cast<float>(blocks * static_cast<int>(BLOCK)));
+}
+
+// The engine alone, an instrument in it, rendered block by block
+struct Rig {
+  Engine engine;
+  std::unique_ptr<Instrument> in;
+  float l[BLOCK] = {}, r[BLOCK] = {};
+  explicit Rig(const char* id) : in(make(id)) {
+    engine.begin(48000);
+    engine.offer(in.get());
+    run(1);
+  }
+  float run(int blocks) {
+    float peak = 0;
+    for (int k = 0; k < blocks; ++k) {
+      engine.render(l, r, BLOCK);
+      for (float x : l) peak = std::fmax(peak, std::fabs(x));
+    }
+    return peak;
+  }
+};
+
+void test_every_seed_instrument_but_the_large_kit_is_played() {
+  for (const auto& i : cells_bench::ALL) {
+    Instrument in;
+    const bool ok = in.begin(i.bytecode, i.size, 48000);
+    if (std::strcmp(i.id, "gm_kit") == 0) {
+      TEST_ASSERT_FALSE(ok);
+      TEST_ASSERT_EQUAL_STRING("47 voices, and at most 16 are played", in.why().c_str());
+      continue;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(ok, i.id);
+    Instrument::Key key;
+    TEST_ASSERT_TRUE_MESSAGE(in.press(in.kit() ? in.kitNote(0) : 60, 1, &key), i.id);
+    TEST_ASSERT_TRUE_MESSAGE(rms(in, 0.2) > 0.001f, i.id);
+  }
+}
+
+void test_bytes_that_are_no_bytecode_are_refused() {
+  const uint8_t junk[] = {1, 2, 3, 4, 5, 6, 7, 8};
+  Instrument in;
+  TEST_ASSERT_FALSE(in.begin(junk, sizeof(junk), 48000));
+  TEST_ASSERT_TRUE(in.why().size() > 0);
+  TEST_ASSERT_EQUAL_INT(0, in.voices());
+}
+
+void test_a_kit_answers_on_its_drum_notes() {
+  auto kit = make("drumkit");
+  TEST_ASSERT_TRUE(kit->kit());
+  // bd, sd, hh and cp write theirs; sn and tick take the next free from 36: 37 and 40
+  const int notes[] = {36, 38, 42, 39, 37, 40};
+  TEST_ASSERT_EQUAL_INT(6, kit->voices());
+  for (int k = 0; k < 6; ++k) TEST_ASSERT_EQUAL_INT(notes[k], kit->kitNote(k));
+  Instrument::Key key;
+  TEST_ASSERT_FALSE(kit->press(60, 1, &key));
+  TEST_ASSERT_TRUE(kit->press(42, 1, &key));
+  TEST_ASSERT_EQUAL_INT(1, kit->awake());
+}
+
+void test_a_mix_presses_each_of_its_voices() {
+  auto keys = make("ensemble_keys");
+  TEST_ASSERT_FALSE(keys->kit());
+  TEST_ASSERT_EQUAL_INT(2, keys->voices());
+  Instrument::Key key;
+  TEST_ASSERT_TRUE(keys->press(60, 1, &key));
+  TEST_ASSERT_EQUAL_INT(2, keys->sounding());
+}
+
+// The pitch of what sounds, by its zero crossings
+static float pitchOf(Instrument& in) {
+  float b[BLOCK], last = 0;
+  int ups = 0;
+  for (int k = 0; k < 750; ++k) {
+    in.render(b, BLOCK);
+    for (float x : b) ups += last < 0 && x >= 0, last = x;
+  }
+  return static_cast<float>(ups);
+}
+void test_a_key_sounds_at_its_midi_note() {
+  auto bass = make("sine_bass");  // (written at C2: a key's pitch is its own all the same)
+  Instrument::Key key;
+  bass->press(69, 1, &key);
+  TEST_ASSERT_FLOAT_WITHIN(2, 440, pitchOf(*bass));
+  bass->bend(2);
+  TEST_ASSERT_FLOAT_WITHIN(3, 493.9f, pitchOf(*bass));
+}
+
+void test_a_silent_voice_stops_and_starts_again() {
+  auto in = make("synthlead");  // (its echo and its room ring on)
+  Instrument::Key key;
+  in->press(60, 1, &key);
+  const float first = rms(*in, 0.5);
+  in->release(key);
+  rms(*in, 0.6);
+  TEST_ASSERT_EQUAL_INT(1, in->awake());
+  rms(*in, 10);
+  TEST_ASSERT_EQUAL_INT(0, in->awake());
+  TEST_ASSERT_EQUAL_FLOAT(0, rms(*in, 0.1));
+  in->press(60, 1, &key);
+  TEST_ASSERT_FLOAT_WITHIN(first * 0.05f, first, rms(*in, 0.5));
+}
+
+// How far it steps from one sample to the next over 0.2 s: what a low-pass takes away
+static float edges(Instrument& in) {
+  float b[BLOCK], last = 0, sum = 0;
+  for (int k = 0; k < 150; ++k) {
+    in.render(b, BLOCK);
+    for (float x : b) sum += (x - last) * (x - last), last = x;
+  }
+  return sum;
+}
+void test_a_knob_moves_the_sound() {
+  auto in = make("synthbass");
+  TEST_ASSERT_EQUAL_INT(2, in->knobs());
+  TEST_ASSERT_EQUAL_STRING("cutoff", in->knobName(0));
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.15f, in->knobWritten(0));
+  Instrument::Key key;
+  in->press(48, 1, &key);
+  rms(*in, 0.5);
+  const float closed = edges(*in);
+  in->turn(0, 1);
+  rms(*in, 0.05);
+  const float open = edges(*in);
+  TEST_ASSERT_TRUE(open > closed * 2);
+}
+
+void test_the_engine_plays_velocity_pedal_and_all_off() {
+  Rig soft("sine_bass"), loud("sine_bass");
+  soft.engine.midi(MidiMsg::noteOn(1, 60, 60));
+  loud.engine.midi(MidiMsg::noteOn(1, 60, 120));
+  const float s = soft.run(100), l = loud.run(100);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 4, l / s);  // (a level is its velocity squared)
+  loud.engine.midi(MidiMsg::cc(1, 64, 127));
+  loud.engine.midi(MidiMsg::noteOff(1, 60));
+  loud.run(200);
+  TEST_ASSERT_EQUAL_INT(1, loud.engine.held());
+  loud.engine.midi(MidiMsg::cc(1, 64, 0));
+  loud.run(1);
+  TEST_ASSERT_EQUAL_INT(0, loud.engine.held());
+  soft.engine.midi(MidiMsg::cc(1, 120, 0));
+  soft.run(20);
+  TEST_ASSERT_EQUAL_INT(0, soft.engine.held());
+  TEST_ASSERT_TRUE(soft.run(20) < 1e-4f);
+}
+
+void test_past_the_most_keys_the_oldest_goes() {
+  Rig rig("sine_bass");
+  rig.engine.most = 4;
+  for (uint8_t n = 60; n < 66; ++n) rig.engine.midi(MidiMsg::noteOn(1, n, 100));
+  rig.run(1);
+  TEST_ASSERT_EQUAL_INT(4, rig.engine.held());
+  TEST_ASSERT_EQUAL_UINT32(2, rig.engine.takeStats().stolen);
+  rig.run(100);
+  TEST_ASSERT_TRUE(rig.engine.sounding() <= 5);
+  rig.engine.midi(MidiMsg::noteOff(1, 60));  // (long gone: nothing else is let go)
+  rig.run(1);
+  TEST_ASSERT_EQUAL_INT(4, rig.engine.held());
+}
+
+// A clock that says every press took 3 ms
+static uint64_t slowNow = 0;
+static uint64_t slowClock() { return slowNow += 1500; }
+
+void test_a_chord_waits_its_turn_when_keys_are_dear() {
+  Rig rig("sine_bass");
+  rig.engine.clock = slowClock;
+  for (uint8_t n = 60; n < 68; ++n) rig.engine.midi(MidiMsg::noteOn(1, n, 100));
+  rig.run(1);
+  const int first = rig.engine.held();
+  TEST_ASSERT_TRUE(first >= 1 && first <= 2);  // (1.5 ms a press here: 2 ms of credit holds two)
+  rig.run(12);
+  TEST_ASSERT_EQUAL_INT(8, rig.engine.held());
+  const Engine::Stats s = rig.engine.takeStats();
+  TEST_ASSERT_EQUAL_UINT32(8, s.presses);
+  TEST_ASSERT_EQUAL_UINT32(1500, s.pressMeanUs);
+  TEST_ASSERT_TRUE(s.waitedMs >= 5 && s.waitedMs <= 12);
+}
+
+void test_a_line_that_overflows_lets_everything_go() {
+  Rig rig("sine_bass");
+  rig.engine.midi(MidiMsg::noteOn(1, 60, 100));
+  rig.run(1);
+  for (int k = 0; k <= Engine::QUEUE; ++k) rig.engine.midi(MidiMsg::noteOn(1, static_cast<uint8_t>(k % 100), 1));
+  rig.run(1);
+  TEST_ASSERT_EQUAL_INT(0, rig.engine.held());
+  TEST_ASSERT_TRUE(rig.engine.takeStats().lost > 0);
+}
+
+void test_an_instrument_is_exchanged_after_a_fade() {
+  Rig rig("sine_bass");
+  rig.engine.midi(MidiMsg::noteOn(1, 60, 100));
+  TEST_ASSERT_TRUE(rig.run(50) > 0.05f);
+  rig.engine.retire();
+  Instrument* back = nullptr;
+  TEST_ASSERT_FALSE(rig.engine.take(&back));
+  rig.run(20);
+  TEST_ASSERT_TRUE(rig.engine.take(&back));
+  TEST_ASSERT_TRUE(back == rig.in.get());
+  rig.engine.midi(MidiMsg::noteOn(1, 60, 100));  // (nothing to play it)
+  TEST_ASSERT_EQUAL_FLOAT(0, rig.run(5));
+  auto next = make("synthstab");
+  rig.engine.offer(next.get());
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, 0.5f, rig.engine.knob(0));
+  TEST_ASSERT_EQUAL_FLOAT(0, rig.run(5));  // (nor is it kept for the next)
+  rig.engine.midi(MidiMsg::noteOn(1, 60, 100));
+  TEST_ASSERT_TRUE(rig.run(50) > 0.02f);
+  // with nothing playing it is given up at once
+  rig.engine.retire();
+  rig.run(20);
+  TEST_ASSERT_TRUE(rig.engine.take(&back));
+  rig.engine.retire();
+  rig.run(1);
+  TEST_ASSERT_TRUE(rig.engine.take(&back));
+  TEST_ASSERT_NULL(back);
+  // one offered and asked back before a block has run isn't lost
+  rig.engine.offer(next.get());
+  rig.engine.retire();
+  rig.run(1);
+  TEST_ASSERT_TRUE(rig.engine.take(&back));
+  TEST_ASSERT_TRUE(back == next.get());
+}
+
+void test_the_engines_knobs_turn_one_at_a_time() {
+  Rig rig("synthstab");
+  rig.engine.turn(0, 1);
+  rig.engine.turn(1, 0.5f);
+  rig.engine.midi(MidiMsg::noteOn(1, 60, 100));
+  TEST_ASSERT_TRUE(rig.run(200) > 0.02f);
+  TEST_ASSERT_EQUAL_FLOAT(1, rig.engine.knob(0));
+}
+
+void test_the_stage_plays_it() {
+  static mc::engine::Stage<2, 64> stage;
+  static Engine engine;
+  auto in = make("clarinet");
+  stage.add(0, engine, 48000);
+  engine.offer(in.get());
+  stage.mix(BLOCK);
+  mc::engine::Port port(stage.events(0), stage.clock());
+  port.send(MidiMsg::noteOn(1, 72, 100));
+  float peak = 0;
+  for (int k = 0; k < 100; ++k) {
+    stage.mix(BLOCK);
+    for (size_t i = 0; i < BLOCK; ++i) peak = std::fmax(peak, std::fabs(stage.left()[i]));
+  }
+  TEST_ASSERT_TRUE(peak > 0.02f);
+}
+
+int main() {
+  UNITY_BEGIN();
+  RUN_TEST(test_every_seed_instrument_but_the_large_kit_is_played);
+  RUN_TEST(test_bytes_that_are_no_bytecode_are_refused);
+  RUN_TEST(test_a_kit_answers_on_its_drum_notes);
+  RUN_TEST(test_a_mix_presses_each_of_its_voices);
+  RUN_TEST(test_a_key_sounds_at_its_midi_note);
+  RUN_TEST(test_a_silent_voice_stops_and_starts_again);
+  RUN_TEST(test_a_knob_moves_the_sound);
+  RUN_TEST(test_the_engine_plays_velocity_pedal_and_all_off);
+  RUN_TEST(test_past_the_most_keys_the_oldest_goes);
+  RUN_TEST(test_a_chord_waits_its_turn_when_keys_are_dear);
+  RUN_TEST(test_a_line_that_overflows_lets_everything_go);
+  RUN_TEST(test_an_instrument_is_exchanged_after_a_fade);
+  RUN_TEST(test_the_engines_knobs_turn_one_at_a_time);
+  RUN_TEST(test_the_stage_plays_it);
+  return UNITY_END();
+}
