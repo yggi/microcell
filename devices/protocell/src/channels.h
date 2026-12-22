@@ -17,6 +17,8 @@ public:
     for (auto& p : parts) p = 0;
     for (auto& l : levels) l = 1;
     for (auto& p : processors) p = 0;
+    for (auto& r : runs) r = RUN_HELD;
+    for (auto& c : changes) c = CHANGE_NOTE;
     programs[0] = 0;
   }
   // Channel `ch` (1 to 16) given a program, or AS_CHANNEL_1; false where every engine is taken
@@ -69,11 +71,20 @@ public:
     if (ch >= 1 && ch <= 16) processors[ch - 1] = v;
   }
   uint8_t processor(int ch) const { return ch < 1 || ch > 16 ? 0 : processors[ch - 1].load(); }
+  // How it is handed the keys held (controls.h RunBy, ChangeAt)
+  void setRun(int ch, uint8_t v) {
+    if (ch >= 1 && ch <= 16) runs[ch - 1] = v;
+  }
+  uint8_t run(int ch) const { return ch < 1 || ch > 16 ? 0 : runs[ch - 1].load(); }
+  void setChange(int ch, uint8_t v) {
+    if (ch >= 1 && ch <= 16) changes[ch - 1] = v;
+  }
+  uint8_t change(int ch) const { return ch < 1 || ch > 16 ? 0 : changes[ch - 1].load(); }
   // And what engine `part`'s do: its channel's, as a slot (controls.h processorSlot); 0: nothing
   uint16_t processorOf(int part) const { return processorSlot(channelOf(part), processor(channelOf(part))); }
 
 private:
-  std::atomic<uint8_t> programs[16], parts[16], processors[16];
+  std::atomic<uint8_t> programs[16], parts[16], processors[16], runs[16], changes[16];
   std::atomic<float> levels[16];
 };
 

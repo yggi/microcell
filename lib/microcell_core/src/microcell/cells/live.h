@@ -263,6 +263,8 @@ class Score {
     return true;
   }
 
+  // (plan.h lapSeconds)
+  double lapSeconds() const { return piece_ ? piece_->planner.lapSeconds() : 0; }
   // Are the keys held written anew in place (nothing else of the piece was laid from them).
   bool rekeys() const { return !relays && piece_ && piece_->planner.rekeys(); }
   bool relays = false;  // lay the whole piece again at every hold (what a test holds the keys written anew against)
