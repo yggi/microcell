@@ -1635,10 +1635,15 @@ class Planner {
     for (const auto& [n, c] : cells_)
       if (c->hasOver && c->over.name == parts->name) planCell = c;
     if (!planCell) return false;
-    // (sections on a meter that swings or bends: their stretches where the swing or the bend puts them, not laid yet)
-    if (onMovingMeter(*parts) || onMovingMeter(*planCell)) return false;
+    // (sections on a meter that bends: each stretch through the bend, a segment each step of the meter, where it is
+    // even (clocking.ts plainMap); on one that swings, not laid yet)
+    const bool moving = onMovingMeter(*parts) || onMovingMeter(*planCell);
+    const SwungTap* bend = moving ? swungTap(*planCell) : nullptr;
+    const SwungTap* partsBend = moving ? swungTap(*parts) : nullptr;
+    if (moving && (!bend || !bend->bent || !partsBend || !partsBend->bent)) return false;
     Clock pc, gc;
     if (!clock(*parts, &pc, depth + 1) || pc.size() != 1 || !clock(*planCell, &gc, depth + 1)) return false;
+    if (bend && (gc.size() != 1 || gc[0].t0 != 0 || gc[0].s0 != 0)) return false;
     Line l;
     if (!flatten(*planCell, l, 1, 0) || l.length <= 0) return false;
     // (what switching it on does to its time, decision 032: from its top (restart, a section's default), from where it
@@ -1656,6 +1661,22 @@ class Planner {
           if (st.rest || st.value != index) continue;
           const double a = k * l.length + st.at, b = a + st.len;
           if (b <= g.s0 || a >= sEnd) continue;
+          if (bend) {
+            // (the section's steps a step of the plan, both on the meter: its stretch cut at each meter step, where
+            // the bend is even; its clock counting as the plain one would)
+            const double r = pc[0].rate / g.rate, k0 = std::max(a, g.s0), k1 = std::min(b, g.s0 + (g.t1 - g.t0) * g.rate);
+            const double grain = bend->chain / bend->perTap;
+            double from = how == "free" ? k0 * r : how == "resume" ? held : 0;
+            if (how == "resume") held += (k1 - k0) * r;
+            for (double x = k0; x < k1 - 1e-12;) {
+              const double y = std::min(k1, (std::floor(x / grain + 1e-9) + 1) * grain);
+              const double t0 = bentTime(*bend, x), t1 = bentTime(*bend, y);
+              if (t1 > t0) out->push_back({t0, t1, from, (y - x) * r / (t1 - t0)});
+              from += (y - x) * r;
+              x = y;
+            }
+            continue;
+          }
           const double t0 = g.t0 + (std::max(a, g.s0) - g.s0) / g.rate, t1 = std::min(g.t1, g.t0 + (b - g.s0) / g.rate);
           const double s0 = how == "free" ? t0 * pc[0].rate : how == "resume" ? held : 0;
           if (how == "resume") held += (t1 - t0) * pc[0].rate;
