@@ -64,8 +64,8 @@ public:
   }
   void playing(mc::cells::library::Playing& out) override {
     using P = mc::cells::library::Playing;
-    if (loader::busy.load(std::memory_order_acquire)) return void(out.state = P::Building);
-    const loader::Loaded& l = loader::loaded;
+    if (loader::busy(0)) return void(out.state = P::Building);
+    const loader::Loaded& l = loader::loaded[0];  // (channel 1's, whose knobs are controls)
     if (l.index < 0) return;
     out.state = l.error.empty() ? P::Ready : P::Refused;
     out.program = static_cast<uint16_t>(l.index), out.name = l.name, out.why = l.error, out.kit = l.kit;

@@ -20,9 +20,10 @@
 // Each voice is a render::Synth with a clock of its own, which stops while the voice is silent, so what nobody plays
 // costs nothing.
 //
-// begin() builds what the voices need, wave tables and noises among them: seconds on an S3 the first time a wave is
-// used. No other thread may play an instrument meanwhile (the tables are the library's, shared). Everything after it
-// is one thread's. Pure.
+// begin() builds what the voices need, wave tables and noises among them: tens of milliseconds on an S3 the first time a
+// wave is used. One thread begins instruments; another may play others meanwhile (the tables are the library's, shared:
+// one made is never changed, but by warm() and cool(), which are told what others play). Everything after it is one
+// thread's. Pure.
 namespace mc::cells {
 
 class Instrument {
@@ -168,33 +169,41 @@ public:
     }
   }
 
-  // The tables its notes from MIDI `lo` to `hi` read moved to fast memory (render::Synth::warm), once it has begun;
-  // bytes moved (a board's build alone)
-  size_t warm(int lo, int hi, bool (*isFast)(const void*)) {
+  // The tables its notes from MIDI `lo` to `hi` read moved to fast memory (render::Synth::warm), once it has begun, but
+  // for the built-in waves in `played`, which another reads now (their waves()); bytes moved (a board's build alone)
+  size_t warm(int lo, int hi, bool (*isFast)(const void*), uint32_t played = 0) {
     size_t moved = 0;
 #if MC_CELLS_FAST
     for (auto& v : voices_) {
+      if (!v->spec.braided && waveBit(v->spec.source) & played) continue;
       const double a = kit_ ? v->note.freq : hz(lo) * v->interval, b = kit_ ? v->note.freq : hz(hi) * v->interval;
       moved += v->synth.warm(a, b, isFast);
     }
 #else
-    (void)lo, (void)hi, (void)isFast;
+    (void)lo, (void)hi, (void)isFast, (void)played;
 #endif
     return moved;
   }
   // The built-in waves its voices sound, a bit each (1 << render::Builtin): what a device cools when it lets it go
   uint32_t waves() const {
     uint32_t w = 0;
-    const auto bit = [](VoiceSpec::Source s) { return s >= VoiceSpec::White ? 0u : 1u << static_cast<int>(s); };  // (in Builtin's order)
     for (const auto& v : voices_) {
-      if (!v->spec.braided) w |= bit(v->spec.source);
-      if (v->spec.blend) w |= bit(v->spec.to);
-      for (const auto& m : v->spec.fm) w |= bit(m.source);
+      if (!v->spec.braided) w |= waveBit(v->spec.source);
+      if (v->spec.blend) w |= waveBit(v->spec.to);
+      for (const auto& m : v->spec.fm) w |= waveBit(m.source);
     }
     return w;
   }
 
+  // The most notes one of its voices sounds
+  int deepest() const {
+    size_t n = 0;
+    for (const auto& v : voices_) n = v->synth.sounding() > n ? v->synth.sounding() : n;
+    return static_cast<int>(n);
+  }
+
 private:
+  static uint32_t waveBit(VoiceSpec::Source s) { return s >= VoiceSpec::White ? 0u : 1u << static_cast<int>(s); }  // (in Builtin's order)
   struct Voice {
     render::Synth synth;
     Pressed note;
@@ -279,8 +288,8 @@ private:
 };
 
 // The built-in waves in `waves` (Instrument::waves) moved out of fast memory, where the board's allocator now puts a
-// copy elsewhere (rt/place.h: `keep` at its most): the next instrument's tables find the room this one's had. While
-// nothing plays; bytes moved.
+// copy elsewhere (rt/place.h: `keep` at its most): the next instrument's tables find the room this one's had. Only waves
+// that nothing plays; bytes moved.
 inline size_t cool(uint32_t waves, bool (*isFast)(const void*)) {
   size_t moved = 0;
   for (int i = 0; i < 4; ++i) {

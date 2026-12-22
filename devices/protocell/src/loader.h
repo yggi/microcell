@@ -1,15 +1,15 @@
 #pragma once
-// The cells instrument in the first slot, built on core 0 while the sound goes on. One task, made at the start and asleep
+// The cells instruments of the parts (channels.h), built one at a time on core 0 while the others play on. One task, made at the start and asleep
 // between loads: one a load found no 16 KB in a row for its stack once an instrument's tables had filled internal RAM,
 // and the old one played on (the run of 2026-12-22). The loop asks for what is wanted (service()); the engine fades the
-// old one first and is silent until the new one is there.
+// old one first, and that part is silent until the new one is there.
 //
 // Where its memory goes (lib microcell/rt/place.h): the wave tables to PSRAM, then the delay lines to internal RAM, then
 // the tables its notes read most beside them. The tables are the library's, kept for good, so an instrument's leave
-// internal RAM with it: what one costs doesn't depend on what was played before.
+// internal RAM with it, but for those another part plays: these are moved for nobody.
 //
 // A piece from a host (slots.h) may ask for more than the board has. One whose tables don't fit is refused, the noises
-// kept from others let go first; one that was playing when the device crashed isn't taken up again at the next start
+// kept from others let go first; those that were playing when the device crashed aren't taken up again at the next start
 // (blamed()), so no slot can keep the device from starting.
 #include <Arduino.h>
 #include <esp_attr.h>
@@ -57,8 +57,10 @@ struct Loaded {
   uint32_t buildMs = 0;
   size_t fast = 0, slow = 0;  // its tables and delay lines, and every table kept so far, in internal RAM and in PSRAM
 };
-inline Loaded loaded;
-inline std::atomic<bool> busy{false};
+inline Loaded loaded[PARTS];
+inline std::atomic<int> building{-1};  // the part whose instrument is being exchanged: its `loaded` is the loader's
+inline bool busy() { return building.load(std::memory_order_acquire) >= 0; }
+inline bool busy(int part) { return building.load(std::memory_order_acquire) == part; }
 inline TaskHandle_t task = nullptr;
 
 namespace detail {
@@ -68,14 +70,14 @@ inline int stale = -1;  // a program whose slot was written anew
 // What plays, kept over a crash's restart (not over a power cut): a slot's program, or -1
 struct Kept {
   uint32_t magic;
-  int32_t program;
+  int32_t program[PARTS];
 };
-static constexpr uint32_t MAGIC = 0x50524f54;
+static constexpr uint32_t MAGIC = 0x50524f55;
 RTC_NOINIT_ATTR inline Kept kept;
-inline uint32_t waves = 0;  // the playing one's (Instrument::waves)
+inline uint32_t waves[PARTS] = {};  // the playing ones' (Instrument::waves)
 
 // The next one built, or null and why
-inline std::unique_ptr<mc::cells::Instrument> build() {
+inline std::unique_ptr<mc::cells::Instrument> build(Loaded& loaded) {
   using namespace mc::rt;
   for (int attempt = 0; attempt < 2; ++attempt) {
     try {
@@ -88,7 +90,7 @@ inline std::unique_ptr<mc::cells::Instrument> build() {
       if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= SPARE) return in;
     } catch (const std::bad_alloc&) {
     }
-    mc::cells::render::noises().clear();  // (nothing plays: room for its own)
+    mc::cells::render::noises().clear();  // (but those that others play: room for its own)
   }
   loaded.error = "it needs more memory than there is";
   return nullptr;
@@ -96,29 +98,33 @@ inline std::unique_ptr<mc::cells::Instrument> build() {
 
 inline void load() {
   using namespace mc::rt;
-  mc::cells::Engine& engine = audio::cells;
+  const int part = building;
+  Loaded& loaded = loader::loaded[part];
+  mc::cells::Engine& engine = audio::parts[part];
   mc::cells::Instrument* old = nullptr;
   engine.retire();
   while (!engine.take(&old)) vTaskDelay(1);
   delete old;
+  uint32_t others = 0;
+  for (int p = 0; p < PARTS; ++p) others |= p == part ? 0 : waves[p];
 
   // (seconds of work without a pause: the idle task, which the watchdog asks after, doesn't run meanwhile)
   disableCore0WDT();
   place::keep = SIZE_MAX;
-  mc::cells::cool(waves, place::isFast);
+  mc::cells::cool(waves[part] & ~others, place::isFast);
   const uint32_t t0 = millis();
   loaded = Loaded{};
+  waves[part] = 0;
   loaded.index = next.program, loaded.name = next.name;
-  std::unique_ptr<mc::cells::Instrument> in = build();
+  std::unique_ptr<mc::cells::Instrument> in = next.program < 0 ? nullptr : build(loaded);  // (the part given up: nothing)
   if (in) {
-    in->warm(WARM_LO, WARM_HI, place::isFast);
-    waves = in->waves();
+    in->warm(WARM_LO, WARM_HI, place::isFast, others);
+    waves[part] = in->waves();
     loaded.kit = in->kit();
     for (int k = 0; k < in->voices() && in->kit(); ++k) loaded.notes[loaded.noteCount++] = static_cast<uint8_t>(in->kitNote(k));
     for (int k = 0; k < in->knobs(); ++k) loaded.knobs[loaded.knobCount++] = in->knobName(k);
     engine.offer(in.release());
-  } else {
-    waves = 0;
+  } else if (next.program >= 0) {
     mc::logPrintf("cells: %s: %s", next.name.c_str(), loaded.error.c_str());
   }
   loaded.buildMs = millis() - t0;
@@ -130,7 +136,7 @@ inline void run(void*) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     load();
-    busy.store(false, std::memory_order_release);
+    building.store(-1, std::memory_order_release);
   }
 }
 }  // namespace detail
@@ -138,32 +144,41 @@ inline void run(void*) {
 // Once, at the start, before an instrument can take the memory
 inline bool begin() { return xTaskCreatePinnedToCore(detail::run, "loader", 16 * 1024, nullptr, 1, &task, 0) == pdPASS; }
 
-// The slot that was playing when the device last crashed, or -1. Once, at the start.
-inline int blamed() {
+// Of each part, the slot it was playing when the device last crashed, or -1. Once, at the start.
+inline void blamed(int (&program)[PARTS]) {
   const esp_reset_reason_t why = esp_reset_reason();
   const bool crashed = why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT;
-  const int program = crashed && detail::kept.magic == detail::MAGIC ? static_cast<int>(detail::kept.program) : -1;
-  detail::kept = {detail::MAGIC, -1};
-  return program;
+  for (int p = 0; p < PARTS; ++p) {
+    program[p] = crashed && detail::kept.magic == detail::MAGIC ? static_cast<int>(detail::kept.program[p]) : -1;
+    detail::kept.program[p] = -1;
+  }
+  detail::kept.magic = detail::MAGIC;
 }
 
-// A program's slot was written: loaded again if it is the one that plays. From the loop, as service() is.
+// A program's slot was written: loaded again wherever it plays. From the loop, as service() is.
 inline void renew(int program) { detail::stale = program; }
 
-// Each turn of the loop: program `wanted` loaded if it isn't, `find` giving its bytecode. True while a load runs.
-template <typename Find>
-inline bool service(int wanted, Find&& find) {
-  if (busy.load(std::memory_order_acquire)) return true;
-  if (detail::stale >= 0 && detail::stale == loaded.index) loaded.index = -1;
+// Each turn of the loop: every part's program loaded if it isn't, `wanted(part)` saying which (-1: none), `find` giving
+// its bytecode. True while a load runs.
+template <typename Wanted, typename Find>
+inline bool service(Wanted&& wanted, Find&& find) {
+  if (busy()) return true;
+  for (Loaded& l : loaded)
+    if (detail::stale >= 0 && detail::stale == l.index) l.index = -2;
   detail::stale = -1;
-  if (wanted == loaded.index || !task || !audio::i2s.running()) return false;
-  detail::next = Piece{};
-  detail::next.program = wanted;
-  find(detail::next);  // (one it can't find is empty, which the reader refuses, saying so)
-  detail::kept = {detail::MAGIC, wanted >= SLOT_FIRST ? wanted : -1};
-  busy = true;
-  xTaskNotifyGive(task);
-  return true;
+  if (!task || !audio::i2s.running()) return false;
+  for (int part = 0; part < PARTS; ++part) {
+    const int program = wanted(part);
+    if (program == loaded[part].index) continue;
+    detail::next = Piece{};
+    detail::next.program = program;
+    if (program >= 0) find(detail::next);  // (one it can't find is empty, which the reader refuses, saying so)
+    detail::kept.magic = detail::MAGIC, detail::kept.program[part] = program >= SLOT_FIRST ? program : -1;
+    building = part;
+    xTaskNotifyGive(task);
+    return true;
+  }
+  return false;
 }
 
 }  // namespace protocell::loader

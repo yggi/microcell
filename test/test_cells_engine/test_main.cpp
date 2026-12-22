@@ -2,9 +2,11 @@
 // how keys reach an instrument's voices, what a silent one costs, and the engine's notes, knobs, limits and exchange.
 #include <unity.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #define MC_CELLS_FAST 1  // as a board builds it: choke and bend act only there
@@ -16,6 +18,7 @@
 using mc::MidiMsg;
 using mc::cells::Engine;
 using mc::cells::Instrument;
+namespace render = mc::cells::render;
 
 void setUp() {}
 void tearDown() {}
@@ -228,6 +231,64 @@ void test_past_the_most_keys_the_oldest_goes() {
   TEST_ASSERT_EQUAL_INT(4, rig.engine.held());
 }
 
+// Four parts on one audio task: eight keys between them, the oldest let go wherever it is
+void test_parts_share_the_keys() {
+  static Rig a("sine_bass"), b("synthlead"), c("synthpad"), d("drumkit");
+  static mc::cells::EngineGroup group;
+  Rig* const rigs[] = {&a, &b, &c, &d};
+  for (Rig* r : rigs) r->engine.join(group), r->engine.most = 8;
+  const auto run = [&](int blocks) {
+    for (int k = 0; k < blocks; ++k)
+      for (Rig* r : rigs) r->run(1);
+  };
+  const auto held = [&] { return a.engine.held() + b.engine.held() + c.engine.held() + d.engine.held(); };
+  for (uint8_t n = 0; n < 4; ++n) a.engine.midi(MidiMsg::noteOn(1, static_cast<uint8_t>(40 + n), 100)), run(1);
+  for (uint8_t n = 0; n < 4; ++n) b.engine.midi(MidiMsg::noteOn(1, static_cast<uint8_t>(60 + n), 100)), run(1);
+  TEST_ASSERT_EQUAL_INT(8, held());
+  for (uint8_t n = 0; n < 3; ++n) c.engine.midi(MidiMsg::noteOn(1, static_cast<uint8_t>(72 + n), 100)), run(1);
+  d.engine.midi(MidiMsg::noteOn(1, 36, 100));
+  run(1);
+  TEST_ASSERT_EQUAL_INT(8, held());
+  TEST_ASSERT_EQUAL_INT(0, a.engine.held());  // (its four were the first)
+  TEST_ASSERT_EQUAL_INT(4, b.engine.held());
+  run(60);
+  TEST_ASSERT_TRUE(a.engine.sounding() + b.engine.sounding() + c.engine.sounding() + d.engine.sounding() <= 9);
+  // one exchanged, the others play on
+  d.engine.retire();
+  run(20);
+  Instrument* back = nullptr;
+  TEST_ASSERT_TRUE(d.engine.take(&back));
+  TEST_ASSERT_EQUAL_INT(7, held());
+  TEST_ASSERT_TRUE(b.run(10) > 0.01f);
+}
+
+// An instrument begun on another thread while one plays gives what it gives alone (run under a thread checker too:
+// g++ -fsanitize=thread)
+void test_one_is_built_while_another_plays() {
+  Rig rig("synthlead"), alone("synthlead");
+  for (Rig* r : {&rig, &alone}) r->engine.midi(MidiMsg::noteOn(1, 60, 100));
+  std::atomic<bool> done{false};
+  std::thread builder([&] {
+    for (const char* id : {"synthstab", "drumkit", "clarinet"}) {
+      auto in = make(id);
+      in->warm(36, 84, [](const void*) { return true; }, 0xFF);
+      render::noises().clear();
+    }
+    done = true;
+  });
+  int blocks = 0;
+  bool same = true;
+  for (; !done || blocks < 200; ++blocks) {
+    if (blocks % 20 == 10) rig.engine.midi(MidiMsg::noteOn(1, 64, 100)), alone.engine.midi(MidiMsg::noteOn(1, 64, 100));
+    rig.run(1);
+    if (blocks >= 2000) continue;
+    alone.run(1);
+    same = same && std::memcmp(rig.l, alone.l, sizeof(rig.l)) == 0;
+  }
+  builder.join();
+  TEST_ASSERT_TRUE(same);
+}
+
 // A clock that says every press took 3 ms
 static uint64_t slowNow = 0;
 static uint64_t slowClock() { return slowNow += 1500; }
@@ -329,6 +390,8 @@ int main() {
   RUN_TEST(test_the_engine_plays_velocity_pedal_and_all_off);
   RUN_TEST(test_pressure_swells_a_held_key);
   RUN_TEST(test_past_the_most_keys_the_oldest_goes);
+  RUN_TEST(test_parts_share_the_keys);
+  RUN_TEST(test_one_is_built_while_another_plays);
   RUN_TEST(test_a_chord_waits_its_turn_when_keys_are_dear);
   RUN_TEST(test_a_line_that_overflows_lets_everything_go);
   RUN_TEST(test_an_instrument_is_exchanged_after_a_fade);

@@ -1,0 +1,57 @@
+#pragma once
+// Which instrument a MIDI channel plays. Channel 1's is the device's own (cells.instrument); another channel given a
+// program has an instrument of its own, on one of PARTS engines, and one without plays channel 1's. A program for which
+// no engine is left is refused: no channel loses its own to it. Set by any task, read by any. Pure.
+#include <atomic>
+#include <cstdint>
+
+#include "controls.h"
+
+namespace protocell {
+
+class Channels {
+public:
+  Channels() {
+    for (auto& p : programs) p = AS_CHANNEL_1;
+    for (auto& p : parts) p = 0;
+    programs[0] = 0;
+  }
+  // Channel `ch` (1 to 16) given a program, or AS_CHANNEL_1; false where every engine is taken
+  bool set(int ch, uint8_t program) {
+    if (ch < 1 || ch > 16) return false;
+    if (ch == 1) return program < AS_CHANNEL_1 && (programs[0] = program, true);
+    if (program >= AS_CHANNEL_1) {
+      parts[ch - 1] = 0, programs[ch - 1] = AS_CHANNEL_1;
+      return true;
+    }
+    if (!parts[ch - 1]) {
+      int free = 1;
+      while (free < PARTS && channelOf(free)) ++free;
+      if (free == PARTS) return false;
+      parts[ch - 1] = static_cast<uint8_t>(free);
+    }
+    programs[ch - 1] = program;
+    return true;
+  }
+  uint8_t program(int ch) const { return programs[ch - 1]; }
+  // The engine channel `ch` plays
+  int partOf(int ch) const { return ch < 1 || ch > 16 ? 0 : parts[ch - 1].load(); }
+  // The channel that has engine `part` for its own; 0: none
+  int channelOf(int part) const {
+    if (part == 0) return 1;
+    for (int ch = 2; ch <= 16; ++ch)
+      if (parts[ch - 1] == part) return ch;
+    return 0;
+  }
+  // What engine `part` is to have loaded; -1: nothing
+  int programOf(int part) const {
+    const int ch = channelOf(part);
+    const uint8_t p = ch ? programs[ch - 1].load() : AS_CHANNEL_1;
+    return p < AS_CHANNEL_1 ? p : -1;
+  }
+
+private:
+  std::atomic<uint8_t> programs[16], parts[16];
+};
+
+}  // namespace protocell

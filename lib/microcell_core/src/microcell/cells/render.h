@@ -16,6 +16,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -148,7 +149,7 @@ class Auto {
   }
   // The note being laid now (a key's), if any: each cut says whose it was.
   static int& by() {
-    static int b = 0;
+    static thread_local int b = 0;  // (an instrument may be begun on one core while another plays on the other)
     return b;
   }
 
@@ -416,18 +417,21 @@ inline std::vector<double> builtinTerms(Builtin type) {
   return imag;
 }
 
+// Made once, by the one thread that begins voices (Synth::begin makes every one its notes will read); another may play
+// those made meanwhile.
 inline const Wave& builtinWave(Builtin type) {
-  static std::map<int, Wave> made;
-  auto it = made.find(static_cast<int>(type));
-  if (it == made.end()) it = made.emplace(static_cast<int>(type), waveOf(builtinTerms(type))).first;
-  return it->second;
+  static Wave made[4];
+  static std::atomic<bool> ready[4] = {};
+  const int i = static_cast<int>(type);
+  if (!ready[i].load(std::memory_order_acquire)) made[i] = waveOf(builtinTerms(type)), ready[i].store(true, std::memory_order_release);
+  return made[i];
 }
 
 // A wave's peak over one cycle, its sine terms summed.
 inline double peakOf(Builtin type) {
-  static std::map<int, double> made;
-  auto it = made.find(static_cast<int>(type));
-  if (it != made.end()) return it->second;
+  static double made[4] = {};
+  static std::atomic<bool> ready[4] = {};  // (two threads that work one out at once say the same)
+  if (ready[static_cast<int>(type)].load(std::memory_order_acquire)) return made[static_cast<int>(type)];
   const auto& S = workSines();
   const auto terms = builtinTerms(type);
   const std::vector<Work> imag(terms.begin(), terms.end());
@@ -440,6 +444,7 @@ inline double peakOf(Builtin type) {
   }
   if (!peak) peak = 1;
   made[static_cast<int>(type)] = peak;
+  ready[static_cast<int>(type)].store(true, std::memory_order_release);
   return peak;
 }
 
@@ -447,18 +452,26 @@ constexpr int BLEND_STEPS = 100;
 
 // Two built-in waves crossfaded, the second's share `w`, each at its own peak (render.ts blendWave).
 inline const Wave& blendWave(Builtin a, Builtin b, double w) {
-  static std::map<std::tuple<int, int, int>, Wave> made;
+  // (a list only ever added to, at its head: a note on one core may ask while an instrument is begun on the other)
+  struct Made {
+    int key;
+    Wave wave;
+    Made* next;
+  };
+  static std::atomic<Made*> made{nullptr};
   const int share = static_cast<int>(std::round(std::min(1.0, std::max(0.0, w)) * BLEND_STEPS));
-  const auto key = std::make_tuple(static_cast<int>(a), static_cast<int>(b), share);
-  auto it = made.find(key);
-  if (it != made.end()) return it->second;
+  const int key = (static_cast<int>(a) * 4 + static_cast<int>(b)) * (BLEND_STEPS + 1) + share;
+  for (const Made* m = made.load(std::memory_order_acquire); m; m = m->next)
+    if (m->key == key) return m->wave;
   const auto x = builtinTerms(a), y = builtinTerms(b);
   const double px = peakOf(a), py = peakOf(b);
   const size_t n = std::max(x.size(), y.size());
   std::vector<double> imag(n, 0.0);
   const double s = static_cast<double>(share) / BLEND_STEPS;
   for (size_t k = 0; k < n; k++) imag[k] = ((1 - s) * (k < x.size() ? x[k] : 0)) / px + (s * (k < y.size() ? y[k] : 0)) / py;
-  return made.emplace(key, waveOf(imag)).first->second;
+  Made* const m = new Made{key, waveOf(imag), made.load(std::memory_order_relaxed)};
+  while (!made.compare_exchange_weak(m->next, m, std::memory_order_release, std::memory_order_relaxed)) {}
+  return m->wave;
 }
 
 // The fullest table whose harmonics all stay under the Nyquist frequency; null where none does.
@@ -498,14 +511,15 @@ inline double chanceOf(const std::string& text) {
   return (static_cast<double>(h2) * 2097152.0 + static_cast<double>(h1 >> 11)) / 9007199254740992.0;
 }
 
-// Every noise made so far, kept. A device short of memory may clear it while no Synth is alive: the next that needs one
-// makes it again.
-inline std::map<std::pair<int, double>, std::vector<float>>& noises() {
-  static std::map<std::pair<int, double>, std::vector<float>> made;
+// Every noise made so far, kept. A device short of memory may clear it, from the thread that begins voices: a Synth keeps
+// the one it plays, and the next that needs one makes it again.
+using Noise = std::shared_ptr<const std::vector<float>>;
+inline std::map<std::pair<int, double>, Noise>& noises() {
+  static std::map<std::pair<int, double>, Noise> made;
   return made;
 }
 // NOISE_SECONDS of a colour (0 white, 1 pink, 2 brown) at a rate, made once.
-inline const std::vector<float>& noise(int colour, double rate) {
+inline Noise noise(int colour, double rate) {
   auto& made = noises();
   auto it = made.find({colour, rate});
   if (it != made.end()) return it->second;
@@ -535,7 +549,7 @@ inline const std::vector<float>& noise(int colour, double rate) {
       d[i] = static_cast<float>(last * W(3.5));
     }
   }
-  return made.emplace(std::make_pair(colour, rate), std::move(d)).first->second;
+  return made.emplace(std::make_pair(colour, rate), std::make_shared<const std::vector<float>>(std::move(d))).first->second;
 }
 
 // Where in the noise a note starts (seconds): from its seed, its place and its start.
@@ -875,7 +889,7 @@ class Synth {
     master_ = master;
     stereo_ = stereo;
     rate_ = rate;
-    Auto::slack() = NOTE_SLACK / rate;
+    if (Auto::slack() != NOTE_SLACK / rate) Auto::slack() = NOTE_SLACK / rate;  // (not written while another plays at the same rate)
     notes_.clear();
     returns_.clear();
     sends_.clear();
@@ -885,11 +899,12 @@ class Synth {
     laid_.clear();
     position_ = 0;
     started_ = false;
-    if (spec.noise()) noise_ = &noise(spec.source - VoiceSpec::White, rate);
+    if (spec.noise()) noise_ = noise(spec.source - VoiceSpec::White, rate);
     else if (spec.braided) {
       own_ = waveOf(spec.real, spec.imag, true);
       wave_ = &own_;
     } else wave_ = &builtinWave(builtin(spec.source));
+    for (const auto& m : spec.fm) builtinWave(builtin(m.source));  // (made now, not by its first note)
     // its grit: fewer bits, then distortion
     if (const double* c = spec.number("crush"); c && *c >= 1 && *c < 16) grit_.push_back(Shaper::crusher(*c));
     if (const double* d = spec.number("distort"); d && *d > 0) grit_.push_back(Shaper::distortion(*d));
@@ -1923,7 +1938,7 @@ class Synth {
   bool stereo_ = false;
   const Wave* wave_ = nullptr;
   Wave own_;  // a braid's own waveform (spec.braided)
-  const std::vector<float>* noise_ = nullptr;
+  Noise noise_;
   std::vector<Shaper> grit_;
   std::vector<Filter> filters_;
   std::unique_ptr<Compressor> compressor_;
