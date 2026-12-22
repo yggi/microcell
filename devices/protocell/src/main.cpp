@@ -92,7 +92,7 @@ static void silence() { inject(mc::MidiMsg::cc(1, 120, 0)); }
 // The control host: a control's value, by its index in the table. Set from the midi task or the loop.
 // ============================================================================
 static std::atomic<float> volume{0.7f};
-static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, instrument{0}, keysAtOnce{12};
+static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, instrument{0}, keysAtOnce{8};
 static std::atomic<uint32_t> dirtyAtMs{0};  // something kept in NVS changed: saved 2 s after the last change
 
 class Host : public mc::ControlHost {

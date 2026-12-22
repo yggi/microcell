@@ -47,7 +47,7 @@ static const mc::Control CONTROLS[] = {
   {"midi.management_channel", "Management channel", "MIDI", DEVICE, CtlType::Enum, 0, 16, 0, N_MGMT_CHANNEL, CTL_NO_CC, CTL_PERSIST, MGMT_CHANNELS, 17, ""},
   {"play.panic", "All sound off", "Play", DEVICE, CtlType::Trigger, 0, 1, 0, N_PANIC, CTL_NO_CC, 0, nullptr, 0, ""},
   {"cells.instrument", "Instrument", "Instrument", CELLS, CtlType::Int, 0, PROGRAM_LAST, 0, N_INSTRUMENT, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
-  {"cells.keys", "Keys at once", "Instrument", CELLS, CtlType::Int, 1, 32, 12, N_KEYS, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"cells.keys", "Keys at once", "Instrument", CELLS, CtlType::Int, 1, 32, 8, N_KEYS, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.knob1", "Knob 1", "Knobs", CELLS, CtlType::Float, 0, 1, 0, N_KNOB + 0, CC_KNOB + 0, 0, nullptr, 0, ""},
   {"cells.knob2", "Knob 2", "Knobs", CELLS, CtlType::Float, 0, 1, 0, N_KNOB + 1, CC_KNOB + 1, 0, nullptr, 0, ""},
   {"cells.knob3", "Knob 3", "Knobs", CELLS, CtlType::Float, 0, 1, 0, N_KNOB + 2, CC_KNOB + 2, 0, nullptr, 0, ""},

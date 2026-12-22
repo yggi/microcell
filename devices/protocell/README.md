@@ -57,7 +57,8 @@ Eight of cells' seed instruments are built in (`tools/instruments.py` writes `sr
 
 Programs count from 0, as MIDI sends them; many hosts show them from 1. The one chosen is kept over a restart.
 An instrument is built on core 0 while nothing sounds; the first with a new wave or noise takes longest, and `instrument` says how long the last one took.
-At most 12 keys sound at once (`keys N`, up to 32); past that the oldest is let go. ensemble_keys, two voices a key, plays 8 and breaks up at 12.
+At most 8 keys sound at once (`keys N`, up to 32); past that the oldest is let go. ensemble_keys, two voices a key, plays those 8 at 81 % of the core and breaks up at 12; a single voice has room for more.
+The number is kept over an update: a board that ran with the earlier default of 12 stays there until `keys 8`.
 A key's start costs a block and a half (measured), so a chord's keys start one after another as the blocks allow, a few milliseconds apart; `load` says how long one waited.
 `engine sine` puts the test sine on the keys instead, to compare; the hardware test always plays the sine.
 

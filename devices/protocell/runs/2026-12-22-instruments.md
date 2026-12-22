@@ -26,7 +26,7 @@ The instrument's name isn't in the output; its cost, two voices a key and a room
 | 32 | 3046 | 3420 | 228.5 | 1272 | 2314 | 6 |
 
 A key costs about 80 us a block (6 % of the core, 3 % a voice, near the bench's 2.8 %), the two rooms and the voices' own work about 360 us (27 %).
-Eight keys play; twelve, the default of `keys`, are more than the core has.
+Eight keys play; twelve, the default of `keys` until then, are more than the core has.
 A key's start takes a block and a half.
 
 ## Touch
