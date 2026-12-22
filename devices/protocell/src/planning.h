@@ -51,16 +51,14 @@ inline void plan(checks::Plan& r) {
   for (long w = 0; w < WINDOWS && !stop; ++w) {
     while (audio::nowUs() < t0 + static_cast<uint64_t>(w) * r.windowUs) delay(1);
     t = audio::nowUs();
-    uint32_t held = 0;
+    bool changed = false;
     if (next < sizeof(changes) / sizeof(changes[0]) && changes[next].window == w) {
       const std::vector<int>& keys = changes[next++].keys;
       if (!score.hold(keys, std::vector<int>(keys.size(), 100), static_cast<double>(w * live::WINDOW) / audio::RATE)) return void(snprintf(r.error, sizeof(r.error), "%s", score.error().c_str()));
-      held = static_cast<uint32_t>(audio::nowUs() - t);
+      changed = true;
     }
     score.fill(q, w * live::WINDOW);
-    const uint32_t us = static_cast<uint32_t>(audio::nowUs() - t);
-    ++r.windows, r.sumUs += us;
-    r.worstUs = us > r.worstUs ? us : r.worstUs, r.holdUs = held > r.holdUs ? held : r.holdUs;
+    r.window(static_cast<uint32_t>(audio::nowUs() - t), changed);
     const size_t free = heap_caps_get_free_size(MALLOC_CAP_8BIT);
     if (free < before && before - free > r.bytes) r.bytes = static_cast<uint32_t>(before - free);
   }

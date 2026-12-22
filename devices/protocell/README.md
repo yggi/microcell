@@ -154,7 +154,7 @@ While a probe or the hardware test runs, the pins play nothing.
 | `led` | red, green, blue: yours |
 | `steady` | a minute of eight voices, the chord changed every half second: no late block, no underrun, no message late or lost, and as many blocks as 48 kHz makes |
 | `clock` | ten seconds of its own clock at 137 beats a minute, clicking under a chord: no tick missing, each told a block ahead of its frame at least |
-| `plan` | cells' step sequencer planned for eight seconds as it would play, the chord held changed eight times: four of them fit in one window of 43 ms, at worst. It isn't heard; this says how it can be built in |
+| `plan` | cells' step sequencer planned for eight seconds as it would play, the chord held changed eight times: four of them fit in one window of 43 ms at worst, the keys of one changed in it. It isn't heard; this says how it can be built in |
 | `touch` | pins 7 to 13 at rest, then touched: their raw counts and how far they rise |
 
 ## Measuring

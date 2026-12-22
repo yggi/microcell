@@ -398,21 +398,14 @@ class Score {
   // The piece waiting at `T` (seconds) takes over (takeover.ts): the lasting notes under way in the one playing let go,
   // the new one's struck there, a tone both sound that the new one ties held on.
   void takeover(double T) {
-    auto lasting = [&](const plan::Planner& p) {
-      std::vector<plan::Note> out;
-      if (!(T > 0)) return out;
-      for (plan::Note& n : p.between(std::max(0.0, T - plan::HELD_STEP), T))
-        if (n.lasting && !n.off && n.at + n.dur > T + 1e-9) out.push_back(std::move(n));
-      return out;
-    };
-    const std::vector<plan::Note> was = lasting(piece_->planner);
+    const std::vector<plan::Note> was = piece_->planner.lastingAt(T);
     // (its lines under `lead` led from the chord the heard piece sounds there: takeover.ts, one output's)
     if (!was.empty()) {
       std::vector<double> notes;
       for (const plan::Note& w : was) notes.push_back(69 + 12 * std::log2(w.freq / 440));
       waiting_->planner.lead(T, notes);
     }
-    std::vector<plan::Note> now = lasting(waiting_->planner);
+    std::vector<plan::Note> now = waiting_->planner.lastingAt(T);
     std::vector<bool> kept(was.size(), false);
     auto same = [](const plan::Note& a, const plan::Note& b) { return a.voice == b.voice && std::fabs(1200 * std::log2(a.freq / b.freq)) < 1; };
     for (plan::Note& n : now) {

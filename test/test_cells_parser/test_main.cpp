@@ -149,6 +149,10 @@ void test_numbers_written_as_javascript_writes_them() {
   TEST_ASSERT_EQUAL_STRING("0.000000", toFixed(-0.0, 6).c_str());
   TEST_ASSERT_EQUAL_STRING("1.000000", toFixed(0.9999995, 6).c_str());
   TEST_ASSERT_EQUAL_STRING("10", toFixed(9.5, 0).c_str());
+  TEST_ASSERT_EQUAL_STRING("0.333333", toFixed(1 / 3.0, 6).c_str());
+  TEST_ASSERT_EQUAL_STRING("-12.67", toFixed(-38 / 3.0, 2).c_str());
+  TEST_ASSERT_EQUAL_STRING("-0.000000", toFixed(-1e-9, 6).c_str());
+  TEST_ASSERT_EQUAL_STRING("1000000000000000.00", toFixed(1e15, 2).c_str());
 }
 
 int main() {

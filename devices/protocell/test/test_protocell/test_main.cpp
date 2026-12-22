@@ -77,12 +77,16 @@ void test_the_clock_check_wants_every_tick_a_block_ahead() {
 void test_the_plan_check_wants_room_for_every_part() {
   checks::Plan p;
   TEST_ASSERT_TRUE(checks::plan(p, 4).verdict == checks::Verdict::Fail);
-  p.windowUs = 42666, p.windows = 188, p.sumUs = 188 * 3000, p.worstUs = 10000, p.holdUs = 8000, p.notes = 47;
-  TEST_ASSERT_TRUE(checks::plan(p, 4).verdict == checks::Verdict::Pass);
-  p.worstUs = 11000;
+  p.windowUs = 42000, p.notes = 47;
+  p.window(6000, false), p.window(3000, false), p.window(24000, true);
+  TEST_ASSERT_EQUAL(0, p.worstAt);
+  // (three parts' windows, and one whose keys change: 3 * 6 + 24)
   const checks::Result r = checks::plan(p, 4);
-  TEST_ASSERT_TRUE(r.verdict == checks::Verdict::Fail);
-  TEST_ASSERT_NOT_NULL(strstr(r.detail, "3 at once, of 4"));
+  TEST_ASSERT_TRUE(r.verdict == checks::Verdict::Pass);
+  TEST_ASSERT_NOT_NULL(strstr(r.detail, "a window in 11.0 ms, 6.0 at worst (window 0), new keys 24.0: 4 parts in 42.0 of 42.0 ms"));
+  p.window(6001, false);
+  TEST_ASSERT_EQUAL(3, p.worstAt);
+  TEST_ASSERT_TRUE(checks::plan(p, 4).verdict == checks::Verdict::Fail);
   snprintf(p.error, sizeof(p.error), "no room");
   TEST_ASSERT_EQUAL_STRING("no room", checks::plan(p, 4).detail);
 }
