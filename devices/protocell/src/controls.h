@@ -28,6 +28,7 @@ enum Nrpn : uint16_t {
   N_PIN_CHANNEL = 0x060,  // one a pin
   N_PROGRAM = 0x070,  // one a channel, 2 to 16 at 0x071 to 0x07F: channel 1's is N_INSTRUMENT
   N_LEVEL = 0x080,  // one a channel, 1 to 16 at 0x080 to 0x08F
+  N_PROCESSOR = 0x090,  // one a channel, 1 to 16 at 0x090 to 0x09F
   N_INSTRUMENT = 0x100, N_KEYS = 0x101,
   N_KNOB = 0x110,  // the first of KNOBS
 };
@@ -58,6 +59,9 @@ static constexpr uint8_t WAY_AUTO = 3;
 static constexpr uint8_t PARTS = 4, AS_CHANNEL_1 = 128;
 static constexpr uint8_t DRUM_CHANNEL = 10, DRUM_PROGRAM = 6;  // ensemble_kit
 static constexpr uint8_t DRUMS = 16;  // as many as a kit may have (INSTRUMENT_VOICES)
+// What a channel's notes pass before its instrument (processors.h): cells' own processors, as they are
+enum Processing : uint8_t { PROCESS_OFF = 0, PROCESS_SEQUENCER, PROCESSES };
+static const char* const PROCESSORS[] = {"Off", "Sequencer"};
 static const char* const PIN_PLAYS[] = {"Off", "Note", "CC"};
 static const char* const PIN_WAYS[] = {"Touch", "Charge", "Resistance", "Auto"};
 static const char* const PINS_TO[] = {"Engine", "USB", "Both"};
@@ -145,6 +149,22 @@ static const mc::Control CONTROLS[] = {
   {"ch14.level", "Channel 14", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 13, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"ch15.level", "Channel 15", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 14, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"ch16.level", "Channel 16", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 15, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch1.processor", "Channel 1", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 0, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch2.processor", "Channel 2", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 1, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch3.processor", "Channel 3", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 2, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch4.processor", "Channel 4", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 3, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch5.processor", "Channel 5", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 4, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch6.processor", "Channel 6", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 5, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch7.processor", "Channel 7", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 6, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch8.processor", "Channel 8", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 7, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch9.processor", "Channel 9", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 8, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch10.processor", "Channel 10", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 9, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch11.processor", "Channel 11", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 10, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch12.processor", "Channel 12", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 11, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch13.processor", "Channel 13", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 12, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch14.processor", "Channel 14", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 13, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch15.processor", "Channel 15", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 14, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
+  {"ch16.processor", "Channel 16", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 15, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
   {"cells.instrument", "Instrument", "Instrument", CELLS, CtlType::Int, 0, PROGRAM_LAST, 0, N_INSTRUMENT, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.keys", "Keys at once", "Instrument", CELLS, CtlType::Int, 1, 32, 8, N_KEYS, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.knob1", "Knob 1", "Knobs", CELLS, CtlType::Float, 0, 1, 0, N_KNOB + 0, CC_KNOB + 0, 0, nullptr, 0, ""},
@@ -188,22 +208,22 @@ static const mc::StageSourceDecl SOURCES[] = {
 };
 static constexpr uint8_t FROM_ALL = 0b11;
 static const mc::StagePartDecl STAGE_PARTS[] = {
-  {"ch1", "Channel 1", "and the rest", 1, FROM_ALL, CELLS, "cells.instrument", -1, "ch1.level", nullptr},
-  {"ch2", "Channel 2", nullptr, 2, FROM_ALL, CELLS, "ch2.program", AS_CHANNEL_1, "ch2.level", nullptr},
-  {"ch3", "Channel 3", nullptr, 3, FROM_ALL, CELLS, "ch3.program", AS_CHANNEL_1, "ch3.level", nullptr},
-  {"ch4", "Channel 4", nullptr, 4, FROM_ALL, CELLS, "ch4.program", AS_CHANNEL_1, "ch4.level", nullptr},
-  {"ch5", "Channel 5", nullptr, 5, FROM_ALL, CELLS, "ch5.program", AS_CHANNEL_1, "ch5.level", nullptr},
-  {"ch6", "Channel 6", nullptr, 6, FROM_ALL, CELLS, "ch6.program", AS_CHANNEL_1, "ch6.level", nullptr},
-  {"ch7", "Channel 7", nullptr, 7, FROM_ALL, CELLS, "ch7.program", AS_CHANNEL_1, "ch7.level", nullptr},
-  {"ch8", "Channel 8", nullptr, 8, FROM_ALL, CELLS, "ch8.program", AS_CHANNEL_1, "ch8.level", nullptr},
-  {"ch9", "Channel 9", nullptr, 9, FROM_ALL, CELLS, "ch9.program", AS_CHANNEL_1, "ch9.level", nullptr},
-  {"ch10", "Channel 10", nullptr, 10, FROM_ALL, CELLS, "ch10.program", AS_CHANNEL_1, "ch10.level", nullptr},
-  {"ch11", "Channel 11", nullptr, 11, FROM_ALL, CELLS, "ch11.program", AS_CHANNEL_1, "ch11.level", nullptr},
-  {"ch12", "Channel 12", nullptr, 12, FROM_ALL, CELLS, "ch12.program", AS_CHANNEL_1, "ch12.level", nullptr},
-  {"ch13", "Channel 13", nullptr, 13, FROM_ALL, CELLS, "ch13.program", AS_CHANNEL_1, "ch13.level", nullptr},
-  {"ch14", "Channel 14", nullptr, 14, FROM_ALL, CELLS, "ch14.program", AS_CHANNEL_1, "ch14.level", nullptr},
-  {"ch15", "Channel 15", nullptr, 15, FROM_ALL, CELLS, "ch15.program", AS_CHANNEL_1, "ch15.level", nullptr},
-  {"ch16", "Channel 16", nullptr, 16, FROM_ALL, CELLS, "ch16.program", AS_CHANNEL_1, "ch16.level", nullptr},
+  {"ch1", "Channel 1", "and the rest", 1, FROM_ALL, CELLS, "cells.instrument", -1, "ch1.level", nullptr, "ch1.processor"},
+  {"ch2", "Channel 2", nullptr, 2, FROM_ALL, CELLS, "ch2.program", AS_CHANNEL_1, "ch2.level", nullptr, "ch2.processor"},
+  {"ch3", "Channel 3", nullptr, 3, FROM_ALL, CELLS, "ch3.program", AS_CHANNEL_1, "ch3.level", nullptr, "ch3.processor"},
+  {"ch4", "Channel 4", nullptr, 4, FROM_ALL, CELLS, "ch4.program", AS_CHANNEL_1, "ch4.level", nullptr, "ch4.processor"},
+  {"ch5", "Channel 5", nullptr, 5, FROM_ALL, CELLS, "ch5.program", AS_CHANNEL_1, "ch5.level", nullptr, "ch5.processor"},
+  {"ch6", "Channel 6", nullptr, 6, FROM_ALL, CELLS, "ch6.program", AS_CHANNEL_1, "ch6.level", nullptr, "ch6.processor"},
+  {"ch7", "Channel 7", nullptr, 7, FROM_ALL, CELLS, "ch7.program", AS_CHANNEL_1, "ch7.level", nullptr, "ch7.processor"},
+  {"ch8", "Channel 8", nullptr, 8, FROM_ALL, CELLS, "ch8.program", AS_CHANNEL_1, "ch8.level", nullptr, "ch8.processor"},
+  {"ch9", "Channel 9", nullptr, 9, FROM_ALL, CELLS, "ch9.program", AS_CHANNEL_1, "ch9.level", nullptr, "ch9.processor"},
+  {"ch10", "Channel 10", nullptr, 10, FROM_ALL, CELLS, "ch10.program", AS_CHANNEL_1, "ch10.level", nullptr, "ch10.processor"},
+  {"ch11", "Channel 11", nullptr, 11, FROM_ALL, CELLS, "ch11.program", AS_CHANNEL_1, "ch11.level", nullptr, "ch11.processor"},
+  {"ch12", "Channel 12", nullptr, 12, FROM_ALL, CELLS, "ch12.program", AS_CHANNEL_1, "ch12.level", nullptr, "ch12.processor"},
+  {"ch13", "Channel 13", nullptr, 13, FROM_ALL, CELLS, "ch13.program", AS_CHANNEL_1, "ch13.level", nullptr, "ch13.processor"},
+  {"ch14", "Channel 14", nullptr, 14, FROM_ALL, CELLS, "ch14.program", AS_CHANNEL_1, "ch14.level", nullptr, "ch14.processor"},
+  {"ch15", "Channel 15", nullptr, 15, FROM_ALL, CELLS, "ch15.program", AS_CHANNEL_1, "ch15.level", nullptr, "ch15.processor"},
+  {"ch16", "Channel 16", nullptr, 16, FROM_ALL, CELLS, "ch16.program", AS_CHANNEL_1, "ch16.level", nullptr, "ch16.processor"},
 };
 static const char* const OUTPUT_CONTROLS[] = {"out.volume", "out.gain"};
 static const mc::StageEffectDecl STAGE_MAIN[] = {{"output", "Output", "volume, limiter", OUTPUT_CONTROLS, 2}};

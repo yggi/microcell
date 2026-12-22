@@ -19,6 +19,7 @@ static constexpr double WAITS = audio::BUFFERS * audio::BLOCK;  // what a frame 
 inline std::atomic<uint8_t> source{CLOCK_OWN};
 inline std::atomic<float> bpm{120};
 inline std::atomic<bool> playing{false};  // wanted, at its own tempo; while it follows a computer, what that does
+inline std::atomic<bool> keys{false};  // wanted by keys held on a processor, for as long as they are; at its own tempo alone
 inline std::atomic<bool> click{false};
 inline std::atomic<float> measured{0};  // the hardware test's: its own tempo with the click, whatever is set; 0: none
 
@@ -56,8 +57,15 @@ inline void heard(uint8_t status) {
   else if (status == 0xFC) b.hostStop();
 }
 
-// Each turn of the midi task: what was asked for taken up, the ticks due soon told, `sine` playing the click
-inline void service(mc::engine::Port& sine) {
+// The frames rendered, as the ticks count them; until when they are told; and whether it runs. On the midi task.
+inline int64_t rendered() { return detail::time.rendered(); }
+inline double told() { return static_cast<double>(rendered() + HORIZON); }
+inline bool running() { return detail::beat.running(); }
+
+// Each turn of the midi task: what was asked for taken up, the ticks due soon told, `sine` playing the click and
+// `tick(n, frame, frames to the next)` whoever plays by it
+template <typename Tick>
+inline void service(mc::engine::Port& sine, Tick&& tick) {
   using namespace detail;
   static float was = 0;
   static double offAt = -1;
@@ -69,17 +77,19 @@ inline void service(mc::engine::Port& sine) {
   beat.follow(host);
   beat.setBpm(test > 0 ? test : bpm.load());
   if (host) playing = beat.running();
-  else if (const bool want = test > 0 || playing; want != beat.running()) want ? beat.start(at + 3 * audio::BLOCK) : beat.stop();
+  else if (const bool want = test > 0 || playing || keys; want != beat.running()) want ? beat.start(at + 3 * audio::BLOCK) : beat.stop();
 
   const int64_t rendered = time.rendered();
   const double until = static_cast<double>(rendered + HORIZON);
-  beat.take(at, until, [&](uint32_t tick, double frame) {
+  const double every = beat.bpm() > 0 ? audio::RATE * 60.0 / (beat.bpm() * mc::engine::Beat::PER_BEAT) : audio::RATE / 48.0;
+  beat.take(at, until, [&](uint32_t n, double frame) {
+    tick(n, frame, every);
     const int64_t f = std::llround(frame);
     const int32_t ahead = static_cast<int32_t>(f - rendered);
     ++since.ticks, since.least = ahead < since.least ? ahead : since.least;
-    if ((test <= 0 && !click) || tick % mc::engine::Beat::PER_BEAT) return;
+    if ((test <= 0 && !click) || n % mc::engine::Beat::PER_BEAT) return;
     if (offAt >= 0) sine.put(mc::MidiMsg::noteOff(1, note), static_cast<uint32_t>(f));
-    note = tick % (4 * mc::engine::Beat::PER_BEAT) ? 84 : 91;
+    note = n % (4 * mc::engine::Beat::PER_BEAT) ? 84 : 91;
     sine.put(mc::MidiMsg::noteOn(1, note, 60), static_cast<uint32_t>(f));
     offAt = frame + audio::RATE * 0.02;
   });

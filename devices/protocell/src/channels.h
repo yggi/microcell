@@ -1,8 +1,8 @@
 #pragma once
 // Which instrument a MIDI channel plays. Channel 1's is the device's own (cells.instrument); another channel given a
 // program has an instrument of its own, on one of PARTS engines, and one without plays channel 1's. A program for which
-// no engine is left is refused: no channel loses its own to it. And how loud each channel's own is, whether it has one
-// now or not. Set by any task, read by any. Pure.
+// no engine is left is refused: no channel loses its own to it. And how loud each channel's own is, and what its
+// notes pass first, whether it has one now or not. Set by any task, read by any. Pure.
 #include <atomic>
 #include <cstdint>
 
@@ -16,6 +16,7 @@ public:
     for (auto& p : programs) p = AS_CHANNEL_1;
     for (auto& p : parts) p = 0;
     for (auto& l : levels) l = 1;
+    for (auto& p : processors) p = 0;
     programs[0] = 0;
   }
   // Channel `ch` (1 to 16) given a program, or AS_CHANNEL_1; false where every engine is taken
@@ -63,8 +64,16 @@ public:
     return v * v;
   }
 
+  // What channel `ch`'s notes pass before its instrument (controls.h Processing), kept while it has none of its own
+  void setProcessor(int ch, uint8_t v) {
+    if (ch >= 1 && ch <= 16) processors[ch - 1] = v;
+  }
+  uint8_t processor(int ch) const { return ch < 1 || ch > 16 ? 0 : processors[ch - 1].load(); }
+  // And what engine `part`'s do: its channel's
+  uint8_t processorOf(int part) const { return processor(channelOf(part)); }
+
 private:
-  std::atomic<uint8_t> programs[16], parts[16];
+  std::atomic<uint8_t> programs[16], parts[16], processors[16];
   std::atomic<float> levels[16];
 };
 

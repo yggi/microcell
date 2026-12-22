@@ -126,6 +126,25 @@ inline void install(Arena& a, TaskHandle_t owner) {
 // Serving or not (its blocks still come back to it): the console's switch, to measure what it buys
 inline void serve(bool on) { arenaServing = on && arena; }
 
+// ---- a task whose blocks go to PSRAM however small, while it says so (what it finds no room for there: the heap as
+// ever). For work whose thousands of small blocks would fill internal RAM, which a board's heap gives them first.
+inline std::atomic<TaskHandle_t> inPsram[2] = {};
+
+// From the task itself; false where two others are at it. Its old blocks stay where they are.
+inline bool toPsram(bool on) {
+  const TaskHandle_t me = xTaskGetCurrentTaskHandle();
+  for (auto& t : inPsram) {
+    TaskHandle_t from = on ? nullptr : me;
+    if (t.compare_exchange_strong(from, on ? me : nullptr)) return true;
+  }
+  return false;
+}
+inline bool isInPsram() {
+  if (!inPsram[0].load(std::memory_order_relaxed) && !inPsram[1].load(std::memory_order_relaxed)) return false;
+  const TaskHandle_t me = xTaskGetCurrentTaskHandle();
+  return inPsram[0].load(std::memory_order_relaxed) == me || inPsram[1].load(std::memory_order_relaxed) == me;
+}
+
 // Core 1's allocations and frees so far: a meter's counter (Meter::setCounter), each block's own
 inline uint32_t core1Events() {
   return counters[1].allocs.load(std::memory_order_relaxed) + counters[1].frees.load(std::memory_order_relaxed);
@@ -204,6 +223,7 @@ template <class Real> void* allocate(size_t n, Real real) {
     p = arena->allocate(n);
     portEXIT_CRITICAL(&arenaLock);
   }
+  if (!p && n && isInPsram()) p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!p) p = real(n);
   counted(p, n);
   spent(t);

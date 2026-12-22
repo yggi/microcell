@@ -248,6 +248,21 @@ class Score {
     return true;
   }
 
+  // The piece from window `window` on over these keys, whatever was laid before, and the first laid again if it was: what
+  // waited here is dropped, and a caller drops what it was given. For a player that wants new keys heard at once and
+  // lets go itself of what sounds (processor.h); a note that lasts isn't struck there, as `hold` would. False and
+  // `error()` where the piece so held is refused, or can't take keys in place: it plays on as it was.
+  bool jump(const std::vector<int>& keys, const std::vector<int>& velocities, long window) {
+    if (!rekeys()) return error_ = "its keys can't be changed in place", false;
+    std::vector<Cell> next;
+    if (!heldInto(keys, velocities, into_, next) || !writeKeys(next)) return false;
+    waiting_.reset(), keysWaiting_.reset();
+    pending_.clear();
+    next_ = std::max(0L, window);
+    piece_->planner.strike(into_, static_cast<double>(next_ * WINDOW) / rate_);
+    return true;
+  }
+
   // Are the keys held written anew in place (nothing else of the piece was laid from them).
   bool rekeys() const { return !relays && piece_ && piece_->planner.rekeys(); }
   bool relays = false;  // lay the whole piece again at every hold (what a test holds the keys written anew against)
@@ -414,23 +429,27 @@ class Score {
     return true;
   }
 
+  // The keys' two cells written over the piece's own, in place: the planner points into these. False where the piece so
+  // held is refused, and it is as it was.
+  bool writeKeys(const std::vector<Cell>& next) {
+    std::vector<Cell> before;
+    for (const Cell& c : next) before.push_back(*cellOf(c.name));
+    for (const Cell& c : next) *cellOf(c.name) = c;
+    if (piece_->planner.rekey()) return true;
+    error_ = piece_->planner.error();
+    for (const Cell& c : before) *cellOf(c.name) = c;
+    piece_->planner.rekey();
+    return false;
+  }
+
   // The piece waiting at `T` (seconds) takes over (takeover.ts): the lasting notes under way in the one playing let go,
   // the new one's struck there, a tone both sound that the new one ties held on.
   void takeover(double T) {
     const std::vector<plan::Note> was = piece_->planner.lastingAt(T);
     if (waiting_) piece_ = std::move(waiting_), into_ = intoNext_;
     else {
-      // (written in place: the planner points into these cells)
-      const std::vector<Cell> next = std::move(*keysWaiting_);
+      writeKeys(*keysWaiting_);  // (refused: the old ones play on)
       keysWaiting_.reset();
-      std::vector<Cell> before;
-      for (const Cell& c : next) before.push_back(*cellOf(c.name));
-      for (const Cell& c : next) *cellOf(c.name) = c;
-      if (!piece_->planner.rekey()) {
-        error_ = piece_->planner.error();
-        for (const Cell& c : before) *cellOf(c.name) = c;
-        piece_->planner.rekey();
-      }
     }
     plan::Planner& planner = piece_->planner;
     // (its lines under `lead` led from the chord the heard piece sounds there: takeover.ts, one output's)

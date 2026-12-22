@@ -56,6 +56,10 @@ void test_the_stage_is_a_part_a_channel() {
     TEST_ASSERT_EQUAL_UINT8(ch, p.channel);
     TEST_ASSERT_EQUAL_INT(ch == 1 ? N_INSTRUMENT : N_PROGRAM + ch - 1, table.at(static_cast<uint16_t>(table.indexOf(p.program))).nrpn);
     TEST_ASSERT_EQUAL_INT(N_LEVEL + ch - 1, table.at(static_cast<uint16_t>(table.indexOf(p.level))).nrpn);
+    const mc::Control& before = table.at(static_cast<uint16_t>(table.indexOf(p.processor)));
+    TEST_ASSERT_EQUAL_INT(N_PROCESSOR + ch - 1, before.nrpn);
+    TEST_ASSERT_EQUAL_UINT8(PROCESSES, before.optionCount);
+    TEST_ASSERT_EQUAL_FLOAT(PROCESS_OFF, before.def);
     TEST_ASSERT_EQUAL_INT(ch == 1 ? -1 : AS_CHANNEL_1, p.none);
   }
 }
@@ -105,6 +109,19 @@ void test_a_level_goes_with_its_channel() {
   TEST_ASSERT_EQUAL_FLOAT(0.25f, c.gainOf(c.partOf(3)));
   c.setLevel(1, 0);
   TEST_ASSERT_EQUAL_FLOAT(0, c.gainOf(0));
+}
+
+// And so does what its notes pass first
+void test_a_processor_goes_with_its_channel() {
+  Channels c;
+  c.setProcessor(3, PROCESS_SEQUENCER);
+  for (int part = 0; part < PARTS; ++part) TEST_ASSERT_EQUAL_UINT8(PROCESS_OFF, c.processorOf(part));  // (channel 3 plays channel 1's, as that plays)
+  TEST_ASSERT_TRUE(c.set(3, 2));
+  TEST_ASSERT_EQUAL_UINT8(PROCESS_SEQUENCER, c.processorOf(c.partOf(3)));
+  TEST_ASSERT_TRUE(c.set(3, AS_CHANNEL_1));
+  TEST_ASSERT_TRUE(c.set(5, 1));
+  TEST_ASSERT_EQUAL_UINT8(PROCESS_OFF, c.processorOf(c.partOf(5)));
+  TEST_ASSERT_EQUAL_UINT8(PROCESS_SEQUENCER, c.processor(3));
 }
 
 // Every instrument it carries is played by the cells library as it is, is a program of the cells engine's bank, and has
@@ -564,6 +581,7 @@ int main() {
   RUN_TEST(test_the_clock_check_wants_every_tick_a_block_ahead);
   RUN_TEST(test_the_plan_check_wants_room_for_every_part);
   RUN_TEST(test_a_level_goes_with_its_channel);
+  RUN_TEST(test_a_processor_goes_with_its_channel);
   RUN_TEST(test_the_instruments_are_the_engines_programs);
   RUN_TEST(test_the_knobs_are_eight_controls_in_a_row);
   RUN_TEST(test_identity_is_model_7);
