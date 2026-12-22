@@ -3,9 +3,10 @@
 // it isn't held. Every PERIOD_MS each pin's reading goes through its touch signal to what it plays (pins.h), as messages
 // for the midi task. The signal finds its rest, its threshold and its range by itself (lib microcell/sig/self_touch.h).
 //
-// A pin left to find its own way (Auto) is read by touch, but where something on it conducts: at the start, a thing to
-// GND that conducts at rest; later, a touch that drives the count to its end. Then its resistance is read, once no pin
-// is touched: a way changed stops the touch scan of them all. learn() compares the three ways, for what neither shows.
+// A pin left to find its own way (Auto) is read by touch, but where a thing to GND conducts at rest as the pins are taken
+// at the start: then its resistance is read, for as long as something conducts there. A touch alone never changes a pin's
+// way: a finger of somebody grounded drives the count to its end as a wet sponge does, and read by its resistance the pin
+// would feel no other. learn() compares the three ways, for what neither shows.
 #include <Arduino.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -24,7 +25,6 @@ namespace protocell::sensing {
 static constexpr uint32_t PERIOD_MS = 4;
 static constexpr uint32_t HANDS_OFF_MS = 700, TOUCH_MS = 10000;  // learning: before it reads the rest; how long it waits for a touch
 static constexpr uint32_t KEEP_MS = 60000;  // between two savings of a range that goes on moving
-static constexpr float CONDUCTS = 0.8f * mc::sig::MOST_OHMS;
 static constexpr int REST_ROUNDS = 2, TOUCH_ROUNDS = 3, READS = 10;  // rounds of the three ways, and a way's readings in one
 
 // What a pin is asked to be, and what it has found (written by the task, but for restore())
@@ -76,6 +76,7 @@ inline mc::sig::SelfTouch signal[board::PAD_COUNT];
 inline pins::Player player[board::PAD_COUNT];
 inline pins::Routed routed(routes);
 inline uint8_t used[board::PAD_COUNT];           // the way each is read now
+inline bool said[board::PAD_COUNT] = {};         // that something on it conducts
 inline float keptFull[board::PAD_COUNT] = {};    // its range when it was last asked to be saved
 inline uint32_t keptAtMs = 0;
 
@@ -116,9 +117,9 @@ inline void lookForWhatConducts() {
     if (look[i]) reader[i].begin(board::PADS[i], mc::sig::Way::Resistance);
   delay(mc::in::SensePin::SETTLE_MS);
   for (int i = 0; i < board::PAD_COUNT; ++i) {
-    float sum = 0;
-    for (int k = 0; k < READS && look[i]; ++k) sum += reader[i].read();
-    if (look[i] && sum / READS < CONDUCTS) pins[i].find({mc::sig::Way::Resistance, false, 0, 0, 0});
+    float most = 0;
+    for (int k = 0; k < READS && look[i]; ++k) most = std::max(most, reader[i].read());
+    if (look[i] && most < mc::sig::SelfTouch::CONDUCTS) pins[i].find({mc::sig::Way::Resistance, false, 0, 0, 0});
   }
 }
 // Every pin read the way it is set to or has found, its rest measured anew: one changed way stops the touch scan for
@@ -133,19 +134,20 @@ inline void takeAll() {
   }
   delay(mc::in::SensePin::SETTLE_MS);
 }
-// A pin's way was set, or it has found that it wants another. The second waits for every pin to be let go.
+// A pin's way was set, or what conducted on it is gone and it goes back to touch. The second waits for every other pin to
+// be let go: a way changed stops the touch scan of them all.
 inline bool changed() {
   bool open = false;
-  int conducts = -1;
+  int bare = -1;
   for (int i = 0; i < board::PAD_COUNT; ++i) {
     if (pins[i].wayNow() != used[i] || pins[i].renew) return true;
-    open = open || signal[i].open();
-    if (signal[i].conducts() && pins[i].way == WAY_AUTO) conducts = i;
+    if (signal[i].bare() && pins[i].way == WAY_AUTO) bare = i;
+    else open = open || signal[i].open();
   }
-  if (open || conducts < 0) return false;
-  pins[conducts].find({mc::sig::Way::Resistance, false, 0, 0, 0});
+  if (open || bare < 0) return false;
+  pins[bare].find({});
   learned = true;
-  console->printf("pin %u: what is wired to it conducts, so its resistance is read from now on", board::PADS[conducts]);
+  console->printf("pin %u: nothing conducts there any more, so it is read by touch again", board::PADS[bare]);
   return true;
 }
 // A touch has ended: what it taught the pin, saved at once while it is new and later only as it moves
@@ -166,6 +168,10 @@ inline void readAll(bool play) {
     const uint8_t events = signal[i].update(mc::sig::logOf(v), now);
     pins[i].amount = signal[i].amount(), pins[i].open = signal[i].open();
     if (events & mc::sig::TOUCH_OFF) taught(i, now);
+    if (events & mc::sig::TOUCH_OFF && signal[i].conducts() && !said[i]) {
+      said[i] = true;
+      console->printf("pin %u: that touch conducts; if every one of them does, `learn %u` finds whether its resistance shows more", board::PADS[i], board::PADS[i]);
+    }
     if (!play) continue;
     pins::Setup set;
     set.plays = pins[i].plays, set.number = pins[i].number;
@@ -305,9 +311,10 @@ struct Kept {
 inline void keep(Kept (&k)[board::PAD_COUNT]) {
   for (int i = 0; i < board::PAD_COUNT; ++i) k[i] = {pins[i].foundWay, pins[i].falls, pins[i].touches, 0, pins[i].full, pins[i].hit};
 }
+// (but a resistance nobody has touched since: whether something conducts there is looked at again)
 inline void restore(const Kept (&k)[board::PAD_COUNT]) {
   for (int i = 0; i < board::PAD_COUNT; ++i)
-    if (k[i].way < mc::sig::WAYS) pins[i].find({static_cast<mc::sig::Way>(k[i].way), k[i].falls != 0, k[i].full, k[i].hit, k[i].touches});
+    if (k[i].way < mc::sig::WAYS && (k[i].touches || k[i].way != static_cast<uint8_t>(mc::sig::Way::Resistance))) pins[i].find({static_cast<mc::sig::Way>(k[i].way), k[i].falls != 0, k[i].full, k[i].hit, k[i].touches});
 }
 
 }  // namespace protocell::sensing

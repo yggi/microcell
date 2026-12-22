@@ -380,7 +380,8 @@ void test_what_is_clipped_to_a_pin_becomes_its_rest() {
   TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, r.play(80000, 100));
 }
 
-// The wet sponge of the run: the count at its end while touched says so, and its range isn't learned from that
+// The wet sponge of the run: the count at its end while touched says so, and its range isn't learned from that; it goes on being
+// felt, as a grounded finger that did the same on a bare wire is by the next who isn't
 void test_a_thing_that_conducts_is_noticed() {
   SelfRig r;
   r.p.begin({});
@@ -389,7 +390,31 @@ void test_a_thing_that_conducts_is_noticed() {
   TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, r.play(4194000, 12000, 0));
   TEST_ASSERT_TRUE(r.p.conducts());
   TEST_ASSERT_EQUAL_HEX8(TOUCH_OFF, r.play(58720, 100));
-  TEST_ASSERT_EQUAL_UINT8(0, r.p.found().touches);
+  TEST_ASSERT_EQUAL_UINT8(1, r.p.found().touches);
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, sensingOf(Way::Touch).full, r.p.found().full);
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, r.play(150000, 200));
+  TEST_ASSERT_FALSE(r.p.conducts());
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_OFF, r.play(58720, 100));
+}
+
+// A pin taken for a resistance with nothing on it (a hand at the start, a sensor unplugged) says that it is deaf. One
+// that rests open because a touch is what makes it conduct, as learned, doesn't.
+void test_a_resistance_that_is_gone_is_noticed() {
+  SelfRig bare, gone, sponge;
+  bare.p.begin({Way::Resistance, false, 0, 0, 0});
+  bare.play(MOST_OHMS, 9000, 0);
+  TEST_ASSERT_FALSE(bare.p.bare());
+  bare.play(MOST_OHMS, 2000, 0);
+  TEST_ASSERT_TRUE(bare.p.bare());
+  gone.p.begin({Way::Resistance, false, 0, 0, 0});
+  gone.play(90000, 12000);
+  TEST_ASSERT_FALSE(gone.p.bare());
+  gone.play(MOST_OHMS, 11000, 0);
+  TEST_ASSERT_TRUE(gone.p.bare());
+  sponge.p.begin({Way::Resistance, true, 0.33f, 0, 1});
+  sponge.play(MOST_OHMS, 20000, 0);
+  TEST_ASSERT_FALSE(sponge.p.bare());
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, sponge.play(216000, 100));
 }
 
 // A light sensor: shaded it rises, and a pressure sensor falls. The first touch says which.
@@ -593,6 +618,7 @@ int main(int, char**) {
   RUN_TEST(test_the_range_follows_the_player);
   RUN_TEST(test_what_is_clipped_to_a_pin_becomes_its_rest);
   RUN_TEST(test_a_thing_that_conducts_is_noticed);
+  RUN_TEST(test_a_resistance_that_is_gone_is_noticed);
   RUN_TEST(test_a_resistance_goes_either_way);
   RUN_TEST(test_readings_of_a_pin);
   RUN_TEST(test_proximity_follows_a_hand);
