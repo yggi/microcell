@@ -155,6 +155,8 @@ struct Expr {
   Kind kind = Num;
   double value = 0;
   Ref ref;
+  bool hasLevel = false;  // Cellref: a hit's own gain, `[&bd, &hh:0:.3]`
+  double level = 1;
   std::vector<Expr> items;
   std::vector<int> signs;  // Sum: each item's, 1 or -1
 };
@@ -1947,7 +1949,19 @@ class Parser {
     const At* a = peek();
     if (a && (a->t->kind == Token::Name || (a->t->kind == Token::Char && a->spelled == "&"))) {
       e->kind = Expr::Cellref;
-      return ref(&e->ref, true);
+      if (!ref(&e->ref, true)) return false;
+      // (a hit's fields, `&hh:0:.3`: its gain, as in a braid; mix.ts parseExpr reads them on a term's cell)
+      if (isMark(peek(), ":") && touching(&line_->tokens[i_ - 1], peek())) {
+        i_++;
+        double n;
+        if (!number(&n) || n != 0) { fail("a hit is &" + e->ref.name + ":0:gain, its number 0"); return false; }
+        if (isMark(peek(), ":") && touching(&line_->tokens[i_ - 1], peek())) {
+          i_++;
+          if (!number(&e->level)) { fail("a hit's gain: a number, &" + e->ref.name + ":0:.3"); return false; }
+          e->hasLevel = true;
+        }
+      }
+      return true;
     }
     if (number(&e->value)) {
       e->kind = Expr::Num;

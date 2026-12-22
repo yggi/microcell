@@ -254,7 +254,7 @@ std::string clock(const mc::cells::Step& st) {
 std::string expr(const mc::cells::Expr& e) {
   using mc::cells::Expr;
   if (e.kind == Expr::Num) return "{\"k\":\"num\",\"value\":" + num(e.value) + "}";
-  if (e.kind == Expr::Cellref) return "{\"k\":\"ref\",\"ref\":" + ref(e.ref) + "}";
+  if (e.kind == Expr::Cellref) return "{\"k\":\"ref\",\"ref\":" + ref(e.ref) + (e.hasLevel ? ",\"level\":" + num(e.level) : std::string()) + "}";
   std::string items;
   for (size_t i = 0; i < e.items.size(); i++) {
     const std::string x = expr(e.items[i]);

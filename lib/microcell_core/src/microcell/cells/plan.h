@@ -1953,7 +1953,7 @@ class Planner {
           s.sum = &a->terms[0];
           l.steps.push_back(s);
         } else if (a->kind == Atom::Mix) {
-          // [&bd, &sd]: voices struck together
+          // [&bd, &sd]: voices struck together, each at its own gain (`&hh:0:.3`)
           if (degree || up || mul != 1) return false;
           for (const Expr& e : a->terms) {
             const Cell* v = e.kind == Expr::Cellref ? find(e.ref.name) : nullptr;
@@ -1962,7 +1962,7 @@ class Planner {
             s.at = l.length;
             s.len = a->elongate;
             s.voice = v;
-            s.level = level;
+            s.level = level * (e.hasLevel ? e.level : 1);
             l.steps.push_back(s);
           }
         } else return false;
@@ -2314,8 +2314,9 @@ class Planner {
     if (e.kind == Expr::Cellref) {
       const Cell* c = find(e.ref, false);
       if (!c) return false;
-      if (c->map == "amp" || isMix(*c)) return levelAt(*c, t, v, depth + 1);
-      return valueAt(*c, t, v, depth + 1);
+      const bool got = c->map == "amp" || isMix(*c) ? levelAt(*c, t, v, depth + 1) : valueAt(*c, t, v, depth + 1);
+      if (got && e.hasLevel) *v *= e.level;
+      return got;
     }
     double acc = e.kind == Expr::Prod ? 1 : 0;
     for (size_t i = 0; i < e.items.size(); i++) {
