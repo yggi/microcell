@@ -69,8 +69,8 @@ public:
     if (ch >= 1 && ch <= 16) processors[ch - 1] = v;
   }
   uint8_t processor(int ch) const { return ch < 1 || ch > 16 ? 0 : processors[ch - 1].load(); }
-  // And what engine `part`'s do: its channel's
-  uint8_t processorOf(int part) const { return processor(channelOf(part)); }
+  // And what engine `part`'s do: its channel's, as a slot (controls.h processorSlot); 0: nothing
+  uint16_t processorOf(int part) const { return processorSlot(channelOf(part), processor(channelOf(part))); }
 
 private:
   std::atomic<uint8_t> programs[16], parts[16], processors[16];

@@ -21,6 +21,7 @@ inline std::atomic<float> bpm{120};
 inline std::atomic<bool> playing{false};  // wanted, at its own tempo; while it follows a computer, what that does
 inline std::atomic<bool> keys{false};  // wanted by keys held on a processor, for as long as they are; at its own tempo alone
 inline std::atomic<bool> click{false};
+inline std::atomic<int32_t> position{-1};  // the ticks since the start, for whoever shows it; -1 while it stands
 inline std::atomic<float> measured{0};  // the hardware test's: its own tempo with the click, whatever is set; 0: none
 
 // Since the last look
@@ -95,6 +96,8 @@ inline void service(mc::engine::Port& sine, Tick&& tick) {
   });
   // (its end queued when it is near: the queue is read in order, and a note of the sine's own would wait behind it)
   if (offAt >= 0 && offAt < until) sine.put(mc::MidiMsg::noteOff(1, note), static_cast<uint32_t>(std::llround(offAt))), offAt = -1;
+
+  position = beat.running() ? static_cast<int32_t>(beat.ticks() & 0x1FFFFF) : -1;
 
   if (asked.load(std::memory_order_acquire)) {
     since.running = beat.running(), since.position = beat.ticks(), since.tempo = beat.bpm(), since.wander = beat.takeWander();

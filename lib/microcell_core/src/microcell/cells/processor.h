@@ -4,7 +4,8 @@
 // `in` is the chord held, its MIDI card what it plays. Pure.
 //
 // Three sides, each one task's:
-//   begin(), end()     whoever builds it: long, and nothing else may be under way (`ready()` false)
+//   begin(), end()     whoever builds it: long, the planner kept away meanwhile. The player may go on: over an end()
+//                      and a begin() it plays what is laid already, then the new piece from the beat it is at
 //   take(), lay()      the planner: lays the piece a window at a time, ahead of what is played (live.h Score)
 //   everything else    the player: keys, ticks, and play() every millisecond or so
 // The player tells the keys and where it is, the planner answers with notes. New keys are heard at the next step, not
@@ -48,12 +49,22 @@ public:
     score_ = std::move(s);
     laid_ = planned_;  // (one that was here before took keys up too: their count goes on)
     ready_.store(true, std::memory_order_release);
+    pieces_.fetch_add(1, std::memory_order_release);
     return true;
   }
-  // From the planner's task, once the player has stopped it
   void end() {
     ready_.store(false, std::memory_order_release);
     score_.reset();
+  }
+  // Whether it can be read, and is a processor; false and why. Cheap beside begin(), which finds the rest.
+  static bool check(const uint8_t* code, size_t size, std::string& why) {
+    bytecode::Bytecode b;
+    Parser p;
+    if (!b.read(code, size)) return why = b.error(), false;
+    if (!p.parse(b)) return why = p.error(), false;
+    for (const Cell& c : p.cells)
+      if (c.name == "in") return true;
+    return why = "it is no processor: nothing in it takes the keys held", false;
   }
   bool ready() const { return ready_.load(std::memory_order_acquire); }
   // Why it isn't played, empty while it is; the builder's to read, and the planner's
@@ -99,7 +110,7 @@ public:
   }
   bool holding() const { return count > 0; }
   // Its first notes are there: a clock that starts with the keys may start
-  bool set() const { return holding() && !changed && laid_.load(std::memory_order_acquire) == asked_; }
+  bool set() const { return holding() && !changed && piece == pieces_.load(std::memory_order_acquire) && laid_.load(std::memory_order_acquire) == asked_; }
 
   // A tick of the clock, told a little ahead: its frame, and how many frames the next is after it
   void tick(uint32_t n, double frame, double every) {
@@ -125,6 +136,7 @@ public:
   // Every note due before frame `until`: `put(message, frame)`, in order
   template <typename Put>
   void play(double until, Put&& put) {
+    if (const uint32_t p = pieces_.load(std::memory_order_acquire); p != piece) piece = p, changed = true;
     if (changed && ask()) changed = false;
     // (no key held: nothing more starts, whatever is laid already)
     if (!count) waiting = 0;
@@ -202,6 +214,7 @@ private:
 
   // shared
   std::atomic<bool> ready_{false};
+  std::atomic<uint32_t> pieces_{0};    // the builder's: how many it has begun
   std::atomic<uint32_t> position_{0};  // the player's: the piece's frame at the last tick
   std::atomic<uint32_t> laid_{0};      // the planner's: the newest take whose first window is there
   engine::Queue<Ask, 8> asks_;
@@ -217,7 +230,7 @@ private:
   uint8_t keys[MOST] = {}, velocities[MOST] = {};
   int count = 0;
   bool changed = false, running = false;
-  uint32_t asked_ = 0, taken = 0, last = 0;
+  uint32_t asked_ = 0, taken = 0, last = 0, piece = 0;
   double at = 0, per = 1, sent = 0;  // the last tick's frame, the frames to the next, and the piece's frame played up to
   Note wait[ROOM];
   int waiting = 0;

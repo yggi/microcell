@@ -70,6 +70,10 @@ struct CellsDecl {
   uint8_t           voices;        // voices an instrument may have
   uint8_t           bank;
   uint16_t          first, last;   // the slots
+  // Slots for processors, where a part of the stage names a control for one (0: none taken). The control's options after
+  // Off, but the last, are the firmware's own, read at `processors` + 1 and on; the last plays what a host wrote for that
+  // part's channel, at `processorOf` + 1 to 16.
+  uint16_t          processors = 0, processorOf = 0;
 };
 
 // A device's inside as a stage (cell-universe's decision 196): where notes come from, its parts and what sets each, what
@@ -341,6 +345,11 @@ public:
       out += ",\"bank\":"; num(out, c.bank);
       out += ",\"first\":"; num(out, c.first);
       out += ",\"last\":"; num(out, c.last);
+      if (c.processorOf) {
+        out += ",\"processors\":{\"own\":"; num(out, c.processors);
+        out += ",\"channel\":"; num(out, c.processorOf);
+        out += '}';
+      }
       out += '}';
     }
     if (dev.stage) appendStage(out, *dev.stage);

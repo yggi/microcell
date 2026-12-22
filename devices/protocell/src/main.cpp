@@ -583,6 +583,10 @@ static bool awaitInstruments() {
   return false;
 }
 
+static void serviceProcessors() {
+  processors::service([](int part) { return channels.processorOf(part); }, slots::findProcessor);
+}
+
 static void printInstrument(int part = 0) {
   if (loader::busy(part)) return console.printf("its instrument is being built");
   const loader::Loaded& l = loader::loaded[part];
@@ -708,32 +712,37 @@ static void addCommands() {
       if (k == 1 || partOf(k)) console.printf("channel %d: %d %s", k, channels.program(k), slots::nameOf(channels.program(k)).c_str());
     console.printf("every other channel plays channel 1's");
   });
-  console.add("processor", "[1-16 off|sequencer]", "what a channel's keys play instead of single notes, in time with the clock", [](const mc::rt::Console::Args& a) {
+  console.add("processor", "[1-16 off|sequencer|sent]", "what a channel's keys play instead of single notes, in time with the clock", [](const mc::rt::Console::Args& a) {
     long ch = 0;
     if (a.count > 1) {
       int which = -1;
       for (int k = 0; k < PROCESSES; ++k)
         if (strcasecmp(a[2], PROCESSORS[k]) == 0) which = k;
-      if (!a.num(1, ch) || ch < 1 || ch > 16 || which < 0) return console.printf("processor takes a channel from 1 to 16, then off or sequencer");
+      if (!a.num(1, ch) || ch < 1 || ch > 16 || which < 0) return console.printf("processor takes a channel from 1 to 16, then off, sequencer or sent (what a computer sent for it)");
       setControl(static_cast<uint16_t>(N_PROCESSOR + ch - 1), static_cast<float>(which));
       if (ch > 1 && !partOf(static_cast<int>(ch))) return console.printf("channel %ld plays channel 1's instrument, and what that has before it, until it is given one of its own", ch);
       const int part = partOf(static_cast<int>(ch));
-      for (const uint32_t t0 = millis(); millis() - t0 < 5000 && (processors::places[part].which != which || processors::places[part].state == processors::State::Building); delay(5)) processors::service([](int p) { return channels.processorOf(p); });
+      const processors::Place& at = processors::places[part];
+      const auto settled = [&] {
+        const processors::State s = at.state;
+        return at.slot == channels.processorOf(part) && (s == processors::State::Ready || s == processors::State::Empty);
+      };
+      for (const uint32_t t0 = millis(); millis() - t0 < 5000 && !settled(); delay(5)) serviceProcessors();
     }
     for (int part = 0; part < PARTS; ++part) {
       processors::Place& at = processors::places[part];
       const int c = channels.channelOf(part);
       if (!c || !channels.processor(c)) continue;
       if (!processors::on(part)) {
-        console.printf("channel %d: %s, %s", c, PROCESSORS[channels.processor(c)], at.error.empty() ? "being built" : at.error.c_str());
+        console.printf("channel %d: %s, %s", c, at.name.empty() ? PROCESSORS[channels.processor(c)] : at.name.c_str(), at.error.empty() ? "being built" : at.error.c_str());
         continue;
       }
       const uint32_t n = at.windows, mean = n ? static_cast<uint32_t>(at.us / n) : 0;
-      console.printf("channel %d: %s, built in %lu ms; since the last look %lu windows planned in %.1f ms each, %.1f at worst, %lu late", c, PROCESSORS[at.which],
+      console.printf("channel %d: %s, built in %lu ms; since the last look %lu windows planned in %.1f ms each, %.1f at worst, %lu late", c, at.name.c_str(),
                      static_cast<unsigned long>(at.buildMs), static_cast<unsigned long>(n), mean / 1000.0, at.worstUs / 1000.0, static_cast<unsigned long>(at.late));
       at.windows = at.worstUs = at.late = 0, at.us = 0;
     }
-    if (std::none_of(processors::places, processors::places + PARTS, [](const processors::Place& p) { return p.which != PROCESS_OFF; })) console.printf("every channel plays its keys as they are");
+    if (std::none_of(processors::places, processors::places + PARTS, [](const processors::Place& p) { return p.slot != 0; })) console.printf("every channel plays its keys as they are");
   });
   console.add("parts", "1-4 KEYS", "that many instruments at once, KEYS held on each (a probe's step)", [](const mc::rt::Console::Args& a) {
     long count = 0, keys = 0;
@@ -937,6 +946,12 @@ void setup() {
         mc::logPrintf("cells: %d %s was playing on channel %d when the device crashed: not taken up again (choose it to try)", b, slots::nameOf(b).c_str(), ch);
         channels.set(ch, ch == 1 ? 0 : AS_CHANNEL_1);
       }
+  processors::blamed(blamed);
+  for (const int ch : blamed)
+    if (ch > 0 && channels.processor(ch) == PROCESS_SENT) {
+      mc::logPrintf("processor: channel %d's, sent from a computer, was there when the device crashed: off now", ch);
+      channels.setProcessor(ch, PROCESS_OFF);
+    }
   mixParts();
   audio::output.setVolume(volume);
   audio::setGain(static_cast<Gain>(gain.load()));
@@ -1000,6 +1015,7 @@ void loop() {
   // (what the pins find as they are played is saved once nothing has sounded for two seconds: a flash write is heard)
   static uint32_t soundedAtMs = 0;
   if (audio::awake() || audio::sine.sounding()) soundedAtMs = now;
+  if (now - soundedAtMs > 2000 && !probe.running() && !testing) slots::shelves.keep();
   if (sensing::learned && now - soundedAtMs > 2000 && !dirtyAtMs) sensing::learned = false, dirtyAtMs = (now - 2001) | 1;
   if (!probe.running()) measuredEngine = measuredInstrument = -1, measuredParts = false;
   for (mc::cells::Engine& e : audio::parts) e.most = probe.running() ? mc::cells::Engine::KEYS : keysAtOnce.load();
@@ -1007,7 +1023,7 @@ void loop() {
     measuring = m;
     silence();  // (a key held on a processor would play on)
   }
-  if (!loader::service(programOf, slots::find) && !measuring) processors::service([](int part) { return channels.processorOf(part); });
+  if (!loader::service(programOf, slots::find) && !measuring) serviceProcessors();
   if (!hardwareTest.running()) {  // (which sets both itself, and puts them back)
     static Gain applied = static_cast<Gain>(gain.load());
     const Gain want = static_cast<Gain>(gain.load());

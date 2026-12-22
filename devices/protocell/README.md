@@ -108,8 +108,11 @@ For a host they are controls (`clock.bpm`, `.play`, `.source`, `.click`); the te
 - **Each channel with an instrument of its own** has its own choice (`ch3.processor`, kept over a restart); a channel without one plays through channel 1's. Four may run at once.
 - While a probe or the hardware test runs, keys play as they are.
 
+**Another sequence** is the same piece with other steps, sent from a computer over the configuration port ([control-protocol.md](../../docs/control-protocol.md#cells)), each channel its own; `processor 1 sent` plays it, `processor 1 sequencer` goes back to cells' pattern. One sent while the keys are held is taken up on the beat: the notes laid already play on for the tenth of a second it takes to build.
+It is kept in the flash's `library` partition once nothing has sounded for two seconds, since a write is heard. If the device crashed with one in place, it starts with that channel's off and says so.
+
 `processor` alone says how long planning its notes takes and whether any came late.
-It is cells' piece as cells writes it, some 670 bytes, run by the library (`cells/processor.h`), which plays any processor of cells that makes notes with an end of their own; this firmware carries the one. Its pattern can't be changed from here yet. Its cutoff, resonance and send steps (CC 74, 71, 91) aren't sent.
+It is cells' piece as cells writes it, some 670 bytes, run by the library (`cells/processor.h`), which plays any processor of cells that makes notes with an end of their own; this firmware carries the one. Its cutoff, resonance and send steps (CC 74, 71, 91) aren't sent.
 
 ## The free pins
 
@@ -199,7 +202,7 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/output.h` | the output stage: mono, volume, limiter; pure |
 | `src/audio.h` | the audio task: the library's engine stage (the cells engine in the first slot, the sine in the second), the output stage, I2S |
 | `src/loader.h` | an instrument built on core 0 by a task made once, its memory placed, handed to the cells engine |
-| `src/slots.h` | the slots: their files, and what a host asks of them (the library's `cells/library.h`) |
+| `src/slots.h` | the slots, of instruments and of processors: their files, and what a host asks of them (the library's `cells/library.h`) |
 | `src/sensing.h` | the free pins read all three ways, their contacts and ranges found, on a task of its own |
 | `src/clock.h` | the clock (the library's `engine/beat.h`), its click and what it measured |
 | `src/processors.h` | what a part's notes pass before its instrument: a place each, planned by a task of its own |

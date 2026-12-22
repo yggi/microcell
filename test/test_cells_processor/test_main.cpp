@@ -322,6 +322,48 @@ void test_one_piece_after_another() {
   TEST_ASSERT_FALSE(r.strays);
 }
 
+// Another piece taken while keys are held and the clock runs: what was laid plays on meanwhile, and the new one is in
+// its place on the beat, no key pressed again
+void test_a_piece_changed_as_it_plays() {
+  Rig r(ARPEGGIATOR);
+  r.p.noteOn(60, 100);
+  r.run(480);
+  r.start();
+  const double from = r.next;
+  r.run(48000);
+  const size_t before = r.notes.size();
+  while (r.p.ahead() < 5 * live::WINDOW) r.p.lay();
+  r.p.end();
+  r.planner = false;
+  r.run(48000 * .15);  // (what building it takes)
+  TEST_ASSERT_TRUE(r.notes.size() > before);
+  TEST_ASSERT_TRUE(r.p.begin(SEQUENCER.data(), SEQUENCER.size()));
+  r.planner = true;
+  r.run(480);
+  const double changed = r.now;
+  const size_t at = r.notes.size();
+  r.run(48000 * 2);
+  TEST_ASSERT_TRUE(r.ordered);
+  TEST_ASSERT_FALSE(r.strays);
+  const auto want = whole(SEQUENCER, {60}, 4);
+  size_t found = 0;
+  for (size_t k = at; k < r.notes.size(); k++) {
+    if (r.notes[k].at < changed + 400) continue;
+    bool there = false;
+    for (const Played& w : want) there = there || (w.key == r.notes[k].key && std::fabs(from + w.at * 48000 - r.notes[k].at) < 1);
+    TEST_ASSERT_TRUE(there);
+    found++;
+  }
+  TEST_ASSERT_TRUE(found > 8);
+}
+
+void test_what_is_no_processor_is_said() {
+  std::string why;
+  TEST_ASSERT_TRUE(Processor::check(SEQUENCER.data(), SEQUENCER.size(), why));
+  TEST_ASSERT_FALSE(Processor::check(SEQUENCER.data(), SEQUENCER.size() / 2, why));
+  TEST_ASSERT_FALSE(why.empty());
+}
+
 // A transposer's notes last as long as its keys: it says so instead of playing them short or for ever
 void test_a_piece_of_lasting_notes_is_refused() {
   Rig r(TRANSPOSE);
@@ -342,6 +384,8 @@ int main() {
   RUN_TEST(test_a_late_planner_misses_notes_and_catches_up);
   RUN_TEST(test_keys_at_random_leave_nothing_hanging);
   RUN_TEST(test_one_piece_after_another);
+  RUN_TEST(test_a_piece_changed_as_it_plays);
+  RUN_TEST(test_what_is_no_processor_is_said);
   RUN_TEST(test_a_piece_of_lasting_notes_is_refused);
   return UNITY_END();
 }
