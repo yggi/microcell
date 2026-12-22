@@ -358,9 +358,9 @@ class Planner {
       Clock ck;
       Line l;
       if (!clock(*t.line, &ck)) return fail("&" + t.line->name + "'s clock (step=) is not read yet");
-      // (a line on a swung or bent meter is placed through it as a tap or a line driven from one; read otherwise, as a
-      // loop=, a cycle(…) or an uneven meter's beats, not yet)
-      if (onMovingMeter(*t.line) && (!swungTap(*t.line) || beatTapped(*t.line)))
+      // (a line on a swung or bent meter is placed through it as a tap or a line driven from one, an uneven meter's
+      // beats as its pulses; read otherwise, as a loop= or a cycle(…), not yet)
+      if (onMovingMeter(*t.line) && !swungTap(*t.line))
         return fail("&" + t.line->name + ": a line on a swung or bent meter read this way is not read yet");
       if (!flatten(*t.line, l, 1, 0, true)) return fail("&" + t.line->name + ": a step it holds is not read yet");
       for (const Step& x : l.steps)
@@ -1395,13 +1395,14 @@ class Planner {
         if (bentOf(*m, &t.positions, &t.lap) && mk && mk->size() == 1 && (*mk)[0].t0 == 0 && (*mk)[0].s0 == 0) {
           t.bent = true;
           t.chain = rate * st.ratio;
-          t.perTap = st.name == "beat" ? m->perBeat : perPulse(*m);
+          // (an uneven meter's beats laid on its pulses, onBeats: tapped as its pulse)
+          t.perTap = st.name == "beat" && !beatTapped(c) ? m->perBeat : perPulse(*m);
           t.rate = t.chain / t.perTap;
           t.perSecond = (*mk)[0].rate;
           got = t;
         }
       } else if (st.kind == mc::cells::Step::Tap && !st.whole && m && meterSwing(*m, &sm)) {
-        const double base = st.name == "beat" ? m->perBeat : perPulse(*m);
+        const double base = st.name == "beat" && !beatTapped(c) ? m->perBeat : perPulse(*m);
         const double r = st.ratio;
         const double split = std::fabs(r - std::round(r)) < 1e-12 && r > 1 ? std::round(r) : 1;
         SwungTap t;
