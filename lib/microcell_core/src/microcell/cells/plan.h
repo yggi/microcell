@@ -102,6 +102,14 @@ struct Note {
     bool ramp = false;
   };
   std::vector<Level> levels;
+  // a glide's run (`glide=`, realize.ts Played.legato): the notes it is made of, each as it would sound alone; its
+  // slides are in its bends, its levels in its levels
+  struct RunNote {
+    double at = 0, dur = 0, freq = 0;
+    std::vector<Bend> bends;
+  };
+  double glide = 0;
+  std::vector<RunNote> run;
 };
 
 constexpr double DEFAULT_FREQ = 261.63;  // a voice of no pitch of its own (program.ts)
@@ -184,6 +192,13 @@ class Planner {
       if (!c.hasStep || c.step.kind != mc::cells::Step::Tap || !c.step.hasMeter) continue;
       const Cell* m = find(c.step.meter.name);
       if (!m || !m->hasStep) return fail("&" + c.name + ": step=&" + c.step.meter.name + ":" + c.step.name + " taps no meter of this piece");
+      if (m == meter()) {
+        // (the main meter named: its tap, as step=pulse or step=beat)
+        auto d = std::make_unique<Cell>(*cells_[c.name]);
+        d->step.hasMeter = false;
+        cells_[c.name] = derived_.emplace("tap:" + c.name, std::move(d)).first->second.get();
+        continue;
+      }
       if (c.step.name != "pulse" || c.step.restartBars) return fail("&" + c.name + ": a tap of another meter's " + c.step.name + (c.step.restartBars ? " restarted by its bars" : "") + " is not laid yet");
       auto d = std::make_unique<Cell>(*cells_[c.name]);
       d->step.kind = mc::cells::Step::Driven;
@@ -311,6 +326,8 @@ class Planner {
         // (a meter's swing, and a cell of swing= alone that a meter's names: read where its taps are laid, swungTap)
         if (std::string(k) == "swing" && (c.perBeat > 0 || (c.blank && !c.swing.empty()))) continue;
         if (std::string(k) == "legato" && cells_[c.name]->hasLegato && !cells_[c.name]->paramCell(k)) continue;
+        // (a voice's glide= as a number: its runs laid as one note each, laidNotes)
+        if (std::string(k) == "glide" && isVoice(c) && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber) continue;
         if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + k + "= is not laid by the planner yet");
       }
       // (a voice's parameter moved by lines: an envelope, or its points under each note; what MIDI sends of a voice isn't
@@ -341,9 +358,9 @@ class Planner {
       Clock ck;
       Line l;
       if (!clock(*t.line, &ck)) return fail("&" + t.line->name + "'s clock (step=) is not read yet");
-      // (a line on a swung or bent meter is placed through it as a tap or a line driven from one; read otherwise, as a
-      // loop=, a cycle(…) or an uneven meter's beats, not yet)
-      if (onMovingMeter(*t.line) && (!swungTap(*t.line) || beatTapped(*t.line)))
+      // (a line on a swung or bent meter is placed through it as a tap or a line driven from one, an uneven meter's
+      // beats as its pulses; read otherwise, as a loop= or a cycle(…), not yet)
+      if (onMovingMeter(*t.line) && !swungTap(*t.line))
         return fail("&" + t.line->name + ": a line on a swung or bent meter read this way is not read yet");
       if (!flatten(*t.line, l, 1, 0, true)) return fail("&" + t.line->name + ": a step it holds is not read yet");
       for (const Step& x : l.steps)
@@ -672,6 +689,8 @@ class Planner {
   }
 
   static bool isVoice(const Cell& c) {
+    // (a ramp with an envelope, `ramp 0 1 loop=C4 env=&e`, a waveform of its own: sorts.ts 'wave')
+    if (c.map == "lin" && !c.blank && c.hasEnv && !c.param("s") && !c.hold) return true;
     if (!c.map.empty()) return false;
     if (c.blank) return c.param("s") || (c.hasStep && c.step.whole) || c.drumNote >= 0 || c.hasEnv;
     // (a braid of no s=: its own waveform, wave.h; a voice where it has an envelope, or turns at an audio rate)
@@ -1349,9 +1368,9 @@ class Planner {
     const Cell* at = &c;
     for (int depth = 0; depth < 8 && at && at->hasStep && !at->step.cycle; depth++) {
       const mc::cells::Step& st = at->step;
-      // (driven by a meter of its own that bends, `step=&clave:pulse`: through that meter's bend, at its own rate,
-      // clocking.ts plainMap)
-      if (at != &c && at->hasBend && at != meter()) {
+      // (driven by a meter that bends, the main one or one of its own, `step=&clave:pulse`: through that meter's bend,
+      // at its own rate, clocking.ts plainMap)
+      if (at != &c && at->hasBend && at->perBeat > 0) {
         SwungTap t;
         const Clock* mk = plainClockOf(*at);
         if (bentOf(*at, &t.positions, &t.lap) && mk && mk->size() == 1 && (*mk)[0].t0 == 0 && (*mk)[0].s0 == 0) {
@@ -1378,13 +1397,14 @@ class Planner {
         if (bentOf(*m, &t.positions, &t.lap) && mk && mk->size() == 1 && (*mk)[0].t0 == 0 && (*mk)[0].s0 == 0) {
           t.bent = true;
           t.chain = rate * st.ratio;
-          t.perTap = st.name == "beat" ? m->perBeat : 1;
+          // (an uneven meter's beats laid on its pulses, onBeats: tapped as its pulse)
+          t.perTap = st.name == "beat" && !beatTapped(c) ? m->perBeat : perPulse(*m);
           t.rate = t.chain / t.perTap;
           t.perSecond = (*mk)[0].rate;
           got = t;
         }
       } else if (st.kind == mc::cells::Step::Tap && !st.whole && m && meterSwing(*m, &sm)) {
-        const double base = st.name == "beat" ? m->perBeat : 1;
+        const double base = st.name == "beat" && !beatTapped(c) ? m->perBeat : perPulse(*m);
         const double r = st.ratio;
         const double split = std::fabs(r - std::round(r)) < 1e-12 && r > 1 ? std::round(r) : 1;
         SwungTap t;
@@ -1573,7 +1593,7 @@ class Planner {
         // (an uneven meter's beats: the line laid on its pulses, onBeats)
         if (s.ratio != 1 || s.restart || s.whole) return false;
         *out = under;
-      } else *out = times(under, (s.name == "beat" ? 1 / m->perBeat : 1) * s.ratio);
+      } else *out = times(under, (s.name == "beat" ? 1 / m->perBeat : 1 / perPulse(*m)) * s.ratio);
     } else return false;
     // (loop=: laps, a k-step braid moving at k steps a lap, time.md)
     if (s.whole) {
@@ -1582,8 +1602,8 @@ class Planner {
       if (s.kind == mc::cells::Step::Driven && kept.base > 0) (*out)[0].base = kept.base, (*out)[0].rel = kept.rel;
     }
     // (a meter steps at its beats, its clock its pulses: perBeat of them a beat, meter.ts; 1 where each pulse is one)
-    // (a meter that taps another and drives none, read only as a line of its levels, steps at its tap: clocks.ts)
-    if (c.perBeat > 0 && c.perBeat != 1 && (s.kind != mc::cells::Step::Tap || drives(c.name))) *out = times(*out, c.perBeat);
+    // (a meter that taps another, `step=pulse*4`, steps at that tap, its entries so many a pulse of it: clocks.ts tapOf)
+    if (c.perBeat > 0 && c.perBeat != 1 && s.kind != mc::cells::Step::Tap) *out = times(*out, c.perBeat);
     if (c.laps) cut(out, c.laps * flatLength(c));
     for (const Seg& g : *out)
       if (!(g.rate > 0)) return false;
@@ -1615,6 +1635,8 @@ class Planner {
     for (const auto& [n, c] : cells_)
       if (c->hasOver && c->over.name == parts->name) planCell = c;
     if (!planCell) return false;
+    // (sections on a meter that swings or bends: their stretches where the swing or the bend puts them, not laid yet)
+    if (onMovingMeter(*parts) || onMovingMeter(*planCell)) return false;
     Clock pc, gc;
     if (!clock(*parts, &pc, depth + 1) || pc.size() != 1 || !clock(*planCell, &gc, depth + 1)) return false;
     Line l;
@@ -1648,16 +1670,21 @@ class Planner {
     return true;
   }
 
-  // Does any cell step by this one, driven by it or tapping it (clocks.ts drivers)?
-  bool drives(const std::string& name) const {
-    for (const auto& [n, c] : cells_)
-      if (c->hasStep && ((c->step.kind == mc::cells::Step::Driven && c->step.driver.name == name) || (c->step.hasMeter && c->step.meter.name == name))) return true;
-    return false;
+  // A meter's steps a pulse (meter.ts stepsPerPulse): more than one where its signature divides the pulse,
+  // `meter("2/2", 2)` two quarters a half; its pulse tap comes that much slower than its steps.
+  static double perPulse(const Cell& m) {
+    return m.hasSignature && m.sigPulses > 0 && !m.braid.empty() ? static_cast<double>(m.braid.size()) / m.sigPulses : 1;
   }
+
+  // The piece's main meter, its root (decision 095): the meter with a tempo of its own, not one that taps another.
   const Cell* meter() const {
-    for (const auto& [n, c] : cells_)
-      if (c->perBeat > 0) return c;
-    return nullptr;
+    const Cell* any = nullptr;
+    for (const auto& [n, c] : cells_) {
+      if (c->perBeat <= 0) continue;
+      if (!any) any = c;
+      if (!c->hasStep || c->step.kind != mc::cells::Step::Tap) return c;
+    }
+    return any;
   }
 
   double flatLength(const Cell& c) const {
@@ -1704,7 +1731,7 @@ class Planner {
     {
       const Cell* m = meter();
       if (!m || s.kind != mc::cells::Step::Tap) return false;
-      k *= static_cast<double>(m->braid.size()) * (s.name == "beat" ? 1 / m->perBeat : 1) * s.ratio;
+      k *= static_cast<double>(m->braid.size()) * (s.name == "beat" ? 1 / m->perBeat : 1 / perPulse(*m)) * s.ratio;
       if (std::fabs(k - std::round(k)) > 1e-9) return false;
       k = std::round(k);
     }
@@ -2194,7 +2221,10 @@ class Planner {
   bool chordInForce(const Cell& t, double at, std::vector<Step>* out, double* struck, std::string* why) const {
     out->clear();
     *struck = 0;
-    const Clock* ck = clockOf(t);
+    // (on a bent meter, the step its bend plays then: bentStepAt)
+    const SwungTap* bent = swungTap(t);
+    if (bent && !bent->bent) bent = nullptr;
+    const Clock* ck = bent ? plainClockOf(t) : clockOf(t);
     const Line* lp = lineOf(t);
     if (!ck || !lp || lp->length <= 0) return *why = "&" + t.name + " as a table: its clock is not read yet", false;
     const Line& l = *lp;
@@ -2211,7 +2241,8 @@ class Planner {
       }
     }
     double s;
-    if (!stepAt(*ck, at, &s)) return true;
+    if (bent) s = bentStepAt(*bent, std::max(0.0, at));
+    else if (!stepAt(*ck, at, &s)) return true;
     const double lap = std::floor(s / l.length + TIME_SLACK), local = s - lap * l.length;
     // (the steps' starts in this lap and the one before, latest first: the first that holds notes is in force)
     double best = -INFINITY;
@@ -2249,7 +2280,8 @@ class Planner {
     if (laps) turnChord(t, 0, laps, out);
     // (when it was struck, where its clock is one stretch: what a figure counts from; NaN elsewhere)
     *struck = NAN;
-    if (ck->size() == 1) *struck = (*ck)[0].t0 + (std::max(0.0, best) - (*ck)[0].s0) / (*ck)[0].rate;
+    if (bent) *struck = bentTime(*bent, std::max(0.0, best));
+    else if (ck->size() == 1) *struck = (*ck)[0].t0 + (std::max(0.0, best) - (*ck)[0].s0) / (*ck)[0].rate;
     // (a harmony struck anew at a load: none of its steps before then counts, series.ts figureIndex, #1222)
     if (since != struckAt_.end() && !std::isnan(*struck)) *struck = std::max(*struck, since->second);
     return true;
@@ -2687,6 +2719,8 @@ class Planner {
     if (!ckp || !lp || lp->length <= 0) return;
     const Clock& ck = *ckp;
     const Line& l = *lp;
+    const Value* gv = t.voice && t.kit.empty() && !t.gate ? t.voice->param("glide") : nullptr;
+    if (gv && gv->isNumber && gv->number > 0) return glided(t, l, ck, gv->number, from, to, out);
     // (its draws keyed on its seed, the lap and the step: realize.ts drawnIn, drawkey.ts drawSeedOf for a cell that
     // writes seed=)
     const std::string seed = l.drawn ? "0|" + drawkey::base36(static_cast<uint64_t>(t.line->seed)) : std::string();
@@ -2736,6 +2770,94 @@ class Planner {
 
   // A step's note, or where a chord is held in its pitch sum, a note an entry of each chord held (realize.ts voicings:
   // every entry of the first crossed with every entry of the next).
+  // A line on a voice that glides (realize.ts emit, glide): a run of single notes, each starting as the one before
+  // ends, is one note, its envelope once, each later note a slide there over the glide's time; a run starts again every
+  // RUN notes along the line, and is laid whole from the window its first note falls in. A note tied to the one before
+  // lays nothing of its own.
+  void glided(const Track& t, const Line& l, const Clock& ck, double glide, double from, double to, std::vector<Note>& out) const {
+    static constexpr long RUN = 256;
+    const SwungTap* tap = swungTap(*t.line);
+    if (ck.size() != 1 || t.selects.size() || (tap && !tap->bent) || (t.line->hasLegato && t.line->legato < 1))
+      return void(unlaid("&" + t.voice->name + ": a glide on a line switched, swung or played short is not laid yet"));
+    const Seg& g = ck[0];
+    std::vector<const Step*> ev;
+    for (const Step& x : l.steps) {
+      if (x.of > 1 || x.chance >= 0 || !x.options.empty()) return void(unlaid("&" + t.voice->name + ": a glide on a line of laps or draws is not laid yet"));
+      if (!x.rest) ev.push_back(&x);
+    }
+    const long n = static_cast<long>(ev.size());
+    if (!n) return;
+    const bool rooted = g.base > 0 && g.t0 == 0 && g.s0 == 0;
+    auto time = [&](double x) { return rooted ? x / g.rel / g.base : g.t0 + (x - g.s0) / g.rate; };
+    auto place = [&](long lap, long i, double* at, double* dur) {
+      const double written = static_cast<double>(lap) * l.length + ev[static_cast<size_t>(i)]->at, len = ev[static_cast<size_t>(i)]->len;
+      if (tap) {
+        *at = bentTime(*tap, written);
+        *dur = bentTime(*tap, written + len) - *at;
+      } else *at = time(written), *dur = NAN;
+    };
+    auto single = [&](long i) {
+      return (i == 0 || std::fabs(ev[static_cast<size_t>(i - 1)]->at - ev[static_cast<size_t>(i)]->at) > TIME_SLACK) &&
+             (i == n - 1 || std::fabs(ev[static_cast<size_t>(i + 1)]->at - ev[static_cast<size_t>(i)]->at) > TIME_SLACK);
+    };
+    auto tied = [&](long i, long lap) {
+      if (!single(i) || (((lap * n + i) % RUN) + RUN) % RUN == 0) return false;
+      const long k = i > 0 ? i - 1 : n - 1, kl = i > 0 ? lap : lap - 1;
+      if (kl < 0 || !single(k)) return false;
+      const double end = static_cast<double>(kl) * l.length + ev[static_cast<size_t>(k)]->at + ev[static_cast<size_t>(k)]->len;
+      return std::fabs(end - (static_cast<double>(lap) * l.length + ev[static_cast<size_t>(i)]->at)) < TIME_SLACK;
+    };
+    auto alone = [&](long lap, long i, std::vector<Note>* got) {
+      double at, dur;
+      place(lap, i, &at, &dur);
+      note(t, *ev[static_cast<size_t>(i)], at, g.rate, *got, dur);
+    };
+    const double lo = std::max(from, g.t0), hi = std::min(to, g.t1);
+    if (hi <= lo) return;
+    const double sLo = g.s0 + (lo - g.t0) * g.rate, sEnd = g.s0 + (hi - g.t0) * g.rate;
+    for (long lap = std::max(0L, static_cast<long>(std::floor(sLo / l.length)) - 1); lap * l.length < sEnd + l.length; lap++)
+      for (long i = 0; i < n; i++) {
+        double at, dur;
+        place(lap, i, &at, &dur);
+        if (static_cast<double>(lap) * l.length + ev[static_cast<size_t>(i)]->at < g.s0 - TIME_SLACK || at < lo - TIME_SLACK || at >= hi - TIME_SLACK) continue;
+        if (tied(i, lap)) continue;
+        std::vector<Note> got;
+        alone(lap, i, &got);
+        if (got.size() != 1 || !single(i)) {
+          out.insert(out.end(), got.begin(), got.end());
+          continue;
+        }
+        Note run = got[0];
+        std::vector<Note::RunNote> notes{{run.at, run.dur, run.freq, run.bends}};
+        long j = i, jl = lap;
+        for (long guard = 0; guard < RUN; guard++) {
+          if (j < n - 1) j++;
+          else j = 0, jl++;
+          if (!tied(j, jl)) break;
+          std::vector<Note> nx;
+          alone(jl, j, &nx);
+          if (nx.size() != 1) break;
+          const Note& next = nx[0];
+          const double cents = 1200 * std::log2(next.freq / run.freq);
+          const double was = run.bends.empty() ? 0 : run.bends.back().cents, slide = std::min(glide, next.dur);
+          run.dur = next.at + next.dur - run.at;
+          run.bends.push_back({next.at, was, false});
+          run.bends.push_back({next.at + slide, cents, true});
+          for (Note::Bend b : next.bends) {
+            b.at = std::max(b.at, next.at + slide);
+            b.cents += cents;
+            run.bends.push_back(b);
+          }
+          run.levels.push_back({next.at, next.level, false});
+          for (const Note::Level& x : next.levels)
+            if (x.at >= next.at) run.levels.push_back(x);
+          notes.push_back({next.at, next.dur, next.freq, next.bends});
+        }
+        if (notes.size() > 1) run.glide = glide, run.run = notes;
+        out.push_back(run);
+      }
+  }
+
   void note(const Track& t, const Step& s, double at, double rate, std::vector<Note>& out, double dur = NAN) const {
     std::vector<std::vector<int>> picks{{}};
     bool chords = false;

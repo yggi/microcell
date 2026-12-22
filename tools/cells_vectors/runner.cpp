@@ -239,7 +239,12 @@ std::string clock(const mc::cells::Step& st) {
   else if (st.kind == Step::Env) out += "\"kind\":\"env\",\"name\":" + quote(st.name);
   else {
     if (st.kind == Step::Driven) out += "\"kind\":\"driven\",\"driver\":" + ref(st.driver) + (st.cycle ? ",\"cycle\":true" : "");
-    else out += "\"kind\":\"tap\"" + (st.hasMeter ? ",\"meter\":" + ref(st.meter) : std::string()) + ",\"tap\":{\"written\":" + quote(st.name) + ",\"kind\":" + quote(st.name) + "}";
+    else {
+      // (a note value as a tap, `8n.`: its kind note and its length in wholes; `1m` the bar)
+      const double w = mc::cells::Parser::noteWhole(st.name);
+      const std::string kind = w > 0 ? "\"note\",\"whole\":" + num(w) : st.name == "1m" ? std::string("\"bar\"") : quote(st.name);
+      out += "\"kind\":\"tap\"" + (st.hasMeter ? ",\"meter\":" + ref(st.meter) : std::string()) + ",\"tap\":{\"written\":" + quote(st.name) + ",\"kind\":" + kind + "}";
+    }
     out += ",\"ratio\":" + num(st.ratio);
     if (!st.chain.empty()) {
       std::string c;
@@ -461,6 +466,15 @@ std::string event(const mc::cells::plan::Note& n) {
   o += "]";
   if (n.hasEnv) o += ",\"env\":{" + adsr(n.env) + "}";
   if (!n.instrument.empty()) o += ",\"instrument\":" + quote(n.instrument);
+  if (!n.run.empty()) {
+    std::string r;
+    for (const auto& x : n.run) {
+      std::string b;
+      for (const auto& y : x.bends) b += std::string(b.empty() ? "" : ",") + "{\"at\":" + num(y.at) + ",\"cents\":" + num(y.cents) + (y.ramp ? ",\"ramp\":true" : "") + "}";
+      r += std::string(r.empty() ? "" : ",") + "{\"at\":" + num(x.at) + ",\"dur\":" + num(x.dur) + ",\"freq\":" + num(x.freq) + ",\"bends\":[" + b + "]}";
+    }
+    o += ",\"legato\":{\"glide\":" + num(n.glide) + ",\"notes\":[" + r + "]}";
+  }
   if (!n.params.empty() || !n.moves.empty()) {
     std::string p;
     for (const auto& e : n.params)

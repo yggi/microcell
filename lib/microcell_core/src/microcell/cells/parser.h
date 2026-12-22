@@ -374,6 +374,16 @@ class Parser {
   const std::string& error() const { return error_; }
   std::vector<Cell> cells;
 
+  // A note value's length in wholes (meter.ts noteValue): 16n, 8n., 8t; 0 where it is none.
+  static double noteWhole(const std::string& v) {
+    size_t k = 0;
+    while (k < v.size() && v[k] >= '0' && v[k] <= '9') k++;
+    if (k == 0 || v[0] == '0') return 0;
+    const double n = std::atof(v.substr(0, k).c_str());
+    const std::string rest = v.substr(k);
+    return rest == "n." ? 3 / (2 * n) : rest == "t" ? 2 / (3 * n) : rest == "n" ? 1 / n : 0;
+  }
+
  private:
   using Token = bytecode::Token;
 
@@ -937,7 +947,9 @@ class Parser {
     }
     if (key == "stride") {
       double v;
-      if (!number(&v)) { if (ok()) fail("stride= takes a number (a cell or free(…) isn't read yet)"); return; }
+      // (a stride left to the performer, free(0, 0..7): a whole number of steps)
+      if (!freeNumber("stride", "", true, false, &v) && !number(&v)) { if (ok()) fail("stride= takes a number or free(…) (a cell isn't read yet)"); return; }
+      if (!ok()) return;
       c.hasStride = true, c.stride = v;
       return;
     }
@@ -987,7 +999,9 @@ class Parser {
         c.hasChance = true, c.chance = 0;
         return;
       }
-      if (!number(&v)) { fail("chance= a number written there; one left free or moved is not read yet"); return; }
+      // (a chance left to the performer, free(.82, .4..1): its default drawn on)
+      if (!freeNumber("chance", "", false, false, &v) && !number(&v)) { if (ok()) fail("chance= a number written there or free(…); one moved is not read yet"); return; }
+      if (!ok()) return;
       c.hasChance = true;
       c.chance = v;
       return;
@@ -1101,10 +1115,10 @@ class Parser {
       // %n: from its top every n steps; a tap's %nm, every n bars
       if (isMark(peek(), "%") && touching(&line_->tokens[i_ - 1], peek())) {
         i_++;
-        const At* n = peek();
-        std::string w = n ? n->spelled : "";
-        if (n && isNumber(n) && isWord(peek(1), "m") && touching(n, peek(1))) w = w + "m", i_++;
+        // (its count and its m written together, however the tokens split them: `%12m`)
+        std::string w = peek() ? peek()->spelled : "";
         i_++;
+        while (peek() && touching(&line_->tokens[i_ - 1], peek()) && peek()->t->kind != Token::Mark) w += peek()->spelled, i_++;
         const bool bars = !w.empty() && w.back() == 'm';
         if (bars) w.pop_back();
         char* end = nullptr;
@@ -1286,7 +1300,12 @@ class Parser {
       while (k < word.size() && std::isdigit(static_cast<unsigned char>(word[k]))) k++;
       const std::string unit = word.substr(k);
       if (key != "s" && (word == "pulse" || word == "beat" || (k && (unit == "n" || unit == "n." || unit == "t" || unit == "m")))) {
-        fail(key + "=" + word + ", a time read from the meter, is not read yet");
+        // (delaytime=8n.: one of the main meter's taps as a length, clocks.ts paramClocks; another time so, not yet)
+        if (key != "delaytime" || (unit == "m" && word != "1m")) { fail(key + "=" + word + ", a time read from the meter, is not read yet"); return; }
+        Step st;
+        st.kind = Step::Tap;
+        st.name = word;
+        c.paramClocks.emplace_back(key, st);
         return;
       }
     }
@@ -1996,6 +2015,12 @@ class Parser {
       e->kind = Expr::Num;
       return true;
     }
+    // (a gain left to the performer, `&i * free(.4, 0..1)`: its default a number here, its slider the piece's)
+    if (isWord(a, "free") && isMark(peek(1), "(")) {
+      if (!freeNumber("gain", "", false, true, &e->value)) { if (ok()) fail("free(…) in a mix: a gain, free(.4, 0..1)"); return false; }
+      e->kind = Expr::Num;
+      return true;
+    }
     if (isMark(a, "(")) {
       // a group: a pitch sum, `(&tune + &bass - 12)`, 32 deep at most (mix.md)
       if (++groups_ > 32) { fail("groups nest 32 deep at most"); return false; }
@@ -2122,28 +2147,38 @@ class Parser {
       out->push_back(t == 0 ? 0 : t == step ? 4 : t == eighth ? 3 : std::min(t, 2));
     }
   }
-  // A note value's length in wholes (meter.ts noteValue): 16n, 8n., 8t; 0 where it is none.
-  static double noteWhole(const std::string& v) {
-    size_t k = 0;
-    while (k < v.size() && v[k] >= '0' && v[k] <= '9') k++;
-    if (k == 0 || v[0] == '0') return 0;
-    const double n = std::atof(v.substr(0, k).c_str());
-    const std::string rest = v.substr(k);
-    return rest == "n." ? 3 / (2 * n) : rest == "t" ? 2 / (3 * n) : rest == "n" ? 1 / n : 0;
-  }
-
   // meter(signature or levels[, step]) (generators.ts parseMeter, meterBraid): a bar as levels, one a step, its numbers
   // its tiers from the ends: 0 the bar, 1 a beat, 2 a half's beat, 3 the eighth, 4 finer; the step a number of steps a
   // pulse or a note value. Counted "in n" or left free is not read yet.
   void meter(Cell& c) {
     i_ += 2;
-    const At* t = peek();
-    if (!t || t->t->kind != Token::Text) { fail("meter(…): a signature or levels written there; one left free is not read yet"); return; }
-    std::string sig = t->spelled;
-    if (sig.size() >= 2 && sig.front() == '"') sig = sig.substr(1, sig.size() - 2);
-    i_++;
+    // (one left to the performer, free(2, 0..7, "2/4 3/4 4/4"): a choice, its default the name it picks)
+    auto chosen = [&](std::string* out) {
+      const size_t at = frees_ ? frees_->size() : 0;
+      double v = 0;
+      if (!freeNumber("choice", "", false, false, &v)) return false;
+      const std::vector<std::string>* names = nullptr;
+      if (frees_ && frees_->size() > at) names = &frees_->back().labels;
+      const long k = std::lround(v);
+      if (!names || k < 0 || k >= static_cast<long>(names->size())) { if (ok()) fail("meter(free(…)): a choice of names, free(2, 0..7, \"2/4 3/4 4/4\")"); return false; }
+      *out = (*names)[static_cast<size_t>(k)];
+      return true;
+    };
+    std::string sig;
+    if (isWord(peek(), "free")) {
+      if (!chosen(&sig)) { if (ok()) fail("meter(free(…)): a choice of names"); return; }
+    } else {
+      const At* t = peek();
+      if (!t || t->t->kind != Token::Text) { fail("meter(…): a signature or levels written there"); return; }
+      sig = t->spelled;
+      if (sig.size() >= 2 && sig.front() == '"') sig = sig.substr(1, sig.size() - 2);
+      i_++;
+    }
     std::string stepText;
-    if (isMark(peek(), ",")) {
+    if (isMark(peek(), ",") && isWord(peek(1), "free")) {
+      i_++;
+      if (!chosen(&stepText)) { if (ok()) fail("meter(…, free(…)): a choice of names"); return; }
+    } else if (isMark(peek(), ",")) {
       i_++;
       const size_t from = i_;
       while (i_ < end_ && !isMark(peek(), ")")) i_++;
