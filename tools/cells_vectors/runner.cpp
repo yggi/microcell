@@ -323,6 +323,8 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.hasStride) o += ",\"stride\":" + num(c.stride);
     if (c.helix != 0) o += ",\"helix\":" + num(c.helix);
     if (c.hasTonic) o += ",\"tonic\":" + ref(c.tonic);
+    if (c.hasFill)
+      o += ",\"fill\":{\"fragment\":" + quote(c.fill.fragment) + ",\"name\":" + quote(c.fill.name) + (c.fill.clock.empty() ? "" : ",\"clock\":" + quote(c.fill.clock)) + "}";
     if (c.hasSeed) o += ",\"seed\":" + std::to_string(c.seed);
     if (c.hasChance) o += ",\"chance\":" + num(c.chance);
     if (!c.params.empty() || c.hasLegato) {
@@ -351,7 +353,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     else {
       std::function<std::string(const Atom&)> token = [&](const Atom& a) -> std::string {
         std::string atom;
-        if (a.kind == Atom::Note) atom = "{\"kind\":\"note\",\"value\":" + num(a.value) + ",\"alter\":" + std::to_string(a.alter) + (a.pitched ? ",\"pitched\":true" : "") + "}";
+        if (a.kind == Atom::Note) atom = "{\"kind\":\"note\",\"value\":" + num(a.value) + ",\"alter\":" + std::to_string(a.alter) + (a.pitched ? ",\"pitched\":true" : "") + (a.mode ? ",\"mode\":true" : "") + "}";
         else if (a.kind == Atom::Rest) atom = "{\"kind\":\"rest\"}";
         else if (a.kind == Atom::Seq) {
           std::string ls;
@@ -420,7 +422,8 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
       } else if (c.scan) {
         std::string st;
         for (double x : c.scanSteps) st += (st.empty() ? "" : ",") + num(x);
-        o += ",\"braid\":{\"kind\":\"scan\",\"steps\":[" + st + "]" + (c.hasScanMode ? ",\"mode\":" + ref(c.scanMode) : std::string()) + "}";
+        o += ",\"braid\":{\"kind\":\"scan\",\"steps\":[" + st + "]" + (c.hasScanMode ? ",\"mode\":" + ref(c.scanMode) : std::string()) +
+             (c.hasEvenPhase ? ",\"even\":{\"k\":" + std::to_string(c.evenK) + ",\"n\":" + std::to_string(c.evenN) + ",\"phase\":" + ref(c.evenPhase) + "}" : std::string()) + "}";
       } else o += ",\"braid\":{\"kind\":\"list\",\"tokens\":[" + t + "]" + (c.perBeat ? ",\"perBeat\":" + num(c.perBeat) : "") + signature(c) +
                  (c.figure.empty() ? "" : ",\"figure\":{\"kind\":" + quote(c.figure) + ",\"laps\":" + std::to_string(c.figureLaps) + "}") + "}";
     }

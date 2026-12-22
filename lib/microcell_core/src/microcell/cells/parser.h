@@ -211,6 +211,7 @@ struct Atom {
   std::vector<int> alters;
   std::vector<bool> pitchedNotes;
   int repeat = 1, elongate = 1;
+  bool mode = false;  // Note: a mode's name (`ionian`), its value its phase of the diatonic (modes.ts MODE_WORDS)
   int subdivide = 1;  // `x*n`: a ratchet, n laps of what it holds in its one step (Strudel's fast)
   // Seq (subseq.ts): `[a b]` its steps squeezed into its one, stacked with commas (`[0 2, 4]`), `<a b>` one a lap
   // (`alt`), `x/n` slowed over n laps, `x(k,n,r)` struck by a euclid; a step under /n or (k,n,r) alone held in one
@@ -318,6 +319,17 @@ struct Cell {
   std::vector<double> scanSteps;
   bool hasScanMode = false;  // scale(&mode, …): the steps the mode the cell holds, the planner's (declare.ts modes)
   Ref scanMode;
+  // scale(even(k, n, &p), …): even's phase the number a cell holds, the planner's (its steps at phase 0 until then)
+  bool hasEvenPhase = false;
+  int evenK = 0, evenN = 0;
+  Ref evenPhase;
+  // fill(fragment, name, &clock) (decision 085): a plugin-fragment's code writes its braid, lap by lap where the fill
+  // has a lap; its braid as written is its first
+  struct Fill {
+    std::string fragment, name, clock;
+  };
+  bool hasFill = false;
+  Fill fill;
   bool hasShift = false;
   double shift = 0;
   bool hasLegato = false;  // legato=: on a line, the share of its written length each note sounds (#94)
@@ -1526,6 +1538,34 @@ class Parser {
     c.frees.push_back(f);
   }
 
+  // fill(fragment, name, &clock) at the head of a braid (decision 085, plugin-wire.md): a marker, the braid after it its
+  // first answer as written
+  void fillOf(Cell& c) {
+    if (!c.blank || c.hasFill) { fail("fill(…) heads its braid"); return; }
+    i_ += 2;
+    auto word = [&](std::string* out) {
+      const At* a = peek();
+      if (!a || !(a->t->kind == Token::Word || a->t->kind == Token::PoolWord || a->t->kind == Token::Name)) return false;
+      // (a name of several tokens written together, `five_to_twelve`)
+      *out = a->spelled;
+      i_++;
+      while (peek() && touching(&line_->tokens[i_ - 1], peek()) && !isMark(peek(), ",") && !isMark(peek(), ")")) out->append(peek()->spelled), i_++;
+      return true;
+    };
+    if (!word(&c.fill.fragment) || !isMark(peek(), ",")) { fail("fill(fragment, name, &clock)"); return; }
+    i_++;
+    if (!word(&c.fill.name)) { fail("fill(fragment, name, &clock)"); return; }
+    if (isMark(peek(), ",")) {
+      i_++;
+      Ref r;
+      if (!ref(&r)) return;
+      c.fill.clock = r.name;
+    }
+    if (!isMark(peek(), ")")) { fail("')' to close fill(…)"); return; }
+    i_++;
+    c.hasFill = true;
+  }
+
   void step(Cell& c) {
     const At* a = peek();
     if (c.scan) { fail("more in a braid after its scale(…) or even(…) is not read yet"); return; }
@@ -1564,6 +1604,7 @@ class Parser {
         return;
       }
       if (a->spelled == "free") return freeBraid(c);
+      if (a->spelled == "fill") return fillOf(c);
       if (among(a->spelled, {"white", "pink", "brown"})) return noise(c);
       if (a->spelled == "euclid") return euclidOf(c);
       if (among(a->spelled, {"up", "down", "updown", "played", "pick", "figure"})) return figure(c);
@@ -1771,9 +1812,9 @@ class Parser {
     double v;
     if (number(&v)) {
       at->kind = Atom::Note;
-      // (in a grid of ratios, `9/8`: a fraction, its value 1.125)
+      // (`9/8`, a number's own n/d: a fraction, its value 1.125, scanner.ts num; `[0]/2` slows)
       double d;
-      if (fractions_ && isMark(peek(), "/") && touching(&line_->tokens[i_ - 1], peek()) && isNumber(peek(1)) && touching(peek(), peek(1))) {
+      if (isMark(peek(), "/") && touching(&line_->tokens[i_ - 1], peek()) && isNumber(peek(1)) && touching(peek(), peek(1))) {
         i_++;
         number(&d);
         if (d == 0) { fail("a fraction n/d: d not 0"); return false; }
@@ -1801,6 +1842,19 @@ class Parser {
     if (a->t->kind == Token::Name || (a->t->kind == Token::Char && a->spelled == "&")) return cellStep(at);
     if (isMark(a, "[")) return bracket(at);
     if (isMark(a, "<")) return sequence(at, ">");
+    // a mode's name, its phase of the diatonic (braid.ts MODE_WORD, modes.ts MODE_WORDS)
+    if (a->t->kind == Token::Word || a->t->kind == Token::PoolWord) {
+      static const std::pair<const char*, int> MODE_WORDS[] = {{"locrian", 0}, {"phrygian", 1}, {"aeolian", 2}, {"minor", 2}, {"dorian", 3},
+                                                              {"mixolydian", 4}, {"ionian", 5}, {"major", 5}, {"lydian", 6}};
+      for (const auto& [w, v] : MODE_WORDS)
+        if (a->spelled == w) {
+          i_++;
+          at->kind = Atom::Note;
+          at->value = v;
+          at->mode = true;
+          return true;
+        }
+    }
     // a note by name, a pitch: C, F#, Bb3 (its octave 4 left out)
     double pitch;
     if (noteName(&pitch)) {
@@ -2448,6 +2502,15 @@ class Parser {
     if (byCell) {
       if (!ref(&c.scanMode)) return;
       c.hasScanMode = true;
+    } else if (isWord(peek(), "even") && peek(2) && isNumber(peek(2)) && isMark(peek(3), ",") && peek(4) && isNumber(peek(4)) && isMark(peek(5), ",") &&
+               peek(6) && peek(6)->t->kind == Token::Name) {
+      // (even(k, n, &p): its phase a cell's number, read where the piece is laid)
+      k = static_cast<int>(peek(2)->t->value), n = static_cast<int>(peek(4)->t->value), phase = 0;
+      i_ += 6;
+      if (!ref(&c.evenPhase)) return;
+      if (!isMark(peek(), ")") || !(k >= 1 && k <= n)) { fail("even(k, n, &p): 1 ≤ k ≤ n, then ')'"); return; }
+      i_++;
+      c.hasEvenPhase = true, c.evenK = k, c.evenN = n;
     } else if (!even(&k, &n, &phase)) return;
     Cell key;
     key.name = "key:\xCE\xBB" + std::to_string(line_->number) + "_" + std::to_string(column);
