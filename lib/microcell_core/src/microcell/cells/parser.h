@@ -259,6 +259,8 @@ struct Cell {
   int playTranspose = 0, playDegree = 0;  // play=&tune^$n, ^n: a gate's part moved (decision 058)
   bool hasStyle = false;  // style=&x: a style cell (map=style) its slots read, held (styles.ts readStyles)
   Ref style;
+  bool hasStyleRange = false;  // style=&a..&b * &curve: between two styles, where the curve is (styles.ts range)
+  Ref styleTo, styleCurve;
   std::string map;  // "" none, "adsr", "style", "lin", "amp", "sample", …
   bool hasSeed = false;
   long seed = 0;
@@ -322,6 +324,7 @@ struct Cell {
   double legato = 1;
   bool hasStride = false;  // stride=: how far each of its steps turns it (a turning table; cells: 1)
   double stride = 1;
+  double helix = 0;  // helix=span (decision 113): its values span higher each lap of its braid (a waveform's: the saw)
   bool hasTonic = false;
   Ref tonic;
   int midiPort = 0, midiChannel = 0;
@@ -781,7 +784,23 @@ class Parser {
         }
         if (among(key, {"sync", "harm", "bite", "mood"})) {
           double v;
-          if (!number(&v)) { fail(key + "= a moving axis is profile 2"); return; }
+          // (an axis left to the performer, free(.3, 0..1); moved round it by cells, `± free(.35, 0..0.5) * &walk`: the
+          // range its reach either side, read where it is used, styles.ts)
+          const size_t had = c.frees.size();
+          if (!freeNumber("param", key, false, true, &v) && !number(&v)) { if (ok()) fail(key + "= a number or free(…)"); return; }
+          if (!ok()) return;
+          if (isMark(peek(), "±")) {
+            if (c.frees.size() > had) c.frees.back().played = false;
+            i_++;
+            double r;
+            if (!freeNumber("param", key + " reach", false, false, &r) && !number(&r)) { if (ok()) fail(key + "=… ± a reach"); return; }
+            ParamCell pc;
+            pc.hasRange = true, pc.lo = v - r, pc.hi = v + r;
+            factors(pc);
+            if (!ok() || pc.factors.empty()) { if (ok()) fail(key + "=… ± reach * &cell: moved by cells"); return; }
+            c.paramCells.emplace_back(key, pc);
+            v = pc.lo;
+          }
           axes.emplace_back(key, v);
           continue;
         }
@@ -869,7 +888,16 @@ class Parser {
       // (one style cell; a range of them, a mix by weight or a set is not read yet)
       if (!ref(&c.style)) { if (ok()) fail("style= takes a cell"); return; }
       const At* n = peek();
-      if (n && (n->spelled == "*" || n->spelled == "+" || n->spelled == "..")) { fail("style= a range or a mix of styles is not read yet"); return; }
+      if (n && n->spelled == ".." && touching(&line_->tokens[i_ - 1], n)) {
+        // (a range of two styles, moved by a curve: `&a..&b * &g`)
+        i_++;
+        if (!ref(&c.styleTo) || !isMark(peek(), "*")) { if (ok()) fail("style=&a..&b * &curve"); return; }
+        i_++;
+        if (!ref(&c.styleCurve)) { if (ok()) fail("style=&a..&b * &curve"); return; }
+        c.hasStyleRange = true;
+        n = peek();
+      }
+      if (n && (n->spelled == "*" || n->spelled == "+" || n->spelled == "..")) { fail("style= a mix of styles is not read yet"); return; }
       c.hasStyle = true;
       return;
     }
@@ -1026,6 +1054,16 @@ class Parser {
     }
     if (key == "seed") {
       double v;
+      if (peek() && peek()->t->kind == Token::Name) {
+        // (a seed read from a cell, decision 105: its constant where the piece is built, 0 as it is written)
+        Cell::Hole h;
+        h.from = peek()->col, h.to = peek()->col + static_cast<int>(peek()->spelled.size());
+        if (!ref(&h.ref) || !h.ref.slot.empty() || h.ref.moved()) { if (ok()) fail("seed=&n: a cell's name alone"); return; }
+        h.form = "seed=n", h.placeholder = 0;
+        c.holes.push_back(h);
+        c.hasSeed = true, c.seed = 0;
+        return;
+      }
       if (!freeNumber("param", "seed", true, false, &v) && !number(&v)) { if (ok()) fail("seed= takes a whole number"); return; }
       c.hasSeed = true;
       c.seed = static_cast<long>(v);
@@ -1061,7 +1099,13 @@ class Parser {
       c.hasBend = true;
       return;
     }
-    if (among(key, {"base", "show", "label", "helix", "chance", "size", "about",
+    if (key == "helix") {
+      double v;
+      if (!number(&v) || v == 0) { if (ok()) fail("helix= takes a number (a cell or free(…) isn't read yet)"); return; }
+      c.helix = v;
+      return;
+    }
+    if (among(key, {"base", "show", "label", "chance", "size", "about",
                     "bend", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 1 yet");
       return;
@@ -1495,6 +1539,26 @@ class Parser {
         int k, n, phase;
         if (!even(&k, &n, &phase)) return;
         evenSteps(k, n, phase, &c.scanSteps);
+        c.scan = true;
+        c.blank = false;
+        return;
+      }
+      if (a->spelled == "scan") {
+        // scan(2 1 2 2 1 2 2): a necklace of intervals written out (generators.ts scan), each `!n` repeated; the whole braid
+        if (!c.blank) { fail("scan(…) with more in its braid is not read yet"); return; }
+        i_ += 2;
+        while (ok() && i_ < end_ && !isMark(peek(), ")")) {
+          double v;
+          if (!number(&v) || !(v > 0)) { fail("scan(…): positive numbers, each !n repeated"); return; }
+          int times = 1;
+          if (isMark(peek(), "!") && isNumber(peek(1))) {
+            times = static_cast<int>(peek(1)->t->value);
+            i_ += 2;
+          }
+          for (int r = 0; r < std::max(1, times); r++) c.scanSteps.push_back(v);
+        }
+        if (!isMark(peek(), ")") || c.scanSteps.empty()) { fail("')' to close scan(…)"); return; }
+        i_++;
         c.scan = true;
         c.blank = false;
         return;

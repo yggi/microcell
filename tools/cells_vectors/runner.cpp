@@ -295,7 +295,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.playTranspose || c.playDegree)
       o += ",\"playMove\":{" + (c.playDegree ? "\"degree\":" + std::to_string(c.playDegree) : "") + (c.playDegree && c.playTranspose ? "," : "") +
            (c.playTranspose ? "\"transpose\":" + std::to_string(c.playTranspose) : "") + "}";
-    if (c.hasStyle) o += ",\"style\":{\"from\":{\"kind\":\"cell\",\"ref\":" + ref(c.style) + "}}";
+    if (c.hasStyle) o += ",\"style\":{\"from\":{\"kind\":\"cell\",\"ref\":" + ref(c.style) + "}" + (c.hasStyleRange ? ",\"to\":{\"kind\":\"cell\",\"ref\":" + ref(c.styleTo) + "},\"curve\":" + ref(c.styleCurve) : std::string()) + "}";
     if (!c.map.empty())
       o += ",\"map\":{\"kind\":" + quote(c.map) + (c.midiPort ? ",\"port\":" + std::to_string(c.midiPort) : "") +
            (c.midiChannel ? ",\"channel\":" + std::to_string(c.midiChannel) : "") + "}";
@@ -321,6 +321,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.laps) o += ",\"laps\":" + std::to_string(c.laps);
     if (c.hasShift) o += ",\"shift\":" + num(c.shift);
     if (c.hasStride) o += ",\"stride\":" + num(c.stride);
+    if (c.helix != 0) o += ",\"helix\":" + num(c.helix);
     if (c.hasTonic) o += ",\"tonic\":" + ref(c.tonic);
     if (c.hasSeed) o += ",\"seed\":" + std::to_string(c.seed);
     if (c.hasChance) o += ",\"chance\":" + num(c.chance);
@@ -475,9 +476,10 @@ std::string event(const mc::cells::plan::Note& n) {
     }
     o += ",\"legato\":{\"glide\":" + num(n.glide) + ",\"notes\":[" + r + "]}";
   }
-  if (!n.params.empty() || !n.moves.empty()) {
+  // (a note's moving parameters, and each instrument's it plays through)
+  auto paramsOf = [&](const std::vector<mc::cells::plan::EnvParam>& params, const std::vector<mc::cells::plan::PointParam>& moves) {
     std::string p;
-    for (const auto& e : n.params)
+    for (const auto& e : params)
       p += (p.empty() ? "" : ",") + quote(e.key) + ":{\"kind\":\"env\",\"from\":" + num(e.from) + ",\"peak\":" + num(e.peak) + "," + adsr(e.env) +
            (e.hasUnit ? ",\"unit\":{\"kind\":\"env\",\"from\":" + num(e.from) + ",\"peak\":" + num(e.unitPeak) + "," + adsr(e.env) + "}" : "") + "}";
     auto points = [&](const std::vector<mc::cells::plan::PointParam::Point>& ps) {
@@ -486,9 +488,17 @@ std::string event(const mc::cells::plan::Note& n) {
         pts += std::string(pts.empty() ? "" : ",") + "{\"at\":" + num(x.at) + ",\"value\":" + num(x.value) + (x.ramp ? ",\"ramp\":true" : "") + "}";
       return "{\"kind\":\"points\",\"points\":[" + pts + "]";
     };
-    for (const auto& m : n.moves)
+    for (const auto& m : moves)
       p += (p.empty() ? "" : ",") + quote(m.key) + ":" + points(m.points) + (m.unit.empty() ? "" : ",\"unit\":" + points(m.unit) + "}") + "}";
-    o += ",\"params\":{" + p + "}";
+    return "{" + p + "}";
+  };
+  if (!n.params.empty() || !n.moves.empty()) o += ",\"params\":" + paramsOf(n.params, n.moves);
+  if (!n.through.empty()) {
+    std::string t;
+    for (const auto& x : n.through)
+      t += std::string(t.empty() ? "" : ",") + "{\"instrument\":" + quote(x.instrument) +
+           (x.params.empty() && x.moves.empty() ? "" : ",\"params\":" + paramsOf(x.params, x.moves)) + "}";
+    o += ",\"through\":[" + t + "]";
   }
   if (!n.midi.empty()) {
     std::string m;
@@ -712,6 +722,12 @@ bool live(const std::string& id, const std::vector<mc::cells::Cell>& cells, Play
     all.render(qa, b.data(), br.data(), BLOCK, [](const Message&) {});
     for (long k = 0; k < BLOCK && first < 0; k++)
       if (a[f + k] != b[k] || ar[f + k] != br[k]) first = f + k;
+  }
+  // (a note dropped for a parameter the score had no key for is played wrong, never meant)
+  if (score.unkeyed() || whole.unkeyed()) {
+    tally.differ++;
+    std::printf("FAIL %s: %zu notes dropped live for a moving parameter the score had no key for\n", id.c_str(), std::max(score.unkeyed(), whole.unkeyed()));
+    return false;
   }
   // (and as cells' own player plays it, where run.sh had cells render the pieces: tools/cells_vectors/pieces.ts)
   if (const char* folder = std::getenv("CELLS_PIECES")) {
