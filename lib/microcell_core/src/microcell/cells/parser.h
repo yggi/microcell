@@ -1028,6 +1028,16 @@ class Parser {
       c.params.emplace_back("fm", Value{false, 0, r.name});
       return;
     }
+    if (key == "couple" || key == "excite") {
+      // a resonator's links (resonator.ts): the resonator it rings and is rung by, the mix whose sound drives it, by name
+      Ref r;
+      if (!ref(&r) || !r.slot.empty() || r.moved()) {
+        if (ok()) fail(key + "= takes a cell, " + key + "=&x");
+        return;
+      }
+      c.params.emplace_back(key, Value{false, 0, r.name});
+      return;
+    }
     if (key == "write" || key == "read") {
       // a tape (tape.md): what its write head records, by name; a read head plays it back, read= kept as cells keeps
       // it, play= of a read head
@@ -1131,7 +1141,7 @@ class Parser {
       return;
     }
     if (among(key, {"base", "show", "label", "chance", "size", "about",
-                    "bend", "couple", "excite", "trigger", "velocity", "gate"})) {
+                    "bend", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 1 yet");
       return;
     }
