@@ -290,6 +290,8 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.hasOn) o += ",\"on\":" + ref(c.on);
     if (c.each) o += ",\"each\":true";
     if (c.hasSnap) o += ",\"snap\":" + num(c.snap);
+    if (c.hasBend)
+      o += ",\"bend\":{\"level\":" + quote(c.bendLevel) + ",\"table\":" + ref(c.bendTable) + (c.hasBendDepth ? ",\"depth\":" + num(c.bendDepth) : "") + "}";
     if (!c.swing.empty()) {
       o += ",\"swing\":[";
       for (size_t k = 0; k < c.swing.size(); k++) o += std::string(k ? "," : "") + "{\"level\":" + quote(c.swing[k].level) + ",\"share\":" + num(c.swing[k].share) + "}";
@@ -458,7 +460,8 @@ std::string event(const mc::cells::plan::Note& n) {
   return canon(o + "}");
 }
 
-// Two canonical texts alike but for numbers a rounding apart (relative 1e-8: one unit in the 9th digit, at a tie).
+// Two canonical texts alike but for numbers a rounding apart (relative 1e-8: one unit in the 9th digit, at a tie; or
+// within 1e-9 of each other, where a value that is 0 in exact arithmetic is a float's residue, a vibrato's 1e-5 cents).
 bool sameWithin(const std::string& a, const std::string& b) {
   size_t i = 0, j = 0;
   auto isNum = [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '.' || c == 'e' || c == '+'; };
@@ -467,7 +470,7 @@ bool sameWithin(const std::string& a, const std::string& b) {
       char* ea;
       char* eb;
       const double x = std::strtod(a.c_str() + i, &ea), y = std::strtod(b.c_str() + j, &eb);
-      if (std::fabs(x - y) > 1e-8 * std::max(std::fabs(x), std::fabs(y))) return false;
+      if (std::fabs(x - y) > 1e-8 * std::max(std::fabs(x), std::fabs(y)) && std::fabs(x - y) > 1e-9) return false;
       i = static_cast<size_t>(ea - a.c_str()), j = static_cast<size_t>(eb - b.c_str());
       continue;
     }

@@ -217,6 +217,11 @@ struct Cell {
     double share = .5;
   };
   std::vector<SwingLevel> swing;
+  // bend= on a meter (decision 080, 081): its level by note value, the table of its nodes' lengths and their depth
+  bool hasBend = false, hasBendDepth = false;
+  std::string bendLevel;
+  Ref bendTable;
+  double bendDepth = 1;
   bool hasSnap = false;  // snap=n: a mix's notes onto its table's grid, nearest, down, up or off (#1219)
   double snap = 0;
   std::string figure;   // a figure over the chord in force (decision 120): up, down, updown, played, pick; its braid one step
@@ -928,6 +933,26 @@ class Parser {
     }
     if (key == "swing" && swingLevels(c)) return;
     if (!ok()) return;
+    if (key == "bend") {
+      // bend=4n:&rubato, bend=8n:&lean:.5, bend=8n:&lean:free(1, 0..2) (parser/cell.ts readBend); a depth moved by cells
+      // is not read yet
+      const std::string& t = line_->text;
+      const size_t col = peek() ? peek()->col : t.size(), n = levelAt(t, col);
+      if (!n) { fail("a level and a table after bend=, the lengths of its nodes: bend=4n:&rubato"); return; }
+      c.bendLevel = t.substr(col, n);
+      if (!skipTo(col + n + 1) || !ref(&c.bendTable) || !c.bendTable.slot.empty() || c.bendTable.moved()) {
+        if (ok()) fail("a table after bend=" + c.bendLevel + ":, the lengths of its nodes: bend=4n:&rubato");
+        return;
+      }
+      if (isMark(peek(), ":") && touching(&line_->tokens[i_ - 1], peek())) {
+        i_++;
+        double v;
+        if (!freeNumber("param", "depth", false, true, &v) && !number(&v)) { if (ok()) fail("bend=…: a depth written there or free(…); one moved by cells is not read yet"); return; }
+        c.hasBendDepth = true, c.bendDepth = v;
+      }
+      c.hasBend = true;
+      return;
+    }
     if (among(key, {"base", "show", "label", "helix", "chance", "size", "about",
                     "bend", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 1 yet");
