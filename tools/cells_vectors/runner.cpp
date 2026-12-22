@@ -254,7 +254,7 @@ std::string clock(const mc::cells::Step& st) {
 std::string expr(const mc::cells::Expr& e) {
   using mc::cells::Expr;
   if (e.kind == Expr::Num) return "{\"k\":\"num\",\"value\":" + num(e.value) + "}";
-  if (e.kind == Expr::Cellref) return "{\"k\":\"ref\",\"ref\":" + ref(e.ref) + "}";
+  if (e.kind == Expr::Cellref) return "{\"k\":\"ref\",\"ref\":" + ref(e.ref) + (e.hasLevel ? ",\"level\":" + num(e.level) : std::string()) + "}";
   std::string items;
   for (size_t i = 0; i < e.items.size(); i++) {
     const std::string x = expr(e.items[i]);
@@ -406,7 +406,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
       } else if (c.scan) {
         std::string st;
         for (double x : c.scanSteps) st += (st.empty() ? "" : ",") + num(x);
-        o += ",\"braid\":{\"kind\":\"scan\",\"steps\":[" + st + "]}";
+        o += ",\"braid\":{\"kind\":\"scan\",\"steps\":[" + st + "]" + (c.hasScanMode ? ",\"mode\":" + ref(c.scanMode) : std::string()) + "}";
       } else o += ",\"braid\":{\"kind\":\"list\",\"tokens\":[" + t + "]" + (c.perBeat ? ",\"perBeat\":" + num(c.perBeat) : "") +
                  (c.figure.empty() ? "" : ",\"figure\":{\"kind\":" + quote(c.figure) + ",\"laps\":" + std::to_string(c.figureLaps) + "}") + "}";
     }

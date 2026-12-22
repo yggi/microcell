@@ -178,6 +178,59 @@ class Planner {
       d->hasLegato = true, d->legato = v;
       cells_[c.name] = derived_.emplace("legato:" + c.name, std::move(d)).first->second.get();
     }
+    // (a table read turned, `over=&harm[>>]`: over a braid of stacks the next chord, tables.md; the reader made to read a
+    // copy of the table that reads so, by a name of its own)
+    for (const Cell& c : cells) {
+      if (!c.hasOver || !c.over.shift) continue;
+      const Cell* t = find(c.over.name);
+      if (!t) return fail("&" + c.over.name + " is no cell of this piece");
+      if (!stacks(*t)) return fail("over=&" + t->name + "[>>]: a table turned is read over a braid of stacks; another is not yet");
+      const std::string key = t->name + "[" + std::to_string(c.over.shift) + "]";
+      if (!cells_.count(key)) {
+        auto turned = std::make_unique<Cell>(*t);
+        turned->name = key;
+        turned->chordShift = c.over.shift;
+        cells_[key] = derived_.emplace(key, std::move(turned)).first->second.get();
+      }
+      auto r = std::make_unique<Cell>(*cells_[c.name]);
+      r->over.name = key;
+      r->over.shift = 0;
+      cells_[c.name] = derived_.emplace("over:" + c.name, std::move(r)).first->second.get();
+    }
+    // (a scale's mode read from a cell, scale(&mode, &tonic), declare.ts modes: its table, `0 2 3 5 7 8 11` or a scan
+    // alone, or a diatonic mode's phase, 0 the darkest to 6; one stepped or turned is refused)
+    for (const Cell& c : cells) {
+      if (!c.hasScanMode) continue;
+      const Cell* m = find(c.scanMode.name);
+      if (!m) return fail("&" + c.scanMode.name + " is no cell of this piece");
+      if (c.scanMode.moved() || m->hasStep) return fail("scale(&" + m->name + ", …): a mode stepped or turned is not laid yet");
+      std::vector<double> steps;
+      if (m->scan && !m->hasScanMode) {
+        double sum = 0;
+        bool good = true;
+        for (double x : m->scanSteps) good = good && x > 0, sum += x;
+        if (good && sum == 12) steps = m->scanSteps;
+      } else if (m->braid.size() >= 2) {
+        std::vector<double> v;
+        for (const Atom& a : m->braid) {
+          if (a.kind != Atom::Note || a.pitched || a.repeat != 1 || a.subdivide != 1 || a.elongate != 1) { v.clear(); break; }
+          v.push_back(a.value + a.alter);
+        }
+        bool good = !v.empty() && v[0] == 0;
+        for (size_t i = 0; good && i < v.size(); i++) good = v[i] == std::floor(v[i]) && v[i] < 12 && (i == 0 || v[i] > v[i - 1]);
+        if (good)
+          for (size_t i = 0; i < v.size(); i++) steps.push_back((i + 1 < v.size() ? v[i + 1] : 12) - v[i]);
+      } else if (m->braid.size() == 1) {
+        const Atom& a = m->braid[0];
+        if (a.kind == Atom::Note && !a.pitched && !a.alter && a.repeat == 1 && a.subdivide == 1 && a.value == std::floor(a.value) && a.value >= 0 && a.value <= 6)
+          Parser::evenOf(7, 12, static_cast<int>(a.value), &steps);
+      }
+      if (steps.empty()) return fail("&" + m->name + " holds a scale's mode: a mode's table or its phase is laid; a name is not yet");
+      auto e = std::make_unique<Cell>(*cells_[c.name]);
+      e->hasScanMode = false;
+      e->scanSteps = steps;
+      cells_[c.name] = derived_.emplace("mode:" + c.name, std::move(e)).first->second.get();
+    }
     // (a generator whose numbers are read from cells, filled as the piece is built, declare.ts meters: a cell of one
     // number, or one stepped each time the line comes round, the call filled with its entry each lap and the line the
     // alternation of the laps, <[lap 0] [lap 1] …>@n, over the least common multiple of the moving cells' lengths)
@@ -1108,7 +1161,8 @@ class Planner {
   // Does a line strike voices by name (a line of voices, `&beat &bd ~ &sd`)?
   bool strikes(const Cell& line) {
     Line l;
-    if (!flatten(line, l, 1, 0)) return false;
+    // (its steps drawn by chance or not, `&hh?`: whether it strikes a voice)
+    if (!flatten(line, l, 1, 0, true)) return false;
     for (const Step& x : l.steps)
       if (x.voice) return true;
     return false;
@@ -1953,7 +2007,7 @@ class Planner {
           s.sum = &a->terms[0];
           l.steps.push_back(s);
         } else if (a->kind == Atom::Mix) {
-          // [&bd, &sd]: voices struck together
+          // [&bd, &sd]: voices struck together, each at its own gain (`&hh:0:.3`)
           if (degree || up || mul != 1) return false;
           for (const Expr& e : a->terms) {
             const Cell* v = e.kind == Expr::Cellref ? find(e.ref.name) : nullptr;
@@ -1962,7 +2016,7 @@ class Planner {
             s.at = l.length;
             s.len = a->elongate;
             s.voice = v;
-            s.level = level;
+            s.level = level * (e.hasLevel ? e.level : 1);
             l.steps.push_back(s);
           }
         } else return false;
@@ -2101,7 +2155,7 @@ class Planner {
         for (const Step& x : l.steps)
           if (!x.rest) out->push_back(x);
         *struck = since == struckAt_.end() ? 0 : since->second;
-        return true;
+        return turnChord(t, 1, 0, out);
       }
     }
     double s;
@@ -2116,14 +2170,45 @@ class Planner {
         best = std::max(best, a);
       }
     if (best == -INFINITY) return true;
-    const double lapOf = std::floor(best / l.length + TIME_SLACK), in = best - lapOf * l.length;
+    const double lapOf = std::floor(best / l.length + TIME_SLACK);
+    double in = best - lapOf * l.length;
+    // (turned, `over=&harm[>>n]`: the chord struck n after it, past the lap's last the first a lap up)
+    int laps = 0;
+    if (t.chordShift) {
+      // (turned by its units, the braid's entries as written, `[0,2,4,6]!2` one: helix.ts rotated, struckTurn)
+      std::vector<double> starts;
+      double w = 0;
+      for (const Atom& a : t.braid) {
+        if ((a.kind != Atom::Chord && a.kind != Atom::Note) || a.subdivide != 1)
+          return *why = "&" + t.name + " turned: a braid of stacks, each a chord", false;
+        starts.push_back(w);
+        w += a.repeat * a.elongate;
+      }
+      if (std::fabs(w - l.length) >= TIME_SLACK) return *why = "&" + t.name + " turned: its steps as its entries", false;
+      const int n = static_cast<int>(starts.size());
+      int i = n - 1;
+      while (i > 0 && starts[i] > in + TIME_SLACK) i--;
+      const int to = i + t.chordShift, j = ((to % n) + n) % n;
+      laps = (to - j) / n;
+      in = starts[j];
+    }
     for (const Step& x : l.steps)
       if (!x.rest && std::fabs(x.at - in) < TIME_SLACK) out->push_back(x);
+    if (laps) turnChord(t, 0, laps, out);
     // (when it was struck, where its clock is one stretch: what a figure counts from; NaN elsewhere)
     *struck = NAN;
     if (ck->size() == 1) *struck = (*ck)[0].t0 + (std::max(0.0, best) - (*ck)[0].s0) / (*ck)[0].rate;
     // (a harmony struck anew at a load: none of its steps before then counts, series.ts figureIndex, #1222)
     if (since != struckAt_.end() && !std::isnan(*struck)) *struck = std::max(*struck, since->second);
+    return true;
+  }
+  // A chord read turned, its notes so many laps up (a one-chord harmony: each turn a lap): of its table below, else octaves.
+  bool turnChord(const Cell& t, int perTurn, int laps, std::vector<Step>* chord) const {
+    laps += perTurn * t.chordShift;
+    if (!laps) return true;
+    const Cell* below = t.hasOver ? find(t.over.name) : nullptr;
+    const double lap = below ? periodOf(*below) : 12;
+    for (Step& x : *chord) x.value += laps * lap;
     return true;
   }
   // Does a braid of stacks rest at `at` (helix.ts restsAt)?
@@ -2314,8 +2399,9 @@ class Planner {
     if (e.kind == Expr::Cellref) {
       const Cell* c = find(e.ref, false);
       if (!c) return false;
-      if (c->map == "amp" || isMix(*c)) return levelAt(*c, t, v, depth + 1);
-      return valueAt(*c, t, v, depth + 1);
+      const bool got = c->map == "amp" || isMix(*c) ? levelAt(*c, t, v, depth + 1) : valueAt(*c, t, v, depth + 1);
+      if (got && e.hasLevel) *v *= e.level;
+      return got;
     }
     double acc = e.kind == Expr::Prod ? 1 : 0;
     for (size_t i = 0; i < e.items.size(); i++) {
@@ -2635,9 +2721,11 @@ class Planner {
         n.voice = voice->name;
         n.hasValue = true;
         if (picked || t.ampLed) {
+          if (voice->hasPitch) return void(unlaid("&" + voice->name + ": pitch= on a voice picked or led by a level is not laid yet"));
           n.value = s.value + s.alter;
           n.freq = baseFreq(*voice);
         } else if (s.voice) {
+          if (voice->hasPitch) return void(unlaid("&" + voice->name + ": pitch= on a hit is not laid yet"));
           n.value = t.kit.count(s.voice->name) ? t.kit.at(s.voice->name) : 0;
           n.freq = baseFreq(*voice);
         } else {
@@ -2652,9 +2740,16 @@ class Planner {
             if (!t.mods.empty() || t.offset != 0) return void(unlaid("&" + t.lock->name + ": a pitch sum through a scale lock is not read yet"));
             if (!snapTo(*t.lock, semis, at, &semis, &why)) return void(unlaid(why));
           }
+          // (the voice's own pitch stream, `pitch=&vibrato`, a ramp: a term of the sum, outputs.ts; another is refused)
+          std::vector<Mod> mods = t.mods;
+          if (voice->hasPitch) {
+            const Cell* pc = find(voice->pitch.name);
+            if (!pc || pc->map != "lin" || voice->pitch.moved()) return void(unlaid("&" + voice->name + ": pitch= a ramp is laid; &" + voice->pitch.name + " is not yet"));
+            mods.push_back({pc, 1});
+          }
           // (a ramped term, a vibrato: its series over the note, which ramps the whole sum to each of its points)
           std::vector<std::vector<Pt>> ramps;
-          for (const Mod& m : t.mods) {
+          for (const Mod& m : mods) {
             if (m.first->map != "lin") continue;
             const Line* ml = lineOf(*m.first);
             ramps.emplace_back();
@@ -2663,8 +2758,8 @@ class Planner {
           }
           auto sumAt = [&](double time, double* total) {
             *total = 0;
-            for (size_t k = 0; k < t.mods.size(); k++) {
-              const Mod& m = t.mods[k];
+            for (size_t k = 0; k < mods.size(); k++) {
+              const Mod& m = mods[k];
               if (m.first->map == "lin") continue;
               double v;
               if (!modAt(m, time, &v, picks ? (*picks)[k] : -1)) return false;
@@ -2675,9 +2770,9 @@ class Planner {
           };
           double start;
           if (!sumAt(at, &start)) return;
-          if (!t.mods.empty()) {
+          if (!mods.empty()) {
             std::vector<double> times;
-            for (const Mod& m : t.mods)
+            for (const Mod& m : mods)
               if (m.first->map != "lin") modChanges(m, at, at + n.dur, &times);
             for (const auto& r : ramps)
               for (size_t k = 1; k < r.size(); k++) times.push_back(r[k].at);

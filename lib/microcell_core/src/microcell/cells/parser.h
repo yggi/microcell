@@ -155,6 +155,8 @@ struct Expr {
   Kind kind = Num;
   double value = 0;
   Ref ref;
+  bool hasLevel = false;  // Cellref: a hit's own gain, `[&bd, &hh:0:.3]`
+  double level = 1;
   std::vector<Expr> items;
   std::vector<int> signs;  // Sum: each item's, 1 or -1
 };
@@ -279,11 +281,14 @@ struct Cell {
   // intervals (scale(…): its braid a scan), a key's shift and tonic (the unnamed key a scale declares), a MIDI card's
   // port and channel (`map=midi(10)`)
   bool hasOver = false;
+  int chordShift = 0;  // (a braid of stacks read turned, `over=&harm[>>]`: the chord so many after the one in force; the planner's)
   Ref over;
   int laps = 0;
   double perBeat = 0;
   bool scan = false;
   std::vector<double> scanSteps;
+  bool hasScanMode = false;  // scale(&mode, …): the steps the mode the cell holds, the planner's (declare.ts modes)
+  Ref scanMode;
   bool hasShift = false;
   double shift = 0;
   bool hasLegato = false;  // legato=: on a line, the share of its written length each note sounds (#94)
@@ -341,6 +346,8 @@ class Parser {
  public:
   // euclid(k, n, r)'s steps, for a call the planner fills (declare.ts meters)
   static void euclid(int k, int n, int r, std::vector<Atom>* out) { euclidSteps(k, n, r, out); }
+  // even(k, n, p)'s intervals, for a mode the planner reads from a cell (declare.ts modes)
+  static void evenOf(int k, int n, int phase, std::vector<double>* steps) { evenSteps(k, n, phase, steps); }
   // Parses every line of `b` into `cells` (each line's cell, then its unnamed cells). False and `error()` where a line
   // holds a form this parser doesn't read.
   bool parse(const bytecode::Bytecode& b) {
@@ -874,7 +881,8 @@ class Parser {
       return;
     }
     if (key == "over") {
-      if (!ref(&c.over) || !c.over.slot.empty()) { if (ok()) fail("over= takes a cell (over=scale(…) isn't read yet)"); return; }
+      if (!ref(&c.over, true) || !c.over.slot.empty()) { if (ok()) fail("over= takes a cell (over=scale(…) isn't read yet)"); return; }
+      if (c.over.pick.kind != Pick::None) { fail("over=&" + c.over.name + "[…]: a table picked is not read yet; turned, [>>], is"); return; }
       c.hasOver = true;
       return;
     }
@@ -1947,7 +1955,19 @@ class Parser {
     const At* a = peek();
     if (a && (a->t->kind == Token::Name || (a->t->kind == Token::Char && a->spelled == "&"))) {
       e->kind = Expr::Cellref;
-      return ref(&e->ref, true);
+      if (!ref(&e->ref, true)) return false;
+      // (a hit's fields, `&hh:0:.3`: its gain, as in a braid; mix.ts parseExpr reads them on a term's cell)
+      if (isMark(peek(), ":") && touching(&line_->tokens[i_ - 1], peek())) {
+        i_++;
+        double n;
+        if (!number(&n) || n != 0) { fail("a hit is &" + e->ref.name + ":0:gain, its number 0"); return false; }
+        if (isMark(peek(), ":") && touching(&line_->tokens[i_ - 1], peek())) {
+          i_++;
+          if (!number(&e->level)) { fail("a hit's gain: a number, &" + e->ref.name + ":0:.3"); return false; }
+          e->hasLevel = true;
+        }
+      }
+      return true;
     }
     if (number(&e->value)) {
       e->kind = Expr::Num;
@@ -2129,9 +2149,14 @@ class Parser {
     const At* open = peek();
     const int column = open->col;
     i_ += 2;
-    if (!isWord(peek(), "even") || !isMark(peek(1), "(")) { fail("scale(even(k, n, p), tonic) is read; a scale by name or scan(…) is not yet"); return; }
-    int k, n, phase;
-    if (!even(&k, &n, &phase)) return;
+    // (a mode read from a cell, scale(&mode, &tonic): major's steps until the planner reads the cell, declare.ts modes)
+    const bool byCell = peek() && peek()->t->kind == Token::Name;
+    if (!byCell && (!isWord(peek(), "even") || !isMark(peek(1), "("))) { fail("scale(even(k, n, p), tonic) and scale(&mode, tonic) are read; a scale by name or scan(…) is not yet"); return; }
+    int k = 7, n = 12, phase = 5;
+    if (byCell) {
+      if (!ref(&c.scanMode)) return;
+      c.hasScanMode = true;
+    } else if (!even(&k, &n, &phase)) return;
     Cell key;
     key.name = "key:\xCE\xBB" + std::to_string(line_->number) + "_" + std::to_string(column);
     key.isLambda = true;
