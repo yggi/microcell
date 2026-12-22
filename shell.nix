@@ -14,6 +14,7 @@ in
     python3Packages.pip
     python3Packages.virtualenv
     git
+    gh
     curl
     nodejs_22
     esptool
