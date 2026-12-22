@@ -147,6 +147,7 @@ While a probe or the hardware test runs, the pins play nothing.
 - `probe parts`: four instruments at once, from one with 2 keys to four with 3 keys each, and the memory they leave.
 - `probe notes`: the instrument playing, from silence to 32 keys held, and 8 with every touch pin read beside them. Its last column, `fit`, is how many keys like these half a core holds, the bench's measure; the row where underruns start is how many really play. `key us` is the dearest key's start.
 - `probe seeds`: every instrument with 8 keys held (a kit: each of its drums once).
+- `ways`: every free pin read by touch, charge time and resistance in turn, at four lengths of the touch reading, beside how it is read today. Hands off for its 10 s. It passes where a round of the seven takes 4 ms at most and no pin's count wanders more than today; only then can the three be joined into one reading.
 - `probe sine`: the same for 0, 1, 4 and 8 sine voices.
 - `instrument [N|NAME|list]`, `knob N PERCENT`, `keys N`, `engine cells|sine`: what plays; `instrument` alone also says how long it took to build and where its memory went.
 - `chord N`, `note N`, `volume`, `gain`, `pin`, `log`; `scan on|off` has the pins read while a probe runs, to see what that costs.
@@ -168,6 +169,7 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/slots.h` | the slots: their files, and what a host asks of them (the library's `cells/library.h`) |
 | `src/sensing.h` | the free pins read, their way and range found, on a task of its own |
 | `src/pins.h` | what a pin's touch plays, here and on a computer; pure |
+| `src/ways.h` | the console's `ways` |
 | `src/instruments.h` | the built-in instruments' bytecode, generated |
 | `src/checks.h`, `src/hardware_test.h` | the checks' verdicts (pure), and the measuring |
 | `src/main.cpp` | the tasks, MIDI, the console, the LED, the button |

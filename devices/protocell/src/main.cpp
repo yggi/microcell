@@ -37,6 +37,7 @@
 #include "loader.h"
 #include "sensing.h"
 #include "slots.h"
+#include "ways.h"
 
 using namespace protocell;
 
@@ -728,6 +729,11 @@ static void addCommands() {
     if (i < 0) return;
     if (sensing::learning >= 0) return console.printf("pin %u is being learned", board::PADS[sensing::learning]);
     setControl(N_PINS_LEARN, static_cast<float>(i + 1));
+  });
+  console.add("ways", "", "every pin read all three ways in turn, beside how it is read today: hands off, 10 s", [](const mc::rt::Console::Args&) {
+    if (meterBusy()) return;
+    if (!sensing::hold()) return console.printf("ways: the pins are still being read");
+    ways::measure(console);  // (the loop lets go of the pins as it goes on)
   });
   console.add("scan", "on|off", "reads the free pins while a probe runs, for their cost", [](const mc::rt::Console::Args& a) { scanning = a.is(1, "on"); });
   console.add("log", "", "what the firmware logged since the start", [](const mc::rt::Console::Args&) {

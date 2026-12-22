@@ -203,6 +203,26 @@ void test_steady_verdicts() {
   TEST_ASSERT_TRUE(checks::steady(s, 48000, 64).verdict == Verdict::Fail);
 }
 
+static void test_ways_verdicts() {
+  using namespace protocell::checks;
+  Wander w;
+  for (const float v : {99.f, 101.f, 99.f, 101.f, 101.f}) w.add(v);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 100.2f, static_cast<float>(w.mean()));
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 1.0933f, static_cast<float>(w.percent()));
+  TEST_ASSERT_EQUAL_UINT32(4, w.fresh());
+  const auto pin = [](float middle, float swing) {
+    Wander p;
+    for (int i = 0; i < 100; ++i) p.add(middle + (i % 2 ? swing : -swing));
+    return p;
+  };
+  const Wander today[] = {pin(15000, 15), pin(15000, 0)};
+  const Wander same[] = {pin(3000, 2), pin(3000, 0)}, noisier[] = {pin(3000, 9), pin(3000, 0)}, dead[] = {pin(3000, 2), pin(0, 0)}, full[] = {pin(3000, 2), pin(4194303, 0)};
+  TEST_ASSERT_TRUE(ways(3900, today, same, 2).verdict == Verdict::Pass);
+  TEST_ASSERT_TRUE(ways(4100, today, same, 2).verdict == Verdict::Fail);
+  TEST_ASSERT_TRUE(ways(3900, today, noisier, 2).verdict == Verdict::Fail);
+  TEST_ASSERT_TRUE(ways(3900, today, dead, 2).verdict == Verdict::Fail);
+  TEST_ASSERT_TRUE(ways(3900, today, full, 2).verdict == Verdict::Fail);
+}
 void test_memory_verdicts() {
   TEST_ASSERT_TRUE(checks::memory(4 << 20, (2 << 20) - 2048, board::FLASH_BYTES, board::PSRAM_BYTES).verdict == Verdict::Pass);
   TEST_ASSERT_TRUE(checks::memory(4 << 20, 0, board::FLASH_BYTES, board::PSRAM_BYTES).verdict == Verdict::Fail);
@@ -448,6 +468,7 @@ int main() {
   RUN_TEST(test_loop_verdicts);
   RUN_TEST(test_touch_verdicts);
   RUN_TEST(test_steady_verdicts);
+  RUN_TEST(test_ways_verdicts);
   RUN_TEST(test_memory_verdicts);
   RUN_TEST(test_every_touch_of_the_boards_runs_is_a_note);
   RUN_TEST(test_a_pin_as_a_controller_and_changed_while_held);
