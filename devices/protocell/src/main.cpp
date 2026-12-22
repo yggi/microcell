@@ -1,7 +1,8 @@
 // protocell: microcell's reference device for sound engines and cells, an ESP32-S3-Zero with a MAX98357A amplifier.
 //
 //   Core 1: the audio task alone (audio.h). Nothing else is ever placed there: a task that names no core gets core 0.
-//   Core 0: the midi task (every millisecond, the only one that writes to the engines), then Arduino's loop: SysEx
+//   Core 0: the midi task (every millisecond, the only one that writes to the engines), the free pins' (sensing.h,
+//   every four), then Arduino's loop: SysEx
 //   replies, the console, the LED, the button, what is kept in NVS; the hardware test while it runs, and the loader
 //   (loader.h) while it builds an instrument.
 //
@@ -32,6 +33,7 @@
 #include "controls.h"
 #include "hardware_test.h"
 #include "loader.h"
+#include "sensing.h"
 #include "slots.h"
 
 using namespace protocell;
@@ -92,7 +94,7 @@ static void silence() { inject(mc::MidiMsg::cc(1, 120, 0)); }
 // The control host: a control's value, by its index in the table. Set from the midi task or the loop.
 // ============================================================================
 static std::atomic<float> volume{0.7f};
-static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, instrument{0}, keysAtOnce{8};
+static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, instrument{0}, keysAtOnce{8}, pinsTo{TO_ENGINE};
 static std::atomic<uint32_t> dirtyAtMs{0};  // something kept in NVS changed: saved 2 s after the last change
 
 class Host : public mc::ControlHost {
@@ -105,7 +107,14 @@ public:
       case N_MGMT_CHANNEL: return management();
       case N_INSTRUMENT: return instrument;
       case N_KEYS: return keysAtOnce;
-      default: return isKnob(controlTable.at(i)) ? audio::cells.knob(controlTable.at(i).nrpn - N_KNOB) : 0;
+      case N_PINS_TO: return pinsTo;
+      case N_PINS_LEARN: return static_cast<float>(sensing::learning + 1);
+      default:
+        if (const int p = pinOf(controlTable.at(i)); p >= 0) {
+          const sensing::Pin& pin = sensing::pins[p / 3];
+          return p % 3 == 0 ? pin.plays : p % 3 == 1 ? pin.number : pin.way;
+        }
+        return isKnob(controlTable.at(i)) ? audio::cells.knob(controlTable.at(i).nrpn - N_KNOB) : 0;
     }
   }
   void set(uint16_t i, float v) override {
@@ -125,8 +134,20 @@ public:
       case N_PANIC:
         if (v >= 0.5f) silence();
         break;
+      case N_PINS_TO: pinsTo = static_cast<uint8_t>(v); break;
+      case N_PINS_LEARN:
+        if (sensing::learning < 0 && sensing::wanted == sensing::PLAYING) sensing::learning = static_cast<int>(v) - 1;
+        return;
       default:
-        if (isKnob(c)) audio::cells.turn(c.nrpn - N_KNOB, v);
+        if (isKnob(c)) return audio::cells.turn(c.nrpn - N_KNOB, v);
+        if (const int p = pinOf(c); p >= 0) {
+          sensing::Pin& pin = sensing::pins[p / 3];
+          const uint8_t n = static_cast<uint8_t>(v);
+          if (p % 3 == 0) pin.plays = n;
+          else if (p % 3 == 1) pin.number = n;
+          else pin.setWay(n);
+          break;
+        }
         return;
     }
     if (c.flags & mc::CTL_PERSIST) dirtyAtMs = millis() | 1;
@@ -150,6 +171,8 @@ public:
 
 private:
   static bool isKnob(const mc::Control& c) { return c.nrpn >= N_KNOB && c.nrpn < N_KNOB + KNOBS; }
+  // A free pin's control: three times the pin's place, and which of its three; else -1
+  static int pinOf(const mc::Control& c) { return c.nrpn >= N_PIN && c.nrpn < N_PIN + 3 * board::PAD_COUNT ? c.nrpn - N_PIN : -1; }
   static uint8_t management();
   static void setManagement(uint8_t ch);
 };
@@ -181,6 +204,9 @@ static void saveState() {
   s.key = tableKey();
   for (uint16_t i = 0; i < CONTROL_COUNT; ++i) s.v[i] = host.get(i);
   store.putBytes("state", &s, sizeof(s));
+  sensing::Kept k[board::PAD_COUNT];
+  sensing::keep(k);
+  store.putBytes("pins", k, sizeof(k));
 }
 
 static void loadState() {
@@ -190,6 +216,8 @@ static void loadState() {
     const mc::Control& c = controlTable.at(i);
     if (c.flags & mc::CTL_PERSIST) host.set(i, saved ? s.v[i] : c.def);
   }
+  sensing::Kept k[board::PAD_COUNT];
+  if (saved && store.getBytes("pins", k, sizeof(k))) sensing::restore(k);
   dirtyAtMs = 0;
 }
 
@@ -214,12 +242,29 @@ static void play(const mc::MidiMsg& m) {
   if (m.isNoteOn()) playedAtMs = millis() | 1;
 }
 
-static void handleUsb(const mc::MidiMsg& m) {
-  if (m.isRealtime() || protocol.handle(m) || m.port == CONFIG_CABLE) return;
+// A message as a player means it: from a host, or a pin
+static void perform(const mc::MidiMsg& m) {
   if (m.isProgramChange()) return void(host.recall(BANK_INSTRUMENTS, m.data1));
   if (m.isCc() && m.data1 == CC_VOLUME) return setControl(N_VOLUME, m.data2 / 127.0f);
   if (m.isCc() && m.data1 >= CC_KNOB && m.data1 < CC_KNOB + KNOBS) return setControl(N_KNOB + m.data1 - CC_KNOB, m.data2 / 127.0f);
   play(m);
+}
+
+static void handleUsb(const mc::MidiMsg& m) {
+  if (m.isRealtime() || protocol.handle(m) || m.port == CONFIG_CABLE) return;
+  perform(m);
+}
+
+// What the pins play, to the engine, the computer or both. A note ends where it began, whatever was chosen since.
+static void handlePin(const mc::MidiMsg& m) {
+  const uint8_t to = pinsTo;
+  const bool aftertouch = m.type() == 0xA0;  // (no engine here reads it)
+  if ((to != TO_USB || m.isNoteOff()) && !aftertouch) perform(m);
+  static bool there[128] = {};  // notes the computer was sent
+  if (m.isNoteOff() ? !there[m.data1] : to == TO_ENGINE) return;
+  if (m.isNoteOn() || m.isNoteOff()) there[m.data1] = m.isNoteOn();
+  const uint8_t bytes[3] = {m.status, m.data1, m.data2};
+  usbMidi.writeOn(0, bytes, sizeof(bytes));
 }
 
 static void midiTask(void*) {
@@ -227,6 +272,7 @@ static void midiTask(void*) {
     mc::MidiMsg m;
     TickType_t wait = 1;
     while (xQueueReceive(injected, &m, wait) == pdTRUE) play(m), wait = 0;
+    while (xQueueReceive(sensing::out, &m, 0) == pdTRUE) handlePin(m);
     usbMidi.drain([](const mc::MidiMsg& in) { handleUsb(in); });
   }
 }
@@ -266,7 +312,9 @@ static void serviceLed(uint32_t nowMs) {
     const mc::rt::Health h = audio::i2s.running() ? audio::health.health() : mc::rt::Health::Late;
     if (h != mc::rt::Health::Ok) rgb[0] = level;                             // red: late (or no sound at all)
     if (h != mc::rt::Health::Late) rgb[1] = h == mc::rt::Health::Ok ? level : level / 2;  // green: well; amber: strained
-    if (loader::busy) rgb[0] = rgb[1] = 0, rgb[2] = 12;                       // blue: an instrument is being built
+    if (sensing::phase == sensing::HANDS_OFF) rgb[0] = 12, rgb[1] = 0, rgb[2] = 12;  // violet: learning a pin, hands off
+    else if (sensing::phase == sensing::TOUCH_IT) rgb[0] = rgb[1] = rgb[2] = 30;     // white: touch it now
+    else if (loader::busy) rgb[0] = rgb[1] = 0, rgb[2] = 12;                       // blue: an instrument is being built
   }
   const uint32_t colour = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
   if (colour != shown && led.show(rgb)) shown = colour;
@@ -330,17 +378,17 @@ static void serviceButton(uint32_t nowMs, uint8_t gestures) {
 // ============================================================================
 // The console's commands
 // ============================================================================
-static uint32_t messagesLost() { return lost + ports[SLOT_CELLS].dropped() + ports[SLOT_OWN].dropped(); }
+static uint32_t messagesLost() { return lost + sensing::lost + ports[SLOT_CELLS].dropped() + ports[SLOT_OWN].dropped(); }
 
 static HardwareTest hardwareTest(console, {inject, [] { return static_cast<Gain>(gain.load()); }, [] { return volume.load(); },
                                            [](const uint8_t* rgb) { ledHeld = rgb; }, messagesLost});
 
 static TaskHandle_t midiHandle = nullptr, loopHandle = nullptr;
-static bool scanning = false;  // every touch pin read each turn of the loop, for its cost
+static bool scanning = false;  // the pins read while a probe runs, for their cost
 
 static mc::rt::Memory readMemory() {
-  const TaskHandle_t tasks[] = {audio::task, midiHandle, loopHandle, loader::task};
-  return mc::rt::memory::read(tasks, 4);
+  const TaskHandle_t tasks[] = {audio::task, midiHandle, loopHandle, loader::task, sensing::task};
+  return mc::rt::memory::read(tasks, 5);
 }
 
 // The meter has one reader at a time: the test's while it runs, the probe's while that does.
@@ -368,6 +416,15 @@ static void printInstrument() {
   for (int k = 0; k < l.knobCount; ++k)
     console.printf("  knob %d (CC %d) %s %.2f", k + 1, CC_KNOB + k, l.knobs[k].c_str(), static_cast<double>(audio::cells.knob(k)));
   for (int k = 0; k < l.noteCount; ++k) console.printf("  drum on note %u", l.notes[k]);
+}
+
+// A free pin named as its GPIO; its place among them, or -1, said on the console
+static int pinArg(const mc::rt::Console::Args& a, long& p) {
+  if (a.count > 1 && a.num(1, p))
+    for (int i = 0; i < board::PAD_COUNT; ++i)
+      if (board::PADS[i] == p) return i;
+  if (a.count > 1) console.printf("the free pins are %u to %u", board::PADS[0], board::PADS[board::PAD_COUNT - 1]);
+  return -1;
 }
 
 static const mc::rt::Probe::Step SINE_STEPS[] = {
@@ -478,12 +535,39 @@ static void addCommands() {
         if (GAIN_DB[g] == v) setControl(N_GAIN, g);
     console.printf("gain %d dB, no sample above %.1f dB of full scale", GAIN_DB[gain], 20.0 * log10f(ceilingFor(static_cast<Gain>(gain.load()))));
   });
-  console.add("touch", "", "the touch pins as they read now", [](const mc::rt::Console::Args&) {
-    for (uint8_t p : board::PADS) touchRead(p);  // (a pin's first read starts its channel)
-    delay(50);
-    for (uint8_t p : board::PADS) console.printf("pin %-2u %lu", p, static_cast<unsigned long>(touchRead(p)));
+  console.add("pin", "[7-13 [off|note|cc N] [touch|charge|resistance]]", "what the free pins play and how each is read", [](const mc::rt::Console::Args& a) {
+    long p = 0;
+    const int i = pinArg(a, p);
+    if (a.count > 1 && i < 0) return;
+    for (int k = 2; k < a.count; ++k) {
+      long n = -1;
+      const bool note = a.is(k, "note"), cc = a.is(k, "cc");
+      const uint16_t at = static_cast<uint16_t>(N_PIN + 3 * i);
+      int way = -1;
+      for (int w = 0; w < mc::sig::WAYS; ++w)
+        if (strcasecmp(a[k], PIN_WAYS[w]) == 0) way = w;
+      if (a.is(k, "off")) setControl(at, PLAYS_OFF);
+      else if (way >= 0) setControl(static_cast<uint16_t>(at + 2), static_cast<float>(way));
+      else if ((note || cc) && a.num(k + 1, n) && n >= 0 && n <= 127) setControl(static_cast<uint16_t>(at + 1), static_cast<float>(n)), setControl(at, note ? PLAYS_NOTE : PLAYS_CC), ++k;
+      else return console.printf("pin %ld takes off, note N, cc N, touch, charge or resistance", p);
+    }
+    if (a.count > 2) delay(100);  // (read anew)
+    for (int k = 0; k < board::PAD_COUNT; ++k) {
+      if (i >= 0 && k != i) continue;
+      const sensing::Pin& pin = sensing::pins[k];
+      console.printf("pin %-2u %s %u, by %s: %.4g %s, %.0f%%", board::PADS[k], PIN_PLAYS[pin.plays], pin.number.load(), PIN_WAYS[pin.way],
+                     static_cast<double>(pin.reading), sensing::detail::UNITS[pin.way], static_cast<double>(pin.amount * 100));
+    }
   });
-  console.add("scan", "on|off", "reads every touch pin all the time, for its cost", [](const mc::rt::Console::Args& a) { scanning = a.is(1, "on"); });
+  console.add("learn", "7-13", "finds how a pin is best read: hands off, then a touch", [](const mc::rt::Console::Args& a) {
+    long p = 0;
+    if (meterBusy()) return;
+    const int i = pinArg(a, p);
+    if (i < 0) return;
+    if (sensing::learning >= 0) return console.printf("pin %u is being learned", board::PADS[sensing::learning]);
+    setControl(N_PINS_LEARN, static_cast<float>(i + 1));
+  });
+  console.add("scan", "on|off", "reads the free pins while a probe runs, for their cost", [](const mc::rt::Console::Args& a) { scanning = a.is(1, "on"); });
   console.add("log", "", "what the firmware logged since the start", [](const mc::rt::Console::Args&) {
     String s;
     mc::log.dumpTo(s);
@@ -493,6 +577,7 @@ static void addCommands() {
     if (a.is(1, "list")) return hardwareTest.list();
     if (a.is(1, "stop")) return hardwareTest.stop();
     if (meterBusy()) return;
+    if (!sensing::hold()) return console.printf("test: the pins are still being read");
     testing = true;  // (before its first note; the loop follows it from here)
     if (!audio::i2s.running() || !hardwareTest.start(a[1])) console.printf(audio::i2s.running() ? "test: no check \"%s\" (test list)" : "test: there is no sound (log)", a[1]);
   });
@@ -571,6 +656,7 @@ void setup() {
     return mc::toWire(c, audio::cells.knob(k));
   };
   protocol.addExtension(&slots::library);
+  if (!sensing::begin(console)) mc::logPrintf("pins: no memory to read them");
   xTaskCreatePinnedToCore(midiTask, "midi", 4096, nullptr, 10, &midiHandle, 0);
 
   addCommands();
@@ -597,6 +683,9 @@ void loop() {
   probe.tick(millis());  // (its commands may wait)
   const uint32_t now = millis();
   testing = hardwareTest.running();
+  // (a probe hears nothing it didn't play itself, and the hardware test reads the pins its own way)
+  sensing::wanted = testing ? sensing::HELD : !probe.running() ? sensing::PLAYING : scanning ? sensing::QUIET : sensing::HELD;
+  if (sensing::learned.exchange(false)) dirtyAtMs = now | 1;
   if (!probe.running()) measuredEngine = measuredInstrument = -1;
   audio::cells.most = probe.running() ? mc::cells::Engine::KEYS : keysAtOnce.load();
   loader::service(measuredInstrument >= 0 ? measuredInstrument.load() : instrument.load(), slots::find);
@@ -612,7 +701,5 @@ void loop() {
   }
   serviceButton(now, button.update(now));
   serviceLed(now);
-  if (scanning)
-    for (uint8_t p : board::PADS) touchRead(p);
   delay(1);
 }
