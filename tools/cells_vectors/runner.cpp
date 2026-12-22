@@ -290,6 +290,14 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.hasOn) o += ",\"on\":" + ref(c.on);
     if (c.each) o += ",\"each\":true";
     if (c.hasSnap) o += ",\"snap\":" + num(c.snap);
+    if (!c.holes.empty()) {
+      o += ",\"built\":{\"text\":" + quote(c.builtText) + ",\"line\":" + std::to_string(c.builtLine) + ",\"parts\":[{\"line\":" + std::to_string(c.builtLine) +
+           ",\"start\":0}],\"holes\":[";
+      for (size_t k = 0; k < c.holes.size(); k++)
+        o += std::string(k ? "," : "") + "{\"from\":" + std::to_string(c.holes[k].from) + ",\"to\":" + std::to_string(c.holes[k].to) + ",\"ref\":" + ref(c.holes[k].ref) +
+             ",\"form\":" + quote(c.holes[k].form) + "}";
+      o += "]}";
+    }
     if (c.hasBend)
       o += ",\"bend\":{\"level\":" + quote(c.bendLevel) + ",\"table\":" + ref(c.bendTable) + (c.hasBendDepth ? ",\"depth\":" + num(c.bendDepth) : "") + "}";
     if (!c.swing.empty()) {

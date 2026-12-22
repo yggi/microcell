@@ -158,6 +158,26 @@ class Planner {
       spelled(sp, &d->braid);
       cells_[c.name] = derived_.emplace("spelled:" + c.name, std::move(d)).first->second.get();
     }
+    // (an amount a line reads from a cell at each step, a ratchet's `x*&r`, `chance=&p` (decision 143), its legato=&d:
+    // read where the cell holds one value throughout, the place's placeholder for a hole; one that moves, not yet)
+    for (const Cell& c : cells) {
+      const ParamCell* lg = c.paramCell("legato");
+      if (c.holes.empty() && !lg) continue;
+      for (const Cell::Hole& h : c.holes) {
+        double v;
+        if (!constantLine(h.ref.name, &v) || v != h.placeholder)
+          return fail("&" + c.name + ": " + h.form.substr(0, h.form.find(' ')) + " read from &" + h.ref.name + ", which moves, is not laid yet");
+      }
+      if (!lg) continue;
+      double v;
+      if (lg->hasRange || !lg->to.empty() || lg->factors.size() != 1 || !constantLine(lg->factors[0].name, &v))
+        return fail("&" + c.name + ": legato= moved by a line is not laid yet");
+      auto d = std::make_unique<Cell>(*cells_[c.name]);
+      for (size_t k = 0; k < d->paramCells.size(); k++)
+        if (d->paramCells[k].first == "legato") { d->paramCells.erase(d->paramCells.begin() + static_cast<long>(k)); break; }
+      d->hasLegato = true, d->legato = v;
+      cells_[c.name] = derived_.emplace("legato:" + c.name, std::move(d)).first->second.get();
+    }
     // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
     static const char* UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "glide", "velocity", "chance", "spread", "body", "restart"};
     for (const Cell& c : cells) {
@@ -168,6 +188,7 @@ class Planner {
         if (std::string(k) == "restart" && c.hasOver && !c.paramCell(k)) continue;
         // (a meter's swing, and a cell of swing= alone that a meter's names: read where its taps are laid, swungTap)
         if (std::string(k) == "swing" && (c.perBeat > 0 || (c.blank && !c.swing.empty()))) continue;
+        if (std::string(k) == "legato" && cells_[c.name]->hasLegato && !cells_[c.name]->paramCell(k)) continue;
         if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + k + "= is not laid by the planner yet");
       }
       // (a voice's parameter moved by lines: an envelope, or its points under each note; what MIDI sends of a voice isn't
@@ -205,7 +226,10 @@ class Planner {
       if (!flatten(*t.line, l, 1, 0, true)) return fail("&" + t.line->name + ": a step it holds is not read yet");
       for (const Step& x : l.steps)
         if (x.sum) return fail("&" + t.line->name + ": a line of value sums played as notes is not read yet");
-      if (l.drawn && !t.line->hasSeed)
+      // (a step that drops by chance 0 draws nothing: it always sounds, whatever its key)
+      bool draws = false;
+      for (const Step& x : l.steps) draws = draws || x.chance > 0 || !x.options.empty();
+      if (l.drawn && draws && !t.line->hasSeed)
         return fail("&" + t.line->name + ": steps left to chance in a cell of no seed= (drawn on its draw key) are not laid yet");
       for (const Cell* lc : t.levels) {
         double v;
@@ -1120,6 +1144,18 @@ class Planner {
     return it->second.first;
   }
 
+  // A cell that holds one value throughout (valuesum.ts constantOf, or a line of one value, rests none): that value.
+  bool constantLine(const std::string& name, double* v) const {
+    const Cell* c = find(name);
+    if (!c || c->blank) return false;
+    Line l;
+    if (!flatten(*c, l, 1, 0) || l.steps.empty()) return false;
+    for (const Step& x : l.steps)
+      if (x.rest || x.voice || x.sum || x.value + x.alter != l.steps[0].value + l.steps[0].alter) return false;
+    *v = l.steps[0].value + l.steps[0].alter;
+    return true;
+  }
+
   // ---- swing (meter.ts, clocking.ts: cells #18, decisions 040, 071)
 
   // The meter's swing as its bar reads it: its pulses, beats and the levels that lean (signatureOfLevels' note value of a
@@ -1355,7 +1391,7 @@ class Planner {
           const double lap = d->blank ? 1 : flatLength(*d);
           if (!(lap > 0)) return false;
           under = times(under, 1 / lap);
-        } else if (!d->blank && d->perBeat == 0 && !held_.count(d->name)) return false;  // driven by a line's steps: not read yet
+        } else if (!d->blank && d->perBeat == 0 && !held_.count(d->name) && !d->hasStep) return false;  // (driven by a line: its clock's steps, clocks.ts timeOf)
       }
       *out = times(under, s.ratio);
       // (its rate to the root as clocks.ts works it out: the driver's, times its chain and its laps, over the driver's lap)

@@ -237,6 +237,17 @@ struct Cell {
   std::string map;  // "" none, "adsr", "style", "lin", "amp", "sample", …
   bool hasSeed = false;
   long seed = 0;
+  // A cell read where a number stands, as the piece is built (decisions 105, 107, 143): where its name is in the line,
+  // the cell, and the form of the place; the place holds its placeholder (a ratchet's 1, a chance's 0) meanwhile.
+  struct Hole {
+    int from = 0, to = 0;
+    Ref ref;
+    std::string form;
+    double placeholder = 0;
+  };
+  std::vector<Hole> holes;
+  int builtLine = 0;  // where it has holes: its line's number and text, as written (cells' `built`)
+  std::string builtText;
   bool hasChance = false;  // chance=: what a bare `x?` drops by (cells: else .5)
   double chance = 0.5;
   std::vector<std::pair<std::string, Value>> params;
@@ -656,6 +667,7 @@ class Parser {
     i_++;
     bodyOf(c);
     if (!ok()) return;
+    if (!c.holes.empty()) c.builtLine = l.number, c.builtText = l.text;
     cells.push_back(c);
     for (const Cell& x : lambdas_) cells.push_back(x);
   }
@@ -683,6 +695,12 @@ class Parser {
       ~Frees() { f = was; }
     } frees{frees_, frees_};
     frees_ = &c.frees;
+    struct Current {
+      Cell*& c;
+      Cell* was;
+      ~Current() { c = was; }
+    } current{cell_, cell_};
+    cell_ = &c;
     while (ok() && !done()) {
       const At* a = peek();
       std::string key;
@@ -859,6 +877,8 @@ class Parser {
     }
     if (key == "legato") {
       double v;
+      // (a line's legato moved by a cell, legato=&d: a parameter cell, read by the planner where it holds one value)
+      if (peek() && peek()->t->kind == Token::Name) return param(c, key);
       if (!freeNumber("param", "legato", false, true, &v) && !number(&v)) { if (ok()) fail("legato= takes a number (a cell or a range isn't read yet)"); return; }
       c.hasLegato = true, c.legato = v;
       return;
@@ -911,6 +931,16 @@ class Parser {
     }
     if (key == "chance") {
       double v;
+      if (peek() && peek()->t->kind == Token::Name) {
+        // (a line's chance read from a cell at each step, decision 143: 0 as the piece is built)
+        Cell::Hole h;
+        h.from = peek()->col, h.to = peek()->col + static_cast<int>(peek()->spelled.size());
+        if (!ref(&h.ref) || !h.ref.slot.empty() || h.ref.moved()) { if (ok()) fail("chance=&p: a cell's name alone"); return; }
+        h.form = "chance=p", h.placeholder = 0;
+        c.holes.push_back(h);
+        c.hasChance = true, c.chance = 0;
+        return;
+      }
       if (!number(&v)) { fail("chance= a number written there; one left free or moved is not read yet"); return; }
       c.hasChance = true;
       c.chance = v;
@@ -1232,7 +1262,7 @@ class Parser {
     if (!c.blank) { fail("free(…) is a whole braid: more beside it is not read yet"); return; }
     i_ = open + 1;
     // a value: free(default, lo..hi)
-    if (isNumber(peek()) && isMark(peek(1), ",")) {
+    if ((isNumber(peek()) && isMark(peek(1), ",")) || (isMark(peek(), "-") && isNumber(peek(1)) && touching(peek(), peek(1)) && isMark(peek(2), ","))) {
       Free f;
       f.key = "param", f.param = "value";
       number(&f.value);
@@ -1417,6 +1447,16 @@ class Parser {
       if (seen[which]) { fail("'" + m + "' can only appear once per step"); return false; }
       seen[which] = true;
       i_++;
+      if (which == 2 && peek() && peek()->t->kind == Token::Name && touching(&line_->tokens[i_ - 1], peek()) && cell_) {
+        // (a ratchet read from a cell at each step, decision 143: its place holds 1 as the piece is built)
+        Cell::Hole h;
+        h.from = peek()->col, h.to = peek()->col + static_cast<int>(peek()->spelled.size());
+        if (!ref(&h.ref) || !h.ref.slot.empty() || h.ref.moved()) { if (ok()) fail("x*&r: a cell's name alone"); return false; }
+        h.form = "x!n \u00b7 x@n \u00b7 x*n \u00b7 x/n", h.placeholder = 1;
+        cell_->holes.push_back(h);
+        at->subdivide = 1;
+        continue;
+      }
       if (which == 2 && (isMark(peek(), "&") || (peek() && peek()->t->kind == Token::Name))) { fail("x*&r, a ratchet read from a cell, is not read yet"); return false; }
       double n;
       if (!number(&n) || n != std::floor(n) || n < 1 || n > 1024) { fail("a count after " + m); return false; }
@@ -1968,7 +2008,8 @@ class Parser {
   const Line* line_ = nullptr;
   size_t i_ = 0, end_ = 0;
   int groups_ = 0;  // (groups open in the term being read)
-  bool fractions_ = false;  // (the braid being read is a grid of ratios: `9/8` a fraction there)
+  bool fractions_ = false;
+  Cell* cell_ = nullptr;  // (the cell whose body is being read: its holes)  // (the braid being read is a grid of ratios: `9/8` a fraction there)
   std::vector<Cell> lambdas_;
   std::vector<Free>* frees_ = nullptr;  // (the cell being read's sliders, where a free(…) number goes)
   std::string error_;
