@@ -63,7 +63,7 @@ A key's start is expected to cost a block or more (the bench), so a chord's keys
 
 ## Its slots
 
-Programs 8 to 127 are slots for instruments sent from a computer: cell-universe's *Send to protocell* on an instrument's page, over the configuration port ([control-protocol.md](../../docs/control-protocol.md#cells)).
+Programs 8 to 127 are slots for instruments sent from a computer: cell-universe's *Send to a device* on an instrument's page, over the configuration port ([control-protocol.md](../../docs/control-protocol.md#cells)).
 One sent is read whole before it is kept: a piece this firmware can't play is refused with the reason, and the slot stays as it was.
 They live in the flash's `library` partition (LittleFS, 896 KB; an instrument is 100 to 600 bytes, and takes 4 KB there), a file a slot, and stay through an update of the firmware. A full flash of the merged image keeps them too, as long as the flash isn't erased first.
 The one chosen plays again after a restart. If the device crashed while playing a slot's instrument, it starts with program 0 instead and says so on the console, so a bad piece can't keep it from starting.
