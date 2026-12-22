@@ -1481,6 +1481,26 @@ class Parser {
         c.blank = false;
         return;
       }
+      if (a->spelled == "scan") {
+        // scan(2 1 2 2 1 2 2): a necklace of intervals written out (generators.ts scan), each `!n` repeated; the whole braid
+        if (!c.blank) { fail("scan(…) with more in its braid is not read yet"); return; }
+        i_ += 2;
+        while (ok() && i_ < end_ && !isMark(peek(), ")")) {
+          double v;
+          if (!number(&v) || !(v > 0)) { fail("scan(…): positive numbers, each !n repeated"); return; }
+          int times = 1;
+          if (isMark(peek(), "!") && isNumber(peek(1))) {
+            times = static_cast<int>(peek(1)->t->value);
+            i_ += 2;
+          }
+          for (int r = 0; r < std::max(1, times); r++) c.scanSteps.push_back(v);
+        }
+        if (!isMark(peek(), ")") || c.scanSteps.empty()) { fail("')' to close scan(…)"); return; }
+        i_++;
+        c.scan = true;
+        c.blank = false;
+        return;
+      }
       if (a->spelled == "free") return freeBraid(c);
       if (among(a->spelled, {"white", "pink", "brown"})) return noise(c);
       if (a->spelled == "euclid") return euclidOf(c);
