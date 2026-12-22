@@ -1359,9 +1359,9 @@ class Planner {
     const Cell* at = &c;
     for (int depth = 0; depth < 8 && at && at->hasStep && !at->step.cycle; depth++) {
       const mc::cells::Step& st = at->step;
-      // (driven by a meter of its own that bends, `step=&clave:pulse`: through that meter's bend, at its own rate,
-      // clocking.ts plainMap)
-      if (at != &c && at->hasBend && at != meter()) {
+      // (driven by a meter that bends, the main one or one of its own, `step=&clave:pulse`: through that meter's bend,
+      // at its own rate, clocking.ts plainMap)
+      if (at != &c && at->hasBend && at->perBeat > 0) {
         SwungTap t;
         const Clock* mk = plainClockOf(*at);
         if (bentOf(*at, &t.positions, &t.lap) && mk && mk->size() == 1 && (*mk)[0].t0 == 0 && (*mk)[0].s0 == 0) {
@@ -1625,6 +1625,8 @@ class Planner {
     for (const auto& [n, c] : cells_)
       if (c->hasOver && c->over.name == parts->name) planCell = c;
     if (!planCell) return false;
+    // (sections on a meter that swings or bends: their stretches where the swing or the bend puts them, not laid yet)
+    if (onMovingMeter(*parts) || onMovingMeter(*planCell)) return false;
     Clock pc, gc;
     if (!clock(*parts, &pc, depth + 1) || pc.size() != 1 || !clock(*planCell, &gc, depth + 1)) return false;
     Line l;
@@ -2204,7 +2206,10 @@ class Planner {
   bool chordInForce(const Cell& t, double at, std::vector<Step>* out, double* struck, std::string* why) const {
     out->clear();
     *struck = 0;
-    const Clock* ck = clockOf(t);
+    // (on a bent meter, the step its bend plays then: bentStepAt)
+    const SwungTap* bent = swungTap(t);
+    if (bent && !bent->bent) bent = nullptr;
+    const Clock* ck = bent ? plainClockOf(t) : clockOf(t);
     const Line* lp = lineOf(t);
     if (!ck || !lp || lp->length <= 0) return *why = "&" + t.name + " as a table: its clock is not read yet", false;
     const Line& l = *lp;
@@ -2221,7 +2226,8 @@ class Planner {
       }
     }
     double s;
-    if (!stepAt(*ck, at, &s)) return true;
+    if (bent) s = bentStepAt(*bent, std::max(0.0, at));
+    else if (!stepAt(*ck, at, &s)) return true;
     const double lap = std::floor(s / l.length + TIME_SLACK), local = s - lap * l.length;
     // (the steps' starts in this lap and the one before, latest first: the first that holds notes is in force)
     double best = -INFINITY;
@@ -2259,7 +2265,8 @@ class Planner {
     if (laps) turnChord(t, 0, laps, out);
     // (when it was struck, where its clock is one stretch: what a figure counts from; NaN elsewhere)
     *struck = NAN;
-    if (ck->size() == 1) *struck = (*ck)[0].t0 + (std::max(0.0, best) - (*ck)[0].s0) / (*ck)[0].rate;
+    if (bent) *struck = bentTime(*bent, std::max(0.0, best));
+    else if (ck->size() == 1) *struck = (*ck)[0].t0 + (std::max(0.0, best) - (*ck)[0].s0) / (*ck)[0].rate;
     // (a harmony struck anew at a load: none of its steps before then counts, series.ts figureIndex, #1222)
     if (since != struckAt_.end() && !std::isnan(*struck)) *struck = std::max(*struck, since->second);
     return true;

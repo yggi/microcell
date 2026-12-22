@@ -1101,10 +1101,10 @@ class Parser {
       // %n: from its top every n steps; a tap's %nm, every n bars
       if (isMark(peek(), "%") && touching(&line_->tokens[i_ - 1], peek())) {
         i_++;
-        const At* n = peek();
-        std::string w = n ? n->spelled : "";
-        if (n && isNumber(n) && isWord(peek(1), "m") && touching(n, peek(1))) w = w + "m", i_++;
+        // (its count and its m written together, however the tokens split them: `%12m`)
+        std::string w = peek() ? peek()->spelled : "";
         i_++;
+        while (peek() && touching(&line_->tokens[i_ - 1], peek()) && peek()->t->kind != Token::Mark) w += peek()->spelled, i_++;
         const bool bars = !w.empty() && w.back() == 'm';
         if (bars) w.pop_back();
         char* end = nullptr;
