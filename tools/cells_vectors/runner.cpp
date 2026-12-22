@@ -239,7 +239,7 @@ std::string clock(const mc::cells::Step& st) {
   else if (st.kind == Step::Env) out += "\"kind\":\"env\",\"name\":" + quote(st.name);
   else {
     if (st.kind == Step::Driven) out += "\"kind\":\"driven\",\"driver\":" + ref(st.driver) + (st.cycle ? ",\"cycle\":true" : "");
-    else out += "\"kind\":\"tap\",\"tap\":{\"written\":" + quote(st.name) + ",\"kind\":" + quote(st.name) + "}";
+    else out += "\"kind\":\"tap\"" + (st.hasMeter ? ",\"meter\":" + ref(st.meter) : std::string()) + ",\"tap\":{\"written\":" + quote(st.name) + ",\"kind\":" + quote(st.name) + "}";
     out += ",\"ratio\":" + num(st.ratio);
     if (!st.chain.empty()) {
       std::string c;
@@ -251,10 +251,18 @@ std::string clock(const mc::cells::Step& st) {
   return out + "}";
 }
 
+std::string signature(const mc::cells::Cell& c) {
+  if (!c.hasSignature) return "";
+  std::string b;
+  for (int x : c.sigBeats) b += (b.empty() ? "" : ",") + std::to_string(x);
+  return ",\"signature\":{\"pulses\":" + std::to_string(c.sigPulses) + ",\"unit\":" + num(c.sigUnit) + ",\"beats\":[" + b + "]}";
+}
+
 std::string expr(const mc::cells::Expr& e) {
   using mc::cells::Expr;
   if (e.kind == Expr::Num) return "{\"k\":\"num\",\"value\":" + num(e.value) + "}";
   if (e.kind == Expr::Cellref) return "{\"k\":\"ref\",\"ref\":" + ref(e.ref) + (e.hasLevel ? ",\"level\":" + num(e.level) : std::string()) + "}";
+  if (e.kind == Expr::Cmp) return "{\"k\":\"cmp\",\"op\":" + quote(e.op) + ",\"a\":" + expr(e.items[0]) + ",\"b\":" + expr(e.items[1]) + "}";
   std::string items;
   for (size_t i = 0; i < e.items.size(); i++) {
     const std::string x = expr(e.items[i]);
@@ -407,7 +415,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
         std::string st;
         for (double x : c.scanSteps) st += (st.empty() ? "" : ",") + num(x);
         o += ",\"braid\":{\"kind\":\"scan\",\"steps\":[" + st + "]" + (c.hasScanMode ? ",\"mode\":" + ref(c.scanMode) : std::string()) + "}";
-      } else o += ",\"braid\":{\"kind\":\"list\",\"tokens\":[" + t + "]" + (c.perBeat ? ",\"perBeat\":" + num(c.perBeat) : "") +
+      } else o += ",\"braid\":{\"kind\":\"list\",\"tokens\":[" + t + "]" + (c.perBeat ? ",\"perBeat\":" + num(c.perBeat) : "") + signature(c) +
                  (c.figure.empty() ? "" : ",\"figure\":{\"kind\":" + quote(c.figure) + ",\"laps\":" + std::to_string(c.figureLaps) + "}") + "}";
     }
     if (c.isLambda) o += ",\"lambda\":" + quote(c.lambda);
