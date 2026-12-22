@@ -72,11 +72,13 @@ inline void plan(checks::Plan& r) {
 // The whole of it, for loader::lend
 inline void run() {
   result = checks::Plan{};
+  heap_caps_malloc_extmem_enable(0);  // (in PSRAM, some 200 KB: the instruments leave no more than 16 KB of internal RAM, which others need)
   try {
     detail::plan(result);
   } catch (const std::bad_alloc&) {
     snprintf(result.error, sizeof(result.error), "it needs more memory than there is");
   }
+  heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
   done.store(true, std::memory_order_release);
 }
 
