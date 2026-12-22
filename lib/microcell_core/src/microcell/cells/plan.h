@@ -1582,7 +1582,8 @@ class Planner {
       if (s.kind == mc::cells::Step::Driven && kept.base > 0) (*out)[0].base = kept.base, (*out)[0].rel = kept.rel;
     }
     // (a meter steps at its beats, its clock its pulses: perBeat of them a beat, meter.ts; 1 where each pulse is one)
-    if (c.perBeat > 0 && c.perBeat != 1) *out = times(*out, c.perBeat);
+    // (a meter that taps another and drives none, read only as a line of its levels, steps at its tap: clocks.ts)
+    if (c.perBeat > 0 && c.perBeat != 1 && (s.kind != mc::cells::Step::Tap || drives(c.name))) *out = times(*out, c.perBeat);
     if (c.laps) cut(out, c.laps * flatLength(c));
     for (const Seg& g : *out)
       if (!(g.rate > 0)) return false;
@@ -1647,6 +1648,12 @@ class Planner {
     return true;
   }
 
+  // Does any cell step by this one, driven by it or tapping it (clocks.ts drivers)?
+  bool drives(const std::string& name) const {
+    for (const auto& [n, c] : cells_)
+      if (c->hasStep && ((c->step.kind == mc::cells::Step::Driven && c->step.driver.name == name) || (c->step.hasMeter && c->step.meter.name == name))) return true;
+    return false;
+  }
   const Cell* meter() const {
     for (const auto& [n, c] : cells_)
       if (c->perBeat > 0) return c;
@@ -2067,19 +2074,36 @@ class Planner {
     out->clear();
     // (on a bent meter, the step its bend plays then: bentStepAt)
     const SwungTap* bent = swungTap(c);
+    // (on a swung meter whose swing moves its steps: each step where the swing plays it, read on the plain clock,
+    // clocking.ts swungTapMap's stepAt)
+    const SwungTap* swung = bent && !bent->bent && swingMoves(c) ? bent : nullptr;
     if (bent && !bent->bent) bent = nullptr;
-    const Clock* ck = bent ? nullptr : clockOf(c);
+    const Clock* ck = bent ? nullptr : swung ? plainClockOf(c) : clockOf(c);
     const Line* lp = lineOf(c, true);
     if ((!bent && !ck) || !lp || lp->length <= 0 || lp->drawn) return false;
     const Line& l = *lp;
     double s;
     if (bent) s = bentStepAt(*bent, std::max(0.0, t));
     else if (!stepAt(*ck, t, &s)) return true;
+    if (swung && ck->size() != 1) return false;
     // (a step of one lap in so many, `<a b>`: the lap's own)
-    const long lap = static_cast<long>(std::floor(s / l.length + TIME_SLACK));
-    s -= static_cast<double>(lap) * l.length;
-    for (const Step& x : l.steps)
-      if (!x.rest && (x.of <= 1 || ((lap % x.of) + x.of) % x.of == x.is) && x.at <= s + TIME_SLACK && s < x.at + x.len - TIME_SLACK) out->push_back(x);
+    long lap = static_cast<long>(std::floor(s / l.length + TIME_SLACK));
+    if (swung) {
+      // (the lap the swung position falls in: a step late in its lap may sound in the next's time)
+      const double first = swungStep(*swung, static_cast<double>(lap) * l.length, 0);
+      if (s < first - TIME_SLACK) lap--;
+    }
+    const double local = s - static_cast<double>(lap) * l.length;
+    for (const Step& x : l.steps) {
+      if (x.rest || !(x.of <= 1 || ((lap % x.of) + x.of) % x.of == x.is)) continue;
+      double a = x.at, z = x.at + x.len, here = local;
+      if (swung) {
+        const double written = static_cast<double>(lap) * l.length + x.at, grid = swing::divisionOf(written, x.len);
+        a = swungStep(*swung, written, grid) - static_cast<double>(lap) * l.length;
+        z = swungStep(*swung, written + x.len, grid) - static_cast<double>(lap) * l.length;
+      }
+      if (a <= here + TIME_SLACK && here < z - TIME_SLACK) out->push_back(x);
+    }
     return true;
   }
 
@@ -2430,6 +2454,13 @@ class Planner {
       const bool got = c->map == "amp" || isMix(*c) ? levelAt(*c, t, v, depth + 1) : valueAt(*c, t, v, depth + 1);
       if (got && e.hasLevel) *v *= e.level;
       return got;
+    }
+    if (e.kind == Expr::Cmp) {
+      // (a comparison: 1 where it holds then, 0 where it doesn't, valuesum.ts holdsGate)
+      double a, b;
+      if (!exprAt(e.items[0], t, &a, depth + 1) || !exprAt(e.items[1], t, &b, depth + 1)) return false;
+      const bool holds = e.op == ">=" ? a >= b : e.op == ">" ? a > b : e.op == "<=" ? a <= b : a < b;
+      return *v = holds ? 1 : 0, true;
     }
     double acc = e.kind == Expr::Prod ? 1 : 0;
     for (size_t i = 0; i < e.items.size(); i++) {

@@ -262,6 +262,7 @@ std::string expr(const mc::cells::Expr& e) {
   using mc::cells::Expr;
   if (e.kind == Expr::Num) return "{\"k\":\"num\",\"value\":" + num(e.value) + "}";
   if (e.kind == Expr::Cellref) return "{\"k\":\"ref\",\"ref\":" + ref(e.ref) + (e.hasLevel ? ",\"level\":" + num(e.level) : std::string()) + "}";
+  if (e.kind == Expr::Cmp) return "{\"k\":\"cmp\",\"op\":" + quote(e.op) + ",\"a\":" + expr(e.items[0]) + ",\"b\":" + expr(e.items[1]) + "}";
   std::string items;
   for (size_t i = 0; i < e.items.size(); i++) {
     const std::string x = expr(e.items[i]);

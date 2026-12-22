@@ -155,10 +155,11 @@ struct Factor {
 
 // A term of a mix as written (mix.ts parseExpr): a number, a cell, a product of factors, or a sum of terms each signed.
 struct Expr {
-  enum Kind : uint8_t { Num, Cellref, Prod, Sum };
+  enum Kind : uint8_t { Num, Cellref, Prod, Sum, Cmp };
   Kind kind = Num;
   double value = 0;
   Ref ref;
+  std::string op;  // Cmp: `>=`, `>`, `<=` or `<`, items[0] against items[1]: 1 where it holds, else 0 (#1258)
   bool hasLevel = false;  // Cellref: a hit's own gain, `[&bd, &hh:0:.3]`
   double level = 1;
   std::vector<Expr> items;
@@ -1805,12 +1806,15 @@ class Parser {
       return isMark(&x, ",") || isMark(&x, "|") || isMark(&x, "*") || isMark(&x, "+") || isMark(&x, "-") || isMark(&x, "/") || isMark(&x, "(") ||
              isMark(&x, ")");
     };
-    int depth = 0;
+    int depth = 0, parens = 0;
     const At* last = nullptr;  // (the last token at the bracket's own depth, a nested bracket's close standing for it)
     for (size_t k = i_ + 1; k < close; k++) {
       const At& x = line_->tokens[k];
-      const bool opens = isMark(&x, "[") || isMark(&x, "<") || isMark(&x, "(");
-      const bool closes = isMark(&x, "]") || isMark(&x, ">") || isMark(&x, ")");
+      // (inside parentheses < and > compare, `(&x >= .25)`: no alternation there)
+      if (isMark(&x, "(")) parens++;
+      if (isMark(&x, ")")) parens--;
+      const bool opens = isMark(&x, "[") || (!parens && isMark(&x, "<")) || isMark(&x, "(");
+      const bool closes = isMark(&x, "]") || ((!parens || isMark(&x, ")")) && isMark(&x, ">")) || isMark(&x, ")");
       if (depth == 0 && last && !touching(last, &x) && !op(*last) && !op(x)) return true;
       if (opens) depth++;
       if (closes) depth--;
@@ -1997,7 +2001,23 @@ class Parser {
       if (++groups_ > 32) { fail("groups nest 32 deep at most"); return false; }
       i_++;
       Expr inner;
-      const bool good = sum(&inner);
+      bool good = sum(&inner);
+      // (a comparison, inside its parentheses alone, `(&x >= .25)`: mix.ts parseFactor)
+      if (good && (isMark(peek(), ">") || isMark(peek(), "<"))) {
+        std::string op = peek()->spelled;
+        i_++;
+        if (isMark(peek(), "=") && touching(&line_->tokens[i_ - 1], peek())) op += "=", i_++;
+        Expr b;
+        good = sum(&b);
+        if (good) {
+          Expr cmp;
+          cmp.kind = Expr::Cmp;
+          cmp.op = op;
+          cmp.items.push_back(inner);
+          cmp.items.push_back(b);
+          inner = cmp;
+        }
+      }
       groups_--;
       if (!good) return false;
       if (!isMark(peek(), ")")) { fail("a group in a mix ends with )"); return false; }
