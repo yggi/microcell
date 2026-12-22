@@ -1,11 +1,11 @@
 # protocell
 
 microcell's reference device: a Waveshare **ESP32-S3-Zero** and a **MAX98357A** amplifier with a speaker, for writing sound engines, running cells' microcode, measuring both, and trying cell-universe against something small.
-The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX8C) (approved 2026-12-21). It is at step 4: the sound path and its proof, cells instruments played over USB MIDI, slots a host sends instruments to, and the free pins as keys and controllers. Scores and plays come next.
+The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX8C) (approved 2026-12-21). It is at step 5: the sound path and its proof, cells instruments played over USB MIDI, slots a host sends instruments to, the free pins as keys and controllers, and cells' step sequencer before an instrument. Scores and plays come next.
 
 It has no Wi-Fi: the radio's tasks and interrupts would be in every measurement.
 
-The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Learning a pin has kept touch for a copper mesh and a bowl, and resistance for a wet sponge; charge time has felt a touch but never been the one kept, and playing by touch has been confirmed. Every pin has been read all three ways in one round, and four instruments have played at once. The three ways joined into one contact, what a pin plays on a kit, pressure and the pins over USB have yet to run.
+The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Learning a pin has kept touch for a copper mesh and a bowl, and resistance for a wet sponge; charge time has felt a touch but never been the one kept, and playing by touch has been confirmed. Every pin has been read all three ways in one round, and four instruments have played at once. The three ways joined into one contact, what a pin plays on a kit, pressure and the pins over USB have yet to run, and so has the step sequencer: only its planning has been timed there ([the run](runs/2026-12-22-plan.md)).
 
 ## Wiring
 
@@ -88,7 +88,7 @@ On the board four instruments with 6 keys between them take 77 % of the core; 12
 
 ## The clock
 
-It keeps a tempo, 24 ticks a beat, each at an exact frame of the sound. Nothing but its click plays by it yet: it is there for the step sequencer.
+It keeps a tempo, 24 ticks a beat, each at an exact frame of the sound. The step sequencer plays by it, and its click.
 
 - `clock start`, `clock stop`, `clock 96`: its own tempo, 40 to 240 beats a minute.
 - `clock usb` follows the MIDI clock a computer sends on the **protocell** port, with its start, stop and continue; `clock own` goes back. A computer's ticks arrive unevenly, so each is weighed against the line through those before it, and its next one is played from that line, before it is heard. Where the computer falls silent, so does this. The song position isn't read.
@@ -96,6 +96,20 @@ It keeps a tempo, 24 ticks a beat, each at an exact frame of the sound. Nothing 
 - `clock` alone says the tempo, how far ahead each tick was told, and how unevenly the computer's come.
 
 For a host they are controls (`clock.bpm`, `.play`, `.source`, `.click`); the tempo and the source are kept over a restart.
+
+## The step sequencer
+
+`processor 1 sequencer` puts cells' own [Sequencer](https://github.com/yggi/cells/blob/main/docs/language/processors.md#sequencer) before channel 1's instrument: hold a key, or touch a pin, and its sixteen steps play over it, in time with the clock. `processor 1 off` takes it away.
+
+- **The key struck first is the root**, two octaves lower: middle C plays the pattern from C2, which a small speaker barely gives, so play it high. Another key is heard at the next step, the pattern going on where it is.
+- **With its own clock stopped**, the first key starts it from the top and the last one let go stops it. With the clock running, a key joins in where the beat is. With the clock from USB it plays only while the computer's runs.
+- **A kit** plays only the notes it has a drum for, so the pattern suits a pitched instrument.
+- **The pedal, bend, knobs and CC** go to the instrument itself; a key's own aftertouch is dropped.
+- **Each channel with an instrument of its own** has its own choice (`ch3.processor`, kept over a restart); a channel without one plays through channel 1's. Four may run at once.
+- While a probe or the hardware test runs, keys play as they are.
+
+`processor` alone says how long planning its notes takes and whether any came late.
+It is cells' piece as cells writes it, some 670 bytes, run by the library (`cells/processor.h`), which plays any processor of cells that makes notes with an end of their own; this firmware carries the one. Its pattern can't be changed from here yet. Its cutoff, resonance and send steps (CC 74, 71, 91) aren't sent.
 
 ## The free pins
 
@@ -186,6 +200,7 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/slots.h` | the slots: their files, and what a host asks of them (the library's `cells/library.h`) |
 | `src/sensing.h` | the free pins read all three ways, their contacts and ranges found, on a task of its own |
 | `src/clock.h` | the clock (the library's `engine/beat.h`), its click and what it measured |
+| `src/processors.h` | what a part's notes pass before its instrument: a place each, planned by a task of its own |
 | `src/planning.h` | the `plan` check's sequencer |
 | `src/held.h` | the notes held, and a note's colour on the LED; pure |
 | `src/pins.h` | what a pin's touch plays, here and on a computer; pure |

@@ -91,6 +91,7 @@ struct StagePartDecl {
   int16_t           none;     // the program that means the part has no instrument of its own; -1: it always has one
   const char*       level;    // the control that sets its level, or nullptr
   const char*       pan;      // and its pan
+  const char*       processor = nullptr;  // the control that chooses what its notes pass before what plays them
 };
 struct StageEffectDecl {
   const char*       id;
@@ -238,6 +239,7 @@ public:
       if (p.channel < 1 || p.channel > 16) return "a part's channel is not 1 to 16";
       if (!p.program || !known(p.program)) return "a part's program is no control";
       if (!known(p.level) || !known(p.pan)) return "a part's level or pan is no control";
+      if (!known(p.processor)) return "a part's processor is no control";
       if (p.engine < 1 || p.engine > dev.engineCount) return "a part's engine is not the device's";
       if (!p.from || p.from >> s.sourceCount) return "a part's source is not the stage's";
       for (uint8_t j = 0; j < i; ++j)
@@ -382,6 +384,7 @@ public:
       if (p.none >= 0) { out += ",\"none\":"; num(out, static_cast<uint16_t>(p.none)); }
       text("level", p.level);
       text("pan", p.pan);
+      text("processor", p.processor);
       out += '}';
     }
     out += "],\"at_once\":"; num(out, s.atOnce);
