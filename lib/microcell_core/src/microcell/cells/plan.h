@@ -318,6 +318,9 @@ class Planner {
     // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
     static const char* UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "glide", "velocity", "chance", "spread", "body", "restart"};
     for (const Cell& c : cells) {
+      // (a helix is laid on a voice's waveform and on a line that comes round on a tap's restart; elsewhere, not yet)
+      if (c.helix != 0 && !isVoice(c) && !(c.hasStep && c.step.restart && c.step.restartBars))
+        return fail("&" + c.name + ": helix= here is not laid by the planner yet");
       for (const char* k : UNREAD) {
         // (a voice's own pan= as a number is read: its balance, program.ts balance)
         if (std::string(k) == "pan" && isVoice(c) && ((!c.paramCell(k) && c.param(k) && c.param(k)->isNumber) || c.paramCell(k))) continue;
@@ -690,7 +693,7 @@ class Planner {
 
   static bool isVoice(const Cell& c) {
     // (a ramp with an envelope, `ramp 0 1 loop=C4 env=&e`, a waveform of its own: sorts.ts 'wave')
-    if (c.map == "lin" && !c.blank && c.hasEnv && !c.param("s") && !c.hold) return true;
+    if (c.map == "lin" && (!c.blank || c.helix != 0) && c.hasEnv && !c.param("s") && !c.hold) return true;
     if (!c.map.empty()) return false;
     if (c.blank) return c.param("s") || (c.hasStep && c.step.whole) || c.drumNote >= 0 || c.hasEnv;
     // (a braid of no s=: its own waveform, wave.h; a voice where it has an envelope, or turns at an audio rate)
@@ -1744,6 +1747,9 @@ class Planner {
   // steps, its last lap cut there, so a step count reads it as cells' restarted clock does. A ramp's restart off its lap
   // and an uneven tap's (its steps not a whole number in the bars) are refused.
   bool restarted(const Cell& c, Line& l) const {
+    // (a helix, decision 113: each lap of its braid span higher, counted from where its clock last came round; one
+    // that never comes round, not laid yet)
+    if (c.helix != 0 && !isVoice(c) && (!c.hasStep || !c.step.restart)) return false;
     if (!c.hasStep || !c.step.restart) return true;
     const mc::cells::Step& s = c.step;
     // (a count's restart, `%12`, begins a turning table's turns again, which aren't read yet; a line comes round on a tap's)
@@ -1757,12 +1763,14 @@ class Planner {
       k = std::round(k);
     }
     const double laps = k / l.length;
-    if (std::fabs(laps - std::round(laps)) < 1e-9) return true;
+    if (std::fabs(laps - std::round(laps)) < 1e-9 && c.helix == 0) return true;
     if (c.map == "lin") return false;
     Line out;
-    for (double at = 0; at < k - TIME_SLACK; at += l.length)
+    double lap = 0;
+    for (double at = 0; at < k - TIME_SLACK; at += l.length, lap++)
       for (Step x : l.steps) {
         x.at += at;
+        if (!x.rest) x.value += c.helix * lap;
         if (x.at >= k - TIME_SLACK) continue;
         x.len = std::min(x.len, k - x.at);
         out.steps.push_back(x);

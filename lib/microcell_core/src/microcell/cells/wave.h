@@ -3,7 +3,7 @@
 // holds the identity of its grid, 0 to 11: a staircase. The cycle is drawn at 256 points, then its first 64 harmonics
 // are what the renderer's tables are built from (render.h waveOf), each rounded to a float as cells keeps them.
 //
-// Read here: no braid, or a braid of plain numbers and rests, repeated (!n) and held (@n), held or ramped (map=lin). A table, a helix or any other step
+// Read here: no braid, or a braid of plain numbers and rests, repeated (!n) and held (@n), held or ramped (map=lin), a helix's ramp. A table or any other step
 // returns false, naming it.
 //
 // Written from yggi/cells src/engine/wave.ts (waveform, harmonics) @ v0.38.0; cells is MIT.
@@ -59,7 +59,10 @@ inline bool cycle(const Cell& c, std::vector<float>* out, std::string* why) {
       const bool back = starts[a] > p + 1e-9;  // (before the first point: from the last, a lap back)
       const double from = back ? starts[a] - total : starts[a];
       const double to = starts[b] <= from + 1e-9 ? starts[b] + total : starts[b];
-      vals[n] = values[a] + ((values[b] - values[a]) * (p - from)) / std::max(1e-9, to - from);
+      // (a helix, decision 113: the last point ramps to the first a span higher, the next cycle falls back at once)
+      const double av = back ? values[a] - c.helix : values[a];
+      const double bv = i == points.size() - 1 && !back ? values[b] + c.helix : values[b];
+      vals[n] = av + ((bv - av) * (p - from)) / std::max(1e-9, to - from);
       present[n] = true;
       continue;
     }

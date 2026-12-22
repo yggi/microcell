@@ -304,6 +304,7 @@ struct Cell {
   double legato = 1;
   bool hasStride = false;  // stride=: how far each of its steps turns it (a turning table; cells: 1)
   double stride = 1;
+  double helix = 0;  // helix=span (decision 113): its values span higher each lap of its braid (a waveform's: the saw)
   bool hasTonic = false;
   Ref tonic;
   int midiPort = 0, midiChannel = 0;
@@ -1043,7 +1044,13 @@ class Parser {
       c.hasBend = true;
       return;
     }
-    if (among(key, {"base", "show", "label", "helix", "chance", "size", "about",
+    if (key == "helix") {
+      double v;
+      if (!number(&v) || v == 0) { if (ok()) fail("helix= takes a number (a cell or free(…) isn't read yet)"); return; }
+      c.helix = v;
+      return;
+    }
+    if (among(key, {"base", "show", "label", "chance", "size", "about",
                     "bend", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 1 yet");
       return;
