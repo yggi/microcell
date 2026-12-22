@@ -37,6 +37,8 @@ namespace mc {
 //   32 ROUTE_SET index route           -> 7F ACK 32 | 7E NAK 32 reason (an empty route removes)
 //   34 ROUTES_STORE                    -> 7F ACK 34 | 7E NAK 34 reason (kept in NVS)
 //   35 ROUTES_DEFAULT                  -> 7F ACK 35 (the firmware's routes again, not yet stored)
+//   36 INPUTS?                         -> 37 INPUTS count (value flags way range(u14))*count learning phase result clear
+//                                         how each input stands now; the configuration port only (else NAK 36 13)
 //   40..48 updates                     the configuration port only (ota/receiver.h, docs)
 //   70..7D cells pieces                the configuration port only (cells/library.h, docs)
 //   60..64 setup                       chip, flash, MAC; Wi-Fi and host name (setup_sysex.h, docs)
@@ -63,6 +65,7 @@ enum Cmd : uint8_t {
   GET = 0x10, VALUE = 0x11, GET_ALL = 0x12, VALUES = 0x13,
   NAMES_REQ = 0x20, NAMES = 0x21, DUMP_REQ = 0x22, DUMP = 0x23, STORE = 0x24,
   ROUTES_REQ = 0x30, ROUTES = 0x31, ROUTE_SET = 0x32, ROUTES_STORE = 0x34, ROUTES_DEFAULT = 0x35,
+  INPUTS_REQ = 0x36, INPUTS = 0x37,
   FRAME_REQ = 0x50, FRAME = 0x51,
   NAK = 0x7E, ACK = 0x7F,
 };
@@ -86,6 +89,31 @@ public:
   virtual int height() const = 0;
   virtual const uint8_t* rgb() const = 0;
   virtual uint32_t nowMs() const = 0;
+};
+
+// How a device's declared inputs stand (route/decl.h), for a page that shows them live, and what learning one is at.
+struct InputNow {
+  enum Flag : uint8_t { GATE = 1 << 0, KNOWN = 1 << 1, FALLS = 1 << 2 };  // held; its range was found by playing it; a press lowers its reading
+  static constexpr uint8_t NO_WAY = 0x7F;
+  uint8_t value = 0;       // 0..127
+  uint8_t flags = 0;
+  uint8_t way = NO_WAY;    // how it is read: the device's ways, in the order its control lists them
+  uint16_t range = 0;      // how far a firm press moves its reading, in percent of its rest
+};
+struct InputLearning {
+  enum Phase : uint8_t { IDLE = 0, HANDS_OFF, TOUCH };
+  enum Result : uint8_t { NONE = 0, FOUND, NOTHING_FELT, STOPPED };  // the last learning's
+  static constexpr uint8_t NOBODY = 0x7F;
+  uint8_t input = NOBODY, phase = IDLE, result = NONE;
+  uint8_t clear = 0;       // how clearly a touch is felt so far, 0..127
+};
+class InputSource {
+public:
+  static constexpr uint8_t MOST = 40;  // inputs one message carries
+  virtual ~InputSource() = default;
+  virtual uint8_t count() const = 0;
+  virtual InputNow now(uint8_t i) const = 0;
+  virtual InputLearning learning() const { return {}; }
 };
 
 // Commands a part of the device answers itself (updates: ota/receiver.h), handed the payload
@@ -172,6 +200,8 @@ public:
   }
   // A device with light hands over its frame; without one, FRAME? is unknown.
   void setFrames(FrameSource* f) { frames = f; }
+  // A device whose inputs a host may watch; without one, INPUTS? is unknown.
+  void setInputs(const InputSource* s) { inputs = s; }
 
   bool isControl(const MidiMsg& m) const {
     if (m.isRealtime()) return false;
@@ -290,6 +320,11 @@ public:
         routes->reset();
         ack(out, cmd);
         break;
+      case proto::INPUTS_REQ:
+        if (!inputs) { nak(out, cmd, proto::NAK_UNKNOWN); break; }
+        if (configPort == 0xFF || port != configPort) { nak(out, cmd, proto::NAK_PORT); break; }
+        inputsNow(out);
+        break;
       case proto::FRAME_REQ:
         if (!frames) { nak(out, cmd, proto::NAK_UNKNOWN); break; }
         if (configPort == 0xFF || port != configPort) { nak(out, cmd, proto::NAK_PORT); break; }
@@ -324,9 +359,30 @@ private:
   SysExExtension* extensions[MAX_EXTENSIONS] = {};
   size_t extensionCount = 0;
   FrameSource* frames = nullptr;
+  const InputSource* inputs = nullptr;
   bool framed = false;
   uint32_t lastFrameMs = 0;
   SysExWriter w;
+
+  void inputsNow(MidiOut& out) {
+    const uint8_t n = inputs->count() < InputSource::MOST ? inputs->count() : InputSource::MOST;
+    w.begin(proto::INPUTS);
+    w.u7(n);
+    for (uint8_t i = 0; i < n; ++i) {
+      const InputNow in = inputs->now(i);
+      w.u7(in.value);
+      w.u7(in.flags);
+      w.u7(in.way);
+      w.u14(in.range > 0x3FFF ? 0x3FFF : in.range);
+    }
+    const InputLearning l = inputs->learning();
+    w.u7(l.input);
+    w.u7(l.phase);
+    w.u7(l.result);
+    w.u7(l.clear);
+    w.end();
+    send(out);
+  }
 
   // The frame, a part for each run of whole rows that fits (a row wider than a part is cut to it).
   void frame(MidiOut& out) {

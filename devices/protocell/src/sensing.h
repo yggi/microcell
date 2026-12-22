@@ -9,7 +9,9 @@
 #include <Arduino.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <microcell/control_protocol.h>
 #include <microcell/in/sense_pin.h>
 #include <microcell/rt/console.h>
 
@@ -32,6 +34,7 @@ struct Pin {
   std::atomic<float> full{0}, hit{0};
   std::atomic<bool> falls{false};
   std::atomic<bool> look{true}, renew{false};  // whether it conducts at rest is to be looked at; what was found forgotten first
+  std::atomic<bool> open{false};         // touched now
   std::atomic<float> reading{0}, amount{0};  // as last read: counts, microseconds or ohms; 0 to 1
 
   uint8_t wayNow() const { return way == WAY_AUTO ? foundWay.load() : way.load(); }
@@ -52,6 +55,15 @@ inline std::atomic<int> learning{-1};                // a pin's index; -1: none
 inline std::atomic<bool> learned{false};             // something was found: to be kept
 enum Phase : uint8_t { NONE, HANDS_OFF, TOUCH_IT };  // what the LED asks for meanwhile
 inline std::atomic<uint8_t> phase{NONE};
+inline std::atomic<bool> stop{false};                // the learning is to end
+inline std::atomic<uint8_t> outcome{0};              // the last learning's (lib control_protocol.h InputLearning::Result)
+inline std::atomic<float> clear{0};                  // how clearly it feels a touch, 0 to 1
+
+// What a host has routed the pins to. Edited on the loop, under the lock; read by the pins' task, which passes by while
+// the lock is held (a touch waits on the bus meanwhile).
+inline mc::route::RouteTable routes(INPUTS, INPUT_COUNT, nullptr, 0);
+inline SemaphoreHandle_t routesLock = nullptr;
+static constexpr uint8_t ROUTED = 0x40;              // in a message's `port`: a route's, on the channel it names
 
 inline QueueHandle_t out = nullptr;  // MidiMsg, for the midi task: its `port` the pin's place
 inline std::atomic<uint32_t> lost{0};
@@ -62,6 +74,7 @@ inline mc::rt::Console* console = nullptr;
 inline mc::in::SensePin reader[board::PAD_COUNT];
 inline mc::sig::SelfTouch signal[board::PAD_COUNT];
 inline pins::Player player[board::PAD_COUNT];
+inline pins::Routed routed(routes);
 inline uint8_t used[board::PAD_COUNT];           // the way each is read now
 inline float keptFull[board::PAD_COUNT] = {};    // its range when it was last asked to be saved
 inline uint32_t keptAtMs = 0;
@@ -73,8 +86,21 @@ inline auto send(int i) {
     if (xQueueSend(out, &m, 0) != pdTRUE) ++lost;
   };
 }
+// Where the routes go: messages, as the pins' own. Of the device's controls a pin may move those that glide.
+struct Sink : mc::route::Sink {
+  void setControl(uint16_t nrpn, float v) override {
+    if (setGliding) setGliding(nrpn, v);
+  }
+  void stepControl(uint16_t, int) override {}
+  void modulate(uint16_t, float) override {}
+  void midi(const mc::MidiMsg& m) override { send(ROUTED)(m); }
+  void (*setGliding)(uint16_t nrpn, float normalized) = nullptr;
+};
+inline Sink sink;
+
 inline void letGo() {
-  for (int i = 0; i < board::PAD_COUNT; ++i) player[i].letGo(send(i));
+  for (int i = 0; i < board::PAD_COUNT; ++i) player[i].letGo(send(i)), pins[i].open = false;
+  routed.letGo();
 }
 
 // Of the pins left to themselves, at the start and once forgotten, those with something on them that conducts at rest
@@ -138,13 +164,17 @@ inline void readAll(bool play) {
     const float v = reader[i].read();
     pins[i].reading = v;
     const uint8_t events = signal[i].update(mc::sig::logOf(v), now);
-    pins[i].amount = signal[i].amount();
+    pins[i].amount = signal[i].amount(), pins[i].open = signal[i].open();
     if (events & mc::sig::TOUCH_OFF) taught(i, now);
     if (!play) continue;
     pins::Setup set;
     set.plays = pins[i].plays, set.number = pins[i].number;
     player[i].update(signal[i], events, set, now, send(i));
+    routed.update(static_cast<uint8_t>(i), signal[i], events, set);
   }
+  if (xSemaphoreTake(routesLock, 0) != pdTRUE) return;
+  routed.process(sink, now);
+  xSemaphoreGive(routesLock);
 }
 
 static constexpr const char* UNITS[mc::sig::WAYS] = {"counts", "us", "ohms"};
@@ -154,7 +184,8 @@ inline void learn(int i) {
   mc::in::SensePin& pin = reader[i];
   static Learner l;
   l.begin();
-  const auto cancelled = [] { return wanted.load() == HELD; };
+  stop = false, clear = 0, outcome = mc::InputLearning::NONE;
+  const auto cancelled = [] { return stop || wanted.load() == HELD; };
   // One way's readings in a row: each to `each`, their mean back
   const auto some = [&](Way w, auto&& each) {
     pin.use(w);
@@ -177,21 +208,22 @@ inline void learn(int i) {
   int rounds = 0;  // since a touch was first felt
   for (const uint32_t t0 = millis(); rounds < TOUCH_ROUNDS && (rounds || millis() - t0 < TOUCH_MS) && !cancelled();) {
     for (int w = 0; w < WAYS; ++w) l.touched(static_cast<Way>(w), some(static_cast<Way>(w), [](float) {}));
+    for (int w = 0; w < WAYS; ++w) clear = std::max(clear.load(), l.score(static_cast<Way>(w)) / Learner::PLAIN);
     Sensing any;
     if (rounds || l.result(&any)) ++rounds;
   }
   phase = NONE;
-  if (cancelled()) return console->printf("learn: stopped, pin %u stays as it was", board::PADS[i]);
+  if (cancelled()) return outcome = mc::InputLearning::STOPPED, console->printf("learn: stopped, pin %u stays as it was", board::PADS[i]);
   for (int w = 0; w < WAYS; ++w) {
     const Way way = static_cast<Way>(w);
     console->printf("  %-10s at rest %.4g %s, touched %.4g; clear %.0f of %.0f", PIN_WAYS[w], static_cast<double>(std::exp(l.restOf(way))), UNITS[w],
                     static_cast<double>(std::exp(l.restOf(way) + l.shift(way))), static_cast<double>(l.score(way)), static_cast<double>(Learner::PLAIN));
   }
   Sensing s;
-  if (!l.result(&s)) return console->printf("learn: no touch felt, pin %u stays as it was", board::PADS[i]);
+  if (!l.result(&s)) return outcome = mc::InputLearning::NOTHING_FELT, console->printf("learn: no touch felt, pin %u stays as it was", board::PADS[i]);
   pins[i].find({s.way, s.falls, s.full, 0, 1});
   pins[i].way = WAY_AUTO;
-  learned = true;
+  learned = true, outcome = mc::InputLearning::FOUND;
   console->printf("learn: pin %u is read by %s; let go of it", board::PADS[i], PIN_WAYS[static_cast<int>(s.way)]);
   // (its rest is measured anew next: not with the finger still there)
   const float half = l.restOf(s.way) + l.shift(s.way) / 2;
@@ -229,7 +261,8 @@ inline void run(void*) {
 inline bool begin(mc::rt::Console& console) {
   detail::console = &console;
   out = xQueueCreate(32, sizeof(mc::MidiMsg));
-  return out && xTaskCreatePinnedToCore(detail::run, "pins", 6144, nullptr, 5, &task, 0) == pdPASS;
+  routesLock = xSemaphoreCreateMutex();
+  return out && routesLock && xTaskCreatePinnedToCore(detail::run, "pins", 6144, nullptr, 5, &task, 0) == pdPASS;
 }
 
 // The pins let go for another task to read; false where that took longer than a learning's step should
@@ -239,6 +272,30 @@ inline bool hold() {
     if (held) return true;
   return false;
 }
+
+// How the pins stand, for a host's page (SysEx 36)
+class Inputs : public mc::InputSource {
+public:
+  uint8_t count() const override { return board::PAD_COUNT; }
+  mc::InputNow now(uint8_t i) const override {
+    const Pin& p = pins[i];
+    const mc::sig::SelfTouch::Found f = p.found();
+    mc::InputNow n;
+    n.value = static_cast<uint8_t>(mc::sig::clamp01(p.amount) * 127 + 0.5f);
+    n.flags = static_cast<uint8_t>((p.open ? mc::InputNow::GATE : 0) | (f.touches ? mc::InputNow::KNOWN : 0) | (f.falls ? mc::InputNow::FALLS : 0));
+    n.way = p.wayNow();
+    n.range = pins::percentOf(f);
+    return n;
+  }
+  mc::InputLearning learning() const override {
+    mc::InputLearning l;
+    const int i = sensing::learning;
+    if (i >= 0) l.input = static_cast<uint8_t>(i);
+    l.phase = phase, l.result = outcome, l.clear = static_cast<uint8_t>(mc::sig::clamp01(clear) * 127 + 0.5f);
+    return l;
+  }
+};
+inline Inputs inputs;
 
 // What the pins have found, as it is kept (NVS "found"), beside the controls
 struct Kept {

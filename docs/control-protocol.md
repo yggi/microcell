@@ -51,10 +51,14 @@ Numbers are 7-bit groups, most significant first: u14 two bytes, u21 three, u32 
 | `32` set route, index, route (12 bytes) | `7F` ack or `7E` nak (2: index past the end, an unknown input or target, a CC or note over 127); index = count appends, an empty route (source 7F) removes the one at index |
 | `34` store routes | `7F` ack or `7E` nak (4: not kept) |
 | `35` default routes | `7F` ack: the firmware's routes again (live, not yet stored) |
+| `36` inputs | `37` count, count × (value 0..127, flags, way, range u14), then learning: input, phase, result, how clear 0..127 |
 | `50` frame | `51` width (u14), height (u14), first row (u14), rows, last (0/1), the rows' RGB packed 8-to-7, in parts of whole rows of up to 168 bytes |
 
 The route commands answer `7E` nak 1 on a device without inputs.
 The frame is what a device with light shows, for a preview: its LEDs in logical order (rows top-down, left to right), RGB before gamma, read as it stands (a frame drawn meanwhile may show in part). Only on the configuration port (elsewhere `7E` nak 13), at most 15 a second (sooner, `7E` nak 5); a device without light answers nak 1. ChromaField and SoundPal answer it.
+The inputs' answer is how they stand now, for a page that shows them live and asks again as long as it is open; on the configuration port alone (elsewhere `7E` nak 13), and nak 1 where a device doesn't answer it. protocell does.
+An input's flags: bit 0 held now, bit 1 its range was found by playing it, bit 2 a press lowers its reading. Its way is how it is read, counted as its `way` control lists them (7F: it has none); its range is how far a firm press moves its reading, in percent of its rest.
+Learning: the input being learned (7F none), its phase (0 none, 1 hands off, 2 touch it), how the last one ended (0 none yet, 1 found, 2 no touch felt, 3 stopped), and how clearly a touch is felt so far.
 A route is 12 bytes: source (the input's index), target, number (u14), channel (1..16), lo (u14), hi (u14), curve, curve amount (0..127 for 0..1), flags (bit 0 on).
 lo and hi are -1..1 as 8192 ± 8191 (so 0 is exact).
 Targets: 1 control (number: its NRPN; set to lo..hi of its range, stepped by a relative input), 2 mod (lo..hi of the control's range added to its value, summed over routes), 3 CC, 4 relative CC (64 ± steps), 5 NRPN (14-bit), 6 pitch bend, 7 note (by the input's gate; number 16383: the note the device gave the input), 8 poly pressure, 9 channel pressure.
@@ -97,7 +101,7 @@ A slot is a program of the engine's bank, from `first` to `last` in the manifest
 | `78` abort | | `7F` ack |
 | `79` read, slot (u14), chunk (u14) | | `7A` slot, chunk, chunks (u14 each), up to 98 bytes of it packed |
 | `7B` erase, slot (u14) | | `7F` ack |
-| `7C` playing | | `7D` state (0 nothing, 1 being built, 2 ready, 3 refused), program (u14), a kit (0/1), name, 00, why it was refused, 00, count, count × (nrpn u14, value u14, name, 00): the instrument's own knobs, on the controls they turn |
+| `7C` playing | channel (1 to 16; none given: 1) | `7D` state (0 nothing, 1 being built, 2 ready, 3 refused), program (u14), a kit (0/1), name, 00, why it was refused, 00, count, count × (nrpn u14, value u14, name, 00): the instrument's own knobs, on the controls they turn (nrpn 16383: on none, but by its CC, 70 for the first, on that channel), then count, count × note: a kit's drums in its order; nak 2 for another channel |
 
 A slot changes only at an `end` that is acknowledged: a transfer that is refused, aborted, or quiet for ten seconds leaves it as it was, and a write interrupted by power is found and dropped at the next start.
 Up to four `data` may be in flight. The instrument is chosen as any program is: Bank Select, then Program Change.

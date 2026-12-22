@@ -52,7 +52,8 @@ inline void find(loader::Piece& p) {
 class Player : public mc::cells::library::Player {
 public:
   std::function<bool()> measuring;
-  std::function<uint16_t(int)> knob;  // knob k as the protocol says its value
+  std::function<int(int)> partOf;               // the part a channel plays
+  std::function<uint16_t(int, int)> knob;  // a part's knob k as the protocol says its value
 
   uint8_t profile() const override { return CELLS_DECL.profile; }
   uint8_t voices() const override { return CELLS_DECL.voices; }
@@ -62,14 +63,17 @@ public:
     why = in->why();
     return false;
   }
-  void playing(mc::cells::library::Playing& out) override {
+  void playing(mc::cells::library::Playing& out, int channel) override {
     using P = mc::cells::library::Playing;
-    if (loader::busy(0)) return void(out.state = P::Building);
-    const loader::Loaded& l = loader::loaded[0];  // (channel 1's, whose knobs are controls)
+    const int part = partOf(channel);
+    if (loader::busy(part)) return void(out.state = P::Building);
+    const loader::Loaded& l = loader::loaded[part];
     if (l.index < 0) return;
     out.state = l.error.empty() ? P::Ready : P::Refused;
     out.program = static_cast<uint16_t>(l.index), out.name = l.name, out.why = l.error, out.kit = l.kit;
-    for (int k = 0; k < l.knobCount; ++k) out.knobs.push_back({l.knobs[k], static_cast<uint16_t>(N_KNOB + k), knob(k)});
+    // (channel 1's knobs are controls; the others' are turned by their CCs)
+    for (int k = 0; k < l.knobCount; ++k) out.knobs.push_back({l.knobs[k], part ? P::BY_CC : static_cast<uint16_t>(N_KNOB + k), knob(part, k)});
+    if (l.kit) out.drums.assign(l.notes, l.notes + l.noteCount);
   }
   bool busy() override { return measuring && measuring(); }
   void changed(uint16_t slot) override {

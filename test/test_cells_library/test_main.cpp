@@ -46,7 +46,7 @@ struct MemoryShelf : Shelf {
   uint32_t freeBytes() override { return 800000; }
 };
 struct TestPlayer : Player {
-  Playing now;
+  Playing now, kit;  // (channel 10's)
   bool measuring = false;
   std::vector<int> written;
   uint8_t profile() const override { return 3; }
@@ -56,7 +56,7 @@ struct TestPlayer : Player {
     if (in.check(c.data(), c.size())) return true;
     return why = in.why(), false;
   }
-  void playing(Playing& out) override { out = now; }
+  void playing(Playing& out, int channel) override { out = channel == 10 ? kit : now; }
   bool busy() override { return measuring; }
   void changed(uint16_t s) override { written.push_back(s); }
 };
@@ -263,11 +263,16 @@ void test_a_slot_is_erased_and_the_firmwares_own_are_not() {
 void test_what_plays_names_its_own_knobs() {
   Rig r;
   r.player.now = {Playing::Ready, 9, false, "Warm bass", "", {{"cutoff", 0x110, 8192}, {"a_very_long_knob", 0x111, 0}}};
-  same(Bytes{cmd::PLAYING, 2} + u14(9) + Bytes{0} + text("Warm bass") + text("") + Bytes{2} + u14(0x110) + u14(8192) + text("cutoff") + u14(0x111) + u14(0) + text("a_very_long_"),
+  same(Bytes{cmd::PLAYING, 2} + u14(9) + Bytes{0} + text("Warm bass") + text("") + Bytes{2} + u14(0x110) + u14(8192) + text("cutoff") + u14(0x111) + u14(0) + text("a_very_long_") + Bytes{0},
        r.ask(cmd::PLAYING_REQ));
+  // another channel's instrument, where the device has one: its knobs are turned by their CCs, a kit says its drums' notes
+  r.player.kit = {Playing::Ready, 6, true, "gm_kit", "", {{"room", Playing::BY_CC, 0}}, {36, 38, 42}};
+  same(Bytes{cmd::PLAYING, 2} + u14(6) + Bytes{1} + text("gm_kit") + text("") + Bytes{1} + u14(0x3FFF) + u14(0) + text("room") + Bytes{3, 36, 38, 42}, r.ask(cmd::PLAYING_REQ, {10}));
+  same({0x7E, cmd::PLAYING_REQ, 2}, r.ask(cmd::PLAYING_REQ, {17}));
   // the longest answer fits its message
   r.player.now.name = std::string(60, 'n');
   r.player.now.knobs.assign(8, {std::string(20, 'k'), 0x117, 16383});
+  r.player.now.drums.assign(20, 127);
   TEST_ASSERT_EQUAL_UINT8(8, r.ask(cmd::PLAYING_REQ)[5 + LONGEST_NAME + 1 + 1]);
   r.player.now.why = std::string(300, 'w');
   r.ask(cmd::PLAYING_REQ);
@@ -295,6 +300,8 @@ void test_the_transcript_is_what_was_said() {
   r.ask(cmd::LIST_REQ, u14(0));
   r.player.now = {Playing::Ready, 8, false, "Warm bass", "", {{"cutoff", 0x110, 2458}, {"res", 0x111, 4096}}};
   r.ask(cmd::PLAYING_REQ);
+  r.player.kit = {Playing::Ready, 9, true, "gm_kit", "", {{"room", Playing::BY_CC, 8192}}, {36, 38, 42}};
+  r.ask(cmd::PLAYING_REQ, {10});
   r.ask(cmd::READ_REQ, u14(8) + u14(0));
   r.ask(cmd::READ_REQ, u14(8) + u14(1));
   r.ask(cmd::ERASE, u14(10));

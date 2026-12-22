@@ -82,7 +82,7 @@ A program change on a channel gives that channel an instrument of its own; its k
 - An instrument is built while the others play on.
 
 `channel` lists them, `channel 3 synthpad` sets one; for a host they are controls (`ch3.program`, 128 for channel 1's). They are kept over a restart.
-The control protocol's `playing` answer and the knob controls are channel 1's.
+The knob controls are channel 1's; another's knobs are turned by CC 70 to 77 on its channel. The control protocol's `playing` answer is of the channel asked about.
 Four have yet to be measured on the board: `probe parts` plays a bass, a pad, a lead and a kit together and says what they cost.
 
 ## The free pins
@@ -116,6 +116,10 @@ Where a pin's channel plays a kit, its note is one of its drums instead: pin 7 t
 The pins play channel 1, or the one `pins channel N` sets; `pin 9 channel 10` gives one pin its own, so it plays a drum beside the others' notes.
 
 **As a controller:** `pins both channel 3 pressure channel` sends what the pins play to the computer too, both on channel 3, pressure as channel aftertouch (`pins.to`, `pins.channel`, `pins.pressure`).
+
+**Pressure to a knob:** the pins are the device's inputs, so a host can route one's pressure to a CC beside what it plays (`docs/control-protocol.md`, `32`): CC 70 on the pin's channel is that instrument's first knob. The knob goes from the route's low end to its high end as the pin is pressed, and back when it is let go.
+It goes where the pins play: here, to the computer, or both. A route may also turn the volume or a knob of channel 1's as a control (type `float`); other controls are left alone. cell-universe's Pins page sets them, and shows every pin as it stands.
+
 `usb` instead of `both` leaves the engine silent; `pressure key` is polyphonic aftertouch, `pressure off` none. All of it is kept over a restart.
 
 While a probe or the hardware test runs, the pins play nothing.

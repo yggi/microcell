@@ -386,6 +386,52 @@ void test_the_pins_controls_come_three_a_pin() {
   TEST_ASSERT_EQUAL_INT(WAY_AUTO + 1, static_cast<int>(sizeof(PIN_WAYS) / sizeof(PIN_WAYS[0])));
 }
 
+// A pin's pressure routed to a knob: silent until it is pressed, up as it is, and back where it was when let go
+void test_a_pins_pressure_moves_a_knob_too() {
+  struct Heard : mc::route::Sink {
+    std::vector<mc::MidiMsg> sent;
+    void setControl(uint16_t, float) override {}
+    void stepControl(uint16_t, int) override {}
+    void modulate(uint16_t, float) override {}
+    void midi(const mc::MidiMsg& m) override { sent.push_back(m); }
+  } heard;
+  mc::route::RouteTable routes(INPUTS, INPUT_COUNT, nullptr, 0);
+  protocell::pins::Routed routed(routes);
+  mc::sig::SelfTouch signal;
+  signal.begin({});
+  protocell::pins::Setup set;
+  set.plays = PLAYS_NOTE, set.number = 64;
+  uint32_t t = 0;
+  const auto hold = [&](float counts, uint32_t ms) {
+    for (const uint32_t to = t + ms; t < to; t += 4) routed.update(2, signal, signal.update(std::log(counts + static_cast<float>(t % 16)), t), set), routed.process(heard, t);
+  };
+  hold(16000, 1000);
+  mc::route::Route r;
+  r.source = 2, r.target = mc::route::T_CC, r.number = CC_KNOB, r.channel = 3, r.lo = 0.25f, r.hi = 1;
+  TEST_ASSERT_TRUE(routes.set(0, r));
+  hold(16000, 200);
+  TEST_ASSERT_EQUAL_INT(0, static_cast<int>(heard.sent.size()));
+  hold(16000 * 7, 400);
+  TEST_ASSERT_TRUE(!heard.sent.empty());
+  for (const mc::MidiMsg& m : heard.sent) TEST_ASSERT_TRUE(m.isCc() && m.channel() == 3 && m.data1 == CC_KNOB && m.data2 >= 32);
+  TEST_ASSERT_TRUE(heard.sent.back().data2 > 100);
+  hold(16000, 400);
+  TEST_ASSERT_EQUAL_UINT8(32, heard.sent.back().data2);
+  TEST_ASSERT_TRUE(heard.sent.size() < 80);
+  // taken off, it moves nothing more
+  const size_t n = heard.sent.size();
+  TEST_ASSERT_TRUE(routes.set(0, {}));
+  hold(16000 * 7, 200);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(n), static_cast<int>(heard.sent.size()));
+}
+
+void test_a_pins_range_in_percent() {
+  using protocell::pins::percentOf;
+  TEST_ASSERT_EQUAL_UINT16(0, percentOf({mc::sig::Way::Touch, false, 1, 1, 0}));
+  TEST_ASSERT_EQUAL_UINT16(258, percentOf({mc::sig::Way::Touch, false, std::log(3.58f), 1, 3}));
+  TEST_ASSERT_EQUAL_UINT16(75, percentOf({mc::sig::Way::Resistance, true, std::log(4.0f), 1, 3}));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_table_is_sound);
@@ -410,5 +456,7 @@ int main() {
   RUN_TEST(test_the_pins_as_a_computers_controller);
   RUN_TEST(test_every_pin_plays_a_drum_of_a_kit);
   RUN_TEST(test_the_pins_controls_come_three_a_pin);
+  RUN_TEST(test_a_pins_pressure_moves_a_knob_too);
+  RUN_TEST(test_a_pins_range_in_percent);
   return UNITY_END();
 }
