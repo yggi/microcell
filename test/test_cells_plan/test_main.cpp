@@ -412,6 +412,37 @@ void test_a_swing_leans_pairs_and_keeps_the_beats() {
   TEST_ASSERT_TRUE(std::fabs((1.0 / 3) - sw::divisionOf(2.0 / 3, 1)) < 1e-12);
 }
 
+// A motor's warp and a belt on it (warp.h): read at any time, in any order, the same as worked out step by step from
+// rest, as cells' physics.ts keeps every step; a spring that winds down stops the clock, and what it never reaches is
+// infinitely far.
+void test_a_motor_warps_its_clock_and_a_belt_follows_it() {
+  using mc::cells::Motion;
+  std::unique_ptr<Motion> w(mc::cells::makeMotor(6, 1.2, .4, 36, .01));
+  // (the reference: every step kept)
+  std::vector<double> tau{0};
+  double v = 0;
+  for (long i = 0; i < 20000; i++) {
+    const double t = static_cast<double>(i) * Motion::DT;
+    const double spring = std::max(0.0, 1 - std::pow(t / 36, 4)), target = 1 + .01 * std::sin(2 * M_PI * 0.55 * t);
+    v += ((6 * (target - v) * spring - .4 * v) / 1.2) * Motion::DT;
+    tau.push_back(tau.back() + v * Motion::DT);
+  }
+  for (double t : {30.0, .5, 12.3456, 29.999, .001, 39.9}) {
+    const double i = t / Motion::DT;
+    const long k = static_cast<long>(std::floor(i));
+    TEST_ASSERT_TRUE(tau[k] + (tau[k + 1] - tau[k]) * (i - k) == w->nominal(t));
+  }
+  for (double t : {1.0, 17.5, 33.3}) TEST_ASSERT_TRUE(std::fabs((t) - (w->real(w->nominal(t)))) <= 1e-9);
+  const double stops = w->stopsAt();
+  TEST_ASSERT_TRUE(stops > 36 && stops < 60);
+  TEST_ASSERT_TRUE(std::isinf(w->real(w->nominal(stops) + 1)));
+  // (a belt on it swings about it, and settles as it holds its speed)
+  std::unique_ptr<Motion> b(mc::cells::makeBelt(30, 1.5, NAN, INFINITY, w.get()));
+  TEST_ASSERT_TRUE(b->nominal(1) != w->nominal(1));
+  TEST_ASSERT_TRUE(std::fabs((w->nominal(20)) - (b->nominal(20))) <= .01);
+  TEST_ASSERT_TRUE(std::fabs((5.0) - (b->real(b->nominal(5)))) <= 1e-9);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_line_on_a_voice_through_a_card);
@@ -428,5 +459,6 @@ int main() {
   RUN_TEST(test_a_chord_held_in_a_pitch_sum_and_a_volume_that_steps);
   RUN_TEST(test_a_band_switches_its_performers);
   RUN_TEST(test_a_swing_leans_pairs_and_keeps_the_beats);
+  RUN_TEST(test_a_motor_warps_its_clock_and_a_belt_follows_it);
   return UNITY_END();
 }
