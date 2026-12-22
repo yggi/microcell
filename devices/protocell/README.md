@@ -38,7 +38,7 @@ The first flash: hold BOOT while plugging it in, then upload. Once protocell run
 
 The USB-C carries two MIDI ports and a serial port. **protocell** plays: notes with velocity, the sustain pedal and pitch bend (2 semitones); a program change picks a channel's instrument, CC 70 to 77 turn its knobs, CC 7 is the volume. **protocell Config** is the control protocol's configuration port ([control-protocol.md](../../docs/control-protocol.md)): identity model 7, the manifest, NRPNs, updates.
 
-A tap on BOOT plays a short phrase, two take the next instrument (the slots' after the built-in ones), holding it silences everything. The LED is the sound's health: green, amber under strain (over 80 % of a block), red late; it brightens as something plays, and is blue while an instrument is being built.
+A tap on BOOT plays a short phrase, two take the next instrument (the slots' after the built-in ones), holding it silences everything. While a note is held the LED has its colour, of several the first one's still down: the family's pitch colour, C rose-red, D orange, E yellow-green, F green, G light blue, A blue-violet, B magenta, the same in every octave. Between notes it is the sound's health: green, amber under strain (over 80 % of a block). Red, at any time, is late. It is blue while an instrument is being built.
 
 ## The instruments
 
@@ -95,7 +95,7 @@ Nothing has to be set or learned first. What a pin reads at the start is its res
 - **Its threshold** is a tenth of its range, between 3 and 10 % above its rest, and always six times what it wanders by itself.
 - **Its range** comes from how it is played: velocity is the strike against the strikes before it, pressure the hold against the holds before. The first touch sets it, a harder one widens it by half the difference, softer ones narrow it slowly.
 - **Something clipped to it while it runs** sounds at most one note. After 10 s in which it stands stiller than a hand can, it is the new rest.
-- **How it is read** follows what is wired to it, by touch at first. A thing to GND that conducts at rest is read by its resistance, and so is one whose touch drives the chip's count to its end, as a wet sponge's did: from the second touch on, once every pin is let go.
+- **How it is read** follows what is wired to it, by touch at first. A thing to GND that conducts at rest, as the board starts, is read by its resistance; once nothing has conducted there for 10 s the pin goes back to touch. A thing that conducts only while it is touched, as a wet sponge, plays by touch too, always at its firmest; `learn N` gives it to its resistance.
 
 What it has found is kept over a restart, saved once nothing has sounded for two seconds. `pin 9 auto` makes pin 9 forget it and start over.
 
@@ -168,6 +168,7 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/loader.h` | an instrument built on core 0 by a task made once, its memory placed, handed to the cells engine |
 | `src/slots.h` | the slots: their files, and what a host asks of them (the library's `cells/library.h`) |
 | `src/sensing.h` | the free pins read, their way and range found, on a task of its own |
+| `src/held.h` | the notes held, and a note's colour on the LED; pure |
 | `src/pins.h` | what a pin's touch plays, here and on a computer; pure |
 | `src/ways.h` | the console's `ways` |
 | `src/instruments.h` | the built-in instruments' bytecode, generated |

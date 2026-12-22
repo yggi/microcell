@@ -13,6 +13,7 @@
 #include "../../src/channels.h"
 #include "../../src/checks.h"
 #include "../../src/controls.h"
+#include "../../src/held.h"
 #include "../../src/output.h"
 #include "../../src/pins.h"
 
@@ -452,6 +453,39 @@ void test_a_pins_range_in_percent() {
   TEST_ASSERT_EQUAL_UINT16(75, percentOf({mc::sig::Way::Resistance, true, std::log(4.0f), 1, 3}));
 }
 
+// The first of the notes still held, over every channel
+void test_the_first_note_held_has_the_led() {
+  using mc::MidiMsg;
+  HeldNotes h;
+  TEST_ASSERT_EQUAL_INT(-1, h.first());
+  h.take(MidiMsg::noteOn(1, 60, 90)), h.take(MidiMsg::noteOn(2, 64, 90)), h.take(MidiMsg::noteOn(1, 67, 90));
+  TEST_ASSERT_EQUAL_INT(60, h.first());
+  h.take(MidiMsg::noteOff(2, 60));  // (another channel's)
+  TEST_ASSERT_EQUAL_INT(60, h.first());
+  h.take(MidiMsg::noteOff(1, 60));
+  TEST_ASSERT_EQUAL_INT(64, h.first());
+  h.take(MidiMsg::cc(2, 123, 0));
+  TEST_ASSERT_EQUAL_INT(67, h.first());
+  for (uint8_t n = 0; n < 40; ++n) h.take(MidiMsg::noteOn(3, n, 90));  // (more than it holds)
+  h.take(MidiMsg::noteOff(1, 67));
+  TEST_ASSERT_EQUAL_INT(0, h.first());
+  h.clear();
+  TEST_ASSERT_EQUAL_INT(-1, h.first());
+}
+
+// Twelve colours, each as strong, an octave the same
+void test_a_notes_light() {
+  uint8_t c[12][3], up[3];
+  for (int n = 0; n < 12; ++n) {
+    ledColour(60 + n, 40, c[n]);
+    TEST_ASSERT_EQUAL_UINT8(40, std::max({c[n][0], c[n][1], c[n][2]}));
+    for (int m = 0; m < n; ++m) TEST_ASSERT_TRUE(std::abs(c[n][0] - c[m][0]) + std::abs(c[n][1] - c[m][1]) + std::abs(c[n][2] - c[m][2]) >= 6);
+  }
+  TEST_ASSERT_TRUE(c[0][0] == 40 && c[5][1] == 40 && c[9][2] == 40);  // C red, F green, A blue
+  ledColour(36, 40, up);
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(c[0], up, 3);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_table_is_sound);
@@ -479,5 +513,7 @@ int main() {
   RUN_TEST(test_the_pins_controls_come_three_a_pin);
   RUN_TEST(test_a_pins_pressure_moves_a_knob_too);
   RUN_TEST(test_a_pins_range_in_percent);
+  RUN_TEST(test_the_first_note_held_has_the_led);
+  RUN_TEST(test_a_notes_light);
   return UNITY_END();
 }

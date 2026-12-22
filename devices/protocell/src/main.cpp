@@ -34,6 +34,7 @@
 #include "channels.h"
 #include "controls.h"
 #include "hardware_test.h"
+#include "held.h"
 #include "loader.h"
 #include "sensing.h"
 #include "slots.h"
@@ -89,6 +90,8 @@ static mc::engine::Port ports[] = {{audio::stage.events(0), audio::stage.clock()
                                    {audio::stage.events(3), audio::stage.clock()}, {audio::stage.events(audio::STAGE_OWN), audio::stage.clock()}};
 static_assert(PARTS == 4 && sizeof(ports) / sizeof(ports[0]) == audio::STAGE_OWN + 1, "a port for every part, then the sine's");
 static std::atomic<uint32_t> lost{0}, playedAtMs{0};
+static std::atomic<uint8_t> playedNote{0};
+static HeldNotes notesHeld;  // for the LED; written by the midi task
 
 static void inject(const mc::MidiMsg& m) {
   if (xQueueSend(injected, &m, pdMS_TO_TICKS(5)) != pdTRUE) ++lost;
@@ -291,16 +294,19 @@ static void play(const mc::MidiMsg& m) {
     for (size_t p = 0; p < audio::STAGE_OWN && last == SLOT_CELLS; ++p) letGo(p);
     if (last == SLOT_OWN) letGo(audio::STAGE_OWN);
     last = to;
+    notesHeld.clear();
   }
   if (m.port == EVERYWHERE) {
+    notesHeld.clear();
     for (mc::engine::Port& p : ports) p.send(m);
     return;
   }
   const int ch = m.channel(), part = partOf(ch);
   // (a channel given another part since: what it held on the last one ends)
-  if (heard[ch - 1] != part) letGo(heard[ch - 1]), heard[ch - 1] = static_cast<uint8_t>(part);
+  if (heard[ch - 1] != part) letGo(heard[ch - 1]), notesHeld.take(mc::MidiMsg::cc(static_cast<uint8_t>(ch), 123, 0)), heard[ch - 1] = static_cast<uint8_t>(part);
   ports[to == SLOT_OWN ? audio::STAGE_OWN : static_cast<size_t>(part)].send(m);
-  if (m.isNoteOn()) playedAtMs = millis() | 1;
+  notesHeld.take(m);
+  if (m.isNoteOn()) playedNote = m.data1, playedAtMs = millis() | 1;
 }
 
 // A message as a player means it: from a host, or a pin
@@ -395,7 +401,7 @@ static void queueSysEx(void*, const uint8_t* d, size_t n, uint8_t cable) {
 }
 
 // ============================================================================
-// The LED: the sound's health, brighter for a moment as something is played
+// The LED: the colour of the first note held, or just struck; else the sound's health. Late is red whatever plays.
 // ============================================================================
 static mc::out::Ws2812<1> led;
 static const uint8_t* volatile ledHeld = nullptr;  // the hardware test's colour
@@ -408,10 +414,12 @@ static void serviceLed(uint32_t nowMs) {
   if (const uint8_t* held = ledHeld) {
     memcpy(rgb, held, 3);
   } else {
-    const uint8_t level = playedAtMs && nowMs - playedAtMs < 80 ? 40 : 6;
+    const uint8_t level = 6;
+    const int note = notesHeld.first() >= 0 ? notesHeld.first() : playedAtMs && nowMs - playedAtMs < 120 ? playedNote.load() : -1;
     const mc::rt::Health h = audio::i2s.running() ? audio::health.health() : mc::rt::Health::Late;
     if (h != mc::rt::Health::Ok) rgb[0] = level;                             // red: late (or no sound at all)
     if (h != mc::rt::Health::Late) rgb[1] = h == mc::rt::Health::Ok ? level : level / 2;  // green: well; amber: strained
+    if (note >= 0 && h != mc::rt::Health::Late) ledColour(note, 40, rgb);
     if (sensing::phase == sensing::HANDS_OFF) rgb[0] = 12, rgb[1] = 0, rgb[2] = 12;  // violet: learning a pin, hands off
     else if (sensing::phase == sensing::TOUCH_IT) rgb[0] = rgb[1] = rgb[2] = 30;     // white: touch it now
     else if (loader::busy()) rgb[0] = rgb[1] = 0, rgb[2] = 12;                       // blue: an instrument is being built

@@ -8,8 +8,8 @@
 // does the same, but looks for its end once a tick, a millisecond a pin at least; here its interrupt wakes the task.
 //
 // ESP32-S3 alone, GPIO 1 to 14 (11 to 14 on ADC2, which Wi-Fi takes). One task only may use it, and it sleeps while the
-// chip scans. Not yet run on a board: whether a pin let go by the touch hardware in the pause reads true is what
-// protocell's console command `ways` is there to show.
+// chip scans. Run on protocell's board on 2026-12-22 (devices/protocell/runs): a pin let go by the touch hardware in the
+// pause reads true all three ways, seven pins in 3.8 ms at 100 charges.
 #ifdef ARDUINO
 #include <Arduino.h>
 #include <driver/gpio.h>
