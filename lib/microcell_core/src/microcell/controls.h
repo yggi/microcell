@@ -96,6 +96,8 @@ struct StagePartDecl {
   const char*       level;    // the control that sets its level, or nullptr
   const char*       pan;      // and its pan
   const char*       processor = nullptr;  // the control that chooses what its notes pass before what plays them
+  const char* const* processing = nullptr;  // and those that set how that takes them
+  uint8_t           processingCount = 0;
 };
 struct StageEffectDecl {
   const char*       id;
@@ -244,6 +246,8 @@ public:
       if (!p.program || !known(p.program)) return "a part's program is no control";
       if (!known(p.level) || !known(p.pan)) return "a part's level or pan is no control";
       if (!known(p.processor)) return "a part's processor is no control";
+      for (uint8_t k = 0; k < p.processingCount; ++k)
+        if (!known(p.processing[k])) return "what sets a part's processor is no control";
       if (p.engine < 1 || p.engine > dev.engineCount) return "a part's engine is not the device's";
       if (!p.from || p.from >> s.sourceCount) return "a part's source is not the stage's";
       for (uint8_t j = 0; j < i; ++j)
@@ -394,6 +398,11 @@ public:
       text("level", p.level);
       text("pan", p.pan);
       text("processor", p.processor);
+      for (uint8_t k = 0; k < p.processingCount; k++) {
+        out += k ? "," : ",\"processing\":[";
+        out += '"'; esc(out, p.processing[k]); out += '"';
+        if (k + 1 == p.processingCount) out += "]";
+      }
       out += '}';
     }
     out += "],\"at_once\":"; num(out, s.atOnce);

@@ -142,6 +142,8 @@ public:
         if (const int ch = channelOf(controlTable.at(i)); ch > 0) return channels.program(ch);
         if (const int ch = levelOf(controlTable.at(i)); ch > 0) return channels.level(ch);
         if (const int ch = processorOf(controlTable.at(i)); ch > 0) return channels.processor(ch);
+        if (const int ch = oneOf(controlTable.at(i), N_RUN); ch > 0) return channels.run(ch);
+        if (const int ch = oneOf(controlTable.at(i), N_CHANGE); ch > 0) return channels.change(ch);
         return isKnob(controlTable.at(i)) ? audio::parts[0].knob(controlTable.at(i).nrpn - N_KNOB) : 0;
     }
   }
@@ -213,6 +215,14 @@ public:
           channels.setProcessor(ch, static_cast<uint8_t>(v));
           break;
         }
+        if (const int ch = oneOf(c, N_RUN); ch > 0) {
+          channels.setRun(ch, static_cast<uint8_t>(v));
+          break;
+        }
+        if (const int ch = oneOf(c, N_CHANGE); ch > 0) {
+          channels.setChange(ch, static_cast<uint8_t>(v));
+          break;
+        }
         return;
     }
     if (c.flags & mc::CTL_PERSIST) dirtyAtMs = millis() | 1;
@@ -243,6 +253,8 @@ private:
   static int pinChannelOf(const mc::Control& c) { return c.nrpn >= N_PIN_CHANNEL && c.nrpn < N_PIN_CHANNEL + board::PAD_COUNT ? c.nrpn - N_PIN_CHANNEL : -1; }
   static int channelOf(const mc::Control& c) { return c.nrpn > N_PROGRAM && c.nrpn < N_PROGRAM + 16 ? c.nrpn - N_PROGRAM + 1 : 0; }
   static int levelOf(const mc::Control& c) { return c.nrpn >= N_LEVEL && c.nrpn < N_LEVEL + 16 ? c.nrpn - N_LEVEL + 1 : 0; }
+  // The channel a control is of, where it is one of sixteen from `first` on; else 0
+  static int oneOf(const mc::Control& c, uint16_t first) { return c.nrpn >= first && c.nrpn < first + 16 ? c.nrpn - first + 1 : 0; }
   static int processorOf(const mc::Control& c) { return c.nrpn >= N_PROCESSOR && c.nrpn < N_PROCESSOR + 16 ? c.nrpn - N_PROCESSOR + 1 : 0; }
   static uint8_t management();
   static void setManagement(uint8_t ch);
@@ -424,6 +436,7 @@ static void midiTask(void*) {
       else m.port = 0, handleRouted(m);
     }
     usbMidi.drain([](const mc::MidiMsg& in) { handleUsb(in); });
+    for (int p = 0; p < PARTS; ++p) processors::follow(p, channels.run(channels.channelOf(p)), channels.change(channels.channelOf(p)));
     clock::service(ports[audio::STAGE_OWN], processors::tick);
     clock::keys = processors::play(ports, clock::running(), clock::told());
   }
@@ -743,6 +756,23 @@ static void addCommands() {
       at.windows = at.worstUs = at.late = 0, at.us = 0;
     }
     if (std::none_of(processors::places, processors::places + PARTS, [](const processors::Place& p) { return p.slot != 0; })) console.printf("every channel plays its keys as they are");
+  });
+  console.add("run", "[1-16 all|latest [note|bar|loop]]", "whether a channel's processor plays over all keys held or runs by the latest, and when a new one is taken up", [](const mc::rt::Console::Args& a) {
+    long ch = 0;
+    if (a.count > 1) {
+      static const char* const BY[] = {"all", "latest"};
+      static const char* const AT[] = {"note", "bar", "loop"};
+      int by = -1, at = a.count > 3 ? -1 : 0;
+      for (int k = 0; k < RUNS; ++k)
+        if (strcasecmp(a[2], BY[k]) == 0) by = k;
+      for (int k = 0; a.count > 3 && k < CHANGES; ++k)
+        if (strcasecmp(a[3], AT[k]) == 0) at = k;
+      if (!a.num(1, ch) || ch < 1 || ch > 16 || by < 0 || at < 0) return console.printf("run takes a channel from 1 to 16, all or latest, then note, bar or loop");
+      setControl(static_cast<uint16_t>(N_RUN + ch - 1), static_cast<float>(by));
+      if (a.count > 3) setControl(static_cast<uint16_t>(N_CHANGE + ch - 1), static_cast<float>(at));
+    }
+    for (int k = 1; k <= 16; ++k)
+      if (k == ch || channels.processor(k)) console.printf("channel %d: %s, a new key at the %s", k, RUN_BY[channels.run(k)], CHANGE_AT[channels.change(k)]);
   });
   console.add("parts", "1-4 KEYS", "that many instruments at once, KEYS held on each (a probe's step)", [](const mc::rt::Console::Args& a) {
     long count = 0, keys = 0;

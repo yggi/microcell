@@ -61,6 +61,12 @@ void test_the_stage_is_a_part_a_channel() {
     TEST_ASSERT_EQUAL_INT(N_PROCESSOR + ch - 1, before.nrpn);
     TEST_ASSERT_EQUAL_UINT8(PROCESSES, before.optionCount);
     TEST_ASSERT_EQUAL_FLOAT(PROCESS_OFF, before.def);
+    TEST_ASSERT_EQUAL_UINT8(2, p.processingCount);
+    const mc::Control &run = table.at(static_cast<uint16_t>(table.indexOf(p.processing[0]))), &change = table.at(static_cast<uint16_t>(table.indexOf(p.processing[1])));
+    TEST_ASSERT_EQUAL_INT(N_RUN + ch - 1, run.nrpn);
+    TEST_ASSERT_EQUAL_INT(N_CHANGE + ch - 1, change.nrpn);
+    TEST_ASSERT_EQUAL_FLOAT(RUN_HELD, run.def);
+    TEST_ASSERT_EQUAL_FLOAT(CHANGE_NOTE, change.def);
     TEST_ASSERT_EQUAL_INT(ch == 1 ? -1 : AS_CHANNEL_1, p.none);
   }
 }
@@ -125,6 +131,10 @@ void test_a_processor_goes_with_its_channel() {
   TEST_ASSERT_TRUE(c.set(5, 1));
   TEST_ASSERT_EQUAL_UINT16(0, c.processorOf(c.partOf(5)));
   TEST_ASSERT_EQUAL_UINT8(PROCESS_SENT, c.processor(3));
+  c.setRun(3, RUN_LATEST), c.setChange(3, CHANGE_LOOP);
+  TEST_ASSERT_EQUAL_UINT8(RUN_LATEST, c.run(3));
+  TEST_ASSERT_EQUAL_UINT8(CHANGE_LOOP, c.change(3));
+  TEST_ASSERT_EQUAL_UINT8(RUN_HELD, c.run(1));
 }
 
 // Every instrument it carries is played by the cells library as it is, is a program of the cells engine's bank, and has

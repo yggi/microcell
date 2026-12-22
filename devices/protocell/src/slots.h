@@ -131,7 +131,9 @@ public:
   void playing(mc::cells::library::Playing& out, int channel) override {
     using P = mc::cells::library::Playing;
     const int part = partOf(channel);
-    out.clocked = true, out.running = clock::position.load() >= 0, out.ticks = out.running ? static_cast<uint32_t>(clock::position.load()) : 0;
+    // (a channel with a processor: where that is, which starts with its keys)
+    const int32_t at = processors::on(part) ? processors::places[part].p->heard() : clock::position.load();
+    out.clocked = true, out.running = at >= 0, out.ticks = at >= 0 ? static_cast<uint32_t>(at) : 0;
     if (loader::busy(part)) return void(out.state = P::Building);
     const loader::Loaded& l = loader::loaded[part];
     if (l.index < 0) return;
