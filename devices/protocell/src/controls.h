@@ -4,6 +4,7 @@
 // engine's 0x100-0x1FF. Pure.
 #include <microcell/cells/dictionary.h>
 #include <microcell/controls.h>
+#include <microcell/route/decl.h>
 
 #include "instruments.h"
 #include "output.h"
@@ -146,9 +147,18 @@ static const mc::CellsDecl CELLS_DECL = {
   mc::cells::bytecode::VERSION, mc::cells::bytecode::DICTIONARY_HASH, 3, INSTRUMENT_VOICES, BANK_INSTRUMENTS, SLOT_FIRST, PROGRAM_LAST,
 };
 
+// The free pins as inputs, whose pressure a host may route to more than their own note (32): a knob's CC on the pin's
+// channel, say. What a pin plays is its controls' alone, so no route is there from the start.
+static const mc::route::InputDecl INPUTS[] = {
+  {"pin.7", "Pin 7", mc::route::KIND_PAD}, {"pin.8", "Pin 8", mc::route::KIND_PAD}, {"pin.9", "Pin 9", mc::route::KIND_PAD},
+  {"pin.10", "Pin 10", mc::route::KIND_PAD}, {"pin.11", "Pin 11", mc::route::KIND_PAD}, {"pin.12", "Pin 12", mc::route::KIND_PAD},
+  {"pin.13", "Pin 13", mc::route::KIND_PAD},
+};
+static constexpr uint8_t INPUT_COUNT = sizeof(INPUTS) / sizeof(INPUTS[0]);
+
 static const mc::DeviceDecl PROTOCELL = {
   "protocell", "protocell", PROTOCELL_VERSION, 0x07, CONTROLS, CONTROL_COUNT, ENGINE_DECLS, 1, {0, 0, false},
-  nullptr, 0, nullptr, 0, nullptr, &CELLS_DECL,
+  INPUTS, INPUT_COUNT, nullptr, 0, nullptr, &CELLS_DECL,
 };
 
 }  // namespace protocell

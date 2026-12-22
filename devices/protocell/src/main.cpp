@@ -149,7 +149,8 @@ public:
       case N_PINS_CHANNEL: pinsChannel = static_cast<uint8_t>(v); break;
       case N_PINS_PRESSURE: pinsPressure = static_cast<uint8_t>(v); break;
       case N_PINS_LEARN:
-        if (sensing::learning < 0 && sensing::wanted == sensing::PLAYING) sensing::learning = static_cast<int>(v) - 1;
+        if (v < 1) sensing::stop = true;  // (one under way ends, its pin as it was)
+        else if (sensing::learning < 0 && sensing::wanted == sensing::PLAYING) sensing::learning = static_cast<int>(v) - 1;
         return;
       default:
         if (isKnob(c)) return audio::parts[0].turn(c.nrpn - N_KNOB, v);
@@ -188,6 +189,7 @@ public:
     set(static_cast<uint16_t>(controlTable.indexOfNrpn(N_INSTRUMENT)), slot);
     return true;
   }
+  bool storeRoutes() override { return dirtyAtMs = millis() | 1, true; }
   uint8_t slotCount(uint8_t bank) override { return bank == BANK_INSTRUMENTS ? instruments::COUNT : 0; }
   const char* slotName(uint8_t bank, uint8_t slot) override { return slot < slotCount(bank) ? instruments::NAMES[slot] : ""; }
   bool slotValue(uint8_t, uint8_t, uint16_t, float&) override { return false; }
@@ -231,6 +233,8 @@ static void saveState() {
   sensing::Kept k[board::PAD_COUNT];
   sensing::keep(k);
   store.putBytes("found", k, sizeof(k));
+  static uint8_t blob[mc::route::RouteTable::BLOB_MAX];
+  store.putBytes("routes", blob, sensing::routes.save(blob, sizeof(blob)));
 }
 
 static void loadState() {
@@ -252,6 +256,13 @@ static void loadState() {
     const int i = controlTable.indexOfNrpn(static_cast<uint16_t>(k.nrpn));
     if (i >= 0 && controlTable.at(static_cast<uint16_t>(i)).flags & mc::CTL_PERSIST) host.set(static_cast<uint16_t>(i), k.v);
   }
+  static uint8_t blob[mc::route::RouteTable::BLOB_MAX];
+  size_t n = 0;
+  store.readSession([&](Preferences& p) {
+    n = p.getBytesLength("routes");
+    n = n && n <= sizeof(blob) ? p.getBytes("routes", blob, n) : 0;
+  });
+  if (n && !sensing::routes.load(blob, n)) mc::logPrintf("pins: the routes kept are for other inputs, none taken up");
   dirtyAtMs = 0;
 }
 
@@ -344,12 +355,23 @@ static void handlePin(mc::MidiMsg m) {
   });
 }
 
+// What a route sends, where the pins' own messages go
+static void handleRouted(const mc::MidiMsg& m) {
+  if (pinsTo != TO_USB) perform(m);
+  if (pinsTo == TO_ENGINE) return;
+  const uint8_t bytes[3] = {m.status, m.data1, m.data2};
+  usbMidi.writeOn(0, bytes, m.byteLength());
+}
+
 static void midiTask(void*) {
   for (;;) {
     mc::MidiMsg m;
     TickType_t wait = 1;
     while (xQueueReceive(injected, &m, wait) == pdTRUE) play(m), wait = 0;
-    while (xQueueReceive(sensing::out, &m, 0) == pdTRUE) handlePin(m);
+    while (xQueueReceive(sensing::out, &m, 0) == pdTRUE) {
+      if (m.port != sensing::ROUTED) handlePin(m);
+      else m.port = 0, handleRouted(m);
+    }
     usbMidi.drain([](const mc::MidiMsg& in) { handleUsb(in); });
   }
 }
@@ -796,9 +818,16 @@ void setup() {
   protocol.setExtension(&updates);
   protocol.addExtension(&setupSysEx);
   slots::player.measuring = [] { return probe.running() || hardwareTest.running(); };
-  slots::player.knob = [](int k) {
+  slots::player.partOf = [](int channel) { return partOf(channel); };
+  slots::player.knob = [](int part, int k) {
     const mc::Control& c = controlTable.at(static_cast<uint16_t>(controlTable.indexOfNrpn(static_cast<uint16_t>(N_KNOB + k))));
-    return mc::toWire(c, audio::parts[0].knob(k));
+    return mc::toWire(c, audio::parts[part].knob(k));
+  };
+  protocol.setRoutes(&sensing::routes);
+  protocol.setInputs(&sensing::inputs);
+  sensing::detail::sink.setGliding = [](uint16_t nrpn, float v) {
+    const int i = controlTable.indexOfNrpn(nrpn);
+    if (i >= 0 && controlTable.at(static_cast<uint16_t>(i)).type == CtlType::Float) host.set(static_cast<uint16_t>(i), v);
   };
   protocol.addExtension(&slots::library);
   if (!sensing::begin(console)) mc::logPrintf("pins: no memory to read them");
@@ -818,7 +847,11 @@ void loop() {
   SysExRequest rq;
   while (xQueueReceive(sysexQueue, &rq, 0) == pdTRUE) {
     mc::UsbDeviceCable reply(usbMidi, rq.cable);
+    // (the pins' task isn't kept waiting for more than a route set: a list only reads what this one writes)
+    const bool edits = rq.len > 5 && (rq.data[4] == mc::proto::ROUTE_SET || rq.data[4] == mc::proto::ROUTES_DEFAULT) && sensing::routesLock;
+    if (edits) xSemaphoreTake(sensing::routesLock, portMAX_DELAY);
     protocol.handleSysEx(rq.data, rq.len, reply, rq.cable);
+    if (edits) xSemaphoreGive(sensing::routesLock);
   }
   slots::library.tick(millis());
 

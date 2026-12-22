@@ -227,6 +227,33 @@ void test_manifest_carries_the_layout_face() {
   TEST_ASSERT_TRUE(plain.manifestHash() != faced.manifestHash());
 }
 
+// How the inputs stand, for a page that shows them: asked for, on the configuration port alone
+void test_inputs_as_they_stand() {
+  struct Source : mc::InputSource {
+    uint8_t count() const override { return 2; }
+    mc::InputNow now(uint8_t i) const override {
+      mc::InputNow n;
+      if (i == 1) n.value = 64, n.flags = mc::InputNow::GATE | mc::InputNow::KNOWN, n.way = 2, n.range = 258;
+      return n;
+    }
+    mc::InputLearning learning() const override { return {1, mc::InputLearning::TOUCH, mc::InputLearning::NONE, 40}; }
+  } source;
+  mc::ControlTable t(DEVICE);
+  Host h;
+  Out out;
+  mc::ControlProtocol p(t, h);
+  p.setConfigPort(1);
+  const auto ask = [&](uint8_t port) {
+    const std::vector<uint8_t> m = req({0x36});
+    p.handleSysEx(m.data(), m.size(), out, port);
+    return out.msgs.back();
+  };
+  TEST_ASSERT_TRUE(ask(1) == req({0x7E, 0x36, 1}));
+  p.setInputs(&source);
+  TEST_ASSERT_TRUE(ask(0) == req({0x7E, 0x36, 13}));
+  TEST_ASSERT_TRUE(ask(1) == req({0x37, 2, 0, 0, 0x7F, 0, 0, 64, 3, 2, 2, 2, 1, 2, 0, 40}));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_table_is_sound_and_manifest_lists_everything);
@@ -237,5 +264,6 @@ int main(int, char**) {
   RUN_TEST(test_sysex_get_values_names_dump_store);
   RUN_TEST(test_sysex_assembler_from_a_stream);
   RUN_TEST(test_manifest_carries_the_layout_face);
+  RUN_TEST(test_inputs_as_they_stand);
   return UNITY_END();
 }

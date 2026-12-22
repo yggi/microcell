@@ -62,6 +62,7 @@ public:
 
 // What plays them, and what it plays now
 struct Playing {
+  static constexpr uint16_t BY_CC = 0x3FFF;  // a knob that is no control: turned by its CC on the channel asked about
   enum State : uint8_t { None = 0, Building = 1, Ready = 2, Refused = 3 };
   struct Knob {
     std::string name;
@@ -72,6 +73,7 @@ struct Playing {
   bool kit = false;
   std::string name, why;
   std::vector<Knob> knobs;
+  std::vector<uint8_t> drums{};  // a kit's: the note each is played by, in its order
 };
 class Player {
 public:
@@ -79,7 +81,7 @@ public:
   virtual uint8_t profile() const = 0;  // the highest it reads (cells decision 139)
   virtual uint8_t voices() const = 0;
   virtual bool plays(const std::vector<uint8_t>& code, std::string& why) = 0;
-  virtual void playing(Playing& out) = 0;
+  virtual void playing(Playing& out, int channel) = 0;  // what `channel` (1 to 16) plays
   virtual bool busy() { return false; }         // nothing written now (a flash write stops the sound)
   virtual void changed(uint16_t slot) { (void)slot; }  // written or erased
 };
@@ -103,7 +105,7 @@ public:
       case cmd::ABORT: return drop(), ack(out, c);
       case cmd::READ_REQ: return n < 4 ? nak(out, c, proto::NAK_RANGE) : read(rd14(p), rd14(p + 2), out);
       case cmd::ERASE: return n < 2 ? nak(out, c, proto::NAK_RANGE) : erase(rd14(p), out);
-      case cmd::PLAYING_REQ: return playing(out);
+      case cmd::PLAYING_REQ: return n && (p[0] < 1 || p[0] > 16) ? nak(out, c, proto::NAK_RANGE) : playing(n ? p[0] : 1, out);
       default: return nak(out, c, proto::NAK_UNKNOWN);
     }
   }
@@ -243,9 +245,9 @@ private:
     ack(out, cmd::ERASE);
   }
 
-  void playing(MidiOut& out) {
+  void playing(int channel, MidiOut& out) {
     Playing now;
-    player.playing(now);
+    player.playing(now, channel);
     w.begin(cmd::PLAYING);
     w.u7(now.state);
     w.u14(now.program);
@@ -259,6 +261,9 @@ private:
       w.u14(now.knobs[k].value);
       w.str(now.knobs[k].name.substr(0, LONGEST_KNOB).c_str());
     }
+    const size_t drums = now.why.empty() ? (now.drums.size() < 16 ? now.drums.size() : 16) : 0;
+    w.u7(static_cast<uint8_t>(drums));
+    for (size_t k = 0; k < drums; ++k) w.u7(now.drums[k]);
     send(out);
   }
 

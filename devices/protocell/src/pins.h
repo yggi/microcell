@@ -3,12 +3,23 @@
 // near, how firm), from its touch signal (lib microcell/sig/self_touch.h). CC 70 to 77 are the instrument's knobs, 7 the
 // volume, as from a host. While a kit is loaded a pin's note is one of its drums (drumNote). Pure; sensing.h reads the pins.
 #include <microcell/midi.h>
+#include <microcell/route/router.h>
 #include <microcell/sig/self_touch.h>
+
+#include <algorithm>
+#include <cmath>
 
 #include "board.h"
 #include "controls.h"
 
 namespace protocell::pins {
+
+// How far a hold moves a pin's reading, in percent of its rest (its range is a logarithm); 0 while nothing has shown it
+inline uint16_t percentOf(const mc::sig::SelfTouch::Found& f) {
+  if (!f.touches) return 0;
+  const float p = 100 * (f.falls ? 1 - std::exp(-f.full) : std::exp(f.full) - 1);
+  return static_cast<uint16_t>(std::min(16383.0f, p + 0.5f));
+}
 
 // A pin as it is set
 struct Setup {
@@ -71,6 +82,54 @@ private:
   static uint8_t seven(float v) { return static_cast<uint8_t>(mc::sig::clamp01(v) * 127 + 0.5f); }
   static bool differs(uint8_t a, uint8_t b) { return a > b ? a - b >= 2 : b - a >= 2; }
 };
+
+// What else the pins move, by the routes a host has set: each a pad of the bus, its value the hold's pressure (a
+// controller's: how near). A table that changed is taken up unheard: a route speaks once its pin is pressed.
+class Routed {
+public:
+  static constexpr uint32_t GAP_MS = 12;  // between two values of one route
+
+  explicit Routed(const mc::route::RouteTable& t) : table(t), router(t) {}
+
+  void update(uint8_t pin, const mc::sig::SelfTouch& s, uint8_t events, const Setup& set) {
+    if (events & mc::sig::TOUCH_ON) bus.gateOn(pin, s.velocity(), set.number);
+    if (events & mc::sig::TOUCH_OFF) bus.gateOff(pin);
+    if (bus.at(pin).gate) bus.set(pin, set.plays == PLAYS_CC ? s.amount() : s.pressure());
+  }
+  // The pins let go without a touch's end: read anew, or for something else
+  void letGo() {
+    for (uint8_t i = 0; i < bus.size(); ++i) bus.gateOff(i);
+  }
+  void process(mc::route::Sink& to, uint32_t nowMs) {
+    if (seen != table.revision()) {
+      seen = table.revision();
+      Unheard nobody(to);
+      return router.process(bus, nobody);
+    }
+    if (nowMs - atMs < GAP_MS) return;
+    atMs = nowMs;
+    router.process(bus, to);
+  }
+
+private:
+  // (but the end of a note a route holds is heard)
+  struct Unheard : mc::route::Sink {
+    explicit Unheard(mc::route::Sink& s) : to(s) {}
+    void setControl(uint16_t, float) override {}
+    void stepControl(uint16_t, int) override {}
+    void modulate(uint16_t, float) override {}
+    void midi(const mc::MidiMsg& m) override {
+      if (m.isNoteOff()) to.midi(m);
+    }
+    mc::route::Sink& to;
+  };
+  const mc::route::RouteTable& table;
+  mc::route::Bus bus{INPUTS, INPUT_COUNT};
+  mc::route::Router router;
+  int32_t seen = -1;
+  uint32_t atMs = 0;
+};
+static_assert(INPUT_COUNT == board::PAD_COUNT, "an input for every free pin");
 
 // The pins as a controller on a computer: their messages on its channel, a key's pressure as the instrument there wants
 // it. A note ends on the channel it began on, and ends too where the pins have been turned away from the computer since.
