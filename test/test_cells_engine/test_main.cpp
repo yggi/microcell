@@ -190,6 +190,30 @@ void test_the_engine_plays_velocity_pedal_and_all_off() {
   TEST_ASSERT_TRUE(soft.run(20) < 1e-4f);
 }
 
+// The key pressed and no other, 6 dB at most and back, without a step in the sound
+void test_pressure_swells_a_held_key() {
+  Rig a("sine_bass"), b("sine_bass");
+  for (Rig* r : {&a, &b}) r->engine.midi(MidiMsg::noteOn(1, 60, 60)), r->run(300);
+  b.engine.midi(MidiMsg{0, 0xA0, 62, 127});  // (a key that isn't held)
+  TEST_ASSERT_EQUAL_FLOAT(a.run(20), b.run(20));
+  const auto step = [](Rig& r) {
+    float last = r.l[BLOCK - 1], most = 0;
+    for (int k = 0; k < 40; ++k) {
+      r.run(1);
+      for (float x : r.l) most = std::fmax(most, std::fabs(x - last)), last = x;
+    }
+    return most;
+  };
+  const float before = step(a);
+  step(b);
+  b.engine.midi(MidiMsg{0, 0xA0, 60, 127});
+  TEST_ASSERT_TRUE(step(b) < 2.1f * before);
+  TEST_ASSERT_FLOAT_WITHIN(0.03f, 2, b.run(40) / a.run(40));
+  b.engine.midi(MidiMsg{0, 0xD0, 0, 0});
+  b.run(100), a.run(100);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 1, b.run(40) / a.run(40));
+}
+
 void test_past_the_most_keys_the_oldest_goes() {
   Rig rig("sine_bass");
   rig.engine.most = 4;
@@ -303,6 +327,7 @@ int main() {
   RUN_TEST(test_a_silent_voice_stops_and_starts_again);
   RUN_TEST(test_a_knob_moves_the_sound);
   RUN_TEST(test_the_engine_plays_velocity_pedal_and_all_off);
+  RUN_TEST(test_pressure_swells_a_held_key);
   RUN_TEST(test_past_the_most_keys_the_oldest_goes);
   RUN_TEST(test_a_chord_waits_its_turn_when_keys_are_dear);
   RUN_TEST(test_a_line_that_overflows_lets_everything_go);

@@ -122,6 +122,11 @@ public:
     for (size_t i = 0; i < voices_.size(); ++i)
       if (key.id[i]) voices_[i]->synth.release(key.id[i], voices_[i]->seconds(rate_));
   }
+  // A key held pressed further: its notes at `gain` times their level (a board's build alone, MC_CELLS_FAST)
+  void swell(const Key& key, float gain) {
+    for (size_t i = 0; i < voices_.size(); ++i)
+      if (key.id[i]) voices_[i]->synth.swell(key.id[i], gain);
+  }
   // Every note bent by `semitones`; at most `most` notes a voice, the oldest tails beyond faded over `fade` seconds
   // (a board's build alone, MC_CELLS_FAST)
   void bend(float semitones) {

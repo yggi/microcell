@@ -45,7 +45,7 @@ class TouchSignal {
 public:
   TouchConfig cfg;
 
-  void recalibrate() { settled = 0; sum = 0; gate = false; striking = false; full = 0; }
+  void recalibrate() { settled = 0; sum = 0; gate = false; striking = false; full = 0; amt = 0; above = 0; }
 
   bool ready() const { return settled >= cfg.settleScans && cfg.settleScans > 0; }
   bool touched() const { return gate && !striking; }
@@ -54,6 +54,8 @@ public:
   float velocity() const { return vel; }
   float baseline() const { return base; }
   float noise() const { return noiseLevel; }
+  float rise() const { return above; }  // the last reading over the baseline, in its own unit
+  bool open() const { return gate; }    // over the threshold, its strike being measured or done
 
   // Returns a mask of TouchEvent.
   uint8_t update(float raw, uint32_t nowMs) {
@@ -72,9 +74,10 @@ public:
       return 0;
     }
 
-    float rise = cfg.falling ? base - raw : raw - base;
+    const float rise = above = cfg.falling ? base - raw : raw - base;
     float floorFull = firstFull() * 0.25f;
     if (full < floorFull) full = floorFull;
+    if (!cfg.learnFull) full = firstFull();  // (told, and it may be told anew)
     if (full <= 0) full = 1;
     if (cfg.learnFull && gate && rise > full) full = rise;  // learn a full contact from the firmest one yet
     amt = clamp01(rise / full);
@@ -84,7 +87,8 @@ public:
       // Free: track drift and noise.
       if (rise < 0) base += towards(raw - base, dt, cfg.dropS);
       else if (amt < cfg.off) base += towards(raw - base, dt, cfg.driftS);
-      noiseLevel += towards(std::fabs(rise) - noiseLevel, dt, 0.5f);
+      // (no more of a rise than opens the gate: the strikes of a fast player would count as noise, and hide a soft one)
+      noiseLevel += towards(std::fmin(std::fabs(rise), cfg.on * full) - noiseLevel, dt, 0.5f);
       if (amt >= cfg.on && rise > cfg.noiseK * noiseLevel) {
         gate = true;
         striking = true;
@@ -123,7 +127,7 @@ private:
   }
 
   uint16_t settled = 0;
-  float sum = 0, base = 0, full = 0, amt = 0, vel = 0, peak = 0, noiseLevel = 0;
+  float sum = 0, base = 0, full = 0, amt = 0, vel = 0, peak = 0, noiseLevel = 0, above = 0;
   bool gate = false, striking = false, primedTime = false;
   uint32_t strikeAt = 0, lastMs = 0;
   OnePole press;
