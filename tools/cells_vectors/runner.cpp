@@ -318,6 +318,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
       for (size_t k = 0; k < c.swing.size(); k++) o += std::string(k ? "," : "") + "{\"level\":" + quote(c.swing[k].level) + ",\"share\":" + num(c.swing[k].share) + "}";
       o += "]";
     }
+    if (c.readHead) o += ",\"readHead\":true";
     if (c.laps) o += ",\"laps\":" + std::to_string(c.laps);
     if (c.hasShift) o += ",\"shift\":" + num(c.shift);
     if (c.hasStride) o += ",\"stride\":" + num(c.stride);
