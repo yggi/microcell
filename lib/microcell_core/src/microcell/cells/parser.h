@@ -281,6 +281,7 @@ struct Cell {
   // intervals (scale(…): its braid a scan), a key's shift and tonic (the unnamed key a scale declares), a MIDI card's
   // port and channel (`map=midi(10)`)
   bool hasOver = false;
+  int chordShift = 0;  // (a braid of stacks read turned, `over=&harm[>>]`: the chord so many after the one in force; the planner's)
   Ref over;
   int laps = 0;
   double perBeat = 0;
@@ -880,7 +881,8 @@ class Parser {
       return;
     }
     if (key == "over") {
-      if (!ref(&c.over) || !c.over.slot.empty()) { if (ok()) fail("over= takes a cell (over=scale(…) isn't read yet)"); return; }
+      if (!ref(&c.over, true) || !c.over.slot.empty()) { if (ok()) fail("over= takes a cell (over=scale(…) isn't read yet)"); return; }
+      if (c.over.pick.kind != Pick::None) { fail("over=&" + c.over.name + "[…]: a table picked is not read yet; turned, [>>], is"); return; }
       c.hasOver = true;
       return;
     }

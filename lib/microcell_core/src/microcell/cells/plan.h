@@ -178,6 +178,25 @@ class Planner {
       d->hasLegato = true, d->legato = v;
       cells_[c.name] = derived_.emplace("legato:" + c.name, std::move(d)).first->second.get();
     }
+    // (a table read turned, `over=&harm[>>]`: over a braid of stacks the next chord, tables.md; the reader made to read a
+    // copy of the table that reads so, by a name of its own)
+    for (const Cell& c : cells) {
+      if (!c.hasOver || !c.over.shift) continue;
+      const Cell* t = find(c.over.name);
+      if (!t) return fail("&" + c.over.name + " is no cell of this piece");
+      if (!stacks(*t)) return fail("over=&" + t->name + "[>>]: a table turned is read over a braid of stacks; another is not yet");
+      const std::string key = t->name + "[" + std::to_string(c.over.shift) + "]";
+      if (!cells_.count(key)) {
+        auto turned = std::make_unique<Cell>(*t);
+        turned->name = key;
+        turned->chordShift = c.over.shift;
+        cells_[key] = derived_.emplace(key, std::move(turned)).first->second.get();
+      }
+      auto r = std::make_unique<Cell>(*cells_[c.name]);
+      r->over.name = key;
+      r->over.shift = 0;
+      cells_[c.name] = derived_.emplace("over:" + c.name, std::move(r)).first->second.get();
+    }
     // (a scale's mode read from a cell, scale(&mode, &tonic), declare.ts modes: its table, `0 2 3 5 7 8 11` or a scan
     // alone, or a diatonic mode's phase, 0 the darkest to 6; one stepped or turned is refused)
     for (const Cell& c : cells) {
@@ -2135,7 +2154,7 @@ class Planner {
         for (const Step& x : l.steps)
           if (!x.rest) out->push_back(x);
         *struck = since == struckAt_.end() ? 0 : since->second;
-        return true;
+        return turnChord(t, 1, 0, out);
       }
     }
     double s;
@@ -2150,14 +2169,45 @@ class Planner {
         best = std::max(best, a);
       }
     if (best == -INFINITY) return true;
-    const double lapOf = std::floor(best / l.length + TIME_SLACK), in = best - lapOf * l.length;
+    const double lapOf = std::floor(best / l.length + TIME_SLACK);
+    double in = best - lapOf * l.length;
+    // (turned, `over=&harm[>>n]`: the chord struck n after it, past the lap's last the first a lap up)
+    int laps = 0;
+    if (t.chordShift) {
+      // (turned by its units, the braid's entries as written, `[0,2,4,6]!2` one: helix.ts rotated, struckTurn)
+      std::vector<double> starts;
+      double w = 0;
+      for (const Atom& a : t.braid) {
+        if ((a.kind != Atom::Chord && a.kind != Atom::Note) || a.subdivide != 1)
+          return *why = "&" + t.name + " turned: a braid of stacks, each a chord", false;
+        starts.push_back(w);
+        w += a.repeat * a.elongate;
+      }
+      if (std::fabs(w - l.length) >= TIME_SLACK) return *why = "&" + t.name + " turned: its steps as its entries", false;
+      const int n = static_cast<int>(starts.size());
+      int i = n - 1;
+      while (i > 0 && starts[i] > in + TIME_SLACK) i--;
+      const int to = i + t.chordShift, j = ((to % n) + n) % n;
+      laps = (to - j) / n;
+      in = starts[j];
+    }
     for (const Step& x : l.steps)
       if (!x.rest && std::fabs(x.at - in) < TIME_SLACK) out->push_back(x);
+    if (laps) turnChord(t, 0, laps, out);
     // (when it was struck, where its clock is one stretch: what a figure counts from; NaN elsewhere)
     *struck = NAN;
     if (ck->size() == 1) *struck = (*ck)[0].t0 + (std::max(0.0, best) - (*ck)[0].s0) / (*ck)[0].rate;
     // (a harmony struck anew at a load: none of its steps before then counts, series.ts figureIndex, #1222)
     if (since != struckAt_.end() && !std::isnan(*struck)) *struck = std::max(*struck, since->second);
+    return true;
+  }
+  // A chord read turned, its notes so many laps up (a one-chord harmony: each turn a lap): of its table below, else octaves.
+  bool turnChord(const Cell& t, int perTurn, int laps, std::vector<Step>* chord) const {
+    laps += perTurn * t.chordShift;
+    if (!laps) return true;
+    const Cell* below = t.hasOver ? find(t.over.name) : nullptr;
+    const double lap = below ? periodOf(*below) : 12;
+    for (Step& x : *chord) x.value += laps * lap;
     return true;
   }
   // Does a braid of stacks rest at `at` (helix.ts restsAt)?
