@@ -81,6 +81,28 @@ A new app streamed into the device's spare OTA slot (`ota/receiver.h`), on the c
 A host may send up to 4 data messages before their answers. A failed data or end leaves the spare slot as it was; an update with no message for 10 s is abandoned.
 After `43`, the device reboots into the new app pending verify (see [releases.md](releases.md), "Rollback"). An app that came this way is kept only after the host sends `45` within 60 s of its boot; otherwise the previous app boots again.
 
+## Cells
+
+An instrument written in [cells](https://github.com/yggi/cells), kept in a slot of the device and played as a program of its cells engine (`cells/library.h`; protocell answers it). On the configuration port alone, as updates; packed bytes and u32 are as there.
+A piece travels as cells' bytecode (`docs/language/bytecode.md` in yggi/cells). Its header names a bytecode version and a dictionary, and a device reads only its own: the manifest's `cells` says which, so a host can refuse a piece, with the reason, before it sends a byte.
+A slot is a program of the engine's bank, from `first` to `last` in the manifest; the programs before `first` are the firmware's own and read-only.
+
+| Command | Payload | Answer |
+|---|---|---|
+| `70` about | | `71` receiving (0/1), bytecode version, dictionary (u32), profile, voices, first slot (u14), last slot (u14), largest piece (u21, bytes), free bytes (u32), next sequence (u21) |
+| `72` list, from slot (u14) | | `73` last (0/1), count, count × (slot u14, size u21, hash u32, name, 00): the occupied slots, in parts; ask again from the last one + 1 |
+| `74` begin | slot (u14), size (u21), hash (u32, FNV-1a of the bytecode), name (ASCII, up to 40), 00 | `7F` ack, or `7E` nak: 2 slot or name, 3 a built-in program, 5 busy, 6 too large or no room |
+| `75` data | sequence (u21, from 0), up to 98 bytes packed | `76` next sequence (u21), or `7E` nak 8 with the sequence expected (u21): resend from there |
+| `77` end | | `7F` ack: it is written, and playing if its slot is the one chosen; or `7E` nak: 5 busy, 6 short, 9 not kept, 11 not the hash announced, 15 this firmware can't play it, then why as text, 00 |
+| `78` abort | | `7F` ack |
+| `79` read, slot (u14), chunk (u14) | | `7A` slot, chunk, chunks (u14 each), up to 98 bytes of it packed |
+| `7B` erase, slot (u14) | | `7F` ack |
+| `7C` playing | | `7D` state (0 nothing, 1 being built, 2 ready, 3 refused), program (u14), a kit (0/1), name, 00, why it was refused, 00, count, count × (nrpn u14, value u14, name, 00): the instrument's own knobs, on the controls they turn |
+
+A slot changes only at an `end` that is acknowledged: a transfer that is refused, aborted, or quiet for ten seconds leaves it as it was, and a write interrupted by power is found and dropped at the next start.
+Up to four `data` may be in flight. The instrument is chosen as any program is: Bank Select, then Program Change.
+A whole conversation, byte for byte, is `test/test_cells_library/transcript.txt`; cell-universe's tests hold it too.
+
 ## Setup
 
 What a device is made of and its network, so a host on its USB cable can set it up before the device is on any network (the flasher's last steps: a page on https can't reach `http://<host>.local`, but it reaches the configuration port). `setup_sysex.h`; ChipCell, ChromaField and SoundPal answer it. Strings are packed 8-to-7 as above, each ended by 00, so a network's name or password may hold any byte.
@@ -108,6 +130,9 @@ JSON, ASCII, served at `/api/manifest` and by SysEx `03`:
 
 A control may also carry `cc` (its default performance CC), `unit`, `options` (an enum's labels, from `lo`), `persist` (kept in flash), `reboot` (applied after a restart) and `hidden`.
 A device with input modules adds `inputs` (each `id`, `label` and `kind`: `unipolar`, `bipolar`, `gate`, `relative` or `pad`) and `routes`, its default routes (`source` and `control` by id, `target`, `channel`, `number`, `lo`, `hi`, and `curve`, `amount`, `on` where they aren't the default); a device without them has the manifest it always had.
+
+A device that takes cells pieces adds `cells`: what it `plays` (`instrument`), the `bytecode` version and `dictionary` (hex) it reads, the highest `profile`, how many `voices` an instrument may have, and its slots, programs `first` to `last` of `bank` ([Cells](#cells)).
+Its engine's knob controls are named for their place (`Knob 1`); what each turns in the instrument playing now is `7D`'s to say, since the manifest doesn't change while the firmware doesn't.
 
 A device that draws a face adds `layouts`, last: `{"face": ...}`, a face in cell-universe's DeviceFace shape (`choices`, `chosen`, `columns`, `areas`, `cells`, `parts` as panels, `look`), its controls bound as `{"kind":"nrpn","number":n,"range":[0,16383]}`, the JSON as the device holds it with the whitespace between tokens dropped (fifth: `devices/fifth/layouts/face.json`, read by the library's `ui/face.h`). A host draws the same pages from it. A binding may add `"follow":"track"`: the device's active track's control, `number` being track 1's and each track's block 0x20 on (the brain's tracks); a host that knows no active track takes it as track 1's. Node types a host does not know (fifth's `tracks`, `steps`, `program`, `perform`, `drums`, `euclid`, `cells`, `encoder` with its `bank` and `enc`, `action`) are drawn on the device alone.
 The live routes, which a host may have edited, are read with `30`.

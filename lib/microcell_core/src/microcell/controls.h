@@ -61,6 +61,17 @@ struct ProgramBankDecl {
   bool               storable;
 };
 
+// The cells pieces a device takes over SysEx (cells/library.h): what its interpreter reads, and its slots, each a
+// program of the engine `bank`. A host sends nothing a device doesn't declare here.
+struct CellsDecl {
+  uint8_t           bytecode;      // the bytecode's version
+  uint32_t          dictionary;    // its dictionary's hash
+  uint8_t           profile;       // the highest profile it reads (cells decision 139)
+  uint8_t           voices;        // voices an instrument may have
+  uint8_t           bank;
+  uint16_t          first, last;   // the slots
+};
+
 struct DeviceDecl {
   const char*       id;            // e.g. "chromafield"
   const char*       label;
@@ -80,6 +91,8 @@ struct DeviceDecl {
   // Optional (ui/face.h): the face it draws, as JSON in cell-universe's DeviceFace shape; the
   // manifest carries it as "layouts":{"face":...}, its whitespace dropped.
   const char*       layoutFace = nullptr;
+  // Optional (cells/library.h): the cells pieces it takes, the manifest's "cells".
+  const CellsDecl*  cells = nullptr;
 };
 
 static constexpr uint16_t WIRE_MAX = 16383;
@@ -250,6 +263,19 @@ public:
     if (dev.layoutFace) {
       out += ",\"layouts\":{\"face\":";
       appendCompactJson(out, dev.layoutFace);
+      out += '}';
+    }
+    if (dev.cells) {
+      const CellsDecl& c = *dev.cells;
+      char hash[12];
+      std::snprintf(hash, sizeof(hash), "%08lx", static_cast<unsigned long>(c.dictionary));
+      out += ",\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":"; num(out, c.bytecode);
+      out += ",\"dictionary\":\""; out += hash;
+      out += "\",\"profile\":"; num(out, c.profile);
+      out += ",\"voices\":"; num(out, c.voices);
+      out += ",\"bank\":"; num(out, c.bank);
+      out += ",\"first\":"; num(out, c.first);
+      out += ",\"last\":"; num(out, c.last);
       out += '}';
     }
     out += '}';

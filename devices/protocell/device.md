@@ -32,6 +32,8 @@ facts:
     value: 48 kHz over I2S to a MAX98357A amplifier, one speaker
   - label: MIDI
     value: USB, two ports; serial in and out later
+  - label: Slots
+    value: 120 cells instruments, sent from cell-universe
   - label: Console
     value: load, memory, probes and the hardware test over USB serial
 links:
@@ -41,6 +43,6 @@ links:
 
 As little as a sound device can be: one core renders, the other serves MIDI and a console, and there is no screen, no Wi-Fi and nothing else to share the chip with. So what is measured here is the engine alone.
 
-Eight of cells' seed instruments are built in and play from USB MIDI, their knobs on CCs, and a probe says how many notes each leaves room for. Slots to send instruments to come next, then the seven free pins as touch keys.
+Eight of cells' seed instruments are built in and play from USB MIDI, their knobs on CCs, and a probe says how many notes each leaves room for. Programs 8 to 127 are slots: an instrument sent from cell-universe is kept there and plays without the computer. The seven free pins as touch keys come next.
 
 Its sound path, serial loop and touch pins have passed on hardware; the cells instruments have so far run on the computer alone.

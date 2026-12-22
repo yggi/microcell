@@ -472,9 +472,15 @@ inline double chanceOf(const std::string& text) {
   return (static_cast<double>(h2) * 2097152.0 + static_cast<double>(h1 >> 11)) / 9007199254740992.0;
 }
 
+// Every noise made so far, kept. A device short of memory may clear it while no Synth is alive: the next that needs one
+// makes it again.
+inline std::map<std::pair<int, double>, std::vector<float>>& noises() {
+  static std::map<std::pair<int, double>, std::vector<float>> made;
+  return made;
+}
 // NOISE_SECONDS of a colour (0 white, 1 pink, 2 brown) at a rate, made once.
 inline const std::vector<float>& noise(int colour, double rate) {
-  static std::map<std::pair<int, double>, std::vector<float>> made;
+  auto& made = noises();
   auto it = made.find({colour, rate});
   if (it != made.end()) return it->second;
   const size_t length = static_cast<size_t>(std::floor(rate * NOISE_SECONDS));
