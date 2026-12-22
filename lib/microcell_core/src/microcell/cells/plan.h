@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -81,6 +82,9 @@ struct Note {
   std::string instrument;  // the mix between it and its card, where there is one
   std::vector<Midi> midi;
   bool held = false;  // a drone
+  // a note of a line stepped by the keys held (realize.ts lasting, #1234): it lasts until a load takes over, which lets
+  // it go, or holds it on where the load's piece sounds it too and ties it (`ties`, #1244)
+  bool lasting = false, ties = false;
   bool off = false;   // on a line switched off (`off`, or what it plays through, steps by or reads): laid, not heard
   int drum = -1;      // a kit's member sent to a MIDI card: its General MIDI drum note (midi.ts kitNotes), else -1
   // what bends it after its start (realize.ts bends): the held terms of its pitch sum moving under it, in cents from
@@ -101,6 +105,7 @@ struct Note {
 
 constexpr double DEFAULT_FREQ = 261.63;  // a voice of no pitch of its own (program.ts)
 constexpr double DRONE_SECONDS = 600;
+constexpr double HELD_STEP = 600;  // a line stepped by the keys held: its one step's seconds (clocks.ts HELD_STEP, #1234)
 constexpr double TIME_SLACK = 1e-9;  // (not EPS: Arduino's xtensa headers define it)
 constexpr double SECTION_HORIZON = 3600;  // a section's stretches laid over the plan's first hour where it has no end
 
@@ -109,9 +114,17 @@ class Planner {
   // Lays `cells` (a parsed core). False and `error()` where it holds a form this planner doesn't read.
   // What a laid window met that the planner doesn't lay yet (its notes left out), or empty.
   const std::string& unlaid() const { return unlaid_; }
+  // A harmony struck anew at `at` (seconds), where a host's load holds new keys into it (Plan.struck, #1222): a figure
+  // over it counts its steps from there.
+  void strike(const std::string& table, double at) { struckAt_[table] = at; }
+  // The chord the piece this one took over from sounded at `at` (MIDI note numbers, Plan.led): a line under `lead`
+  // leads from it there (takeover.ts).
+  void lead(double at, std::vector<double> notes) { led_ = Led{at, std::move(notes)}; }
 
   bool lay(const std::vector<Cell>& cells) {
     cells_.clear();
+    struckAt_.clear();
+    led_.reset();
     unlaid_.clear();
     derived_.clear();
     clocks_.clear();
@@ -120,6 +133,11 @@ class Planner {
     tracks_.clear();
     drones_.clear();
     for (const Cell& c : cells) cells_[c.name] = &c;
+    // (a line with no step= that steps another, `&a step=&in`: one step that lasts, HELD_STEP, clocks.ts #1234)
+    held_.clear();
+    for (const Cell& c : cells)
+      if (c.hasStep && c.step.kind == mc::cells::Step::Driven)
+        if (const Cell* d = find(c.step.driver.name); d && !d->hasStep && !isVoice(*d) && d->perBeat == 0 && d->map != "kit") held_.insert(d->name);
     // (a spell that reads a cell's text, spelled now that the piece is read: declare.ts deferred)
     for (const Cell& c : cells) {
       if (!c.deferred) continue;
@@ -318,6 +336,7 @@ class Planner {
     bool ampLed = false;  // its line a volume (map=amp) that steps, its notes at the voice's own pitch
     bool led = false;  // its line chosen from its pitch terms (`lead`), the rest held under it: once, in a mix's own mix
     const Cell* gate = nullptr;  // the gate it plays through, where a band's selector switches it (band.ts)
+    const Cell* lock = nullptr;  // the mix whose snap= moves its pitch onto that mix's table (#1246)
   };
   // A held term of a pitch sum under the line that starts the notes: its sign.
   using Mod = std::pair<const Cell*, int>;
@@ -336,6 +355,7 @@ class Planner {
     std::vector<Midi> midi;
     std::map<std::string, int> kit;  // a line of voices: each voice's number in the piece's grooves
     bool ampLed = false;  // (Term::ampLed)
+    const Cell* lock = nullptr;  // (Term::lock)
     bool off = false;  // something it plays through switched off (realize.ts outputOn): its notes laid, not heard
     const Cell* gate = nullptr;  // (Term::gate)
     // a band's selectors that switch its gate (band.ts banded): each the entry that picks it, of how many
@@ -522,10 +542,15 @@ class Planner {
   bool isOutput(const Cell& c) const {
     if (c.map == "sample" || c.map == "midi") return true;
     if (!c.map.empty()) return false;
-    for (const auto& [name, o] : cells_)
+    for (const auto& [name, o] : cells_) {
       if (isMix(*o))
         for (const Expr& e : o->braid[0].terms)
           if (mentions(e, c.name)) return false;
+      // (a card's step that is the mix plays it: no output of its own)
+      if (o->map == "sample" || o->map == "midi")
+        for (const Atom& a : o->braid)
+          if (a.kind == Atom::Cellref && a.ref.name == c.name) return false;
+    }
     return true;
   }
   static bool mentions(const Expr& e, const std::string& n) {
@@ -560,6 +585,11 @@ class Planner {
       const std::string mix = entry && (isMix(*entry) || (entry->param("play") && !entry->blank)) ? entry->name : "";
       for (const Expr& w : written) {
         Term t;
+        // (a step that is a scale lock: its terms through its table, as a mix inside one is)
+        if (stepMix && isMix(*stepMix) && stepMix->hasSnap) {
+          if (!stepMix->hasOver) return void(fail("&" + stepMix->name + ": a scale lock with no table is not read yet"));
+          t.lock = stepMix;
+        }
         std::vector<Term> got;
         expand(w, t, "", 0, got);
         for (Term& x : got) {
@@ -599,7 +629,7 @@ class Planner {
       // (a line of voices: its voices numbered as the mix meets them, over the whole output)
       Track* tr = nullptr;
       for (Track& x : tracks_)
-        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset && x.ampLed == t.ampLed && x.gate == t.gate) tr = &x;
+        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset && x.ampLed == t.ampLed && x.gate == t.gate && x.lock == t.lock) tr = &x;
       if (!tr) {
         tracks_.push_back({});
         tr = &tracks_.back();
@@ -610,6 +640,7 @@ class Planner {
         tr->offset = t.offset;
         tr->ampLed = t.ampLed;
         tr->gate = t.gate;
+        tr->lock = t.lock;
       }
       if (side) tr->sided = true, tr->sides[side - 1] += t.gain;
       if (switchedOff(o, t)) tr->off = true;
@@ -759,6 +790,12 @@ class Planner {
           // level, `[&tune * &accent * .5 * &lead, …]`; its performer plays as written where nothing declares a part
           // or a role it reads (perform.ts: none of the feel's, as cells gives it)
           // a mix inside: each of its terms times what is around it, its name the notes' instrument
+          // (a scale lock, `&e over=&scale snap=0 [&a * &b]`: what it plays moved onto its table, series.ts lockedPitch)
+          if (c->hasSnap) {
+            if (p.lock || !c->hasOver) return void(fail("&" + c->name + ": a scale lock inside another, or one with no table, is not read yet"));
+            if (p.offset != 0 || !p.pitches.empty()) return void(fail("&" + c->name + ": a scale lock under a pitch sum is not read yet"));
+            p.lock = c;
+          }
           for (const Expr& inner : c->braid[0].terms) {
             if (inner.kind == Expr::Sum || (inner.kind == Expr::Num && c->braid[0].terms.size() == 1)) {
               // (a sum of a line and numbers, or a number: a level)
@@ -1056,13 +1093,60 @@ class Planner {
     return it->second.first;
   }
 
+  // A pitch `x` (semitones) moved onto a scale lock's table as it stands at `at` (series.ts snapTo, #1246): the
+  // nearest degree, a tie going down (snap=0), the one at or below it (1), at or above it (2), or as it is (3).
+  bool snapTo(const Cell& lock, double x, double at, double* out, std::string* why) const {
+    *out = x;
+    const int snap = static_cast<int>(std::round(lock.snap));
+    if (!(snap == 0 || snap == 1 || snap == 2) || !std::isfinite(x)) return true;
+    const Cell* table = find(lock.over.name);
+    if (!table) return *why = "&" + lock.over.name + " is no cell of this piece", false;
+    bool good = true;
+    auto pitch = [&](double d) {
+      double v = NAN;
+      if (!through(*table, d, at, &v, why)) good = false;
+      return v;
+    };
+    double d = 0, lo = pitch(0);
+    if (!good) return false;
+    if (!std::isfinite(lo)) return true;
+    while (lo > x + TIME_SLACK) {
+      const double q = pitch(d - 1);
+      if (!good) return false;
+      if (!(q < lo)) break;
+      d--, lo = q;
+    }
+    for (;;) {
+      const double q = pitch(d + 1);
+      if (!good) return false;
+      if (!(q > lo) || q > x + TIME_SLACK) break;
+      d++, lo = q;
+    }
+    if (std::fabs(x - lo) <= TIME_SLACK || lo > x) return *out = lo, true;
+    const double hi = pitch(d + 1);
+    if (!good) return false;
+    if (!(hi > lo)) return *out = lo, true;
+    *out = snap == 1 ? lo : snap == 2 ? hi : x - lo <= hi - x + TIME_SLACK ? lo : hi;
+    return true;
+  }
+
+  // A line whose clock is the keys held (clocks.ts held): stepless and stepping another, or driven by one.
+  bool heldClock(const Cell& c, int depth = 0) const {
+    if (depth > 8) return false;
+    if (!c.hasStep) return held_.count(c.name) > 0;
+    if (c.step.kind != mc::cells::Step::Driven || c.step.cycle) return false;
+    const Cell* d = find(c.step.driver.name);
+    return d && heldClock(*d, depth + 1);
+  }
+
   // A cell's clock (clocking.ts, for constant clocks and sections). False where it is driven by what isn't read yet.
   bool computeClock(const Cell& c, Clock* out, int depth) const {
     out->clear();
     if (depth > 8) return false;
     if (!c.hasStep) {
-      // (a cell of no clock read by a clocked one: its steps at one a second)
-      out->push_back({});
+      // (the keys held: a step each HELD_STEP; a cell of no clock read by a clocked one: its steps at one a second)
+      if (held_.count(c.name)) out->push_back({0, INFINITY, 0, 1 / HELD_STEP, 1 / HELD_STEP, 1});
+      else out->push_back({});
       return true;
     }
     const mc::cells::Step& s = c.step;
@@ -1079,7 +1163,7 @@ class Planner {
           const double lap = d->blank ? 1 : flatLength(*d);
           if (!(lap > 0)) return false;
           under = times(under, 1 / lap);
-        } else if (!d->blank && d->perBeat == 0) return false;  // driven by a line's steps: not read yet
+        } else if (!d->blank && d->perBeat == 0 && !held_.count(d->name)) return false;  // driven by a line's steps: not read yet
       }
       *out = times(under, s.ratio);
       // (its rate to the root as clocks.ts works it out: the driver's, times its chain and its laps, over the driver's lap)
@@ -1624,9 +1708,42 @@ class Planner {
       }
     }
     if (t->map == "ratios") return ratioSemitones(*t, s.value + s.alter + s.transpose, semis, why);
+    // (on=&in: its degrees counted from the table's degree nearest the lowest note &in holds, series.ts degreeOn)
+    double from = 0;
+    if (line.hasOn) {
+      if (line.each) return *why = "&" + line.name + ": each, a chord on every note held, is not read yet", false;
+      if (!degreeOn(line, *t, at, &from, why)) return false;
+    }
     double v;
-    if (!through(*t, s.value, at, &v, why)) return false;
+    if (!through(*t, s.value + from, at, &v, why)) return false;
     *semis = v + s.alter + s.transpose;
+    return true;
+  }
+
+  // The table's degree nearest the lowest note `line`'s on= holds in force at `at` (series.ts degreeOn, heldOn): false,
+  // with no reason, where it holds none (no note).
+  bool degreeOn(const Cell& line, const Cell& table, double at, double* degree, std::string* why) const {
+    const Cell* on = find(line.on.name);
+    if (!on) return *why = "&" + line.on.name + " is no cell of this piece", false;
+    std::vector<Step> chord;
+    double struck;
+    if (!chordInForce(*on, at, &chord, &struck, why)) return false;
+    double lowest = INFINITY;
+    for (const Step& x : chord) {
+      double p;
+      if (!semitones(*on, x, at, &p, why)) return false;
+      lowest = std::min(lowest, p);
+    }
+    if (!std::isfinite(lowest)) return *why = "", false;
+    static constexpr int ON_REACH = 70;
+    double best = 0, gap = INFINITY;
+    for (int d = -ON_REACH; d <= ON_REACH; d++) {
+      double p;
+      if (!through(table, d, at, &p, why)) return false;
+      const double g = std::fabs(p - lowest);
+      if (g < gap - TIME_SLACK) best = d, gap = g;
+    }
+    *degree = best;
     return true;
   }
 
@@ -1658,6 +1775,18 @@ class Planner {
     const Line* lp = lineOf(t);
     if (!ck || !lp || lp->length <= 0) return *why = "&" + t.name + " as a table: its clock is not read yet", false;
     const Line& l = *lp;
+    const auto since = struckAt_.find(t.name);
+    // (a stepless harmony of one step, the keys held: in force throughout, struck where it was loaded, #1222)
+    if (!t.hasStep && !held_.count(t.name) && l.steps.size() >= 1) {
+      bool one = true;
+      for (const Step& x : l.steps) one = one && std::fabs(x.at - l.steps[0].at) < TIME_SLACK;
+      if (one) {
+        for (const Step& x : l.steps)
+          if (!x.rest) out->push_back(x);
+        *struck = since == struckAt_.end() ? 0 : since->second;
+        return true;
+      }
+    }
     double s;
     if (!stepAt(*ck, at, &s)) return true;
     const double lap = std::floor(s / l.length + TIME_SLACK), local = s - lap * l.length;
@@ -1676,6 +1805,8 @@ class Planner {
     // (when it was struck, where its clock is one stretch: what a figure counts from; NaN elsewhere)
     *struck = NAN;
     if (ck->size() == 1) *struck = (*ck)[0].t0 + (std::max(0.0, best) - (*ck)[0].s0) / (*ck)[0].rate;
+    // (a harmony struck anew at a load: none of its steps before then counts, series.ts figureIndex, #1222)
+    if (since != struckAt_.end() && !std::isnan(*struck)) *struck = std::max(*struck, since->second);
     return true;
   }
   // Does a braid of stacks rest at `at` (helix.ts restsAt)?
@@ -1777,7 +1908,7 @@ class Planner {
       double sum = 0;
       for (double x : t.scanSteps) units.push_back(sum), sum += x;
       period = sum;
-    } else if (!t.blank && (!t.hasStep || !stacks(t))) {
+    } else if (!t.blank && !stacks(t)) {
       for (const Atom& a : t.braid) {
         if (a.kind != Atom::Note || a.repeat != 1 || a.elongate != 1) return *why = "&" + t.name + " as a table: only numbers are read yet", false;
         units.push_back(a.value + a.alter);
@@ -1978,7 +2109,102 @@ class Planner {
 
   // ---- notes
 
+  // A track's notes in [from, to): as its line lays them, then, under `lead`, each chord led from the one before.
   void notes(const Track& t, double from, double to, std::vector<Note>& out) const {
+    const size_t first = out.size();
+    laidNotes(t, from, to, out);
+    if (!t.line || !t.line->lead || out.size() == first) return;
+    // (lead, #1243: each chord's tones at the octaves nearest the chord before; the chord before a lasting line's one
+    // step is the one the piece it took over from sounded there, Plan.led; a line that steps leads from its own, not
+    // read yet)
+    if (!heldClock(*t.line)) return void(unlaid("&" + t.line->name + ": lead on a line that steps is not read yet"));
+    if (!led_) return;
+    auto semi = [](double f) { return 69 + 12 * std::log2(f / 440); };
+    for (size_t a = first; a < out.size();) {
+      size_t b = a;
+      while (b < out.size() && std::fabs(out[b].at - out[a].at) < TIME_SLACK) b++;
+      if (out[a].at <= led_->at + TIME_SLACK && led_->at < out[a].at + out[a].dur - TIME_SLACK) {
+        std::vector<double> as;
+        for (size_t k = a; k < b; k++) as.push_back(semi(out[k].freq));
+        const double lo = *std::min_element(as.begin(), as.end()) - 12, hi = *std::max_element(as.begin(), as.end()) + 12;
+        const std::vector<double> to = leadTones(as, led_->notes, lo, hi);
+        for (size_t k = a; k < b; k++)
+          if (std::fabs(to[k - a] - as[k - a]) > TIME_SLACK) out[k].freq *= std::pow(2.0, (to[k - a] - as[k - a]) / 12);
+      }
+      a = b;
+    }
+  }
+
+  // Voice leading (lead.ts leadTones, #1243): each of `tones` moved by whole octaves within lo..hi so the voices move
+  // least from `before` (Kuhn and Munkres): past as many tones as voices, a tone goes nearest any voice; ties lower.
+  static std::vector<double> leadTones(const std::vector<double>& tones, const std::vector<double>& before, double lo, double hi) {
+    if (before.empty() || tones.empty()) return tones;
+    std::vector<std::vector<double>> places;
+    for (double m : tones) {
+      std::vector<double> o;
+      for (double k = std::ceil((lo - m) / 12 - 1e-9); m + 12 * k <= hi + 1e-9; k++) o.push_back(m + 12 * k);
+      if (o.empty()) o.push_back(m);
+      places.push_back(o);
+    }
+    auto dist = [&](double p) {
+      double d = INFINITY;
+      for (double x : before) d = std::min(d, std::fabs(p - x));
+      return d;
+    };
+    auto nearest = [&](size_t i, double x) {
+      double best = places[i][0];
+      for (double p : places[i])
+        if (std::fabs(p - x) < std::fabs(best - x) - 1e-9) best = p;
+      return best;
+    };
+    auto nearestAny = [&](size_t i) {
+      double best = places[i][0];
+      for (double p : places[i])
+        if (dist(p) < dist(best) - 1e-9) best = p;
+      return best;
+    };
+    const size_t n = std::max(tones.size(), before.size());
+    auto cost = [&](size_t i, size_t j) { return i >= tones.size() ? 0.0 : j >= before.size() ? dist(nearestAny(i)) : std::fabs(nearest(i, before[j]) - before[j]); };
+    // (the least-cost assignment, rows to columns, with potentials: lead.ts assign)
+    std::vector<double> u(n + 1, 0), v(n + 1, 0);
+    std::vector<size_t> p(n + 1, 0), way(n + 1, 0);
+    for (size_t i = 1; i <= n; i++) {
+      p[0] = i;
+      size_t j0 = 0;
+      std::vector<double> minv(n + 1, INFINITY);
+      std::vector<bool> used(n + 1, false);
+      do {
+        used[j0] = true;
+        const size_t i0 = p[j0];
+        double delta = INFINITY;
+        size_t j1 = 0;
+        for (size_t j = 1; j <= n; j++) {
+          if (used[j]) continue;
+          const double cur = cost(i0 - 1, j - 1) - u[i0] - v[j];
+          if (cur < minv[j] - 1e-12) minv[j] = cur, way[j] = j0;
+          if (minv[j] < delta - 1e-12) delta = minv[j], j1 = j;
+        }
+        for (size_t j = 0; j <= n; j++) {
+          if (used[j]) u[p[j]] += delta, v[j] -= delta;
+          else minv[j] -= delta;
+        }
+        j0 = j1;
+      } while (p[j0] != 0);
+      do {
+        const size_t j1 = way[j0];
+        p[j0] = p[j1];
+        j0 = j1;
+      } while (j0);
+    }
+    std::vector<size_t> to(n, 0);
+    for (size_t j = 1; j <= n; j++)
+      if (p[j]) to[p[j] - 1] = j - 1;
+    std::vector<double> out;
+    for (size_t i = 0; i < tones.size(); i++) out.push_back(to[i] >= before.size() ? nearestAny(i) : nearest(i, before[to[i]]));
+    return out;
+  }
+
+  void laidNotes(const Track& t, double from, double to, std::vector<Note>& out) const {
     const Clock* ckp = clockOf(*t.line);
     const Line* lp = lineOf(*t.line, true);
     if (!ckp || !lp || lp->length <= 0) return;
@@ -2044,6 +2270,8 @@ class Planner {
         n.at = at;
         // (its line's legato=, #94: its written length's share; realize.ts shareAt)
         n.dur = s.len / rate * (t.line && t.line->hasLegato ? t.line->legato : 1);
+        // (a line stepped by the keys held: its notes last, and tie where a load's piece sounds them too)
+        if (t.line && heldClock(*t.line)) n.lasting = true, n.ties = t.kit.empty() && !t.gate;
         const Cell* voice = s.voice ? s.voice : t.voice;
         // (a line over a table of voices, `&g &lo &mid &hi`: its numbers pick them, each its entry's)
         const Cell* picked = !voice && t.line && t.line->hasOver ? voiceOf(*t.line, s.value + s.alter, s.pitched) : nullptr;
@@ -2067,11 +2295,15 @@ class Planner {
         } else {
           double semis;
           std::string why;
-          if (!semitones(*t.line, s, at, &semis, &why)) return;
+          if (!semitones(*t.line, s, at, &semis, &why)) return void(why.empty() || unlaid(why));
           n.value = s.value;
           // (a pitch sum: its numbers, and its held terms where the note starts; where they move under it, bends)
           // (summed as realize.ts sums them: the line's pitch and the numbers, then the held terms from 0)
           semis += t.offset;
+          if (t.lock) {
+            if (!t.mods.empty() || t.offset != 0) return void(unlaid("&" + t.lock->name + ": a pitch sum through a scale lock is not read yet"));
+            if (!snapTo(*t.lock, semis, at, &semis, &why)) return void(unlaid(why));
+          }
           // (a ramped term, a vibrato: its series over the note, which ramps the whole sum to each of its points)
           std::vector<std::vector<Pt>> ramps;
           for (const Mod& m : t.mods) {
@@ -2453,6 +2685,13 @@ class Planner {
   std::map<std::string, const Cell*> cells_;
   mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
+  std::set<std::string> held_;
+  std::map<std::string, double> struckAt_;  // (strike)
+  struct Led {
+    double at;
+    std::vector<double> notes;
+  };
+  std::optional<Led> led_;  // (lead)  // the stepless lines another steps by: the keys held (clocks.ts, #1234)
   mutable std::string unlaid_;  // the first form a window met that the planner doesn't lay: unlaid()
   mutable std::map<const Cell*, std::pair<bool, Line>> lines_;
   std::vector<Track> tracks_;

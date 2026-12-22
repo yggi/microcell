@@ -56,6 +56,24 @@ struct Piece {
 void setUp() {}
 void tearDown() {}
 
+// &keys from (&in, &inLevel, &bar)
+// &bar meter("*-+-") step=2
+// &in [0,4,7]
+// &inLevel map=amp 1
+// &a step=&in free(0, -48..48)
+// &b loop=261.6255653005986
+// &keys map=midi [(&in + &a) * &inLevel * &b]
+// (processor-transpose of cells v0.40.1's native vectors, cells #1238)
+const std::vector<uint8_t> TRANSPOSE = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0xff, 0xfe, 0xad, 0xf3, 0x05, 0x02, 0x00, 0x06, 0x04, 0x6b, 0x65, 0x79, 0x73, 0x02, 0x69, 0x6e,
+    0x07, 0x69, 0x6e, 0x4c, 0x65, 0x76, 0x65, 0x6c, 0x03, 0x62, 0x61, 0x72, 0x01, 0x61, 0x01, 0x62, 0x00, 0x00, 0x01, 0x04, 0x2a,
+    0x2d, 0x2b, 0x2d, 0x00, 0x03, 0x01, 0x03, 0x02, 0x01, 0x03, 0x00, 0x01, 0x0d, 0x61, 0x2f, 0x70, 0x61, 0x72, 0x61, 0x6d, 0x3a,
+    0x76, 0x61, 0x6c, 0x75, 0x65, 0x00, 0x01, 0x00, 0x00, 0x00, 0x5f, 0x00, 0x60, 0x00, 0xbd, 0xdb, 0x08, 0x3e, 0x8a, 0x3f, 0x8a,
+    0x40, 0x09, 0x01, 0xc0, 0x69, 0x08, 0x26, 0x00, 0x89, 0x55, 0x2f, 0x01, 0xbe, 0x06, 0x2d, 0x0a, 0x31, 0x0a, 0x34, 0x07, 0x01,
+    0xbf, 0x56, 0xf7, 0x2e, 0x01, 0xc1, 0x55, 0xbe, 0x6d, 0x08, 0x2d, 0x8a, 0x0d, 0x24, 0x30, 0x03, 0x24, 0x30, 0x09, 0x01, 0xc2,
+    0x5a, 0x27, 0x56, 0xb9, 0xc2, 0x50, 0x02, 0x5a, 0x70, 0x40, 0x01, 0xbd, 0x56, 0xa1, 0xf6, 0x01, 0x06, 0x08, 0xbe, 0x8c, 0x41,
+    0x89, 0x8b, 0xbf, 0x8b, 0x42, 0x07};
+
 void test_the_queue_keeps_order_and_refuses_when_full() {
   live::Queue<int, 4> q;
   for (int round = 0; round < 3; round++) {  // (past the end of its slots, and round again)
@@ -261,6 +279,43 @@ void test_stereo_keeps_the_left_and_adds_the_right() {
   TEST_ASSERT_TRUE(left > 2 * right);
 }
 
+
+// A processor over the keys held (Score::hold, cells #1238): begun over C E G, its lasting notes struck at 0; E let go
+// at 0.5 s takes over at the next window (frame 24,576), where C and G, sounding in both, are held on and not struck
+// again; all let go at 1 s, at frame 49,152, their keys let go there.
+void test_keys_held_take_over_at_a_window() {
+  bytecode::Bytecode b;
+  Parser p;
+  TEST_ASSERT_TRUE(b.read(TRANSPOSE.data(), TRANSPOSE.size()) && p.parse(b));
+  live::Score score;
+  live::Stage stage;
+  TEST_ASSERT_TRUE_MESSAGE(score.begin(p.cells, {60, 64, 67}, {100, 100, 100}), score.error().c_str());
+  TEST_ASSERT_TRUE_MESSAGE(stage.begin(p.cells, score.voices(), &score.keys()), stage.error().c_str());
+  live::Cues q;
+  std::vector<live::Message> sent;
+  auto midi = [&](const live::Message& m) { sent.push_back(m); };
+  std::vector<float> a(BLOCK);
+  for (long f = 0; f < 60000; f += BLOCK) {
+    if (f == 22528) TEST_ASSERT_TRUE(score.hold({60, 67}, {100, 100}, 0.5));
+    if (f == 47104) TEST_ASSERT_TRUE(score.hold({}, {}, 1.0));
+    score.fill(q, stage.position());
+    stage.render(q, a.data(), BLOCK, midi);
+  }
+  std::vector<std::pair<long, int>> ons, offs;
+  for (const auto& m : sent) {
+    if ((m.data[0] & 0xf0) == 0x90) ons.push_back({m.frame, m.data[1]});
+    if ((m.data[0] & 0xf0) == 0x80) offs.push_back({m.frame, m.data[1]});
+  }
+  TEST_ASSERT_EQUAL(3, ons.size());
+  for (const auto& o : ons) TEST_ASSERT_EQUAL(0, o.first);
+  TEST_ASSERT_EQUAL(3, offs.size());
+  TEST_ASSERT_EQUAL(24576, offs[0].first);
+  TEST_ASSERT_EQUAL(64, offs[0].second);
+  TEST_ASSERT_EQUAL(49152, offs[1].first);
+  TEST_ASSERT_EQUAL(49152, offs[2].first);
+  TEST_ASSERT_EQUAL(0, stage.late());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_the_queue_keeps_order_and_refuses_when_full);
@@ -270,5 +325,6 @@ int main() {
   RUN_TEST(test_a_noise_of_no_seed_and_a_braid_as_its_wave);
   RUN_TEST(test_its_midi_card_sends_notes_at_their_frames);
   RUN_TEST(test_stereo_keeps_the_left_and_adds_the_right);
+  RUN_TEST(test_keys_held_take_over_at_a_window);
   return UNITY_END();
 }

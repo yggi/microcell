@@ -100,6 +100,9 @@ struct Free {
   double value = 0, lo = 0, hi = 0;
   std::string unit;
   bool played = true;
+  bool whole = false;    // a whole number's place (a count, an index, a choice): its value rounded
+  bool byName = false;   // a pitch class by its name, free(C): the twelve names its choices
+  std::vector<std::string> labels;  // its choices' names, spread evenly over lo..hi (free(0, 0..3, "a b c d"))
   std::string param;  // key "param": the parameter it is written on (`accents=free(0, 0..1)`)
   std::string braid;  // key "braid": the steps left free, as written (`free(0 2 4 ~)`)
   std::string text;   // key "text": the text left free (`spell(free("867 5309"), …)`)
@@ -205,6 +208,11 @@ struct Cell {
   std::string text;
   bool deferred = false;  // a spell(…) that reads a cell's text: spelled when the piece is laid (Planner)
   Spell spell;
+  bool hasOn = false;  // on=&x: a chord built on each note &x holds (decision 120, #1245): `each` builds one on every one
+  Ref on;
+  bool lead = false, each = false;  // lead: each tone the octave nearest the chord before (#1243)
+  bool hasSnap = false;  // snap=n: a mix's notes onto its table's grid, nearest, down, up or off (#1219)
+  double snap = 0;
   std::string figure;   // a figure over the chord in force (decision 120): up, down, updown, played, pick; its braid one step
   int figureLaps = 1;
   bool hasStep = false;
@@ -406,6 +414,44 @@ class Parser {
     return false;
   }
 
+  // At `free(`: a number left to the performer (scanner.ts free, free.ts parseFree), its default read where it
+  // stands: free(v, lo..hi[, "names"]), or a pitch class by name, free(C), where `key` is a tonic. False, reading
+  // nothing, where there is none; a free(…) of another form fails.
+  bool freeNumber(const std::string& key, const std::string& param, bool whole, bool played, double* v) {
+    if (!isWord(peek(), "free") || !isMark(peek(1), "(")) return false;
+    i_ += 2;
+    Free f;
+    f.key = key;
+    if (key == "param") f.param = param;
+    f.whole = whole, f.played = played;
+    double pitch;
+    if ((key == "tonic" || key == "shift") && noteName(&pitch)) {
+      f.value = std::fmod(std::fmod(pitch, 12) + 12, 12), f.lo = 0, f.hi = 11, f.byName = true;
+      f.labels = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+    } else {
+      if (!number(&f.value) || !isMark(peek(), ",")) { fail("free(default, lo..hi)"); return false; }
+      i_++;
+      if (!number(&f.lo) || !isMark(peek(), "..")) { fail("free(…): a range lo..hi"); return false; }
+      i_++;
+      if (!number(&f.hi)) { fail("free(…): a range lo..hi"); return false; }
+      if (isMark(peek(), ",") && peek(1) && peek(1)->t->kind == Token::Text) {
+        std::string t = peek(1)->spelled;
+        if (t.size() >= 2 && t.front() == '"') t = t.substr(1, t.size() - 2);
+        std::string w;
+        for (char ch : t + " ")
+          if (ch == ' ') {
+            if (!w.empty()) f.labels.push_back(w), w.clear();
+          } else w += ch;
+        i_ += 2;
+      }
+    }
+    if (!isMark(peek(), ")")) { fail("')' to close free(…): a unit is not read here yet"); return false; }
+    i_++;
+    if (frees_) frees_->push_back(f);
+    *v = f.value;
+    return true;
+  }
+
   // After `&name[`: a turn, `>>n` or `<<n`, or a pick, `i` or `from:to:step` (`$` first: as written), through its `]`.
   bool pickOrTurn(const std::string& name, Pick* pick, int* shift) {
     const std::string what = "&" + name + "[…]";
@@ -552,6 +598,12 @@ class Parser {
       ~Restore() { f = was; }
     } restore{fractions_, fractions_};
     fractions_ = false;
+    struct Frees {
+      std::vector<Free>*& f;
+      std::vector<Free>* was;
+      ~Frees() { f = was; }
+    } frees{frees_, frees_};
+    frees_ = &c.frees;
     while (ok() && !done()) {
       const At* a = peek();
       std::string key;
@@ -574,9 +626,11 @@ class Parser {
         continue;
       }
       if ((a->t->kind == Token::Word || a->t->kind == Token::PoolWord) && (a->spelled == "ramp" || a->spelled == "hold" || a->spelled == "edge" || a->spelled == "off" ||
-                                           a->spelled == "mirror" || a->spelled == "gaps")) {
+                                           a->spelled == "mirror" || a->spelled == "gaps" || a->spelled == "lead" || a->spelled == "each")) {
         if (a->spelled == "ramp") ramp = true;
         else if (a->spelled == "gaps") c.gaps = true;
+        else if (a->spelled == "lead") c.lead = true;
+        else if (a->spelled == "each") c.each = true;
         else if (a->spelled == "mirror") c.mirror = true;
         else if (a->spelled == "hold") c.hold = true;
         else if (a->spelled == "edge") c.edge = true;
@@ -698,9 +752,35 @@ class Parser {
       c.hasOver = true;
       return;
     }
+    if (key == "on") {
+      if (!ref(&c.on) || !c.on.slot.empty()) { if (ok()) fail("on= takes a cell"); return; }
+      c.hasOn = true;
+      return;
+    }
+    // a line's word as a choice (decision 143, point 6): word=1 the word, word=0 the line without it
+    if (among(key, {"gaps", "each", "lead", "mirror", "off", "edge", "hold"})) {
+      double v;
+      if (!freeNumber("choice", "", true, false, &v) && !number(&v)) { if (ok()) fail(key + "= takes 0 or 1, or free(…) of them"); return; }
+      if (v != 0 && v != 1) { fail(key + "= takes 0 or 1"); return; }
+      const bool on = v == 1;
+      if (key == "gaps") c.gaps = on;
+      else if (key == "each") c.each = on;
+      else if (key == "lead") c.lead = on;
+      else if (key == "mirror") c.mirror = on;
+      else if (key == "off") c.off = on;
+      else if (key == "edge") c.edge = on;
+      else c.hold = on;
+      return;
+    }
+    if (key == "snap") {
+      double v;
+      if (!freeNumber("choice", "", true, false, &v) && !number(&v)) { if (ok()) fail("snap= takes 0 to 3 (nearest, down, up, off)"); return; }
+      c.hasSnap = true, c.snap = v;
+      return;
+    }
     if (key == "legato") {
       double v;
-      if (!number(&v)) { if (ok()) fail("legato= takes a number (a cell, free(…) or a range isn't read yet)"); return; }
+      if (!freeNumber("param", "legato", false, true, &v) && !number(&v)) { if (ok()) fail("legato= takes a number (a cell or a range isn't read yet)"); return; }
       c.hasLegato = true, c.legato = v;
       return;
     }
@@ -826,7 +906,7 @@ class Parser {
       while ((isMark(peek(), "*") || isMark(peek(), "/")) && touching(&line_->tokens[i_ - 1], peek())) {
         const char op = peek()->spelled[0];
         i_++;
-        if (!number(&v) || !(v > 0)) { fail("a positive number after * or /"); return; }
+        if ((!freeNumber("param", "by", false, false, &v) && !number(&v)) || !(v > 0)) { fail("a positive number after * or /"); return; }
         st.chain.emplace_back(op, v);
         st.ratio = op == '*' ? st.ratio * v : st.ratio / v;
       }
@@ -1048,7 +1128,7 @@ class Parser {
       else if (t.t->kind == Token::Mark && t.spelled == ")" && --depth == 0) { close = k; break; }
     }
     if (!close) { fail("')' to close free(…)"); return; }
-    if (!c.blank || !c.frees.empty()) { fail("free(…) is a whole braid: more beside it is not read yet"); return; }
+    if (!c.blank) { fail("free(…) is a whole braid: more beside it is not read yet"); return; }
     i_ = open + 1;
     // a value: free(default, lo..hi)
     if (isNumber(peek()) && isMark(peek(1), ",")) {
@@ -1690,14 +1770,14 @@ class Parser {
       if (k && (k->t->kind == Token::Word || k->t->kind == Token::PoolWord) && among(k->spelled, {"up", "down", "updown", "played", "pick"})) {
         kind = k->spelled;
         i_++;
-      } else if (number(&n) && n == std::floor(n) && n >= 0 && n <= 4) kind = KINDS[static_cast<int>(n)];
+      } else if ((freeNumber("choice", "", true, false, &n) || number(&n)) && n == std::floor(n) && n >= 0 && n <= 4) kind = KINDS[static_cast<int>(n)];
       else { fail("figure(kind, n): a figure by name or its number, 0 to 4; one left free is not read yet"); return; }
       if (!isMark(peek(), ",")) { fail("figure(kind, n): its laps after a comma"); return; }
       i_++;
     }
     if (!isMark(peek(), ")")) {
       double n;
-      if (!number(&n) || n != std::floor(n) || n < 1 || n > 8) { fail(kind + "(n): n laps of the chord in force, 1 to 8; one left free is not read yet"); return; }
+      if ((!freeNumber("param", "laps", true, false, &n) && !number(&n)) || n != std::floor(n) || n < 1 || n > 8) { if (ok()) fail(kind + "(n): n laps of the chord in force, 1 to 8"); return; }
       laps = static_cast<int>(n);
     }
     if (!isMark(peek(), ")")) { fail("')' to close " + kind + "(…)"); return; }
@@ -1716,7 +1796,7 @@ class Parser {
     double args[3] = {0, 0, 0};
     int count = 0;
     for (;;) {
-      if (count == 3 || !number(&args[count])) { fail("even(k, n, p): whole numbers"); return false; }
+      if (count == 3 || (!freeNumber("param", "even", true, true, &args[count]) && !number(&args[count]))) { if (ok()) fail("even(k, n, p): whole numbers"); return false; }
       count++;
       if (isMark(peek(), ",")) { i_++; continue; }
       break;
@@ -1754,7 +1834,13 @@ class Parser {
       i_++;
       double pitch;
       const At* t = peek();
-      if (t && t->t->kind == Token::Name) {
+      const size_t from = i_;
+      if (freeNumber("tonic", "", true, true, &pitch)) {
+        key.shift = pitch;
+        const int a = line_->tokens[from].col, z = line_->tokens[i_ - 1].col + 1;
+        tonicText = line_->text.substr(a, z - a);
+      } else if (!ok()) return;
+      else if (t && t->t->kind == Token::Name) {
         ref(&key.tonic);
         key.hasTonic = true;
         tonicText = t->spelled;
@@ -1783,6 +1869,7 @@ class Parser {
   int groups_ = 0;  // (groups open in the term being read)
   bool fractions_ = false;  // (the braid being read is a grid of ratios: `9/8` a fraction there)
   std::vector<Cell> lambdas_;
+  std::vector<Free>* frees_ = nullptr;  // (the cell being read's sliders, where a free(…) number goes)
   std::string error_;
 };
 
