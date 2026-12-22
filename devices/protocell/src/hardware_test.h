@@ -1,8 +1,9 @@
 #pragma once
 // protocell's hardware test, run from the console (`test`, or `test NAME` for one check): a line a check,
 //   protocell check amp pass: GAIN rests at 2412 mV, about half the amplifier's supply
-// `yours` where only ears or eyes can say. It runs on a task of its own on core 0, below everything else, so the
-// device keeps answering; the console holds back what would read the same meter meanwhile.
+// `yours` where only ears or eyes can say. It runs on a task of its own on core 0, below everything else, made at the
+// start and asleep between tests: later the instruments' tables may leave no room for its stack. The device
+// keeps answering; the console holds back what would read the same meter meanwhile.
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <esp_random.h>
@@ -35,12 +36,16 @@ public:
 
   HardwareTest(mc::rt::Console& c, const Host& h) : console(c), host(h) {}
 
+  // Once, at the start, before the instruments take the memory
+  bool begin() { return xTaskCreatePinnedToCore([](void* self) { static_cast<HardwareTest*>(self)->sleep(); }, "test", 6144, this, 1, &task, 0) == pdPASS; }
+
+  bool ready() const { return task; }
   bool running() const { return busy; }
   void stop() { stopping = true; }
 
-  // `name` one check, or "" for them all; false when there is no such check
+  // `name` one check, or "" for them all; false when there is no such check, or a test runs
   bool start(const char* name) {
-    if (running()) return false;
+    if (running() || !task) return false;
     only = -1;
     if (name[0]) {
       for (int i = 0; i < COUNT; ++i)
@@ -49,8 +54,8 @@ public:
     }
     stopping = false;
     busy = true;
-    if (xTaskCreatePinnedToCore([](void* self) { static_cast<HardwareTest*>(self)->run(); }, "test", 6144, this, 1, nullptr, 0) != pdPASS) busy = false;
-    return busy;
+    xTaskNotifyGive(task);
+    return true;
   }
 
   void list() {
@@ -73,6 +78,14 @@ private:
   const Host host;
   std::atomic<bool> busy{false}, stopping{false};
   int only = -1;
+  TaskHandle_t task = nullptr;
+
+  void sleep() {
+    for (;;) {
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      run();
+    }
+  }
 
   void run() {
     int passed = 0, failed = 0, yours = 0;
@@ -88,7 +101,6 @@ private:
     if (stopping) console.printf("test stopped");
     else console.printf("test done: %d passed, %d failed, %d yours to say", passed, failed, yours);
     busy = false;
-    vTaskDelete(nullptr);
   }
 
   // Waits, in steps, so `test stop` is heard; false once it is

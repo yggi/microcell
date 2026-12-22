@@ -803,7 +803,9 @@ static void addCommands() {
     if (meterBusy()) return;
     if (!sensing::hold()) return console.printf("test: the pins are still being read");
     testing = true;  // (before its first note; the loop follows it from here)
-    if (!audio::i2s.running() || !hardwareTest.start(a[1])) console.printf(audio::i2s.running() ? "test: no check \"%s\" (test list)" : "test: there is no sound (log)", a[1]);
+    if (!audio::i2s.running()) return console.printf("test: there is no sound (log)");
+    if (!hardwareTest.ready()) return console.printf("test: there was no memory for it at the start");
+    if (!hardwareTest.start(a[1])) console.printf("test: no check \"%s\" (test list)", a[1]);
   });
 
   // What a span measured. "fit" is how many keys like these half a core holds, the cells bench's measure: the block's
@@ -858,6 +860,7 @@ void setup() {
   else health.fail(mc::ota::CHECK_CONTROLS);
   slots::begin();  // (before the sound: formatting an empty partition stops it for seconds)
   if (!loader::begin()) mc::logPrintf("cells: no memory for the loader, no instrument can play");
+  if (!hardwareTest.begin()) mc::logPrintf("test: no memory for the hardware test");
   loadState();
   int blamed[PARTS];
   loader::blamed(blamed);
