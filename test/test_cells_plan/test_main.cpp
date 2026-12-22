@@ -388,6 +388,30 @@ void test_a_band_switches_its_performers() {
   TEST_ASSERT_EQUAL(4, c);
 }
 
+
+// A meter's swing (swing.h, cells #18, decision 071): in 4/4 under swung eighths at 2/3, an eighth's second at 2/3 of
+// its beat, a sixteenth even within its swung eighth, a beat and the bar line where they are; a group of three straight.
+void test_a_swing_leans_pairs_and_keeps_the_beats() {
+  namespace sw = mc::cells::swing;
+  sw::Meter m;
+  m.pulses = 4, m.beats = {1, 1, 1, 1}, m.levels = {{.5, 2.0 / 3}};
+  TEST_ASSERT_TRUE(std::fabs((2.0 / 3) - sw::swingAt(m, .5)) < 1e-12);
+  TEST_ASSERT_TRUE(std::fabs((1 + 1.0 / 3) - sw::swingAt(m, 1.25, .25)) < 1e-12);
+  TEST_ASSERT_TRUE(std::fabs((3) - sw::swingAt(m, 3)) < 1e-12);
+  TEST_ASSERT_TRUE(std::fabs((4.5 + 1.0 / 6) - sw::swingAt(m, 4.5)) < 1e-12);
+  sw::Tap eighths;
+  TEST_ASSERT_TRUE(eighths.begin(m, .5));
+  TEST_ASSERT_EQUAL(8, eighths.k);
+  TEST_ASSERT_TRUE(eighths.placed);
+  TEST_ASSERT_TRUE(std::fabs((2.0 / 3) - eighths.place(1)) < 1e-12);
+  TEST_ASSERT_TRUE(std::fabs((4 + 1 + 2.0 / 3) - eighths.place(11)) < 1e-12);
+  sw::Meter seven;  // (7/8 as 2+2+3 eighths: its pairs lean, its three stays even)
+  seven.pulses = 7, seven.beats = {2, 2, 3}, seven.levels = {{1, .6}};
+  TEST_ASSERT_TRUE(std::fabs((1.2) - sw::swingAt(seven, 1)) < 1e-12);
+  TEST_ASSERT_TRUE(std::fabs((5) - sw::swingAt(seven, 5)) < 1e-12);
+  TEST_ASSERT_TRUE(std::fabs((1.0 / 3) - sw::divisionOf(2.0 / 3, 1)) < 1e-12);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_line_on_a_voice_through_a_card);
@@ -403,5 +427,6 @@ int main() {
   RUN_TEST(test_a_gate_its_level_moving_under_a_held_note_and_a_line_switched_off);
   RUN_TEST(test_a_chord_held_in_a_pitch_sum_and_a_volume_that_steps);
   RUN_TEST(test_a_band_switches_its_performers);
+  RUN_TEST(test_a_swing_leans_pairs_and_keeps_the_beats);
   return UNITY_END();
 }

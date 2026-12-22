@@ -211,6 +211,17 @@ struct Cell {
   bool hasOn = false;  // on=&x: a chord built on each note &x holds (decision 120, #1245): `each` builds one on every one
   Ref on;
   bool lead = false, each = false;  // lead: each tone the octave nearest the chord before (#1243)
+  // swing= by level (meter.ts SwingLevel, #18): each a note value as written and the share its pairs' second starts at
+  struct SwingLevel {
+    std::string level;
+    double share = .5;
+  };
+  std::vector<SwingLevel> swing;
+  // bend= on a meter (decision 080, 081): its level by note value, the table of its nodes' lengths and their depth
+  bool hasBend = false, hasBendDepth = false;
+  std::string bendLevel;
+  Ref bendTable;
+  double bendDepth = 1;
   bool hasSnap = false;  // snap=n: a mix's notes onto its table's grid, nearest, down, up or off (#1219)
   double snap = 0;
   std::string figure;   // a figure over the chord in force (decision 120): up, down, updown, played, pick; its braid one step
@@ -429,11 +440,20 @@ class Parser {
       f.value = std::fmod(std::fmod(pitch, 12) + 12, 12), f.lo = 0, f.hi = 11, f.byName = true;
       f.labels = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
     } else {
-      if (!number(&f.value) || !isMark(peek(), ",")) { fail("free(default, lo..hi)"); return false; }
+      // (a share's numbers may be fractions, free(2/3, 1/2..3/4): free.ts NUMBER_PLACES.share)
+      auto num = [&](double* x) {
+        if (!number(x)) return false;
+        if (fractions_ && isMark(peek(), "/") && touching(&line_->tokens[i_ - 1], peek()) && isNumber(peek(1)) && touching(peek(), peek(1))) {
+          *x /= peek(1)->t->value;
+          i_ += 2;
+        }
+        return true;
+      };
+      if (!num(&f.value) || !isMark(peek(), ",")) { fail("free(default, lo..hi)"); return false; }
       i_++;
-      if (!number(&f.lo) || !isMark(peek(), "..")) { fail("free(…): a range lo..hi"); return false; }
+      if (!num(&f.lo) || !isMark(peek(), "..")) { fail("free(…): a range lo..hi"); return false; }
       i_++;
-      if (!number(&f.hi)) { fail("free(…): a range lo..hi"); return false; }
+      if (!num(&f.hi)) { fail("free(…): a range lo..hi"); return false; }
       if (isMark(peek(), ",") && peek(1) && peek(1)->t->kind == Token::Text) {
         std::string t = peek(1)->spelled;
         if (t.size() >= 2 && t.front() == '"') t = t.substr(1, t.size() - 2);
@@ -449,6 +469,65 @@ class Parser {
     i_++;
     if (frees_) frees_->push_back(f);
     *v = f.value;
+    return true;
+  }
+
+  // The length of a note value written at `col` before a ':' (`8n:`, `16t:`, `4n.:`), or 0 (meter.ts noteValue).
+  static size_t levelAt(const std::string& t, size_t col) {
+    size_t k = col;
+    if (k >= t.size() || t[k] < '1' || t[k] > '9') return 0;
+    while (k < t.size() && t[k] >= '0' && t[k] <= '9') k++;
+    if (k < t.size() && t[k] == 't') k++;
+    else if (k < t.size() && t[k] == 'n') {
+      k++;
+      if (k < t.size() && t[k] == '.') k++;
+    } else return 0;
+    return k < t.size() && t[k] == ':' ? k - col : 0;
+  }
+  // Past the tokens before column `col`; false where none starts there.
+  bool skipTo(size_t col) {
+    while (peek() && static_cast<size_t>(peek()->col) < col) i_++;
+    return peek() && static_cast<size_t>(peek()->col) == col;
+  }
+  // swing= by level (parser/cell.ts readLevels): `8n:.67`, `8n:2/3`, coarse to fine `8n:.6,16n:.55`, or one level left
+  // free, `8n:free(.5, .5..75)`; its first share the parameter. False where it isn't written by level (a number, a cell).
+  bool swingLevels(Cell& c) {
+    const std::string& t = line_->text;
+    if (!peek() || !levelAt(t, peek()->col)) return false;
+    for (;;) {
+      const size_t col = peek() ? peek()->col : t.size();
+      const size_t n = levelAt(t, col);
+      if (!n) return fail("a level after the comma, a note value and a share: swing=8n:.6,16n:.55"), false;
+      Cell::SwingLevel l;
+      l.level = t.substr(col, n);
+      if (!skipTo(col + n + 1)) return fail("a share after " + l.level + ":"), false;
+      if (isMark(peek(), "&")  || (peek() && peek()->t->kind == Token::Name)) return fail("swing= moved by cells (decision 081) is not read yet"), false;
+      double v;
+      size_t at = peek()->col, k = at, num = 0, den = 0;
+      while (k < t.size() && t[k] >= '0' && t[k] <= '9') num = num * 10 + (t[k++] - '0');
+      const bool frac = k > at && k < t.size() && t[k] == '/';
+      if (frac) {
+        const size_t d0 = ++k;
+        while (k < t.size() && t[k] >= '0' && t[k] <= '9') den = den * 10 + (t[k++] - '0');
+        if (k == d0 || den == 0 || num > den) return fail("a share's fraction, from 0 to 1: swing=" + l.level + ":2/3"), false;
+        l.share = static_cast<double>(num) / static_cast<double>(den);
+        while (peek() && static_cast<size_t>(peek()->col) < k) i_++;
+      } else if ([&] {
+                   const bool was = fractions_;
+                   fractions_ = true;  // (a share's range in fractions, free(2/3, 1/2..3/4): free.ts NUMBER_PLACES.share)
+                   const bool got = freeNumber("param", "swing", false, true, &v);
+                   fractions_ = was;
+                   return got;
+                 }()) {
+        l.share = v;
+        if (!c.swing.empty() || isMark(peek(), ",")) return fail("a share left free(…) is one level alone: swing=8n:free(.5, .5..75)"), false;
+      } else if (ok() && number(&v)) l.share = v;
+      else return ok() ? (fail("a share after " + l.level + ":, from 0 to 1: swing=" + l.level + ":2/3"), false) : false;
+      c.swing.push_back(l);
+      if (!isMark(peek(), ",")) break;
+      i_++;
+    }
+    c.params.emplace_back("swing", Value{true, c.swing[0].share, ""});
     return true;
   }
 
@@ -852,8 +931,30 @@ class Parser {
       i_++;
       return;
     }
+    if (key == "swing" && swingLevels(c)) return;
+    if (!ok()) return;
+    if (key == "bend") {
+      // bend=4n:&rubato, bend=8n:&lean:.5, bend=8n:&lean:free(1, 0..2) (parser/cell.ts readBend); a depth moved by cells
+      // is not read yet
+      const std::string& t = line_->text;
+      const size_t col = peek() ? peek()->col : t.size(), n = levelAt(t, col);
+      if (!n) { fail("a level and a table after bend=, the lengths of its nodes: bend=4n:&rubato"); return; }
+      c.bendLevel = t.substr(col, n);
+      if (!skipTo(col + n + 1) || !ref(&c.bendTable) || !c.bendTable.slot.empty() || c.bendTable.moved()) {
+        if (ok()) fail("a table after bend=" + c.bendLevel + ":, the lengths of its nodes: bend=4n:&rubato");
+        return;
+      }
+      if (isMark(peek(), ":") && touching(&line_->tokens[i_ - 1], peek())) {
+        i_++;
+        double v;
+        if (!freeNumber("param", "depth", false, true, &v) && !number(&v)) { if (ok()) fail("bend=…: a depth written there or free(…); one moved by cells is not read yet"); return; }
+        c.hasBendDepth = true, c.bendDepth = v;
+      }
+      c.hasBend = true;
+      return;
+    }
     if (among(key, {"base", "show", "label", "helix", "chance", "size", "about",
-                    "swing", "bend", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
+                    "bend", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 1 yet");
       return;
     }
