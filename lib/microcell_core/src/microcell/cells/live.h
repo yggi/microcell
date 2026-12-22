@@ -92,6 +92,7 @@ struct Cue {
   double level = 1;
   uint16_t voice = 0;  // its place in Score::voices()
   bool held = false;
+  bool lasting = false;  // a note of a line stepped by the keys held: let go where a load takes over (Score::hold)
   bool hasEnv = false;
   Adsr env;
   uint8_t params = 0;
@@ -125,6 +126,8 @@ struct Cue {
   // Its level after its start (a level line stepping under it) the same way.
   bool isLevel = false;
   uint16_t levels = 0;  // a note's: the levels before it
+  // A lasting note let go where a load takes over: its voice in `voice`, its pitch in `freq`, its time in `at`.
+  bool isRelease = false;
 };
 
 // One writer, one reader, no lock: `N` slots, a power of two. The writer's index moves only on its core, the reader's
@@ -170,10 +173,12 @@ inline double masterOf(const std::vector<Cell>& cells) {
   return render::BUILTIN_POSTGAIN;
 }
 
+constexpr size_t MAX_HELD = 16;  // the most keys a load holds: past it, the lowest (heldnotes.ts MAX_HELD)
+
 // Core 0's side: the planner, laying a window ahead of the renderer.
 class Score {
  public:
-  // The piece (a parsed core, which must outlive the score). False and `error()` where the planner refuses it.
+  // The piece (a parsed core, copied). False and `error()` where the planner refuses it.
   bool begin(const std::vector<Cell>& cells, double rate = 48000) {
     rate_ = rate;
     next_ = 0;
@@ -182,14 +187,69 @@ class Score {
     keys_.clear();
     laid_ = dropped_ = 0;
     error_.clear();
-    if (!planner_.lay(cells)) return error_ = planner_.error(), false;
-    voices_ = planner_.heardVoices();
+    base_ = cells;
+    waiting_.reset();
+    piece_ = std::make_unique<Piece>();
+    piece_->cells = cells;
+    if (!piece_->planner.lay(piece_->cells)) return error_ = piece_->planner.error(), false;
+    voices_ = piece_->planner.heardVoices();
     // (every key a cue can move, known before the first cue: the stage reads this list on the other core)
     for (const std::string& v : voices_)
       for (const Cell& c : cells)
         if (c.name == v)
           for (const auto& [key, pc] : c.paramCells)
             if (std::find(keys_.begin(), keys_.end(), key) == keys_.end()) keys_.push_back(key);
+    return true;
+  }
+
+  // The keys a player holds now (decision 128, heldnotes.ts withHeldNotes): the piece begun, its cell `into` written as
+  // the chord of them in the order struck (semitones from C4; a rest where none is held) and `<into>Level` as the
+  // loudest velocity on MIDI's square law, laid and swapped in at the first window at or after `at` (seconds), as cells'
+  // live player loads a text there: its lasting notes then struck, held on where the piece before sounds them and they
+  // tie, and the piece before's let go (takeover.ts). A later hold replaces one still waiting. False and `error()` where
+  // the planner refuses the piece so held (the one playing plays on).
+  bool hold(const std::vector<int>& keys, const std::vector<int>& velocities, double at, const std::string& into = "in") {
+    std::vector<int> held;
+    for (int k : keys) {
+      if (k < 0 || k > 127) return error_ = "a held key is a MIDI key, 0 to 127", false;
+      if (std::find(held.begin(), held.end(), k) == held.end()) held.push_back(k);
+    }
+    if (held.size() > MAX_HELD) {
+      std::vector<int> low = held;
+      std::sort(low.begin(), low.end());
+      low.resize(MAX_HELD);
+      held.erase(std::remove_if(held.begin(), held.end(), [&](int k) { return std::find(low.begin(), low.end(), k) == low.end(); }), held.end());
+    }
+    int loudest = 0;
+    for (int v : velocities) loudest = std::max(loudest, std::min(127, std::max(0, v)));
+    auto next = std::make_unique<Piece>();
+    next->cells = base_;
+    // (the lines withHeldNotes writes: in place of the cell's own, or added at the end)
+    Cell line;
+    line.name = into;
+    line.blank = false;
+    Atom a;
+    if (held.empty()) a.kind = Atom::Rest;
+    else {
+      a.kind = Atom::Chord;
+      for (int k : held) a.notes.push_back(k - 60), a.alters.push_back(0), a.pitchedNotes.push_back(false);
+    }
+    line.braid.push_back(a);
+    Cell level;
+    level.name = into + "Level";
+    level.map = "amp";
+    level.blank = false;
+    Atom l;
+    l.value = std::strtod(toFixed(std::pow(loudest / 127.0, 2), 2).c_str(), nullptr);
+    level.braid.push_back(l);
+    for (const Cell* c : {&line, &level}) {
+      auto it = std::find_if(next->cells.begin(), next->cells.end(), [&](const Cell& x) { return x.name == c->name; });
+      if (it != next->cells.end()) *it = *c;
+      else next->cells.push_back(*c);
+    }
+    if (!next->planner.lay(next->cells)) return error_ = next->planner.error(), false;
+    waiting_ = std::move(next);
+    swapAt_ = std::max(next_, static_cast<long>(std::ceil(at * rate_ / WINDOW - 1e-9)));
     return true;
   }
 
@@ -200,8 +260,9 @@ class Score {
     size_t pushed = flush(q);
     while (pending_.empty() && next_ * WINDOW <= position + WINDOW) {
       const double from = static_cast<double>(next_ * WINDOW) / rate_, to = static_cast<double>((next_ + 1) * WINDOW) / rate_;
+      if (waiting_ && next_ >= swapAt_) takeover(from);
       next_++;
-      auto notes = planner_.between(from, to);
+      auto notes = piece_->planner.between(from, to);
       // (in the order cells' renderer adds them: by time, then voice, pitch and length)
       std::sort(notes.begin(), notes.end(), [](const plan::Note& a, const plan::Note& b) {
         if (a.at != b.at) return a.at < b.at;
@@ -290,6 +351,7 @@ class Score {
     c->at = n.at;
     c->dur = n.dur;
     c->held = n.held;
+    c->lasting = n.lasting;
     c->freq = n.freq;
     c->gains[0] = n.gains[0];
     c->gains[1] = n.gains[1];
@@ -308,7 +370,53 @@ class Score {
     return true;
   }
 
-  plan::Planner planner_;
+  // The piece waiting at `T` (seconds) takes over (takeover.ts): the lasting notes under way in the one playing let go,
+  // the new one's struck there, a tone both sound that the new one ties held on.
+  void takeover(double T) {
+    auto lasting = [&](const plan::Planner& p) {
+      std::vector<plan::Note> out;
+      if (!(T > 0)) return out;
+      for (plan::Note& n : p.between(std::max(0.0, T - plan::HELD_STEP), T))
+        if (n.lasting && !n.off && n.at + n.dur > T + 1e-9) out.push_back(std::move(n));
+      return out;
+    };
+    const std::vector<plan::Note> was = lasting(piece_->planner);
+    std::vector<plan::Note> now = lasting(waiting_->planner);
+    std::vector<bool> kept(was.size(), false);
+    auto same = [](const plan::Note& a, const plan::Note& b) { return a.voice == b.voice && std::fabs(1200 * std::log2(a.freq / b.freq)) < 1; };
+    for (plan::Note& n : now) {
+      size_t k = 0;
+      while (k < was.size() && !(n.ties && !kept[k] && same(was[k], n))) k++;
+      if (k < was.size()) {
+        kept[k] = true;
+        continue;
+      }
+      // (struck where it takes over, its end where it was: render.ts struckAt)
+      n.dur = n.at + n.dur - T;
+      n.at = T;
+      Cue c;
+      if (cue(n, &c)) pending_.push_back(c);
+    }
+    for (size_t k = 0; k < was.size(); k++) {
+      if (kept[k]) continue;
+      auto v = std::find(voices_.begin(), voices_.end(), was[k].voice);
+      Cue go;
+      go.isRelease = true;
+      go.voice = v == voices_.end() ? NO_VOICE : static_cast<uint16_t>(v - voices_.begin());
+      go.freq = was[k].freq;
+      go.at = T;
+      pending_.push_back(go);
+    }
+    piece_ = std::move(waiting_);
+  }
+
+  struct Piece {
+    std::vector<Cell> cells;
+    plan::Planner planner;
+  };
+  std::vector<Cell> base_;                  // the piece as begun: what a hold writes the keys into
+  std::unique_ptr<Piece> piece_, waiting_;  // (each its cells beside the planner that points into them)
+  long swapAt_ = 0;
   double rate_ = 48000;
   long next_ = 0;  // the next window to lay
   std::vector<Cue> pending_;
@@ -332,7 +440,7 @@ class Stage {
     pressed_ = late_ = 0;
     error_.clear();
     synths_.clear();
-    laid_.clear(), owners_.clear(), bends_.clear(), bent_.clear(), pointed_.clear(), leveled_.clear(), ids_ = 0;
+    laid_.clear(), owners_.clear(), bends_.clear(), bent_.clear(), pointed_.clear(), leveled_.clear(), lasting_.clear(), ids_ = 0;
     const double master = masterOf(cells);
     places_ = drawkey::noisePlaces(cells);
     for (const std::string& name : names) {
@@ -360,12 +468,17 @@ class Stage {
       else if (c.isPoint) pointed_.push_back({c.voice, {m.at, m.value, ramp}});
       else leveled_.push_back({m.at, m.value, ramp});
     }
-    if (!c.isBend && !c.isPoint && !c.isLevel) press(c);
+    if (c.isRelease) release(c);
+    else if (!c.isBend && !c.isPoint && !c.isLevel) press(c);
   }
 
   // A cue pressed on its voice's synth now, and its MIDI laid for its frames (its bends taken before it).
   void press(const Cue& c) {
+    const uint32_t firstId = ids_ + 1;
     if (c.sends) lay(c);
+    // (a lasting note, kept to be let go where a load takes over)
+    Lasting kept{c.voice, c.freq, 0, firstId, ids_};
+    if (c.lasting) lasting_.push_back(kept);
     if (c.voice >= synths_.size()) return bent_.clear(), pointed_.clear(), leveled_.clear();
     Pressed p;
     p.at = c.at;
@@ -406,7 +519,25 @@ class Stage {
     pointed_.clear();
     if (std::ceil(c.at * rate_ - render::NOTE_SLACK) < static_cast<double>(position_)) late_++;
     pressed_++;
-    synths_[c.voice]->press(p);
+    const int key = synths_[c.voice]->press(p);
+    if (c.lasting) lasting_.back().key = key;
+  }
+
+  // A lasting note let go where a load takes over: the first held on its voice within a cent of its pitch, its sound
+  // and its MIDI.
+  void release(const Cue& c) {
+    auto it = std::find_if(lasting_.begin(), lasting_.end(), [&](const Lasting& l) { return l.voice == c.voice && std::fabs(1200 * std::log2(l.freq / c.freq)) < 1; });
+    if (it == lasting_.end()) return;
+    if (it->key && c.voice < synths_.size()) synths_[c.voice]->release(it->key, c.at);
+    const long off = std::max(position_, static_cast<long>(std::ceil(c.at * rate_ - render::NOTE_SLACK)));
+    std::vector<Laid> moved;
+    for (auto l = laid_.begin(); l != laid_.end();)
+      if (l->kind != 1 && l->id >= it->first && l->id <= it->last && l->frame > off) {
+        if (l->kind == 0) moved.push_back(*l), moved.back().frame = off;
+        l = laid_.erase(l);  // (its bends past its end go too)
+      } else ++l;
+    for (const Laid& l : moved) insert(l);
+    lasting_.erase(it);
   }
 
   // The next `frames` frames: every cue that has arrived pressed, then each voice rendered and summed into `out`; the
@@ -476,6 +607,14 @@ class Stage {
     uint8_t port, channel, note;
     uint32_t id;
   };
+  // A lasting note pressed: its voice, pitch, key on its synth (0: none) and its MIDI's ids, first to last.
+  struct Lasting {
+    uint16_t voice;
+    double freq;
+    int key;
+    uint32_t first, last;
+  };
+  std::vector<Lasting> lasting_;
 
   void lay(const Cue& c) {
     const long on = std::max(position_, static_cast<long>(std::ceil(c.at * rate_ - render::NOTE_SLACK)));

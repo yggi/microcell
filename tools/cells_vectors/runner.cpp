@@ -219,9 +219,16 @@ std::string ref(const mc::cells::Ref& r) {
          (r.digit.empty() ? "" : ",\"digit\":" + quote(r.digit)) + pickJson(r.pick) + "}";
 }
 
+std::string labelsJson(const std::vector<std::string>& labels) {
+  if (labels.empty()) return "";
+  std::string o;
+  for (const auto& l : labels) o += std::string(o.empty() ? "" : ",") + quote(l);
+  return ",\"labels\":[" + o + "]";
+}
 std::string freeJson(const mc::cells::Free& f) {
   return "{\"key\":" + quote(f.key) + ",\"value\":" + num(f.value) + ",\"unit\":" + quote(f.unit) + ",\"lo\":" + num(f.lo) + ",\"hi\":" + num(f.hi) +
-         (f.braid.empty() && f.key != "braid" ? "" : ",\"braid\":" + quote(f.braid)) + (f.param.empty() ? "" : ",\"param\":" + quote(f.param)) + (f.key == "text" ? ",\"text\":" + quote(f.text) : "") + (f.played ? ",\"played\":true" : "") + "}";
+         (f.braid.empty() && f.key != "braid" ? "" : ",\"braid\":" + quote(f.braid)) + (f.param.empty() ? "" : ",\"param\":" + quote(f.param)) + (f.key == "text" ? ",\"text\":" + quote(f.text) : "") + (f.played ? ",\"played\":true" : "") +
+         (f.whole ? ",\"whole\":true" : "") + labelsJson(f.labels) + (f.byName ? ",\"byName\":true" : "") + "}";
 }
 
 std::string clock(const mc::cells::Step& st) {
@@ -280,6 +287,9 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
       o += ",\"map\":{\"kind\":" + quote(c.map) + (c.midiPort ? ",\"port\":" + std::to_string(c.midiPort) : "") +
            (c.midiChannel ? ",\"channel\":" + std::to_string(c.midiChannel) : "") + "}";
     if (c.hasOver) o += ",\"over\":" + ref(c.over);
+    if (c.hasOn) o += ",\"on\":" + ref(c.on);
+    if (c.each) o += ",\"each\":true";
+    if (c.hasSnap) o += ",\"snap\":" + num(c.snap);
     if (c.laps) o += ",\"laps\":" + std::to_string(c.laps);
     if (c.hasShift) o += ",\"shift\":" + num(c.shift);
     if (c.hasStride) o += ",\"stride\":" + num(c.stride);
@@ -829,6 +839,91 @@ std::string headerLine(const mc::cells::bytecode::Bytecode& b) {
 
 }  // namespace
 
+// The numbers of a JSON array of numbers.
+std::vector<double> numbers(const std::string& arr) {
+  std::vector<double> out;
+  for (const std::string& e : elements(arr)) out.push_back(std::strtod(e.c_str(), nullptr));
+  return out;
+}
+
+// A processor (cells #1238) played over the vector's keys as cells' heldOf plays it: each change held at its time
+// (Score::hold, into its cell), the windows laid as the live player lays them, its notes (each start, end, voice,
+// pitch and level) against the vector's. A lasting note's end is where a load let it go. Returns false where they differ.
+bool held(const std::string& id, const std::string& json, const std::vector<mc::cells::Cell>& cells, Events& tally, bool verbose) {
+  using namespace mc::cells::live;
+  const std::string h = value(json, "held");
+  const double seconds = std::strtod(value(h, "seconds").c_str(), nullptr), rate = std::strtod(value(h, "rate").c_str(), nullptr);
+  std::string into = value(h, "into");
+  into = into.size() >= 2 ? into.substr(1, into.size() - 2) : "in";
+  Score score;
+  auto refuse = [&](const std::string& why) {
+    tally.refused++;
+    if (verbose) std::printf("  held refused %s: %s\n", id.c_str(), why.c_str());
+    return true;
+  };
+  if (!score.begin(cells, rate)) return refuse(score.error());
+  struct Onset {
+    double at, end;
+    uint16_t voice;
+    double freq, level;
+    bool open;
+  };
+  std::vector<Onset> got;
+  const std::vector<std::string> changes = elements(value(h, "timeline"));
+  size_t next = 0;
+  const long total = static_cast<long>(std::llround(seconds * rate));
+  static Cues q;
+  for (Cue stale; q.pop(&stale);) {
+  }
+  for (long frame = 0; frame < total; frame += WINDOW) {
+    // (each change held in the window it falls in, as a host's keys are)
+    while (next < changes.size() && std::llround(std::strtod(value(changes[next], "at").c_str(), nullptr) * rate) < frame + WINDOW) {
+      const std::string& c = changes[next++];
+      std::vector<int> keys, velocities;
+      for (double k : numbers(value(c, "keys"))) keys.push_back(static_cast<int>(k));
+      for (double v : numbers(value(c, "velocities"))) velocities.push_back(static_cast<int>(v));
+      if (!score.hold(keys, velocities, std::strtod(value(c, "at").c_str(), nullptr), into)) return refuse(score.error());
+    }
+    score.fill(q, frame);
+    for (Cue c; q.pop(&c);) {
+      if (c.isBend || c.isPoint || c.isLevel) continue;
+      if (c.isRelease) {
+        for (Onset& o : got)
+          if (o.open && o.voice == c.voice && std::fabs(1200 * std::log2(o.freq / c.freq)) < 1) {
+            o.end = std::min(o.end, c.at), o.open = false;
+            break;
+          }
+        continue;
+      }
+      got.push_back({c.at, c.at + c.dur, c.voice, c.freq, c.level, c.lasting});
+    }
+  }
+  // (the vector's own notes, its last field: a chord's notes in its tree come before them)
+  const size_t at = json.rfind("\"notes\":");
+  std::vector<std::string> want = elements(at == std::string::npos ? "" : value(json.substr(at), "notes")), mine;
+  for (const Onset& o : got) {
+    if (o.at * rate >= total - 1e-6) continue;  // (struck after the vector's last frame)
+    const std::string voice = o.voice < score.voices().size() ? score.voices()[o.voice] : "";
+    // (a note's end as the vector has it: past its seconds, where a load let it go, else where it ends)
+    mine.push_back("{\"at\":" + num(o.at) + ",\"end\":" + num(o.end) + ",\"voice\":" + quote(voice) + ",\"freq\":" + num(o.freq) + ",\"level\":" + num(o.level) + "}");
+  }
+  for (auto& w : want) w = canon(w);
+  for (auto& m : mine) m = canon(m);
+  std::sort(want.begin(), want.end());
+  std::sort(mine.begin(), mine.end());
+  if (want == mine) return tally.equal++, true;
+  tally.differ++;
+  std::printf("FAIL %s: its notes over the keys held differ (%zu of cells', %zu here)\n", id.c_str(), want.size(), mine.size());
+  if (verbose) {
+    std::vector<std::string> missing, extra;
+    std::set_difference(want.begin(), want.end(), mine.begin(), mine.end(), std::back_inserter(missing));
+    std::set_difference(mine.begin(), mine.end(), want.begin(), want.end(), std::back_inserter(extra));
+    for (size_t i = 0; i < missing.size() && i < 6; i++) std::printf("    want %s\n", missing[i].c_str());
+    for (size_t i = 0; i < extra.size() && i < 6; i++) std::printf("    got  %s\n", extra[i].c_str());
+  }
+  return false;
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) { std::fprintf(stderr, "usage: runner <fixtures/native>\n"); return 2; }
   const std::string dir = argv[1];
@@ -846,7 +941,7 @@ int main(int argc, char** argv) {
   int failed = 0;
   const bool verbose = argc > 2 && std::string(argv[2]) == "-v";
   int trees[2] = {0, 0}, refused[2] = {0, 0}, steppedTrees = 0;
-  Events plays, beyond;
+  Events plays, beyond, processors;
   Played played, playedBeyond;
   int beyondTrees = 0;
   Renders renders;
@@ -906,7 +1001,9 @@ int main(int argc, char** argv) {
         failed++;
       } else {
         trees[instrument]++;
-        if (!instrument && b.profile <= 1) {
+        if (kind == "processor") {
+          if (!held(id, json, parser.cells, processors, verbose)) failed++;
+        } else if (!instrument && b.profile <= 1) {
           steppedTrees++;
           if (!events(id, json, parser.cells, plays, verbose)) failed++;
           else if (!live(id, parser.cells, played, verbose)) failed++;
@@ -935,6 +1032,7 @@ int main(int argc, char** argv) {
               steppedTrees, profiles[0][0] + profiles[0][1], EVENT_SECONDS, plays.equal, plays.refused, plays.differ);
   std::printf("examples past profile 1 (#64): %d parsed as cells parses them; their events over %g s: %d as cells', %d refused, %d differ; played live: %d as pressed whole, %d refused, %d differ, %d within %.0f dB of cells' player, %d further off\n",
               beyondTrees, EVENT_SECONDS, beyond.equal, beyond.refused, beyond.differ, playedBeyond.equal, playedBeyond.refused, playedBeyond.differ, playedBeyond.heard, WITHIN, playedBeyond.off);
+  std::printf("processors over the keys held (cells #1238): %d as cells plays them, %d refused, %d differ\n", processors.equal, processors.refused, processors.differ);
   std::printf("played live (#63), the planner a window ahead of the renderer, over %g s: %d sample for sample as pressed whole, %d refused, %d differ; %d within %.0f dB of cells' player, %d further off%s\n",
               LIVE_SECONDS, played.equal, played.refused, played.differ, played.heard, WITHIN, played.off, std::getenv("CELLS_PIECES") ? "" : " (not rendered: CELLS_PIECES)");
   std::printf("their MIDI (map=midi), as cells sends it, profiles 0 to 3: %d pieces, %d notes; %d differ; %d of cells' notes on a key another holds then, not compared\n", played.midiPieces + playedBeyond.midiPieces, played.midiNotes + playedBeyond.midiNotes, played.midiOff + playedBeyond.midiOff, played.midiCollided + playedBeyond.midiCollided);
