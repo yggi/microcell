@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -28,6 +29,17 @@ void test_table_is_sound() {
   table.appendManifest(m);
   TEST_ASSERT_TRUE(m.find("\"device\":\"protocell\"") != std::string::npos);
   TEST_ASSERT_EQUAL_UINT32(m.size(), table.manifestLength());
+}
+
+// What a host reads before it sends an instrument: the format, and the slots after the built-in ones
+void test_the_manifest_says_what_it_takes() {
+  std::string m;
+  table.appendManifest(m);
+  char want[200];
+  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":3,\"voices\":16,\"bank\":1,\"first\":8,\"last\":127}",
+                mc::cells::bytecode::VERSION, static_cast<unsigned>(mc::cells::bytecode::DICTIONARY_HASH));
+  TEST_ASSERT_TRUE_MESSAGE(m.find(want) != std::string::npos, want);
+  TEST_ASSERT_EQUAL_INT(SLOT_FIRST, instruments::COUNT);
 }
 
 // Every instrument it carries is played by the cells library as it is, is a program of the cells engine's bank, and has
@@ -197,6 +209,7 @@ void test_memory_verdicts() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_table_is_sound);
+  RUN_TEST(test_the_manifest_says_what_it_takes);
   RUN_TEST(test_the_instruments_are_the_engines_programs);
   RUN_TEST(test_the_knobs_are_eight_controls_in_a_row);
   RUN_TEST(test_identity_is_model_7);

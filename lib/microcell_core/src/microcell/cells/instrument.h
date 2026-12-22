@@ -35,44 +35,13 @@ public:
 
   // False, with why() saying so, where it can't be played.
   bool begin(const uint8_t* code, size_t size, double rate, const char* head = nullptr) {
-    voices_.clear(), knobs_.clear(), rate_ = rate, kit_ = false;
-    bytecode::Bytecode b;
-    if (!b.read(code, size)) return fail(b.error());
+    voices_.clear(), knobs_.clear(), rate_ = rate;
     Parser parser;
-    if (!parser.parse(b)) return fail(parser.error());
-    const std::vector<Cell>& cells = parser.cells;
-    if (!head)
-      for (const Cell& c : cells) kit_ = kit_ || (hasSource(c) && c.drumNote >= 0);
     std::vector<std::string> names;
     std::vector<int> notes;
     bool mixed = false;
-    if (kit_) {
-      bool taken[128] = {};
-      for (const Cell& c : cells)
-        if (hasSource(c)) {
-          names.push_back(c.name), notes.push_back(c.drumNote);
-          if (c.drumNote >= 0 && c.drumNote < 128) taken[c.drumNote] = true;
-        }
-      int next = 36;
-      for (int& n : notes) {
-        if (n >= 0) continue;
-        while (next < 128 && taken[next]) ++next;
-        if (next < 128) n = next, taken[next] = true;
-      }
-    } else {
-      const Cell* first = nullptr;
-      for (const Cell& c : cells)
-        if (head ? c.name == head : (hasSource(c) || !mixOf(cells, c).empty())) {
-          first = &c;
-          break;
-        }
-      if (!first) return fail(head ? std::string("no &") + head + " in it" : std::string("no voice in it"));
-      names = mixOf(cells, *first);
-      mixed = !names.empty();
-      if (!mixed) names.push_back(first->name);
-      notes.assign(names.size(), -1);
-    }
-    if (names.size() > VOICES) return fail(std::to_string(names.size()) + " voices, and at most " + std::to_string(VOICES) + " are played");
+    if (!read(code, size, head, parser, names, notes, mixed)) return false;
+    const std::vector<Cell>& cells = parser.cells;
     for (size_t i = 0; i < names.size(); ++i) {
       auto v = std::make_unique<Voice>();
       Press press;
@@ -95,6 +64,23 @@ public:
     return true;
   }
   const std::string& why() const { return why_; }
+  // Whether begin() would play it, as far as reading it says: nothing is built (why() where not)
+  bool check(const uint8_t* code, size_t size, const char* head = nullptr) {
+    voices_.clear(), knobs_.clear();
+    Parser parser;
+    std::vector<std::string> names;
+    std::vector<int> notes;
+    bool mixed = false;
+    if (!read(code, size, head, parser, names, notes, mixed)) return false;
+    for (const std::string& n : names) {
+      Press press;
+      Pressed note;
+      VoiceSpec spec;
+      if (!press.press(parser.cells, n, 0, &note, &spec, !mixed)) return fail(press.error());
+    }
+    why_.clear();
+    return true;
+  }
 
   bool kit() const { return kit_; }
   int voices() const { return static_cast<int>(voices_.size()); }
@@ -227,6 +213,44 @@ private:
   bool kit_ = false;
   float scratch_[MAX_BLOCK] = {};
 
+  // The bytecode's cells, and which of its voices a key plays, each with its drum note
+  bool read(const uint8_t* code, size_t size, const char* head, Parser& parser, std::vector<std::string>& names, std::vector<int>& notes, bool& mixed) {
+    kit_ = false;
+    bytecode::Bytecode b;
+    if (!b.read(code, size)) return fail(b.error());
+    if (!parser.parse(b)) return fail(parser.error());
+    const std::vector<Cell>& cells = parser.cells;
+    if (!head)
+      for (const Cell& c : cells) kit_ = kit_ || (hasSource(c) && c.drumNote >= 0);
+    if (kit_) {
+      bool taken[128] = {};
+      for (const Cell& c : cells)
+        if (hasSource(c)) {
+          names.push_back(c.name), notes.push_back(c.drumNote);
+          if (c.drumNote >= 0 && c.drumNote < 128) taken[c.drumNote] = true;
+        }
+      int next = 36;
+      for (int& n : notes) {
+        if (n >= 0) continue;
+        while (next < 128 && taken[next]) ++next;
+        if (next < 128) n = next, taken[next] = true;
+      }
+    } else {
+      const Cell* first = nullptr;
+      for (const Cell& c : cells)
+        if (head ? c.name == head : (hasSource(c) || !mixOf(cells, c).empty())) {
+          first = &c;
+          break;
+        }
+      if (!first) return fail(head ? std::string("no &") + head + " in it" : std::string("no voice in it"));
+      names = mixOf(cells, *first);
+      mixed = !names.empty();
+      if (!mixed) names.push_back(first->name);
+      notes.assign(names.size(), -1);
+    }
+    if (names.size() > VOICES) return fail(std::to_string(names.size()) + " voices, and at most " + std::to_string(VOICES) + " are played");
+    return true;
+  }
   bool fail(const std::string& why) {
     why_ = why;
     voices_.clear(), knobs_.clear();

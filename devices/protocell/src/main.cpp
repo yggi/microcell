@@ -32,10 +32,11 @@
 #include "controls.h"
 #include "hardware_test.h"
 #include "loader.h"
+#include "slots.h"
 
 using namespace protocell;
 
-SET_LOOP_TASK_STACK_SIZE(12 * 1024);  // the log is copied on it whole (6 KB)
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);  // the log is copied on it whole (6 KB); an instrument from a host is read on it (14 KB on a computer, whose pointers are twice as wide)
 MC_RT_COUNT_ALLOCATIONS();
 
 // The cells library's wave tables and delay lines (platformio.ini MC_CELLS_HOT_MALLOC), placed by the loader's `keep`
@@ -115,7 +116,10 @@ public:
       case N_VOLUME: volume = v; break;
       case N_GAIN: gain = static_cast<uint8_t>(v); break;
       case N_ENGINE: engine = static_cast<uint8_t>(v); break;
-      case N_INSTRUMENT: instrument = static_cast<uint8_t>(v); break;
+      case N_INSTRUMENT:
+        if (!slots::holds(static_cast<int>(v))) return;  // (an empty slot: what plays stays)
+        instrument = static_cast<uint8_t>(v);
+        break;
       case N_KEYS: keysAtOnce = static_cast<uint8_t>(v); break;
       case N_MGMT_CHANNEL: setManagement(static_cast<uint8_t>(v)); break;
       case N_PANIC:
@@ -127,9 +131,10 @@ public:
     }
     if (c.flags & mc::CTL_PERSIST) dirtyAtMs = millis() | 1;
   }
-  // The cells engine's bank: its instruments (built in, each its knobs as written; none stores a value of its own)
+  // The cells engine's bank: its instruments, each its knobs as written (none stores a value of its own). The slots a
+  // host fills are programs too, named by the library's own messages.
   bool recall(uint8_t bank, uint8_t slot) override {
-    if (slot >= slotCount(bank)) return false;
+    if (bank != BANK_INSTRUMENTS || !slots::holds(slot)) return false;
     set(static_cast<uint16_t>(controlTable.indexOfNrpn(N_INSTRUMENT)), slot);
     return true;
   }
@@ -308,7 +313,7 @@ static void serviceButton(uint32_t nowMs, uint8_t gestures) {
   };
   if (gestures & mc::sig::G_DOUBLE) {
     let(), at = -1;
-    setControl(N_INSTRUMENT, static_cast<float>((instrument + 1) % instruments::COUNT));
+    setControl(N_INSTRUMENT, static_cast<float>(slots::after(instrument)));
   }
   if (gestures & mc::sig::G_TAP) let(), at = 0, nextMs = nowMs;
   if (gestures & mc::sig::G_HOLD) at = -1, note = -1, silence();
@@ -349,16 +354,16 @@ static bool meterBusy() {
 static bool awaitInstrument() {
   const auto wanted = [] { return measuredInstrument >= 0 ? measuredInstrument.load() : instrument.load(); };
   for (const uint32_t t0 = millis(); audio::i2s.running() && millis() - t0 < 30000; delay(5))
-    if (!loader::service(wanted()) && loader::loaded.index == wanted()) return true;
+    if (!loader::service(wanted(), slots::find) && loader::loaded.index == wanted()) return true;
   return false;
 }
 
 static void printInstrument() {
-  if (loader::busy) return console.printf("instrument %s is being built", instruments::NAMES[instrument]);
+  if (loader::busy) return console.printf("instrument %s is being built", slots::nameOf(instrument).c_str());
   const loader::Loaded& l = loader::loaded;
   if (l.index < 0) return console.printf("no instrument is loaded");
-  if (!l.error.empty()) return console.printf("instrument %d %s can't be played: %s", l.index, instruments::NAMES[l.index], l.error.c_str());
-  console.printf("instrument %d %s, built in %lu ms; its tables and delay lines: %u KB in internal RAM, %u KB in PSRAM", l.index, instruments::NAMES[l.index],
+  if (!l.error.empty()) return console.printf("instrument %d %s can't be played: %s", l.index, l.name.c_str(), l.error.c_str());
+  console.printf("instrument %d %s, built in %lu ms; its tables and delay lines: %u KB in internal RAM, %u KB in PSRAM", l.index, l.name.c_str(),
                  static_cast<unsigned long>(l.buildMs), static_cast<unsigned>(l.fast / 1024), static_cast<unsigned>(l.slow / 1024));
   for (int k = 0; k < l.knobCount; ++k)
     console.printf("  knob %d (CC %d) %s %.2f", k + 1, CC_KNOB + k, l.knobs[k].c_str(), static_cast<double>(audio::cells.knob(k)));
@@ -427,15 +432,17 @@ static void addCommands() {
   });
   console.add("instrument", "[N|NAME|list]", "the cells instrument, its knobs or its drums", [](const mc::rt::Console::Args& a) {
     if (a.is(1, "list")) {
-      for (int k = 0; k < instruments::COUNT; ++k) console.printf("instrument %d %s", k, instruments::NAMES[k]);
-      return;
+      int k = 0;
+      do console.printf("instrument %d %s%s", k, slots::nameOf(k).c_str(), k < SLOT_FIRST ? "" : " (from a host)");
+      while ((k = slots::after(k)) != 0);
+      return console.printf("%lu KB free for more", static_cast<unsigned long>(slots::shelf.freeBytes() / 1024));
     }
     long n = -1;
     if (a.count > 1 && !a.num(1, n))
-      for (int k = 0; k < instruments::COUNT; ++k)
-        if (a.is(1, instruments::NAMES[k])) n = k;
+      for (int k = 0; k <= PROGRAM_LAST; ++k)
+        if (slots::holds(k) && a.is(1, slots::nameOf(k).c_str())) n = k;
     if (a.count > 1) {
-      if (n < 0 || n >= instruments::COUNT) return console.printf("instrument: 0 to %d, or a name (instrument list)", instruments::COUNT - 1);
+      if (n > PROGRAM_LAST || !slots::holds(static_cast<int>(n))) return console.printf("instrument takes a number or a name (instrument list)");
       holdChord(0);
       if (probe.running()) measuredInstrument = static_cast<int>(n);
       else setControl(N_INSTRUMENT, static_cast<float>(n));
@@ -537,7 +544,12 @@ void setup() {
   const int bad = controlTable.firstProblem();
   if (bad < 0) health.pass(mc::ota::CHECK_CONTROLS);
   else health.fail(mc::ota::CHECK_CONTROLS);
+  slots::begin();  // (before the sound: formatting an empty partition stops it for seconds)
   loadState();
+  if (const int b = loader::blamed(); b >= 0 && b == instrument) {
+    mc::logPrintf("cells: %d %s was playing when the device crashed: not taken up again (choose it to try)", b, slots::nameOf(b).c_str());
+    instrument = 0;
+  }
   audio::output.setVolume(volume);
   audio::setGain(static_cast<Gain>(gain.load()));
   const bool sounding = audio::start();
@@ -550,6 +562,12 @@ void setup() {
   updates.setVersion(PROTOCELL_VERSION);
   protocol.setExtension(&updates);
   protocol.addExtension(&setupSysEx);
+  slots::player.measuring = [] { return probe.running() || hardwareTest.running(); };
+  slots::player.knob = [](int k) {
+    const mc::Control& c = controlTable.at(static_cast<uint16_t>(controlTable.indexOfNrpn(static_cast<uint16_t>(N_KNOB + k))));
+    return mc::toWire(c, audio::cells.knob(k));
+  };
+  protocol.addExtension(&slots::library);
   xTaskCreatePinnedToCore(midiTask, "midi", 4096, nullptr, 10, &midiHandle, 0);
 
   addCommands();
@@ -568,6 +586,7 @@ void loop() {
     mc::UsbDeviceCable reply(usbMidi, rq.cable);
     protocol.handleSysEx(rq.data, rq.len, reply, rq.cable);
   }
+  slots::library.tick(millis());
 
   while (Serial.available()) console.feed(Serial.read());
   while (usbSerial.available()) console.feed(usbSerial.read());
@@ -577,7 +596,7 @@ void loop() {
   testing = hardwareTest.running();
   if (!probe.running()) measuredEngine = measuredInstrument = -1;
   audio::cells.most = probe.running() ? mc::cells::Engine::KEYS : keysAtOnce.load();
-  loader::service(measuredInstrument >= 0 ? measuredInstrument.load() : instrument.load());
+  loader::service(measuredInstrument >= 0 ? measuredInstrument.load() : instrument.load(), slots::find);
   if (!hardwareTest.running()) {  // (which sets both itself, and puts them back)
     static Gain applied = static_cast<Gain>(gain.load());
     const Gain want = static_cast<Gain>(gain.load());

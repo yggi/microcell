@@ -2,6 +2,7 @@
 // protocell's controls, declared once (microcell control protocol v1): the manifest and the NRPN each answers to come
 // from this table. NRPN numbers are pinned: never renumber or reuse one. The device's own are 0x000-0x0FF, the cells
 // engine's 0x100-0x1FF. Pure.
+#include <microcell/cells/dictionary.h>
 #include <microcell/controls.h>
 
 #include "instruments.h"
@@ -32,6 +33,8 @@ enum Slot : uint8_t { SLOT_CELLS = 0, SLOT_OWN = 1, SLOTS = 2 };
 static constexpr uint8_t CC_VOLUME = 7, CC_KNOB = 70;  // the knobs' are 70 to 77
 static constexpr uint8_t KNOBS = 8;                    // an instrument's first eight, in the order it writes them
 static constexpr uint8_t BANK_INSTRUMENTS = 1;
+// The bank's programs: the instruments the firmware carries, then the slots a host fills (cells/library.h)
+static constexpr uint8_t SLOT_FIRST = instruments::COUNT, PROGRAM_LAST = 127;
 
 static const char* const GAINS[] = {"3 dB", "9 dB", "12 dB"};
 static const char* const ENGINES[] = {"Cells", "Sine"};
@@ -43,7 +46,7 @@ static const mc::Control CONTROLS[] = {
   {"play.engine", "Engine", "Play", DEVICE, CtlType::Enum, 0, SLOTS - 1, SLOT_CELLS, N_ENGINE, CTL_NO_CC, CTL_PERSIST, ENGINES, SLOTS, ""},
   {"midi.management_channel", "Management channel", "MIDI", DEVICE, CtlType::Enum, 0, 16, 0, N_MGMT_CHANNEL, CTL_NO_CC, CTL_PERSIST, MGMT_CHANNELS, 17, ""},
   {"play.panic", "All sound off", "Play", DEVICE, CtlType::Trigger, 0, 1, 0, N_PANIC, CTL_NO_CC, 0, nullptr, 0, ""},
-  {"cells.instrument", "Instrument", "Instrument", CELLS, CtlType::Enum, 0, instruments::COUNT - 1, 0, N_INSTRUMENT, CTL_NO_CC, CTL_PERSIST, instruments::NAMES, instruments::COUNT, ""},
+  {"cells.instrument", "Instrument", "Instrument", CELLS, CtlType::Int, 0, PROGRAM_LAST, 0, N_INSTRUMENT, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.keys", "Keys at once", "Instrument", CELLS, CtlType::Int, 1, 32, 12, N_KEYS, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.knob1", "Knob 1", "Knobs", CELLS, CtlType::Float, 0, 1, 0, N_KNOB + 0, CC_KNOB + 0, 0, nullptr, 0, ""},
   {"cells.knob2", "Knob 2", "Knobs", CELLS, CtlType::Float, 0, 1, 0, N_KNOB + 1, CC_KNOB + 1, 0, nullptr, 0, ""},
@@ -63,8 +66,15 @@ static const mc::EngineDecl ENGINE_DECLS[] = {
   {"cells", "Cells", BANK_INSTRUMENTS, instruments::COUNT, instruments::NAMES},
 };
 
+// What it takes from a host: instruments, of any profile an instrument of cells' own library needs
+constexpr uint8_t INSTRUMENT_VOICES = 16;  // the cells library's (loader.h holds it to that; this file compiles without it, for the manifest)
+static const mc::CellsDecl CELLS_DECL = {
+  mc::cells::bytecode::VERSION, mc::cells::bytecode::DICTIONARY_HASH, 3, INSTRUMENT_VOICES, BANK_INSTRUMENTS, SLOT_FIRST, PROGRAM_LAST,
+};
+
 static const mc::DeviceDecl PROTOCELL = {
   "protocell", "protocell", PROTOCELL_VERSION, 0x07, CONTROLS, CONTROL_COUNT, ENGINE_DECLS, 1, {0, 0, false},
+  nullptr, 0, nullptr, 0, nullptr, &CELLS_DECL,
 };
 
 }  // namespace protocell

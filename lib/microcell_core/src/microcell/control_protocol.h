@@ -38,6 +38,7 @@ namespace mc {
 //   34 ROUTES_STORE                    -> 7F ACK 34 | 7E NAK 34 reason (kept in NVS)
 //   35 ROUTES_DEFAULT                  -> 7F ACK 35 (the firmware's routes again, not yet stored)
 //   40..48 updates                     the configuration port only (ota/receiver.h, docs)
+//   70..7D cells pieces                the configuration port only (cells/library.h, docs)
 //   60..64 setup                       chip, flash, MAC; Wi-Fi and host name (setup_sysex.h, docs)
 //   50 FRAME?                          -> 51 FRAME w(u14) h(u14) row(u14) rows last <rgb packed 8-to-7>,
 //                                         in parts of whole rows; the configuration port only (else

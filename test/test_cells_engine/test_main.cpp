@@ -73,6 +73,8 @@ void test_every_seed_instrument_but_the_large_kit_is_played() {
       continue;
     }
     TEST_ASSERT_TRUE_MESSAGE(ok, i.id);
+    Instrument only;
+    TEST_ASSERT_TRUE_MESSAGE(only.check(i.bytecode, i.size), i.id);  // reading alone says the same
     Instrument::Key key;
     TEST_ASSERT_TRUE_MESSAGE(in.press(in.kit() ? in.kitNote(0) : 60, 1, &key), i.id);
     TEST_ASSERT_TRUE_MESSAGE(rms(in, 0.2) > 0.001f, i.id);
@@ -83,6 +85,8 @@ void test_bytes_that_are_no_bytecode_are_refused() {
   const uint8_t junk[] = {1, 2, 3, 4, 5, 6, 7, 8};
   Instrument in;
   TEST_ASSERT_FALSE(in.begin(junk, sizeof(junk), 48000));
+  TEST_ASSERT_TRUE(in.why().size() > 0);
+  TEST_ASSERT_FALSE(in.check(junk, sizeof(junk)));
   TEST_ASSERT_TRUE(in.why().size() > 0);
   TEST_ASSERT_EQUAL_INT(0, in.voices());
 }
