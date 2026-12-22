@@ -239,7 +239,12 @@ std::string clock(const mc::cells::Step& st) {
   else if (st.kind == Step::Env) out += "\"kind\":\"env\",\"name\":" + quote(st.name);
   else {
     if (st.kind == Step::Driven) out += "\"kind\":\"driven\",\"driver\":" + ref(st.driver) + (st.cycle ? ",\"cycle\":true" : "");
-    else out += "\"kind\":\"tap\"" + (st.hasMeter ? ",\"meter\":" + ref(st.meter) : std::string()) + ",\"tap\":{\"written\":" + quote(st.name) + ",\"kind\":" + quote(st.name) + "}";
+    else {
+      // (a note value as a tap, `8n.`: its kind note and its length in wholes; `1m` the bar)
+      const double w = mc::cells::Parser::noteWhole(st.name);
+      const std::string kind = w > 0 ? "\"note\",\"whole\":" + num(w) : st.name == "1m" ? std::string("\"bar\"") : quote(st.name);
+      out += "\"kind\":\"tap\"" + (st.hasMeter ? ",\"meter\":" + ref(st.meter) : std::string()) + ",\"tap\":{\"written\":" + quote(st.name) + ",\"kind\":" + kind + "}";
+    }
     out += ",\"ratio\":" + num(st.ratio);
     if (!st.chain.empty()) {
       std::string c;

@@ -374,6 +374,16 @@ class Parser {
   const std::string& error() const { return error_; }
   std::vector<Cell> cells;
 
+  // A note value's length in wholes (meter.ts noteValue): 16n, 8n., 8t; 0 where it is none.
+  static double noteWhole(const std::string& v) {
+    size_t k = 0;
+    while (k < v.size() && v[k] >= '0' && v[k] <= '9') k++;
+    if (k == 0 || v[0] == '0') return 0;
+    const double n = std::atof(v.substr(0, k).c_str());
+    const std::string rest = v.substr(k);
+    return rest == "n." ? 3 / (2 * n) : rest == "t" ? 2 / (3 * n) : rest == "n" ? 1 / n : 0;
+  }
+
  private:
   using Token = bytecode::Token;
 
@@ -1290,7 +1300,12 @@ class Parser {
       while (k < word.size() && std::isdigit(static_cast<unsigned char>(word[k]))) k++;
       const std::string unit = word.substr(k);
       if (key != "s" && (word == "pulse" || word == "beat" || (k && (unit == "n" || unit == "n." || unit == "t" || unit == "m")))) {
-        fail(key + "=" + word + ", a time read from the meter, is not read yet");
+        // (delaytime=8n.: one of the main meter's taps as a length, clocks.ts paramClocks; another time so, not yet)
+        if (key != "delaytime" || (unit == "m" && word != "1m")) { fail(key + "=" + word + ", a time read from the meter, is not read yet"); return; }
+        Step st;
+        st.kind = Step::Tap;
+        st.name = word;
+        c.paramClocks.emplace_back(key, st);
         return;
       }
     }
@@ -2132,16 +2147,6 @@ class Parser {
       out->push_back(t == 0 ? 0 : t == step ? 4 : t == eighth ? 3 : std::min(t, 2));
     }
   }
-  // A note value's length in wholes (meter.ts noteValue): 16n, 8n., 8t; 0 where it is none.
-  static double noteWhole(const std::string& v) {
-    size_t k = 0;
-    while (k < v.size() && v[k] >= '0' && v[k] <= '9') k++;
-    if (k == 0 || v[0] == '0') return 0;
-    const double n = std::atof(v.substr(0, k).c_str());
-    const std::string rest = v.substr(k);
-    return rest == "n." ? 3 / (2 * n) : rest == "t" ? 2 / (3 * n) : rest == "n" ? 1 / n : 0;
-  }
-
   // meter(signature or levels[, step]) (generators.ts parseMeter, meterBraid): a bar as levels, one a step, its numbers
   // its tiers from the ends: 0 the bar, 1 a beat, 2 a half's beat, 3 the eighth, 4 finer; the step a number of steps a
   // pulse or a note value. Counted "in n" or left free is not read yet.
