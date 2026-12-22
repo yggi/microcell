@@ -5,7 +5,7 @@ The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX
 
 It has no Wi-Fi: the radio's tasks and interrupts would be in every measurement.
 
-The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Learning a pin has kept touch for a copper mesh and a bowl, and resistance for a wet sponge; charge time has felt a touch but never been the one kept, and playing by touch has been confirmed. What a pin plays on a kit, the range a pin finds for itself, pressure and the pins over USB have yet to run.
+The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Learning a pin has kept touch for a copper mesh and a bowl, and resistance for a wet sponge; charge time has felt a touch but never been the one kept, and playing by touch has been confirmed. Every pin has been read all three ways in one round, and four instruments have played at once. The three ways joined into one contact, what a pin plays on a kit, pressure and the pins over USB have yet to run.
 
 ## Wiring
 
@@ -83,30 +83,33 @@ A program change on a channel gives that channel an instrument of its own; its k
 
 `channel` lists them, `channel 3 synthpad` sets one; for a host they are controls (`ch3.program`, 128 for channel 1's). They are kept over a restart.
 The knob controls are channel 1's; another's knobs are turned by CC 70 to 77 on its channel. The control protocol's `playing` answer is of the channel asked about.
-Four have yet to be measured on the board: `probe parts` plays a bass, a pad, a lead and a kit together and says what they cost.
+On the board four instruments with 6 keys between them take 77 % of the core; 12 keys break up ([the run](runs/2026-12-22-ways.md)). `probe parts` plays a bass, a pad, a lead and a kit together and says so, without the limit of `keys`.
 
 ## The free pins
 
-Pins 7 to 13 play what is wired to them, nothing added: at first the notes C4, D4, E4, G4, A4, C5 and D5, by touch.
+Pins 7 to 13 play what is wired to them, nothing added: at first the notes C4, D4, E4, G4, A4, C5 and D5.
 Put about 1 kΩ in series with any wire that people touch, against static.
 
-Nothing has to be set or learned first. What a pin reads at the start is its rest, "off"; then it waits for a sudden change:
+Every pin is read three ways, one after the other, some 250 times a second:
 
-- **Its threshold** is a tenth of its range, between 3 and 10 % above its rest, and always six times what it wanders by itself.
-- **Its range** comes from how it is played: velocity is the strike against the strikes before it, pressure the hold against the holds before. The first touch sets it, a harder one widens it by half the difference, softer ones narrow it slowly.
-- **Something clipped to it while it runs** sounds at most one note. After 10 s in which it stands stiller than a hand can, it is the new rest.
-- **How it is read** follows what is wired to it, by touch at first. A thing to GND that conducts at rest, as the board starts, is read by its resistance; once nothing has conducted there for 10 s the pin goes back to touch. A thing that conducts only while it is touched, as a wet sponge, plays by touch too, always at its firmest; `learn N` gives it to its resistance.
-
-What it has found is kept over a restart, saved once nothing has sounded for two seconds. `pin 9 auto` makes pin 9 forget it and start over.
-
-| Read by | Good for | How |
+| Read by | Feels | How |
 | --- | --- | --- |
 | Touch | foil, fruit, wires, a bare pin, a hand coming near | the chip's touch counts; on the board a touch raised them by 12 to 1012 %, one on a copper mesh at the end of 20 cm of wire by 258 % |
-| Charge | large metal things, long cables | the time the chip's own pull-up (about 45 kΩ) takes to fill the pin, up to 1 ms, about 20 nF |
-| Resistance | pressure and light sensors, conductive rubber, two bare contacts | from the pin to GND, the pull-up as half of a divider: about 1 to 300 kΩ |
+| Charge | large metal things, long cables | the time the chip's own pull-up (about 45 kΩ) takes to fill the pin, up to 0.3 ms, about 6 nF |
+| Resistance | pressure and light sensors, conductive rubber, a wet sponge, two bare contacts | from the pin to GND, the pull-up as half of a divider: about 1 to 300 kΩ |
 
-A pin doesn't come to charge time by itself: it is only needed where metal is so large that the touch count hardly moves. `learn N` compares all three: hands off while the LED is violet, then touch and hold while it is white.
-It prints what each way felt and keeps the clearest. A pin that felt nothing in 10 s stays as it was. `pin 9 resistance` sets a way by hand.
+The three are joined into one contact and its speed by a Kalman filter: a way that is moved says how far, the steadier the more it counts, and one that feels nothing has no say. Nothing has to be set or learned first. What a pin reads at the start is its rest, "off"; then it waits for a sudden change:
+
+- **Its threshold** is a tenth of its range, of the touch count between 3 and 10 % above its rest, and always eight times what it wanders by itself.
+- **Its range**, one for each way, comes from how it is played. The first touch sets it, a harder one widens it by half the difference, softer ones narrow it slowly.
+- **Velocity** is how fast the contact is made, against the strikes before it; **pressure** is how far, against the holds before.
+- **Something clipped to it while it runs** sounds at most one note. After 10 s in which it stands stiller than a hand can, it is the new rest. Two contacts shut are as still, and stay shut.
+
+What it has found is kept over a restart, saved once nothing has sounded for two seconds. `pin 9 auto` makes pin 9 forget it and start over. `pin` shows the three readings, and which way feels the touches best.
+`learn N` finds the ranges beforehand: hands off while the LED is violet, then touch and hold while it is white. It prints what each way felt; a pin that felt nothing in 10 s stays as it was. `pin 9 resistance` has that way alone heard.
+
+A finger that raises the count makes its reading take longer, so a round of 4 ms grows by a few with every pin held; one that conducts to GND takes 6 ms at most.
+Should the chip refuse to be read so, the console says it and the pins go on by touch alone.
 
 What a pin plays is a note, or a controller, which follows how near and how firm. CC 70 to 77 are the instrument's knobs, 7 the volume.
 A note's velocity is its strike, and pressing on is aftertouch: the held note swells by up to 6 dB. A keyboard's aftertouch over USB does the same, a key's or the channel's.
@@ -147,7 +150,7 @@ While a probe or the hardware test runs, the pins play nothing.
 - `probe parts`: four instruments at once, from one with 2 keys to four with 3 keys each, and the memory they leave.
 - `probe notes`: the instrument playing, from silence to 32 keys held, and 8 with every touch pin read beside them. Its last column, `fit`, is how many keys like these half a core holds, the bench's measure; the row where underruns start is how many really play. `key us` is the dearest key's start.
 - `probe seeds`: every instrument with 8 keys held (a kit: each of its drums once).
-- `ways`: every free pin read by touch, charge time and resistance in turn, at four lengths of the touch reading, beside how it is read today. Hands off for its 10 s. It passes where a round of the seven takes 4 ms at most and no pin's count wanders more than today; only then can the three be joined into one reading.
+- `ways`: every free pin read by touch, charge time and resistance in turn, at four lengths of the touch reading, beside Arduino's `touchRead`. Hands off for its 10 s. A length passes where a round of the seven takes 4 ms at most and no pin's count wanders by more than 0.3 %, a tenth of the lowest threshold. The pins play by 100 charges.
 - `probe sine`: the same for 0, 1, 4 and 8 sine voices.
 - `instrument [N|NAME|list]`, `knob N PERCENT`, `keys N`, `engine cells|sine`: what plays; `instrument` alone also says how long it took to build and where its memory went.
 - `chord N`, `note N`, `volume`, `gain`, `pin`, `log`; `scan on|off` has the pins read while a probe runs, to see what that costs.
@@ -167,7 +170,7 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/audio.h` | the audio task: the library's engine stage (the cells engine in the first slot, the sine in the second), the output stage, I2S |
 | `src/loader.h` | an instrument built on core 0 by a task made once, its memory placed, handed to the cells engine |
 | `src/slots.h` | the slots: their files, and what a host asks of them (the library's `cells/library.h`) |
-| `src/sensing.h` | the free pins read, their way and range found, on a task of its own |
+| `src/sensing.h` | the free pins read all three ways, their contacts and ranges found, on a task of its own |
 | `src/held.h` | the notes held, and a note's colour on the LED; pure |
 | `src/pins.h` | what a pin's touch plays, here and on a computer; pure |
 | `src/ways.h` | the console's `ways` |

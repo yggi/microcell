@@ -216,13 +216,12 @@ static void test_ways_verdicts() {
     for (int i = 0; i < 100; ++i) p.add(middle + (i % 2 ? swing : -swing));
     return p;
   };
-  const Wander today[] = {pin(15000, 15), pin(15000, 0)};
-  const Wander same[] = {pin(3000, 2), pin(3000, 0)}, noisier[] = {pin(3000, 9), pin(3000, 0)}, dead[] = {pin(3000, 2), pin(0, 0)}, full[] = {pin(3000, 2), pin(4194303, 0)};
-  TEST_ASSERT_TRUE(ways(3900, today, same, 2).verdict == Verdict::Pass);
-  TEST_ASSERT_TRUE(ways(4100, today, same, 2).verdict == Verdict::Fail);
-  TEST_ASSERT_TRUE(ways(3900, today, noisier, 2).verdict == Verdict::Fail);
-  TEST_ASSERT_TRUE(ways(3900, today, dead, 2).verdict == Verdict::Fail);
-  TEST_ASSERT_TRUE(ways(3900, today, full, 2).verdict == Verdict::Fail);
+  const Wander quiet[] = {pin(3000, 2), pin(3000, 0)}, noisy[] = {pin(3000, 12), pin(3000, 0)}, dead[] = {pin(3000, 2), pin(0, 0)}, full[] = {pin(3000, 2), pin(4194303, 0)};
+  TEST_ASSERT_TRUE(ways(3900, quiet, 2).verdict == Verdict::Pass);
+  TEST_ASSERT_TRUE(ways(4100, quiet, 2).verdict == Verdict::Fail);
+  TEST_ASSERT_TRUE(ways(3900, noisy, 2).verdict == Verdict::Fail);
+  TEST_ASSERT_TRUE(ways(3900, dead, 2).verdict == Verdict::Fail);
+  TEST_ASSERT_TRUE(ways(3900, full, 2).verdict == Verdict::Fail);
 }
 void test_memory_verdicts() {
   TEST_ASSERT_TRUE(checks::memory(4 << 20, (2 << 20) - 2048, board::FLASH_BYTES, board::PSRAM_BYTES).verdict == Verdict::Pass);
@@ -233,18 +232,19 @@ void test_memory_verdicts() {
 
 namespace {
 struct Finger {
-  mc::sig::SelfTouch signal;
+  mc::sig::Contact signal;
   protocell::pins::Player player;
   protocell::pins::Setup set;
   std::vector<mc::MidiMsg> sent;
   uint32_t t = 0;
   uint32_t seed = 1;
-  // `raw` counts for `ms`, wandering by `spread` as the board's did
+  // `raw` counts for `ms`, wandering by `spread` as the board's did; a wire's touch, that charge time and resistance miss
   void hold(float raw, uint32_t ms, float spread) {
     for (uint32_t i = 0; i < ms; i += 4, t += 4) {
       seed = seed * 1664525u + 1013904223u;
       const float v = raw + spread * (static_cast<float>(seed >> 16) / 65535 - 0.5f);
-      const uint8_t e = signal.update(mc::sig::logOf(v), t);
+      const float z[mc::sig::WAYS] = {mc::sig::logOf(v), 0, mc::sig::logOf(mc::sig::MOST_OHMS)};
+      const uint8_t e = signal.update(z, 0.004f);
       player.update(signal, e, set, t, [&](const mc::MidiMsg& m) { sent.push_back(m); });
     }
   }
@@ -418,13 +418,16 @@ void test_a_pins_pressure_moves_a_knob_too() {
   } heard;
   mc::route::RouteTable routes(INPUTS, INPUT_COUNT, nullptr, 0);
   protocell::pins::Routed routed(routes);
-  mc::sig::SelfTouch signal;
+  mc::sig::Contact signal;
   signal.begin({});
   protocell::pins::Setup set;
   set.plays = PLAYS_NOTE, set.number = 64;
   uint32_t t = 0;
   const auto hold = [&](float counts, uint32_t ms) {
-    for (const uint32_t to = t + ms; t < to; t += 4) routed.update(2, signal, signal.update(std::log(counts + static_cast<float>(t % 16)), t), set), routed.process(heard, t);
+    for (const uint32_t to = t + ms; t < to; t += 4) {
+      const float z[mc::sig::WAYS] = {std::log(counts + static_cast<float>(t % 16)), 0, mc::sig::logOf(mc::sig::MOST_OHMS)};
+      routed.update(2, signal, signal.update(z, 0.004f), set), routed.process(heard, t);
+    }
   };
   hold(16000, 1000);
   mc::route::Route r;
@@ -448,9 +451,14 @@ void test_a_pins_pressure_moves_a_knob_too() {
 
 void test_a_pins_range_in_percent() {
   using protocell::pins::percentOf;
-  TEST_ASSERT_EQUAL_UINT16(0, percentOf({mc::sig::Way::Touch, false, 1, 1, 0}));
-  TEST_ASSERT_EQUAL_UINT16(258, percentOf({mc::sig::Way::Touch, false, std::log(3.58f), 1, 3}));
-  TEST_ASSERT_EQUAL_UINT16(75, percentOf({mc::sig::Way::Resistance, true, std::log(4.0f), 1, 3}));
+  using mc::sig::Way;
+  mc::sig::Contact::Found f;
+  f.full[0] = std::log(3.58f), f.full[2] = std::log(4.0f), f.falls = true;
+  TEST_ASSERT_EQUAL_UINT16(0, percentOf(f));
+  f.touches[0] = f.touches[2] = 3;
+  TEST_ASSERT_EQUAL_UINT16(258, percentOf(f));  // (it is the resistance that falls)
+  f.way = Way::Resistance;
+  TEST_ASSERT_EQUAL_UINT16(75, percentOf(f));
 }
 
 // The first of the notes still held, over every channel

@@ -35,7 +35,7 @@ facts:
   - label: Slots
     value: 120 cells instruments, sent from cell-universe
   - label: Pins
-    value: 7, each by touch, charge time or resistance
+    value: 7, each by touch, charge time and resistance at once
   - label: Console
     value: load, memory, probes and the hardware test over USB serial
 links:

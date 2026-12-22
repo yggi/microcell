@@ -108,21 +108,17 @@ private:
   float last = 0;
 };
 
-// The three ways read in turn beside what reads the pins today: every pin in 4 ms, and no pin's touch count wandering
-// more than it does now. A count is whole, so one that never moves is held to a count's worth.
+// The three ways read in turn: every pin in 4 ms, and no pin's touch count wandering by more than a tenth of the lowest
+// threshold a touch has (lib microcell/sig/contact.h).
 static constexpr uint32_t ROUND_US = 4000;
-inline Result ways(uint32_t worstUs, const Wander* today, const Wander* own, uint8_t n) {
+static constexpr double WANDER_PERCENT = 0.3;
+inline Result ways(uint32_t worstUs, const Wander* own, uint8_t n) {
   static constexpr double END = 4194303;  // the chip's counter's
-  uint8_t noisier = 0, dead = 0;
-  for (uint8_t i = 0; i < n; ++i) {
-    dead += own[i].mean() <= 0 || own[i].mean() >= END;
-    const double least = today[i].mean() > 0 ? 100 / today[i].mean() : 0;
-    noisier += own[i].percent() > (today[i].percent() > least ? today[i].percent() : least);
-  }
-  const unsigned long us = worstUs;
+  uint8_t noisy = 0, dead = 0;
+  for (uint8_t i = 0; i < n; ++i) dead += own[i].mean() <= 0 || own[i].mean() >= END, noisy += own[i].percent() > WANDER_PERCENT;
   if (dead) return say(Verdict::Fail, "%u of %u pins read nothing, or the counter's end", dead, n);
-  return say(worstUs <= ROUND_US && !noisier ? Verdict::Pass : Verdict::Fail, "a round in %lu us at worst, of %lu; %u of %u pins wander more than today", us,
-             static_cast<unsigned long>(ROUND_US), noisier, n);
+  return say(worstUs <= ROUND_US && !noisy ? Verdict::Pass : Verdict::Fail, "a round in %lu us at worst, of %lu; %u of %u pins wander more than %.1f %%",
+             static_cast<unsigned long>(worstUs), static_cast<unsigned long>(ROUND_US), noisy, n, WANDER_PERCENT);
 }
 
 inline Result memory(uint32_t flash, uint32_t psram, uint32_t wantFlash, uint32_t wantPsram) {
