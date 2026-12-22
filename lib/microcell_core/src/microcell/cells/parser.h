@@ -32,6 +32,16 @@ namespace mc::cells {
 
 // JavaScript's x.toFixed(d) for |x| < 1e21: a tie rounds up (away from zero), where printf's %.*f rounds it to even
 // (1.8984375 is "1.898438" in cells, "1.898437" from printf); the keys cells draws on are written so.
+// A voice's parameter that MIDI sends and its sound doesn't read (attributes.ts SENT_PARAMS, decision 125): program=,
+// bank= and the controllers cc0= to cc119=. A note's own tracks leave them out.
+inline bool sentParam(const std::string& k) {
+  if (k == "program" || k == "bank") return true;
+  if (k.size() < 3 || k.size() > 5 || k.compare(0, 2, "cc") != 0) return false;
+  for (size_t i = 2; i < k.size(); i++)
+    if (k[i] < '0' || k[i] > '9') return false;
+  return std::atoi(k.c_str() + 2) <= 119;
+}
+
 inline std::string toFixed(double x, int d) {
   if (x == 0) x = 0;  // (-0).toFixed(d) has no sign; (-1e-9).toFixed(6) keeps it, "-0.000000"
   char s[400];
@@ -69,6 +79,7 @@ struct Ref {
   std::string slot;
   int shift = 0;  // in a mix: `&a[<<]`, `&a[>>2]`, turned, or picked, `&a[0:4]` (an Atom's own, in a braid)
   Pick pick;
+  std::string digit;  // a digit by name (decision 111): `&bar.beat`, `&line.step`
   bool moved() const { return shift || pick.kind != Pick::None; }
 };
 
@@ -91,6 +102,18 @@ struct Free {
   bool played = true;
   std::string param;  // key "param": the parameter it is written on (`accents=free(0, 0..1)`)
   std::string braid;  // key "braid": the steps left free, as written (`free(0 2 4 ~)`)
+  std::string text;   // key "text": the text left free (`spell(free("867 5309"), …)`)
+};
+
+// spell(text, &table, "names") (generators.ts parseSpell): each character that is one of the names plays that entry of
+// the table, then a pause; anything else rests as long. Where its text or its names are a cell's text (`&names`), it is
+// spelled once the piece is read (declare.ts deferred): the call as written, and where those references are in it.
+struct Spell {
+  std::string text, table, names;       // (names: as written, split on spaces)
+  std::string textCell, namesCell;      // deferred: the cells holding them
+  std::string call;                     // deferred: the call, as written
+  int line = 0, col = 0, len = 0;
+  std::vector<std::pair<std::string, std::pair<int, int>>> reads;  // each text cell read, and where in the call
 };
 
 struct Step {
@@ -177,6 +200,13 @@ struct Cell {
   int drumNote = -1;
   bool off = false, edge = false, hold = false;
   bool mirror = false;  // its braid there and back, each end once a lap (#1030)
+  bool gaps = false;    // a reader of a harmony that rests where it rests (decision 120)
+  bool hasText = false;  // a cell of text, `&names "A B C"` (a spell's names or text, read where it is)
+  std::string text;
+  bool deferred = false;  // a spell(…) that reads a cell's text: spelled when the piece is laid (Planner)
+  Spell spell;
+  std::string figure;   // a figure over the chord in force (decision 120): up, down, updown, played, pick; its braid one step
+  int figureLaps = 1;
   bool hasStep = false;
   Step step;
   std::vector<Free> frees;  // its sliders, as written (cells' Cell.frees)
@@ -228,6 +258,34 @@ struct Cell {
     return nullptr;
   }
 };
+
+// A spell's braid: each character a name picks the table's entry and a rest, any other two rests.
+inline void spelled(const Spell& s, std::vector<Atom>* out) {
+  std::vector<std::string> names;
+  std::string w;
+  for (char ch : s.names + " ")
+    if (ch == ' ' || ch == '\t' || ch == '\n') {
+      if (!w.empty()) names.push_back(w), w.clear();
+    } else w += ch;
+  Atom rest;
+  rest.kind = Atom::Rest;
+  for (char ch : s.text) {
+    const auto it = std::find(names.begin(), names.end(), std::string(1, ch));
+    if (it == names.end()) {
+      out->push_back(rest), out->push_back(rest);
+      continue;
+    }
+    Atom a;
+    a.kind = Atom::Cellref;
+    a.ref.name = s.table;
+    a.pick.kind = Pick::At;
+    a.pick.i = static_cast<int>(it - names.begin());
+    a.pick.abs = true;
+    out->push_back(a);
+    out->push_back(rest);
+  }
+  if (out->empty()) out->push_back(rest);
+}
 
 class Parser {
  public:
@@ -411,6 +469,14 @@ class Parser {
       r->slot = slot->spelled;
       i_ += 3;
     }
+    // (a digit by name, `&bar.beat`: the parser reads its name, digits.ts makes the cell that counts it)
+    if (r->slot.empty() && isMark(peek(), ".") && touching(a, peek())) {
+      const At* w = peek(1);
+      if (w && (w->t->kind == Token::Word || w->t->kind == Token::PoolWord) && touching(peek(), w)) {
+        r->digit = w->spelled;
+        i_ += 2;
+      }
+    }
     return true;
   }
 
@@ -508,8 +574,9 @@ class Parser {
         continue;
       }
       if ((a->t->kind == Token::Word || a->t->kind == Token::PoolWord) && (a->spelled == "ramp" || a->spelled == "hold" || a->spelled == "edge" || a->spelled == "off" ||
-                                           a->spelled == "mirror")) {
+                                           a->spelled == "mirror" || a->spelled == "gaps")) {
         if (a->spelled == "ramp") ramp = true;
+        else if (a->spelled == "gaps") c.gaps = true;
         else if (a->spelled == "mirror") c.mirror = true;
         else if (a->spelled == "hold") c.hold = true;
         else if (a->spelled == "edge") c.edge = true;
@@ -1036,6 +1103,8 @@ class Parser {
         return;
       }
       if (a->spelled == "free") return freeBraid(c);
+      if (among(a->spelled, {"up", "down", "updown", "played", "pick", "figure"})) return figure(c);
+      if (a->spelled == "spell") return spell(c);
       if (a->spelled == "inverse" || a->spelled == "degree") {
         Atom at;
         if (!operation(&at)) return;
@@ -1053,6 +1122,13 @@ class Parser {
       if (c.braid.empty()) { fail("_ lengthens the step before it: 0 _ _ is 0@3"); return; }
       if (c.braid.back().repeat != 1) { fail("_ after x!n would lengthen only the last copy: write the copies out, or x@n"); return; }
       c.braid.back().elongate++;
+      return;
+    }
+    // (a text, `&names "A B C"`: a cell of text, the whole of its braid, read by a spell)
+    if (a && a->t->kind == Token::Text && c.blank && !c.hasText && i_ + 1 == end_) {
+      c.hasText = true;
+      c.text = a->spelled.size() >= 2 ? a->spelled.substr(1, a->spelled.size() - 2) : a->spelled;
+      i_++;
       return;
     }
     Atom at;
@@ -1536,6 +1612,102 @@ class Parser {
     if (sig.empty()) { fail("meter(\"\"): its levels, one a step"); return; }
     c.blank = false;
     c.perBeat = static_cast<double>(sig.size()) / std::max(1, beats);
+  }
+
+  // spell(text, &table, names) (generators.ts parseSpell): spelled here where its text and names are written, else
+  // deferred to the planner (spellOut) with the call as written.
+  void spell(Cell& c) {
+    if (!c.blank) { fail("spell(…) with more in its braid is not read yet"); return; }
+    const At* word = peek();
+    i_ += 2;
+    Spell& s = c.spell;
+    auto unquote = [](std::string t) { return t.size() >= 2 && t.front() == '"' ? t.substr(1, t.size() - 2) : t; };
+    auto text = [&](std::string* out, std::string* cell, bool* freed) {
+      const At* t = peek();
+      if (t && t->t->kind == Token::Text) return *out = unquote(t->spelled), i_++, true;
+      if (isWord(t, "free") && isMark(peek(1), "(") && peek(2) && peek(2)->t->kind == Token::Text && isMark(peek(3), ")")) {
+        *out = unquote(peek(2)->spelled);
+        *freed = true;
+        i_ += 4;
+        return true;
+      }
+      Ref r;
+      if (ref(&r) && r.slot.empty() && !r.moved() && r.digit.empty()) return *cell = r.name, true;
+      return false;
+    };
+    bool freed = false, ignored = false;
+    if (!text(&s.text, &s.textCell, &freed)) { fail("spell(text, &table, \"names\"): the text first"); return; }
+    if (!isMark(peek(), ",")) { fail("spell(…): ',' then the table"); return; }
+    i_++;
+    Ref table;
+    if (!ref(&table) || table.moved()) { fail("spell(…): the table its characters pick from, &keys"); return; }
+    s.table = table.name;
+    if (!isMark(peek(), ",")) { fail("spell(…): ',' then the names of the table's entries"); return; }
+    i_++;
+    const size_t namesAt = i_;
+    if (!text(&s.names, &s.namesCell, &ignored) || ignored) { fail("spell(…): the names of the table's entries, in quotes"); return; }
+    if (!isMark(peek(), ")")) { fail("')' to close spell(…)"); return; }
+    const At* close = peek();
+    i_++;
+    c.blank = false;
+    if (s.textCell.empty() && s.namesCell.empty()) {
+      if (freed) {
+        Free f;
+        f.key = "text";
+        f.text = s.text;
+        f.played = false;
+        c.frees.push_back(f);
+      }
+      spelled(s, &c.braid);
+      return;
+    }
+    // (deferred: the call as written, and where the text cells it reads are in it)
+    c.deferred = true;
+    const int from = word->col;
+    s.call = line_->text.substr(static_cast<size_t>(from), static_cast<size_t>(close->col + 1 - from));
+    s.line = line_->number;
+    s.col = from + 1;
+    s.len = static_cast<int>(s.call.size());
+    for (size_t k = 0; k < end_; k++) {
+      const At& t = line_->tokens[k];
+      if (t.t->kind != Token::Name || t.col < from || t.col > close->col) continue;
+      const std::string n = t.spelled.substr(1);
+      if ((n == s.textCell && k < namesAt) || (n == s.namesCell && k >= namesAt))
+        s.reads.push_back({n, {t.col - from, t.col - from + static_cast<int>(t.spelled.size())}});
+    }
+  }
+  // A figure (generators.ts parseFigure, parseFigureOf): `up(n)` and its siblings, n laps (1 where left out, at most 8),
+  // or `figure(kind, n)`, its kind a word or its number among them; its braid the one step it reads anew at each step.
+  void figure(Cell& c) {
+    static const char* const KINDS[5] = {"up", "down", "updown", "played", "pick"};
+    if (!c.blank) { fail(peek()->spelled + "(…) with more in its braid is not read yet"); return; }
+    std::string kind = peek()->spelled;
+    i_ += 2;
+    int laps = 1;
+    if (kind == "figure") {
+      const At* k = peek();
+      double n;
+      if (k && (k->t->kind == Token::Word || k->t->kind == Token::PoolWord) && among(k->spelled, {"up", "down", "updown", "played", "pick"})) {
+        kind = k->spelled;
+        i_++;
+      } else if (number(&n) && n == std::floor(n) && n >= 0 && n <= 4) kind = KINDS[static_cast<int>(n)];
+      else { fail("figure(kind, n): a figure by name or its number, 0 to 4; one left free is not read yet"); return; }
+      if (!isMark(peek(), ",")) { fail("figure(kind, n): its laps after a comma"); return; }
+      i_++;
+    }
+    if (!isMark(peek(), ")")) {
+      double n;
+      if (!number(&n) || n != std::floor(n) || n < 1 || n > 8) { fail(kind + "(n): n laps of the chord in force, 1 to 8; one left free is not read yet"); return; }
+      laps = static_cast<int>(n);
+    }
+    if (!isMark(peek(), ")")) { fail("')' to close " + kind + "(…)"); return; }
+    i_++;
+    c.figure = kind;
+    c.figureLaps = laps;
+    Atom at;
+    at.kind = Atom::Note;
+    c.braid.push_back(at);
+    c.blank = false;
   }
 
   // `even(k, n, p)` from its word through its `)`: k places spread evenly round n, turned by p (generators.ts).

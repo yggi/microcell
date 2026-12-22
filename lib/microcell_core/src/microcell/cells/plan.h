@@ -120,6 +120,24 @@ class Planner {
     tracks_.clear();
     drones_.clear();
     for (const Cell& c : cells) cells_[c.name] = &c;
+    // (a spell that reads a cell's text, spelled now that the piece is read: declare.ts deferred)
+    for (const Cell& c : cells) {
+      if (!c.deferred) continue;
+      Spell sp = c.spell;
+      auto textOf = [&](const std::string& n, std::string* out) {
+        const Cell* t = find(n);
+        if (!t || !t->hasText) return false;
+        *out = t->text;
+        return true;
+      };
+      if ((!sp.textCell.empty() && !textOf(sp.textCell, &sp.text)) || (!sp.namesCell.empty() && !textOf(sp.namesCell, &sp.names)))
+        return fail("&" + c.name + ": spell(…) reads a cell that is no text");
+      auto d = std::make_unique<Cell>(c);
+      d->deferred = false;
+      d->braid.clear();
+      spelled(sp, &d->braid);
+      cells_[c.name] = derived_.emplace("spelled:" + c.name, std::move(d)).first->second.get();
+    }
     // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
     static const char* UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "velocity", "chance", "spread", "body", "restart"};
     for (const Cell& c : cells) {
@@ -130,11 +148,13 @@ class Planner {
         if (std::string(k) == "restart" && c.hasOver && !c.paramCell(k)) continue;
         if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + k + "= is not laid by the planner yet");
       }
-      // (a voice's parameter moved by lines: an envelope, or its points under each note; what MIDI sends of a voice, and
-      // a blend of two waves, not laid yet)
+      // (a voice's parameter moved by lines: an envelope, or its points under each note; what MIDI sends of a voice isn't
+      // its sound, and cells' player sends none of it, midicontrols.ts being the MIDI file's; a blend of two waves, not
+      // laid yet)
       if (isVoice(c))
         for (const auto& [key, pc] : c.paramCells) {
-          if (key.rfind("cc", 0) == 0 || key == "program" || key == "bank" || (!pc.to.empty() && key != "s"))
+          if (sentParam(key)) continue;
+          if (!pc.to.empty() && key != "s")
             return fail("&" + c.name + ": " + key + "= moved by a line is not laid by the planner yet");
           int envs = 0;
           for (const Ref& r : pc.factors)
@@ -341,6 +361,7 @@ class Planner {
   // on the cell's clock and table (realize.ts series; read as values, `climbs` false, its wrapped units climb no lap).
   const Cell* find(const Ref& r, bool climbs = true) const {
     const Cell* base = find(r.name);
+    if (base && !r.digit.empty()) return r.moved() ? nullptr : digitOf(*base, r.digit);
     if (!base || !r.moved()) return base;
     if (isVoice(*base) || isMix(*base) || base->blank) return nullptr;
     const Pick& p = r.pick;
@@ -361,6 +382,95 @@ class Planner {
     c->braid.assign(1, a);
     return derived_.emplace(key, std::move(c)).first->second.get();
   }
+  // A digit by name (digits.ts, decision 111): the cell that counts it, held, so it starts no notes. A meter's `.beat`
+  // (which beat of the bar, a step each beat) and `.pulse` (which pulse of its beat), a stepped line's `.step` (which
+  // entry, on its own clock); the others (.hit, .bar, .lap) not yet: null.
+  const Cell* digitOf(const Cell& base, const std::string& digit) const {
+    const std::string key = base.name + "." + digit;
+    auto it = derived_.find(key);
+    if (it != derived_.end()) return it->second.get();
+    auto c = std::make_unique<Cell>();
+    c->name = key;
+    c->hold = true;
+    c->blank = false;
+    c->hasStep = true;
+    auto note = [](double v, int elongate = 1, int subdivide = 1) {
+      Atom a;
+      a.kind = Atom::Note;
+      a.value = v;
+      a.elongate = elongate;
+      a.subdivide = subdivide;
+      return a;
+    };
+    if (digit == "beat" || digit == "pulse") {
+      if (base.perBeat <= 0) return nullptr;
+      const std::vector<int> widths = beatsOf(base);
+      c->step.kind = mc::cells::Step::Tap;
+      c->step.name = digit;
+      for (size_t b = 0; b < widths.size(); b++)
+        if (digit == "beat") c->braid.push_back(note(static_cast<double>(b)));
+        else
+          for (int k = 0; k < widths[b]; k++) c->braid.push_back(note(k));
+    } else if (digit == "step") {
+      if (!base.hasStep || base.blank) return nullptr;
+      c->step = base.step;
+      for (const Atom& a : base.braid)
+        for (int k = 0; k < std::max(1, a.repeat); k++) c->braid.push_back(note(static_cast<double>(c->braid.size()), a.elongate, a.subdivide));
+    } else return nullptr;
+    return derived_.emplace(key, std::move(c)).first->second.get();
+  }
+
+  // A meter's beats, each its pulses (meter.ts signatureOfLevels): from each mark but . and , to the next.
+  static std::vector<int> beatsOf(const Cell& m) {
+    std::vector<int> starts;
+    for (size_t i = 0; i < m.braid.size(); i++)
+      if (i == 0 || m.braid[i].value <= 2) starts.push_back(static_cast<int>(i));
+    std::vector<int> out;
+    for (size_t i = 0; i < starts.size(); i++) out.push_back((i + 1 < starts.size() ? starts[i + 1] : static_cast<int>(m.braid.size())) - starts[i]);
+    return out;
+  }
+  static bool uneven(const Cell& m) {
+    const std::vector<int> w = beatsOf(m);
+    for (int x : w)
+      if (x != w[0]) return true;
+    return false;
+  }
+  // A line on an uneven meter's beats (`step=beat` in 3+2+2): its steps laid on the meter's pulses, each beat as long
+  // as its pulses (meter.ts tapPositions), so its clock is the pulse's.
+  bool beatTapped(const Cell& c) const {
+    const Cell* m = meter();
+    return c.hasStep && c.step.kind == mc::cells::Step::Tap && c.step.name == "beat" && m && uneven(*m);
+  }
+  bool onBeats(Line& l) const {
+    const std::vector<int> w = beatsOf(*meter());
+    const int nb = static_cast<int>(w.size());
+    int P = 0;
+    std::vector<int> cum;
+    for (int x : w) cum.push_back(P), P += x;
+    if (!(l.length > 0) || std::fabs(l.length - std::round(l.length)) > 1e-9) return false;
+    const long L = std::lround(l.length);
+    long laps = 1;
+    while ((L * laps) % nb) laps++;
+    auto pos = [&](double x) {
+      const double j = std::floor(x + 1e-9);
+      const long k = static_cast<long>(j);
+      const long bar = k / nb, in = k % nb;
+      return bar * P + cum[in] + (x - j) * w[in];
+    };
+    Line out = l;
+    out.steps.clear();
+    for (long lap = 0; lap < laps; lap++)
+      for (Step x : l.steps) {
+        const double a = lap * l.length + x.at, b = a + x.len;
+        x.at = pos(a);
+        x.len = pos(b) - x.at;
+        out.steps.push_back(x);
+      }
+    out.length = static_cast<double>(L * laps / nb * P);
+    l = out;
+    return true;
+  }
+
   static bool isVoice(const Cell& c) {
     if (!c.map.empty()) return false;
     if (c.blank) return c.param("s") || (c.hasStep && c.step.whole) || c.drumNote >= 0 || c.hasEnv;
@@ -666,7 +776,8 @@ class Planner {
             }
             next.insert(next.end(), got.begin(), got.end());
           }
-        } else if (c->map == "amp") {
+        } else if (c->map == "amp" || (c->map == "lin" && !p.pitches.empty())) {
+          // (a level line, or a ramp beside a line that pitches: a volume that moves, read under each note)
           p.levels.push_back(c);
           next.push_back(p);
         } else if (!c->blank && c->map.empty()) {
@@ -982,7 +1093,11 @@ class Planner {
       const Cell* m = meter();
       Clock under;
       if (!m || !clock(*m, &under, depth + 1)) return false;
-      *out = times(under, (s.name == "beat" ? 1 / m->perBeat : 1) * s.ratio);
+      if (beatTapped(c)) {
+        // (an uneven meter's beats: the line laid on its pulses, onBeats)
+        if (s.ratio != 1 || s.restart || s.whole) return false;
+        *out = under;
+      } else *out = times(under, (s.name == "beat" ? 1 / m->perBeat : 1) * s.ratio);
     } else return false;
     // (loop=: laps, a k-step braid moving at k steps a lap, time.md)
     if (s.whole) {
@@ -990,6 +1105,8 @@ class Planner {
       *out = times(*out, flatLength(c));
       if (s.kind == mc::cells::Step::Driven && kept.base > 0) (*out)[0].base = kept.base, (*out)[0].rel = kept.rel;
     }
+    // (a meter steps at its beats, its clock its pulses: perBeat of them a beat, meter.ts; 1 where each pulse is one)
+    if (c.perBeat > 0 && c.perBeat != 1) *out = times(*out, c.perBeat);
     if (c.laps) cut(out, c.laps * flatLength(c));
     for (const Seg& g : *out)
       if (!(g.rate > 0)) return false;
@@ -1081,6 +1198,7 @@ class Planner {
         for (const Step& x : got.steps) got.drawn = got.drawn || x.chance >= 0 || !x.options.empty(), got.lapped = got.lapped || x.of > 1;
         // (a drawn line restarted would count its laps from the restart: not read yet)
         good = good && !((got.drawn || got.lapped) && c.hasStep && c.step.restart) && restarted(c, got);
+        if (good && beatTapped(c)) good = !got.drawn && !got.lapped && onBeats(got);
         it = lines_.emplace(&c, std::make_pair(good, got)).first;
       }
       l = it->second.second;
@@ -1489,6 +1607,22 @@ class Planner {
     if (!s.table && line.hasOver && !find(line.over.name)) return *why = "&" + line.over.name + " is no cell of this piece", false;
     const Cell* t = s.table ? s.table : line.hasOver ? find(line.over.name) : nullptr;
     if (s.pitched || !t) return *semis = s.value + s.alter + s.transpose, true;
+    // (a reader of a harmony that rests where it rests, gaps; a figure, the entry of the chord in force it reads now)
+    if (line.gaps || !line.figure.empty()) {
+      std::vector<Step> chord;
+      double struck = 0;
+      if (!chordInForce(*t, at, &chord, &struck, why)) return false;
+      if (line.gaps && !restsNow(*t, at)) {
+      } else if (line.gaps) return *why = "", false;
+      if (!line.figure.empty()) {
+        double index;
+        if (!figureIndex(line, chord, struck, at, &index, why)) return false;
+        double v;
+        if (!through(*t, index, at, &v, why)) return false;
+        *semis = v + s.transpose;
+        return true;
+      }
+    }
     if (t->map == "ratios") return ratioSemitones(*t, s.value + s.alter + s.transpose, semis, why);
     double v;
     if (!through(*t, s.value, at, &v, why)) return false;
@@ -1513,6 +1647,84 @@ class Planner {
     const double ratio = std::pow(r[i] / r[0], 1 - f) * std::pow(r[i + 1] / r[0], f);
     *semis = 12 * std::log2(std::pow(period, lap) * ratio);
     return true;
+  }
+
+  // The chord in force in a braid of stacks at `at` (helix.ts struck): the step sounding, or where it rests the last
+  // struck before it (a lap back at most), its notes as written and when it was struck. Empty where none is.
+  bool chordInForce(const Cell& t, double at, std::vector<Step>* out, double* struck, std::string* why) const {
+    out->clear();
+    *struck = 0;
+    const Clock* ck = clockOf(t);
+    const Line* lp = lineOf(t);
+    if (!ck || !lp || lp->length <= 0) return *why = "&" + t.name + " as a table: its clock is not read yet", false;
+    const Line& l = *lp;
+    double s;
+    if (!stepAt(*ck, at, &s)) return true;
+    const double lap = std::floor(s / l.length + TIME_SLACK), local = s - lap * l.length;
+    // (the steps' starts in this lap and the one before, latest first: the first that holds notes is in force)
+    double best = -INFINITY;
+    for (int back = 0; back < 2; back++)
+      for (const Step& x : l.steps) {
+        const double a = (lap - back) * l.length + x.at;
+        if (x.rest || a > lap * l.length + local + TIME_SLACK) continue;
+        best = std::max(best, a);
+      }
+    if (best == -INFINITY) return true;
+    const double lapOf = std::floor(best / l.length + TIME_SLACK), in = best - lapOf * l.length;
+    for (const Step& x : l.steps)
+      if (!x.rest && std::fabs(x.at - in) < TIME_SLACK) out->push_back(x);
+    // (when it was struck, where its clock is one stretch: what a figure counts from; NaN elsewhere)
+    *struck = NAN;
+    if (ck->size() == 1) *struck = (*ck)[0].t0 + (std::max(0.0, best) - (*ck)[0].s0) / (*ck)[0].rate;
+    return true;
+  }
+  // Does a braid of stacks rest at `at` (helix.ts restsAt)?
+  bool restsNow(const Cell& t, double at) const {
+    std::vector<Step> st;
+    return stepsAt(t, at, &st) && st.empty();
+  }
+
+  // Which entry of the chord in force a figure's step reads (series.ts figureIndex, decision 120): the steps counted since
+  // the chord was struck, on the figure's own clock, up low to high over n laps of the chord's tones, down high to low,
+  // updown there and back without its ends twice, played as written, pick one drawn from its seed= at each step; past
+  // the chord's last tone a lap up.
+  bool figureIndex(const Cell& line, const std::vector<Step>& chord, double struck, double at, double* index, std::string* why) const {
+    const int k = static_cast<int>(chord.size());
+    if (k == 0) return *why = "", false;
+    if (std::isnan(struck)) return *why = "&" + line.name + ": a figure over a harmony on a clock of several stretches is not read yet", false;
+    const Clock* ck = clockOf(line);
+    if (!ck) return *why = "&" + line.name + "'s clock (step=) is not read yet", false;
+    double sNow, sThen;
+    if (!stepAt(*ck, at, &sNow)) return *why = "", false;
+    if (!stepAt(*ck, struck, &sThen)) sThen = 0;
+    const long step = static_cast<long>(std::floor(sNow + 1e-9));
+    const long first = std::max(0L, static_cast<long>(std::ceil(sThen - 1e-9)));
+    const long count = std::max(0L, step - first);
+    const long total = static_cast<long>(line.figureLaps) * k;
+    long a;
+    if (line.figure == "up" || line.figure == "played") a = count % total;
+    else if (line.figure == "down") a = total - 1 - (count % total);
+    else if (line.figure == "updown") {
+      const long len = std::max(1L, 2 * total - 2), r = count % len;
+      a = r < total ? r : len - r;
+    } else {
+      if (!line.hasSeed) return *why = "&" + line.name + ": pick() with no seed= is not read yet", false;
+      a = static_cast<long>(std::floor(figureDraw(line.seed, step) * total));
+    }
+    const long lap = a / k, i = a - lap * k;
+    std::vector<int> order(k);
+    for (int j = 0; j < k; j++) order[j] = j;
+    if (line.figure != "played")
+      std::stable_sort(order.begin(), order.end(), [&](int x, int y) { return chord[x].value + chord[x].alter < chord[y].value + chord[y].alter; });
+    *index = static_cast<double>(order[i] + lap * k);
+    return true;
+  }
+  // series.ts draw: a draw in [0, 1) keyed on a seed and a step.
+  static double figureDraw(long seed, long step) {
+    uint32_t h = static_cast<uint32_t>(static_cast<int32_t>(seed)) * 0x9e3779b1u ^ static_cast<uint32_t>(static_cast<int32_t>(step)) * 0x85ebca6bu;
+    h = (h ^ (h >> 16)) * 0x7feb352du;
+    h = (h ^ (h >> 15)) * 0x846ca68bu;
+    return static_cast<double>(h ^ (h >> 16)) / 4294967296.0;
   }
 
   // How many degrees a table has a time round: a scale's or a cell of numbers' units, a line's own table's.
@@ -1576,8 +1788,10 @@ class Planner {
       if (t.hasShift || (t.hasStride && t.stride != 1) || (t.hasStep && t.step.restart && !t.step.restartBars)) return *why = "&" + t.name + ": a braid of chords turned (shift=, stride=, %n) is not read yet", false;
       // a line read as a table: the step (a chord's notes) it plays then, over its own table, an octave of that table
       // a time round (realize.ts, a table that moves)
+      // (the chord in force, decision 120: the last struck at or before now, a rest holding it)
       std::vector<Step> st;
-      if (!stepsAt(t, at, &st)) return *why = "&" + t.name + " as a table: its clock is not read yet", false;
+      double struck;
+      if (!chordInForce(t, at, &st, &struck, why)) return false;
       if (st.empty()) return *why = "", false;  // (nothing to read: no note)
       if (degree != std::floor(degree)) return *why = "&" + t.name + ": a table read at a whole degree", false;
       const int n = static_cast<int>(st.size()), d = static_cast<int>(degree);
@@ -1633,6 +1847,13 @@ class Planner {
   bool levelAt(const Cell& c, double t, double* v, int depth = 0) const {
     if (depth > 8) return false;
     if (c.map == "amp") return valueAt(c, t, v, depth);
+    if (c.map == "lin") {
+      // (a ramp: its value at t, as its series reads it there, held at 0 below)
+      std::vector<Pt> pts;
+      if (!factorSeries(c, "", t, t + 1, &pts) || pts.empty()) return false;
+      *v = std::max(0.0, valueThen(pts, t));
+      return true;
+    }
     if (isMix(c)) {
       const Expr& e = c.braid[0].terms[0];
       return exprAt(e, t, v, depth);
@@ -1899,12 +2120,14 @@ class Planner {
         // (its level lines over the note: where one steps under it, its level there, the product at each time any of
         // them moves, realize.ts: each set where it falls, or ramped to)
         std::vector<std::vector<Pt>> under;
+        std::vector<int> seriesOf;  // (each level's series under the note, its index in `under`; -1, none)
         for (const Cell* lc : t.levels) {
           double v;
           if (!levelAt(*lc, at, &v)) v = 1;
           level *= v;
           std::vector<Pt> moves;
-          if (factorSeries(*lc, "", at, at + n.dur, &moves) && moves.size() > 1) under.push_back(std::move(moves));
+          seriesOf.push_back(-1);
+          if (factorSeries(*lc, "", at, at + n.dur, &moves) && moves.size() > 1) seriesOf.back() = static_cast<int>(under.size()), under.push_back(std::move(moves));
         }
         if (!under.empty()) {
           std::vector<double> times;
@@ -1916,9 +2139,11 @@ class Planner {
           for (double time : times) {
             double l = s.level * (t.ampLed ? std::max(0.0, s.value + s.alter) : 1);
             bool ramp = false;
-            for (const Cell* lc : t.levels) {
+            for (size_t k = 0; k < t.levels.size(); k++) {
+              // (a level with a series under the note read from it, as series.ts does: its last point just before the end)
               double v;
-              if (!levelAt(*lc, time, &v)) v = 1;
+              if (seriesOf[k] >= 0) v = valueThen(under[static_cast<size_t>(seriesOf[k])], time);
+              else if (!levelAt(*t.levels[k], time, &v)) v = 1;
               l *= v;
             }
             for (const auto& u : under)
@@ -1956,7 +2181,7 @@ class Planner {
             n.env = {v[0], v[1], v[2], v[3]};
           }
         for (const auto& [key, pc] : voice->paramCells)
-          if (!moved(key, pc, n)) return;
+          if (!sentParam(key) && !moved(key, pc, n)) return;
         out.push_back(n);
       }
     }
@@ -2093,6 +2318,11 @@ class Planner {
   // at 0 (a level).
   bool ramp(const Cell& c, const Line& l, double from, double to, bool signed_, std::vector<Pt>* out) const {
     out->clear();
+    // (a step left to a choice, [a|b]: drawn on each lap as a track's is, realize.ts drawnIn; to chance or a lap, not yet)
+    const std::string seed = l.drawn ? "0|" + drawkey::base36(static_cast<uint64_t>(c.seed)) : std::string();
+    if (l.drawn && (!c.hasSeed || l.lapped)) return false;
+    for (const Step& x : l.steps)
+      if (x.chance >= 0) return false;
     std::vector<Step> starts;
     for (const Step& x : l.steps) {
       if (x.rest) continue;
@@ -2100,7 +2330,15 @@ class Planner {
       if (!starts.empty() && std::fabs(starts.back().at - x.at) < SERIES_EPS) starts.back() = x;
       else starts.push_back(x);
     }
-    auto val = [&](const Step& x) { return signed_ ? x.value + x.alter : std::max(0.0, x.value + x.alter); };
+    auto val = [&](const Step& x, double lap = 0) {
+      double v = x.value + x.alter;
+      if (!x.options.empty()) {
+        const std::string key = seed + "|" + std::to_string(static_cast<long>(lap)) + "|" + toFixed(x.at, 6);
+        const auto& o = x.options[static_cast<size_t>(std::floor(drawkey::chanceOf(key + "|picks") * x.options.size()))];
+        v = o.first + o.second;
+      }
+      return signed_ ? v : std::max(0.0, v);
+    };
     if (starts.empty()) return out->push_back({from, 0, false}), true;
     if (!c.hasStep) return out->push_back({from, val(starts[0]), false}), true;
     const Clock* ck = clockOf(c);
@@ -2124,18 +2362,18 @@ class Planner {
       while (after < starts.size() && starts[after].at <= local + SERIES_EPS) after++;
       const size_t i = after == 0 ? starts.size() - 1 : after - 1;
       const double aStep = starts[i].at > local + SERIES_EPS ? starts[i].at - period : starts[i].at;
-      const double va = val(starts[i]);
+      const double va = val(starts[i], aStep < 0 ? lap - 1 : lap);
       const bool last = i == starts.size() - 1 || aStep < 0;
       if (last && c.edge) return va;
       const Step& b = last ? starts[0] : starts[i + 1];
       const double bStep = last && aStep >= 0 ? b.at + period : b.at;
-      return va + (val(b) - va) * (local - aStep) / std::max(SERIES_EPS, bStep - aStep);
+      return va + (val(b, last && aStep >= 0 ? lap + 1 : lap) - va) * (local - aStep) / std::max(SERIES_EPS, bStep - aStep);
     };
     out->push_back({from, valueAt(c0), false});
     for (double lap = std::floor(c0 / period); lap * period < c1; lap++)
       for (size_t k = 0; k < starts.size(); k++) {
         const double s = lap * period + starts[k].at;
-        if (s > c0 + SERIES_EPS && s < c1 - SERIES_EPS) out->push_back({at(s), val(starts[k]), !c.edge || k != 0});
+        if (s > c0 + SERIES_EPS && s < c1 - SERIES_EPS) out->push_back({at(s), val(starts[k], lap), !c.edge || k != 0});
       }
     out->push_back({to, valueAt(c1 - 1e-6), true});  // (just before the end, not the next pass's start)
     return true;
@@ -2153,7 +2391,13 @@ class Planner {
     }
     if (!slot.empty() || c.hasOver || !(c.map.empty() || c.map == "lin" || c.map == "amp")) return false;
     Line l;
-    if (!flatten(c, l, 1, 0)) return false;
+    // (a ramp's steps may be left to a choice: ramp() draws them)
+    if (!flatten(c, l, 1, 0, c.map == "lin")) return false;
+    if (c.map == "lin") {
+      const Line* lp = lineOf(c, true);
+      if (!lp) return false;
+      l = *lp;
+    } else if (l.drawn || l.lapped) return false;
     std::vector<Step> starts;  // (each step's last event where it starts, series.ts stepIndex)
     for (const Step& x : l.steps) {
       if (x.rest) continue;

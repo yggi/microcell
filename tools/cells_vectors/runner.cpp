@@ -216,12 +216,12 @@ std::string pickJson(const mc::cells::Pick& p) {
 
 std::string ref(const mc::cells::Ref& r) {
   return "{\"name\":" + quote(r.name) + ",\"shift\":" + std::to_string(r.shift) + (r.slot.empty() ? "" : ",\"slot\":" + quote(r.slot)) +
-         pickJson(r.pick) + "}";
+         (r.digit.empty() ? "" : ",\"digit\":" + quote(r.digit)) + pickJson(r.pick) + "}";
 }
 
 std::string freeJson(const mc::cells::Free& f) {
   return "{\"key\":" + quote(f.key) + ",\"value\":" + num(f.value) + ",\"unit\":" + quote(f.unit) + ",\"lo\":" + num(f.lo) + ",\"hi\":" + num(f.hi) +
-         (f.braid.empty() && f.key != "braid" ? "" : ",\"braid\":" + quote(f.braid)) + (f.param.empty() ? "" : ",\"param\":" + quote(f.param)) + (f.played ? ",\"played\":true" : "") + "}";
+         (f.braid.empty() && f.key != "braid" ? "" : ",\"braid\":" + quote(f.braid)) + (f.param.empty() ? "" : ",\"param\":" + quote(f.param)) + (f.key == "text" ? ",\"text\":" + quote(f.text) : "") + (f.played ? ",\"played\":true" : "") + "}";
 }
 
 std::string clock(const mc::cells::Step& st) {
@@ -266,6 +266,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.drumNote >= 0) o += ",\"drumNote\":" + std::to_string(c.drumNote);
     if (c.off) o += ",\"off\":true";
     if (c.edge) o += ",\"edge\":true";
+    if (c.gaps) o += ",\"gaps\":true";
     if (c.hold) o += ",\"hold\":true";
     if (c.mirror) o += ",\"mirror\":true";
     if (c.hasStep) o += ",\"step\":" + clock(c.step);
@@ -306,6 +307,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
       for (const auto& [k, v] : c.paramClocks) p += (p.empty() ? "" : ",") + quote(k) + ":" + clock(v);
       o += ",\"paramClocks\":{" + p + "}";
     }
+    if (c.hasText) o += ",\"text\":" + quote(c.text);
     if (c.blank) o += ",\"braid\":{\"kind\":\"blank\"}";
     else {
       std::function<std::string(const Atom&)> token = [&](const Atom& a) -> std::string {
@@ -358,11 +360,19 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
       };
       std::string t;
       for (const auto& a : c.braid) t += std::string(t.empty() ? "" : ",") + token(a);
-      if (c.scan) {
+      if (c.deferred) {
+        const auto& sp = c.spell;
+        std::string reads;
+        for (const auto& [n, at] : sp.reads)
+          reads += std::string(reads.empty() ? "" : ",") + "{\"ref\":{\"name\":" + quote(n) + "},\"kind\":\"text\",\"from\":" + std::to_string(at.first) + ",\"to\":" + std::to_string(at.second) + "}";
+        o += ",\"braid\":{\"kind\":\"list\",\"deferred\":{\"generator\":\"spell\",\"call\":" + quote(sp.call) + ",\"at\":{\"line\":" + std::to_string(sp.line) +
+             ",\"col\":" + std::to_string(sp.col) + ",\"len\":" + std::to_string(sp.len) + "},\"reads\":[" + reads + "]}}";
+      } else if (c.scan) {
         std::string st;
         for (double x : c.scanSteps) st += (st.empty() ? "" : ",") + num(x);
         o += ",\"braid\":{\"kind\":\"scan\",\"steps\":[" + st + "]}";
-      } else o += ",\"braid\":{\"kind\":\"list\",\"tokens\":[" + t + "]" + (c.perBeat ? ",\"perBeat\":" + num(c.perBeat) : "") + "}";
+      } else o += ",\"braid\":{\"kind\":\"list\",\"tokens\":[" + t + "]" + (c.perBeat ? ",\"perBeat\":" + num(c.perBeat) : "") +
+                 (c.figure.empty() ? "" : ",\"figure\":{\"kind\":" + quote(c.figure) + ",\"laps\":" + std::to_string(c.figureLaps) + "}") + "}";
     }
     if (c.isLambda) o += ",\"lambda\":" + quote(c.lambda);
     if (!c.frees.empty()) {
