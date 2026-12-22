@@ -79,7 +79,7 @@ A pin is read one of three ways:
 
 | Read by | Good for | How |
 | --- | --- | --- |
-| Touch | foil, fruit, wires, a bare pin, a hand coming near | the chip's touch counts; a finger on a bare pin raised them by 12 to 1012 % |
+| Touch | foil, fruit, wires, a bare pin, a hand coming near | the chip's touch counts; on the board a touch raised them by 12 to 1012 %, one on a copper mesh at the end of 20 cm of wire by 258 % |
 | Charge | large metal things, long cables | the time the chip's own pull-up (about 45 kΩ) takes to fill the pin, up to 1 ms, about 20 nF |
 | Resistance | pressure and light sensors, conductive rubber, two bare contacts | from the pin to GND, the pull-up as half of a divider: about 1 to 300 kΩ |
 
