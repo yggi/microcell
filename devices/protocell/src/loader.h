@@ -1,8 +1,8 @@
 #pragma once
-// The cells instrument in the first slot, built on core 0 while the sound goes on: a saw's wave tables take over a
-// second the first time, a noise four (cells bench, 2026-12-22). A task per load, gone after it, so its 16 KB of stack
-// are free while something plays. The loop asks for what is wanted (service()); the engine fades the old one first and
-// is silent until the new one is there.
+// The cells instrument in the first slot, built on core 0 while the sound goes on. One task, made at the start and asleep
+// between loads: one a load found no 16 KB in a row for its stack once an instrument's tables had filled internal RAM,
+// and the old one played on (the run of 2026-12-22). The loop asks for what is wanted (service()); the engine fades the
+// old one first and is silent until the new one is there.
 //
 // Where its memory goes (lib microcell/rt/place.h): the wave tables to PSRAM, then the delay lines to internal RAM, then
 // the tables its notes read most beside them. The tables are the library's, kept for good, so an instrument's leave
@@ -33,7 +33,7 @@ namespace protocell::loader {
 
 static_assert(INSTRUMENT_VOICES == mc::cells::Instrument::VOICES, "the manifest says how many voices an instrument may have");
 
-static constexpr size_t KEEP = 24 * 1024;        // internal RAM left for everything else
+static constexpr size_t KEEP = 16 * 1024;        // internal RAM left for everything else
 static constexpr int WARM_LO = 36, WARM_HI = 84;  // the notes whose tables go to internal RAM
 static constexpr size_t SPARE = 96 * 1024;       // PSRAM left for the notes it will play
 
@@ -59,6 +59,7 @@ struct Loaded {
 };
 inline Loaded loaded;
 inline std::atomic<bool> busy{false};
+inline TaskHandle_t task = nullptr;
 
 namespace detail {
 inline Piece next;
@@ -93,7 +94,7 @@ inline std::unique_ptr<mc::cells::Instrument> build() {
   return nullptr;
 }
 
-inline void run(void*) {
+inline void load() {
   using namespace mc::rt;
   mc::cells::Engine& engine = audio::cells;
   mc::cells::Instrument* old = nullptr;
@@ -123,10 +124,19 @@ inline void run(void*) {
   loaded.buildMs = millis() - t0;
   loaded.fast = place::stats.fast, loaded.slow = place::stats.slow;
   enableCore0WDT();
-  busy.store(false, std::memory_order_release);
-  vTaskDelete(nullptr);
+}
+
+inline void run(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    load();
+    busy.store(false, std::memory_order_release);
+  }
 }
 }  // namespace detail
+
+// Once, at the start, before an instrument can take the memory
+inline bool begin() { return xTaskCreatePinnedToCore(detail::run, "loader", 16 * 1024, nullptr, 1, &task, 0) == pdPASS; }
 
 // The slot that was playing when the device last crashed, or -1. Once, at the start.
 inline int blamed() {
@@ -146,16 +156,13 @@ inline bool service(int wanted, Find&& find) {
   if (busy.load(std::memory_order_acquire)) return true;
   if (detail::stale >= 0 && detail::stale == loaded.index) loaded.index = -1;
   detail::stale = -1;
-  if (wanted == loaded.index || !audio::i2s.running()) return false;
+  if (wanted == loaded.index || !task || !audio::i2s.running()) return false;
   detail::next = Piece{};
   detail::next.program = wanted;
   find(detail::next);  // (one it can't find is empty, which the reader refuses, saying so)
   detail::kept = {detail::MAGIC, wanted >= SLOT_FIRST ? wanted : -1};
   busy = true;
-  if (xTaskCreatePinnedToCore(detail::run, "loader", 16 * 1024, nullptr, 1, nullptr, 0) != pdPASS) {
-    busy = false;
-    return false;  // (no room for its stack now: the next turn asks again)
-  }
+  xTaskNotifyGive(task);
   return true;
 }
 

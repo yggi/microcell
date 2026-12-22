@@ -133,12 +133,44 @@ void test_warm_moves_the_tables_its_range_reads_and_only_those() {
   TEST_ASSERT_EQUAL_UINT32(0, v.warm(38, 74, inFast));  // already there
 }
 
+// What a board isn't made to work out (a second or more of it): the reverb's energy as numbers, and its waves and noises
+// in float, each what the long way gives
+void test_a_boards_short_ways_give_what_the_long_ones_do() {
+  using namespace mc::cells::render;
+  static constexpr double LEFT[8] = {29.7, 37.1, 41.1, 43.7, 53.3, 59.3, 61.7, 71.9}, RIGHT[8] = {31.3, 35.9, 39.7, 47.1, 51.7, 57.1, 67.3, 73.3};
+  const double tau = std::log(3.8) / std::log(200.0);  // (render.h Reverb's)
+  for (const double* lines : {LEFT, RIGHT})
+    for (const double rate : {24000.0, 44100.0, 48000.0}) {
+      const double given = Network::given(lines[0], rate);
+      TEST_ASSERT_TRUE(given > 0);
+      Network net(lines, tau, rate, 1);
+      TEST_ASSERT_TRUE(std::fabs(net.ring(tau, rate) / given - 1) < 1e-4);
+    }
+  // a sawtooth's fullest level, summed in double here
+  const Wave& saw = builtinWave(Builtin::Sawtooth);
+  const auto terms = builtinTerms(Builtin::Sawtooth);
+  std::vector<double> want(TABLE, 0.0);
+  double peak = 0;
+  for (int i = 0; i < TABLE; i++) {
+    for (int k = 1; k <= MOST_HARMONICS; k++) want[i] += terms[k] * sines()[(static_cast<long>(k) * i) % TABLE];
+    peak = std::fmax(peak, std::fabs(want[i]));
+  }
+  const auto& full = saw.tables.back();
+  TEST_ASSERT_EQUAL_INT(TABLE + 1, static_cast<int>(full.size()));
+  for (int i = 0; i < TABLE; i++) TEST_ASSERT_TRUE(std::fabs(fromTable(full[i + 1]) - want[i] / peak) < 1e-4);
+  // a white noise's numbers
+  Seeded random(1);
+  const std::vector<float>& white = noise(0, 24000);
+  for (int i = 0; i < 1000; i++) TEST_ASSERT_TRUE(std::fabs(white[i] - (random.next() * 2 - 1)) < 1e-6);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_voice_reads_its_bytecode_and_refuses_garbage);
   RUN_TEST(test_warm_moves_the_tables_its_range_reads_and_only_those);
   RUN_TEST(test_notes_sound_and_fall_silent_when_let_go);
   RUN_TEST(test_a_layers_share_and_a_knob_change_the_sound);
+  RUN_TEST(test_a_boards_short_ways_give_what_the_long_ones_do);
   RUN_TEST(test_tails_past_the_held_notes_are_choked);
   return UNITY_END();
 }

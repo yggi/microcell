@@ -330,28 +330,52 @@ inline const std::vector<double>& sines() {
   return s;
 }
 
+// What the tables and noises are worked out in. (MC_CELLS_FAST: in float, which a board's FPU does: in double, a function
+// call an addition there, a wave took over a second and a noise four. They end in 16 bits, or 24 for a noise.)
+#if MC_CELLS_FAST
+using Work = float;
+#else
+using Work = double;
+#endif
+inline const std::vector<Work>& workSines() {
+#if MC_CELLS_FAST
+  static const std::vector<float> s(sines().begin(), sines().end());
+  return s;
+#else
+  return sines();
+#endif
+}
+
 // From cosine and sine terms (`real`, `imag`, by harmonic): a braid's own waveform (wave.h), or a built-in's, whose
 // cosine terms are all 0. `whole`: every level a whole table, on a board too (a braid's steps put much of its sound in
 // its upper harmonics, which a shorter table's straight lines between its samples blur to -60 dB).
 inline Wave waveOf(const std::vector<double>& real, const std::vector<double>& imag, bool whole = false) {
-  const auto& S = sines();
+  const auto& S = workSines();
   const int top = std::max(1, std::min(MOST_HARMONICS, static_cast<int>(std::max(real.size(), imag.size())) - 1));
   const int levels = static_cast<int>(std::ceil(std::log2(static_cast<double>(top)))) + 1;
-  std::vector<std::vector<double>> raw;
+  std::vector<std::vector<Work>> raw;
+  // (a board's wave of sines alone is its own mirror: half of it summed)
+  const bool odd = MC_CELLS_FAST && real.empty();
   for (int l = 0; l < levels; l++) {
     const int most = std::min(top, 1 << l);
     // (each level the last one's sums carried on: the same additions in the same order, half the work)
-    std::vector<double> t = l ? raw.back() : std::vector<double>(TABLE, 0.0);
+    std::vector<Work> t = l ? raw.back() : std::vector<Work>(TABLE, 0);
     for (int k = l ? std::min(top, 1 << (l - 1)) + 1 : 1; k <= most; k++) {
-      const double a = k < static_cast<int>(real.size()) ? real[k] : 0;
-      const double b = k < static_cast<int>(imag.size()) ? imag[k] : 0;
+      const Work a = static_cast<Work>(k < static_cast<int>(real.size()) ? real[k] : 0);
+      const Work b = static_cast<Work>(k < static_cast<int>(imag.size()) ? imag[k] : 0);
       if (!a && !b) continue;
+      if (odd) {
+        for (int i = 1, p = k; i < TABLE / 2; i++, p = (p + k) & (TABLE - 1)) t[i] += b * S[p];
+        continue;
+      }
       for (int i = 0; i < TABLE; i++) {
         const int p = static_cast<int>((static_cast<long>(k) * i) % TABLE);
         // (cos is sin a quarter on; a + b summed first, as cells sums it)
         t[i] += a * S[(p + TABLE / 4) % TABLE] + b * S[p];
       }
     }
+    if (odd)
+      for (int i = 1; i < TABLE / 2; i++) t[TABLE - i] = -t[i];
     raw.push_back(std::move(t));
   }
   double peak = 0;
@@ -404,14 +428,15 @@ inline double peakOf(Builtin type) {
   static std::map<int, double> made;
   auto it = made.find(static_cast<int>(type));
   if (it != made.end()) return it->second;
-  const auto& S = sines();
-  const auto imag = builtinTerms(type);
+  const auto& S = workSines();
+  const auto terms = builtinTerms(type);
+  const std::vector<Work> imag(terms.begin(), terms.end());
   double peak = 0;
-  for (int i = 0; i < TABLE; i++) {
-    double v = 0;
+  for (int i = 0; i < (MC_CELLS_FAST ? TABLE / 2 : TABLE); i++) {  // (its second half mirrors the first)
+    Work v = 0;
     for (size_t k = 1; k < imag.size(); k++)
-      if (imag[k]) v += imag[k] * S[(static_cast<long>(k) * i) % TABLE];
-    peak = std::max(peak, std::fabs(v));
+      if (imag[k] != 0) v += imag[k] * S[(static_cast<long>(k) * i) % TABLE];
+    peak = std::max(peak, static_cast<double>(std::fabs(v)));
   }
   if (!peak) peak = 1;
   made[static_cast<int>(type)] = peak;
@@ -452,11 +477,12 @@ inline int tableBits(const TableSample* t) { return static_cast<int>(t[-1]); }
 struct Seeded {
   uint32_t a;
   explicit Seeded(uint32_t seed) : a(seed) {}
-  double next() {
+  double next() { return static_cast<double>(bits()) / 4294967296.0; }
+  uint32_t bits() {
     a += 0x6d2b79f5u;
     uint32_t t = (a ^ (a >> 15)) * (1u | a);
     t = (t + ((t ^ (t >> 7)) * (61u | t))) ^ t;
-    return static_cast<double>(t ^ (t >> 14)) / 4294967296.0;
+    return t ^ (t >> 14);
   }
 };
 
@@ -486,22 +512,27 @@ inline const std::vector<float>& noise(int colour, double rate) {
   const size_t length = static_cast<size_t>(std::floor(rate * NOISE_SECONDS));
   std::vector<float> d(length);
   Seeded random(static_cast<uint32_t>(colour + 1));
-  double b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, last = 0;
+  using W = Work;
+  W b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, last = 0;
   for (size_t i = 0; i < length; i++) {
+#if MC_CELLS_FAST
+    const float w = static_cast<float>(random.bits()) * (2 / 4294967296.0f) - 1;
+#else
     const double w = random.next() * 2 - 1;
+#endif
     if (colour == 0) d[i] = static_cast<float>(w);
     else if (colour == 1) {
-      b0 = 0.99886 * b0 + w * 0.0555179;
-      b1 = 0.99332 * b1 + w * 0.0750759;
-      b2 = 0.969 * b2 + w * 0.153852;
-      b3 = 0.8665 * b3 + w * 0.3104856;
-      b4 = 0.55 * b4 + w * 0.5329522;
-      b5 = -0.7616 * b5 - w * 0.016898;
-      d[i] = static_cast<float>((b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11);
-      b6 = w * 0.115926;
+      b0 = W(0.99886) * b0 + w * W(0.0555179);
+      b1 = W(0.99332) * b1 + w * W(0.0750759);
+      b2 = W(0.969) * b2 + w * W(0.153852);
+      b3 = W(0.8665) * b3 + w * W(0.3104856);
+      b4 = W(0.55) * b4 + w * W(0.5329522);
+      b5 = -W(0.7616) * b5 - w * W(0.016898);
+      d[i] = static_cast<float>((b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * W(0.5362)) * W(0.11));
+      b6 = w * W(0.115926);
     } else {
-      last = (last + 0.02 * w) / 1.02;
-      d[i] = static_cast<float>(last * 3.5);
+      last = (last + W(0.02) * w) / W(1.02);
+      d[i] = static_cast<float>(last * W(3.5));
     }
   }
   return made.emplace(std::make_pair(colour, rate), std::move(d)).first->second;
@@ -715,7 +746,18 @@ class Network {
       line_[k] = lines_[k].data(), size_[k] = lines_[k].size();
       gains_[k] = static_cast<real>(std::exp(-static_cast<double>(l) / (tau * rate)));
     }
+    // (its energy the same for every network of these lines: worked out once)
+    static std::map<std::tuple<double, double, double>, double> known;
+    double& energy = known[std::make_tuple(ms[0], tau, rate)];
+    if (MC_CELLS_FAST && !(energy > 0)) energy = given(ms[0], rate);
+    if (!(energy > 0)) energy = ring(tau, rate);
+    scale_ = static_cast<real>(std::sqrt(wet / energy));
+  }
+  // The energy of its answer to one click, all of it played: 7.5 seconds of sound, over a second's work on an S3
+  double ring(double tau, double rate) {
     double energy = 0;
+    const real scale = scale_;
+    scale_ = 1;
     const long frames = static_cast<long>(std::ceil(30 * tau * rate));
     for (long f = 0; f < frames; f++) {
       const double y = static_cast<double>(step(f == 0 ? 1 : 0));
@@ -723,7 +765,26 @@ class Network {
     }
     for (auto& l : lines_) std::fill(l.begin(), l.end(), 0);
     for (auto& a : at_) a = 0;
-    scale_ = static_cast<real>(std::sqrt(wet / energy));
+    scale_ = scale;
+    return energy;
+  }
+  // The same as numbers, for the reverb's lines (known by their first) at the rates boards play at; 0: not known.
+  // test/test_cells_voice holds them to ring().
+  static double given(double line, double rate) {
+    struct Known {
+      double line, rate, energy;
+    };
+    static constexpr Known KNOWN[] = {
+        {29.7, 24000, 16.2609176},
+        {29.7, 44100, 16.3073297},
+        {29.7, 48000, 16.3446306},
+        {31.3, 24000, 16.6472084},
+        {31.3, 44100, 16.6652411},
+        {31.3, 48000, 16.685962},
+    };
+    for (const Known& k : KNOWN)
+      if (k.line == line && k.rate == rate) return k.energy;
+    return 0;
   }
   // (its lines are read through pointers into its own vectors: never copied)
   Network(const Network&) = delete;
