@@ -30,6 +30,7 @@
 
 #include "drawkey.h"
 #include "instruments.h"
+#include "laws.h"
 #include "parser.h"
 #include "swing.h"
 
@@ -144,6 +145,7 @@ class Planner {
     cells_.clear();
     all_ = &cells;
     played_.clear();
+    laps_.clear();
     struckAt_.clear();
     led_.reset();
     unlaid_.clear();
@@ -177,6 +179,21 @@ class Planner {
       d->braid.clear();
       spelled(sp, &d->braid);
       cells_[c.name] = derived_.emplace("spelled:" + c.name, std::move(d)).first->second.get();
+    }
+    // (scale(even(k, n, &p), …): even's phase the number the cell holds where the piece is laid, resolve.ts phaseCell)
+    for (const Cell& c : cells) {
+      if (!c.hasEvenPhase) continue;
+      double v;
+      if (!constantLine(c.evenPhase.name, &v) || v != std::floor(v) || !(v >= 0 && v < c.evenK))
+        return fail("&" + c.name + ": even(" + std::to_string(c.evenK) + ", " + std::to_string(c.evenN) + ", &" + c.evenPhase.name + "), a cell that holds no phase 0 to k - 1 throughout");
+      auto d = std::make_unique<Cell>(*cells_[c.name]);
+      d->hasEvenPhase = false;
+      d->scanSteps.clear();
+      std::vector<int> at;
+      const int k = c.evenK, n = c.evenN, phase = static_cast<int>(v);
+      for (int j = 0; j < k; j++) at.push_back((j * n + phase) / k);
+      for (int j = 0; j < k; j++) d->scanSteps.push_back(j + 1 < k ? at[static_cast<size_t>(j + 1)] - at[static_cast<size_t>(j)] : n - at[static_cast<size_t>(j)] + at[0]);
+      cells_[c.name] = derived_.emplace("even:" + c.name, std::move(d)).first->second.get();
     }
     // (an amount a line reads from a cell at each step, a ratchet's `x*&r`, `chance=&p` (decision 143), its legato=&d:
     // read where the cell holds one value throughout, the place's placeholder for a hole; one that moves, not yet)
@@ -345,6 +362,8 @@ class Planner {
         if (c.params.empty() && c.paramCells.empty()) break;
         // (a voice's own pan= as a number is read: its balance, program.ts balance)
         if (k == "pan" && isVoice(c) && ((!c.paramCell(k) && c.param(k) && c.param(k)->isNumber) || c.paramCell(k))) continue;
+        // (a line's own pan=, #739: read at each note's start as its place; checked once the tracks are laid)
+        if (k == "pan" && !isVoice(c) && !isMix(c) && c.hasStep && ((!c.paramCell(k) && c.param(k) && c.param(k)->isNumber) || c.paramCell(k))) continue;
         // (a selector's restart=, read where it switches: a section's plan, a band's selector)
         if (k == "restart" && c.hasOver && !c.paramCell(k)) continue;
         // (a meter's swing, and a cell of swing= alone that a meter's names: read where its taps are laid, swungTap)
@@ -398,6 +417,13 @@ class Planner {
         double v;
         if (!levelAt(*lc, 0, &v)) return fail("&" + lc->name + " as a level is not read yet");
       }
+    }
+    // (a pan= on a line that no output plays as its line, or plays as its own voice: not laid yet)
+    for (const Cell& c : cells) {
+      if (isVoice(c) || isMix(c) || !(c.param("pan") || c.paramCell("pan"))) continue;
+      bool line = false;
+      for (const Track& t : tracks_) line = line || (t.line == cells_[c.name] && t.voice != t.line);
+      if (!line) return fail("&" + c.name + ": pan= here is not laid by the planner yet");
     }
     if (!bands()) return false;
     drums(cells);
@@ -571,6 +597,9 @@ class Planner {
     const Cell* gate = nullptr;  // (Term::gate)
     const Cell* env = nullptr;  // (Term::env)
     std::vector<const Cell*> path;  // (Term::path)
+    // a stream (decision 085, #792): its line a fill of a built-in plugin-fragment with a lap, its notes what the law's
+    // code writes lap by lap, read by the language (realize.ts streamOf, lawLap)
+    const laws::Law* law = nullptr;
     // a band's selectors that switch its gate (band.ts banded): each the entry that picks it, of how many
     struct Select {
       const Cell* cell = nullptr;
@@ -892,6 +921,9 @@ class Planner {
         tr->lock = t.lock;
         tr->env = t.env;
         tr->path = t.path;
+        if (t.line->hasFill)
+          if (const laws::Law* L = laws::byFragment(t.line->fill.fragment))
+            if (const laws::Fill* f = L->fillOf(t.line->fill.name); f && f->lap > 0 && !f->mark) tr->law = L;
       }
       if (side) tr->sided = true, tr->sides[side - 1] += t.gain;
       if (switchedOff(o, t)) tr->off = true;
@@ -1813,6 +1845,18 @@ class Planner {
         for (const Atom& a : c.braid) atoms.push_back(&a);
         // (a braid that is played or steps, turned by its own shift=: not read yet)
         bool good = !(c.hasShift && !c.blank) && flattenAtoms(atoms, got, 1, 0, 0, 0, tableOf(c, nullptr));
+        if (c.scan && c.hasStep && c.braid.empty() && !c.hasEvenPhase) {
+          // (a scan that steps, a meter of its intervals, `&day scan(1!24) loop=1d`: its entries where its positions are,
+          // each as long as its interval, its lap their sum, resolve.ts meterOfScan)
+          got = Line{};
+          for (double x : c.scanSteps) {
+            Step st;
+            st.at = got.length, st.len = x;
+            got.steps.push_back(st);
+            got.length += x;
+          }
+          good = got.length > 0;
+        }
         for (const Step& x : got.steps) got.drawn = got.drawn || x.chance >= 0 || !x.options.empty(), got.lapped = got.lapped || x.of > 1;
         // (a drawn line restarted would count its laps from the restart: not read yet)
         good = good && !((got.drawn || got.lapped) && c.hasStep && c.step.restart) && restarted(c, got);
@@ -2734,6 +2778,7 @@ class Planner {
   // A track's notes in [from, to): as its line lays them, then, under `lead`, each chord led from the one before.
   void notes(const Track& t, double from, double to, std::vector<Note>& out) const {
     const size_t first = out.size();
+    if (t.law) return streamNotes(t, from, to, out);
     laidNotes(t, from, to, out);
     if (!t.line || !t.line->lead || out.size() == first) return;
     // (lead, #1243: each chord's tones at the octaves nearest the chord before; the chord before a lasting line's one
@@ -2824,6 +2869,166 @@ class Planner {
     std::vector<double> out;
     for (size_t i = 0; i < tones.size(); i++) out.push_back(to[i] >= before.size() ? nearestAny(i) : nearest(i, before[to[i]]));
     return out;
+  }
+
+  // ---- streams (decision 085, #792: realize.ts streamOf, lawLap, lawNotes)
+
+  // A note of a lap: its step in the lap, length in steps, pitch as a ratio to the voice's, level and channel gains.
+  struct LapNote {
+    double step, dur, ratio, level, gains[2];
+  };
+  static constexpr double LAP_VOICE = 261.6255653005986;  // (the lap's voice, `s=sine loop=C4`)
+  static constexpr size_t LAPS_KEPT = 96;
+
+  // The cells a stream's lap reads: its line, its levels that are fills of the same fragment, and what they read.
+  std::vector<std::string> streamCells(const Track& t) const {
+    std::vector<std::string> names, queue{t.line->name};
+    for (const Cell* lc : t.levels)
+      if (lc->hasFill && lc->fill.fragment == t.line->fill.fragment) queue.push_back(lc->name);
+    auto reads = [&](const Cell& c, std::vector<std::string>* out) {
+      auto add = [&](const std::string& n) {
+        if (!n.empty() && n != c.name && cells_.count(n)) out->push_back(n);
+      };
+      if (c.hasOver) add(c.over.name);
+      if (c.hasOn) add(c.on.name);
+      if (c.hasTonic) add(c.tonic.name);
+      if (c.hasScanMode) add(c.scanMode.name);
+      if (c.hasEvenPhase) add(c.evenPhase.name);
+      if (c.hasPitch) add(c.pitch.name);
+      if (c.hasEnv) add(c.env.name);
+      if (c.hasStep && !c.hasFill && c.step.kind == mc::cells::Step::Driven) add(c.step.driver.name);
+      for (const auto& [k, pc] : c.paramCells)
+        for (const Ref& r : pc.factors) add(r.name);
+      for (const Atom& a : c.braid)
+        if (a.kind == Atom::Cellref) add(a.ref.name);
+    };
+    while (!queue.empty()) {
+      const std::string n = queue.front();
+      queue.erase(queue.begin());
+      if (std::find(names.begin(), names.end(), n) != names.end()) continue;
+      names.push_back(n);
+      for (const Cell& c : *all_)
+        if (c.name == n) reads(c, &queue);
+    }
+    return names;
+  }
+
+  // One unit lap of a stream: its cells with each fill's answer for this lap in place of its first, laid on a voice of
+  // their own, so its notes go through its tables and its places through its line's pan=. False, the note unlaid,
+  // where the lap can't be laid.
+  bool lawLap(const Track& t, long lap, const std::vector<LapNote>** out) const {
+    const laws::Law& L = *t.law;
+    const long unit = L.unit(), laps = L.cycle / unit, k = ((lap % laps) + laps) % laps;
+    auto key = std::make_pair(&t, k);
+    if (auto it = laps_.find(key); it != laps_.end()) return *out = &it->second, true;
+    std::vector<Cell> lapCells;
+    std::vector<std::string> levels;
+    for (const Cell* lc : t.levels)
+      if (lc->hasFill && lc->fill.fragment == t.line->fill.fragment) levels.push_back(lc->name);
+    for (const std::string& n : streamCells(t)) {
+      for (const Cell& c : *all_) {
+        if (c.name != n) continue;
+        Cell x = c;
+        if (x.hasFill) {
+          const laws::Fill* f = L.fillOf(x.fill.fragment == L.fragment ? x.fill.name : "");
+          if (!f || f->mark) return unlaid("&" + x.name + ": fill(" + x.fill.fragment + ", " + x.fill.name + ") is no fill of its law");
+          std::vector<Atom> braid;
+          // (a fill of no lap, filled once; one with a lap, its lap where this unit lap falls)
+          if (!L.fill(x.fill.name, f->lap > 0 ? (k * unit) / f->lap : 0, &braid)) return unlaid("&" + x.name + ": its law left it unfilled");
+          x.braid = std::move(braid);
+          x.blank = x.braid.empty();
+          x.hasFill = false;
+          // (a line that steps, steps once a step of the law's own, its code's time: step=1)
+          if (x.hasStep) {
+            x.step = mc::cells::Step{};
+            x.step.kind = mc::cells::Step::Rate;
+            x.step.perSecond = 1;
+          }
+        }
+        lapCells.push_back(std::move(x));
+      }
+    }
+    Cell voice;
+    voice.name = "lapVoice";
+    voice.params.emplace_back("s", Value{false, 0, "sine"});
+    voice.hasStep = true;
+    voice.step.whole = true;
+    voice.step.kind = mc::cells::Step::Rate;
+    voice.step.perSecond = LAP_VOICE;
+    voice.blank = true;
+    lapCells.push_back(voice);
+    Cell card;
+    card.name = "lapOut";
+    card.map = "sample";
+    card.blank = false;
+    Atom mix;
+    mix.kind = Atom::Mix;
+    Expr prod;
+    prod.kind = Expr::Prod;
+    for (const std::string& n : [&] {
+           std::vector<std::string> v{t.line->name};
+           v.insert(v.end(), levels.begin(), levels.end());
+           v.push_back("lapVoice");
+           return v;
+         }()) {
+      Expr r;
+      r.kind = Expr::Cellref;
+      r.ref.name = n;
+      prod.items.push_back(r);
+    }
+    mix.terms.push_back(prod);
+    card.braid.push_back(mix);
+    lapCells.push_back(card);
+    Planner sub;
+    if (!sub.lay(lapCells)) return unlaid(L.fragment + std::string(", lap ") + std::to_string(k) + ": " + sub.error());
+    std::vector<Note> notes = sub.between(0, static_cast<double>(unit));
+    if (!sub.unlaid().empty()) return unlaid(L.fragment + std::string(", lap ") + std::to_string(k) + ": " + sub.unlaid());
+    std::vector<LapNote> got;
+    for (const Note& n : notes) {
+      if (n.off) continue;
+      if (!n.bends.empty() || !n.levels.empty() || !n.moves.empty() || !n.params.empty()) return unlaid(L.fragment + std::string(": a lap's note that moves is not laid yet"));
+      got.push_back({n.at, n.dur, n.freq / LAP_VOICE, n.level, {n.gains[0], n.gains[1]}});
+    }
+    std::sort(got.begin(), got.end(), [](const LapNote& a, const LapNote& b) { return a.step < b.step || (a.step == b.step && a.ratio < b.ratio); });
+    if (laps_.size() >= LAPS_KEPT) laps_.erase(laps_.begin());
+    return *out = &laps_.emplace(key, std::move(got)).first->second, true;
+  }
+
+  // A stream's notes starting in [from, to): each unit lap it reaches, its steps placed from where its clock's anchor=
+  // stands against the law's own origin (realize.ts eventsBetween's laws).
+  void streamNotes(const Track& t, double from, double to, std::vector<Note>& out) const {
+    const laws::Law& L = *t.law;
+    const long unit = L.unit();
+    const Cell* clockCell = t.line->fill.clock.empty() ? nullptr : find(t.line->fill.clock);
+    const Value* anchor = clockCell ? clockCell->param("anchor") : nullptr;
+    const long off = L.anchorSteps(anchor && anchor->isNumber, anchor && anchor->isNumber ? anchor->number : 0);
+    const double sps = L.stepSeconds;
+    const double s0 = std::ceil(from / sps - 1e-9) + off, s1 = std::ceil(to / sps - 1e-9) + off;
+    if (!t.voice) return void(unlaid("&" + t.line->name + ": a stream with no voice of its own is not laid yet"));
+    if (t.sided || !t.mods.empty() || t.offset != 0 || t.lock || t.gate ||
+        std::any_of(t.path.begin(), t.path.end(), [](const Cell* m) { return !m->params.empty() || !m->paramCells.empty() || !m->paramClocks.empty(); }))
+      return void(unlaid("&" + t.line->name + ": a stream played this way is not laid yet"));
+    const double base = baseFreq(*t.voice);
+    const Value* vg = t.voice->param("gain");
+    const double k = vg && vg->isNumber ? vg->number : 1;
+    for (long lap = static_cast<long>(std::floor(s0 / unit)); lap * unit < s1; lap++) {
+      const std::vector<LapNote>* notes;
+      if (!lawLap(t, lap, &notes)) return;
+      for (const LapNote& n : *notes) {
+        const double step = static_cast<double>(lap * unit) + n.step;
+        if (step < s0 || step >= s1) continue;
+        Note x;
+        x.at = (step - static_cast<double>(off)) * sps;
+        x.dur = n.dur * sps;
+        x.voice = t.voice->name;
+        x.freq = base * n.ratio;
+        x.gains[0] = t.gain * n.gains[0] * k;
+        x.gains[1] = t.gain * n.gains[1] * k;
+        x.level = n.level;
+        x.midi = t.midi;
+        out.push_back(x);
+      }
+    }
   }
 
   void laidNotes(const Track& t, double from, double to, std::vector<Note>& out) const {
@@ -3141,6 +3346,15 @@ class Planner {
           n.gains[0] *= std::min(1.0, 2 * (1 - p));
           n.gains[1] *= std::min(1.0, 2 * p);
         }
+        // (its line's own pan=, #739: where it stands at the note's start, its place, realize.ts placeAt)
+        if (t.line && t.line != voice)
+          if (const Cell* line = t.line; line->param("pan") || line->paramCell("pan")) {
+            double p;
+            if (!placeOf(*line, n.at, n.dur, &p)) return void(unlaid("&" + line->name + ": pan= moved this way is not read yet"));
+            p = std::min(1.0, std::max(0.0, p));
+            n.gains[0] *= std::min(1.0, 2 * (1 - p));
+            n.gains[1] *= std::min(1.0, 2 * p);
+          }
         n.instrument = t.instrument;
         n.midi = t.midi;
         if ((s.voice || picked) && !n.midi.empty()) {
@@ -3190,6 +3404,24 @@ class Planner {
         out.push_back(n);
       }
     }
+  }
+
+  // A line's pan= at a note's start: a number, or the product of its factors there over its range (a rest in one, not
+  // read yet).
+  bool placeOf(const Cell& line, double at, double dur, double* out) const {
+    if (const Value* v = line.param("pan"); v && v->isNumber && !line.paramCell("pan")) return *out = v->number, true;
+    const ParamCell* pc = line.paramCell("pan");
+    if (!pc) return false;
+    double x = 1;
+    for (const Ref& r : pc->factors) {
+      const Cell* f = find(r.name);
+      std::vector<Pt> pts;
+      const bool rests = f && std::any_of(f->braid.begin(), f->braid.end(), [](const Atom& a) { return a.kind == Atom::Rest; });
+      if (!f || rests || f->map == "adsr" || !factorSeries(*f, r.slot, at, at + std::max(dur, 1e-6), &pts) || pts.empty()) return false;
+      x *= valueThen(pts, at);
+    }
+    *out = pc->hasRange ? pc->lo + (pc->hi - pc->lo) * x : x;
+    return true;
   }
 
   // A note's instruments with sound parameters of their own (realize.ts stagesOf), the innermost first, each with its
@@ -3597,7 +3829,8 @@ class Planner {
 
   std::map<std::string, const Cell*> cells_;
   const std::vector<Cell>* all_ = nullptr;
-  mutable std::map<std::string, Cell> played_;  // (a voice with what it takes from its instruments, throughOf)
+  mutable std::map<std::string, Cell> played_;
+  mutable std::map<std::pair<const Track*, long>, std::vector<LapNote>> laps_;  // (a stream's laps laid, lawLap)  // (a voice with what it takes from its instruments, throughOf)
   mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
   mutable std::map<const Cell*, std::optional<SwungTap>> taps_;  // (swungTap)
