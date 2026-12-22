@@ -15,6 +15,9 @@
 #include "audio.h"
 #include "board.h"
 #include "checks.h"
+#include "clock.h"
+#include "loader.h"
+#include "planning.h"
 
 namespace protocell {
 
@@ -63,7 +66,7 @@ private:
     const char* what;
     Result (HardwareTest::*run)();
   };
-  static constexpr int COUNT = 9;
+  static constexpr int COUNT = 11;
   static const Check CHECKS[COUNT];
 
   mc::rt::Console& console;
@@ -246,6 +249,36 @@ private:
     s.over = r.over, s.underruns = r.underruns, s.late = audio::stage.stats().late, s.dropped = host.lost() - dropped;
     return checks::steady(s, audio::RATE, audio::BLOCK);
   }
+
+  // Its own clock with the click, a tempo no tick of which falls on a whole frame, six voices beside it
+  Result clock() {
+    static constexpr float BPM = 137;
+    for (uint8_t n : {48, 55, 60, 64, 67, 71}) on(n, 40);
+    wait(100);
+    audio::stage.resetStats();
+    const uint32_t dropped = host.lost();
+    clock::measured = BPM;
+    wait(500);
+    clock::take();
+    const uint64_t t0 = audio::nowUs();
+    wait(10000);
+    const clock::Figures f = clock::take();
+    checks::Clock c;
+    c.bpm = BPM, c.seconds = static_cast<double>(audio::nowUs() - t0) / 1e6;
+    clock::measured = 0;
+    c.ticks = f.ticks, c.least = f.least, c.late = audio::stage.stats().late, c.lost = host.lost() - dropped;
+    return checks::clock(c, audio::RATE, audio::BLOCK);
+  }
+
+  // cells' step sequencer planned for eight seconds, eight voices sounding
+  Result plan() {
+    planning::done = planning::stop = false;
+    for (const uint32_t t0 = millis(); !loader::lend(planning::run);)
+      if (millis() - t0 > 10000 || !wait(20)) return checks::say(Verdict::Fail, "the loader is busy");
+    for (uint8_t n : {48, 55, 60, 64, 67, 71, 74, 79}) on(n, 40);
+    while (!planning::done.load(std::memory_order_acquire)) planning::stop = !wait(10), delay(planning::stop ? 10 : 0);
+    return checks::plan(planning::result, PARTS);
+  }
 };
 
 inline const HardwareTest::Check HardwareTest::CHECKS[HardwareTest::COUNT] = {
@@ -257,6 +290,8 @@ inline const HardwareTest::Check HardwareTest::CHECKS[HardwareTest::COUNT] = {
     {"loop", "MIDI from 5 to 6 over the jumper", &HardwareTest::loop},
     {"led", "the LED's colours", &HardwareTest::led},
     {"steady", "a minute of eight voices with no late block", &HardwareTest::steady},
+    {"clock", "ten seconds of its own clock, each tick in time", &HardwareTest::clock},
+    {"plan", "cells' step sequencer planned as it would play", &HardwareTest::plan},
     {"touch", "raw touch on pins 7 to 13", &HardwareTest::touch},
 };
 

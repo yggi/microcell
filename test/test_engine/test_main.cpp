@@ -3,6 +3,7 @@
 #include <cmath>
 #include <vector>
 
+#include <microcell/engine/beat.h>
 #include <microcell/engine/port.h>
 #include <microcell/engine/queue.h>
 #include <microcell/engine/sine.h>
@@ -211,6 +212,141 @@ void test_sine_steals_the_oldest_of_eight() {
   TEST_ASSERT_EQUAL(8, e.sounding());
 }
 
+// ---- the beat
+struct Told {
+  std::vector<uint32_t> ticks;
+  std::vector<double> frames;
+  void take(Beat& b, double now, double until) {
+    b.take(now, until, [&](uint32_t t, double f) { ticks.push_back(t), frames.push_back(f); });
+  }
+};
+
+void test_a_message_put_for_a_frame_waits_for_it() {
+  Events q;
+  FrameClock c;
+  Port p(q, c);
+  TEST_ASSERT_TRUE(p.put(mc::MidiMsg::noteOn(1, 60, 100), 777));
+  Event e;
+  TEST_ASSERT_TRUE(q.pop(&e));
+  TEST_ASSERT_EQUAL(777, e.frame);
+  TEST_ASSERT_EQUAL(60, e.msg.data1);
+}
+
+void test_frame_time_averages_the_blocks_out() {
+  FrameTime t;
+  t.begin(48000);
+  // looked at every 1.01 ms, the stage 64 frames a time and wrapping on the way
+  const uint32_t from = 0xFFFFFF00u;
+  double worst = 0;
+  for (int k = 0; k < 20000; ++k) {
+    const uint64_t us = 1010ull * k;
+    const double truth = us * 0.048;
+    const double got = t.at(from + static_cast<uint32_t>(truth / 64) * 64, us) - static_cast<double>(from) + 32;
+    if (k > 2000) worst = std::fmax(worst, std::fabs(got - truth));
+  }
+  TEST_ASSERT_TRUE(worst < 4);
+}
+
+void test_the_beat_at_its_own_tempo() {
+  Beat b;
+  b.begin(48000);
+  Told t;
+  t.take(b, 0, 10000);
+  TEST_ASSERT_EQUAL(0, t.ticks.size());
+  b.start(100);
+  // asked for unevenly: every tick once, 1,000 frames apart at 120
+  for (double now = 0; now < 47000; now += 37) t.take(b, now, now + 256);
+  for (size_t k = 0; k < t.ticks.size(); ++k) {
+    TEST_ASSERT_EQUAL(k, t.ticks[k]);
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, 100 + 1000.0f * k, t.frames[k]);
+  }
+  TEST_ASSERT_EQUAL(48, t.ticks.size());
+  b.setBpm(60);
+  t.take(b, 47000, 52000);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 48100, t.frames[48]);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 50100, t.frames[49]);
+  b.stop();
+  const size_t n = t.ticks.size();
+  t.take(b, 52000, 90000);
+  TEST_ASSERT_EQUAL(n, t.ticks.size());
+}
+
+// A host at 133 BPM whose messages are read up to 1.5 ms late: its ticks are told ahead, steady to a fraction of that
+void test_the_beat_follows_a_host() {
+  Beat b;
+  b.begin(48000);
+  b.follow(true);
+  const double period = 48000 * 60.0 / (133 * 24);
+  Told t;
+  uint32_t seed = 1;
+  double heard = 0;
+  int sent = 0;
+  const auto next = [&] { return seed = seed * 1103515245 + 12345, 5000 + sent * period + (seed >> 16) % 72; };
+  heard = next();
+  for (double now = 0; now < 48000 * 30; now += 48) {
+    while (heard <= now) {
+      if (sent == 48) b.hostStart();
+      b.hostTick(now), ++sent, heard = next();
+    }
+    t.take(b, now, now + 256);
+  }
+  TEST_ASSERT_FLOAT_WITHIN(0.2f, 133, b.bpm());
+  TEST_ASSERT_TRUE(t.ticks.size() > 1500);
+  double lo = 1e9, hi = -1e9;
+  for (size_t k = 0; k < t.ticks.size(); ++k) {
+    TEST_ASSERT_EQUAL(k, t.ticks[k]);
+    const double off = t.frames[k] - (5000 + (48 + k) * period);
+    if (k > 48) lo = std::fmin(lo, off), hi = std::fmax(hi, off);
+  }
+  TEST_ASSERT_TRUE(hi - lo < 48);  // (a third of what was heard: 72 of the host's and 48 of the looking)
+  const Beat::Wander w = b.takeWander();
+  TEST_ASSERT_TRUE(w.ticks > 1000 && w.mean > 10 && w.worst < 144);
+  // it falls silent: at most the one tick expected next
+  const size_t n = t.ticks.size();
+  for (double now = 48000 * 30; now < 48000 * 32; now += 48) t.take(b, now, now + 256);
+  TEST_ASSERT_TRUE(t.ticks.size() <= n + 1);
+}
+
+void test_a_host_starts_changes_tempo_and_stops() {
+  Beat b;
+  b.begin(48000, 200);
+  b.follow(true);
+  b.start(0);
+  TEST_ASSERT_FALSE(b.running());
+  Told t;
+  // started with no clock before: the first tick as it is heard, the third ahead of time and early
+  b.hostStart();
+  t.take(b, 0, 256);
+  TEST_ASSERT_EQUAL(0, t.ticks.size());
+  b.hostTick(1000);
+  t.take(b, 1000, 1256);
+  b.hostTick(2000);
+  t.take(b, 2000, 2256);
+  TEST_ASSERT_EQUAL(2, t.ticks.size());
+  t.take(b, 2600, 2856);
+  TEST_ASSERT_EQUAL(3, t.ticks.size());
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 2800, t.frames[2]);
+  // another tempo: taken up within three ticks, none told twice or left out
+  double at = 3000;
+  b.hostTick(at);
+  for (int k = 0; k < 40; ++k) {
+    at += 1500, b.hostTick(at);
+    t.take(b, at, at + 256);
+  }
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 80, b.bpm());
+  TEST_ASSERT_EQUAL(43, t.ticks.size());
+  for (size_t k = 0; k < t.ticks.size(); ++k) TEST_ASSERT_EQUAL(k, t.ticks[k]);
+  b.hostStop();
+  b.hostTick(at + 1500);
+  t.take(b, at + 1500, at + 4000);
+  TEST_ASSERT_EQUAL(43, t.ticks.size());
+  b.hostContinue();
+  b.hostTick(at + 3000);
+  t.take(b, at + 3000, at + 3100);
+  TEST_ASSERT_EQUAL(44, t.ticks.size());
+  TEST_ASSERT_EQUAL(43, t.ticks[43]);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_queue_holds_its_size_and_keeps_order);
@@ -223,6 +359,11 @@ int main() {
   RUN_TEST(test_stage_pans_with_equal_power_and_sums_slots);
   RUN_TEST(test_stage_clips_and_counts);
   RUN_TEST(test_stage_mixes_alone_without_clipping);
+  RUN_TEST(test_a_message_put_for_a_frame_waits_for_it);
+  RUN_TEST(test_frame_time_averages_the_blocks_out);
+  RUN_TEST(test_the_beat_at_its_own_tempo);
+  RUN_TEST(test_the_beat_follows_a_host);
+  RUN_TEST(test_a_host_starts_changes_tempo_and_stops);
   RUN_TEST(test_sine_plays_a4_at_440_hz_and_releases);
   RUN_TEST(test_sine_steals_the_oldest_of_eight);
   return UNITY_END();

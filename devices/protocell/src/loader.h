@@ -58,13 +58,14 @@ struct Loaded {
   size_t fast = 0, slow = 0;  // its tables and delay lines, and every table kept so far, in internal RAM and in PSRAM
 };
 inline Loaded loaded[PARTS];
-inline std::atomic<int> building{-1};  // the part whose instrument is being exchanged: its `loaded` is the loader's
+inline std::atomic<int> building{-1};  // the part whose instrument is being exchanged: its `loaded` is the loader's; PARTS: a job lent the task
 inline bool busy() { return building.load(std::memory_order_acquire) >= 0; }
 inline bool busy(int part) { return building.load(std::memory_order_acquire) == part; }
 inline TaskHandle_t task = nullptr;
 
 namespace detail {
 inline Piece next;
+inline void (*job)() = nullptr;  // lent the task (lend())
 inline int stale = -1;  // a program whose slot was written anew
 
 // What plays, kept over a crash's restart (not over a power cut): a slot's program, or -1
@@ -135,7 +136,13 @@ inline void load() {
 inline void run(void*) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    load();
+    if (building == static_cast<int>(PARTS)) {
+      disableCore0WDT();
+      job();
+      enableCore0WDT();
+    } else {
+      load();
+    }
     building.store(-1, std::memory_order_release);
   }
 }
@@ -158,6 +165,15 @@ inline void blamed(int (&program)[PARTS]) {
 // A program's slot was written: loaded again wherever it plays. From the loop, as service() is.
 inline void renew(int program) { detail::stale = program; }
 
+// The task and its stack lent to a job of someone else's, no instrument built meanwhile; false while one is
+inline bool lend(void (*work)()) {
+  int idle = -1;
+  if (!task || !building.compare_exchange_strong(idle, static_cast<int>(PARTS))) return false;
+  detail::job = work;
+  xTaskNotifyGive(task);
+  return true;
+}
+
 // Each turn of the loop: every part's program loaded if it isn't, `wanted(part)` saying which (-1: none), `find` giving
 // its bytecode. True while a load runs.
 template <typename Wanted, typename Find>
@@ -170,11 +186,12 @@ inline bool service(Wanted&& wanted, Find&& find) {
   for (int part = 0; part < PARTS; ++part) {
     const int program = wanted(part);
     if (program == loaded[part].index) continue;
+    int idle = -1;
+    if (!building.compare_exchange_strong(idle, part)) return true;  // (lent just now)
     detail::next = Piece{};
     detail::next.program = program;
     if (program >= 0) find(detail::next);  // (one it can't find is empty, which the reader refuses, saying so)
     detail::kept.magic = detail::MAGIC, detail::kept.program[part] = program >= SLOT_FIRST ? program : -1;
-    building = part;
     xTaskNotifyGive(task);
     return true;
   }
