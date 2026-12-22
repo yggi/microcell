@@ -1,10 +1,10 @@
 #pragma once
 // What the free pins play: each a note (its strike the velocity, its pressure polyphonic aftertouch) or a controller (how
-// near, how firm), from its touch signal (lib microcell/sig/self_touch.h). CC 70 to 77 are the instrument's knobs, 7 the
+// near, how firm), from its contact (lib microcell/sig/contact.h). CC 70 to 77 are the instrument's knobs, 7 the
 // volume, as from a host. While a kit is loaded a pin's note is one of its drums (drumNote). Pure; sensing.h reads the pins.
 #include <microcell/midi.h>
 #include <microcell/route/router.h>
-#include <microcell/sig/self_touch.h>
+#include <microcell/sig/contact.h>
 
 #include <algorithm>
 #include <cmath>
@@ -15,9 +15,9 @@
 namespace protocell::pins {
 
 // How far a hold moves a pin's reading, in percent of its rest (its range is a logarithm); 0 while nothing has shown it
-inline uint16_t percentOf(const mc::sig::SelfTouch::Found& f) {
-  if (!f.touches) return 0;
-  const float p = 100 * (f.falls ? 1 - std::exp(-f.full) : std::exp(f.full) - 1);
+inline uint16_t percentOf(const mc::sig::Contact::Found& f) {
+  if (!f.times()) return 0;
+  const float p = 100 * (f.falls && f.way == mc::sig::Way::Resistance ? 1 - std::exp(-f.range()) : std::exp(f.range()) - 1);
   return static_cast<uint16_t>(std::min(16383.0f, p + 0.5f));
 }
 
@@ -38,7 +38,7 @@ public:
 
   // After every reading: `events` and the signal's state in, messages out
   template <typename Send>
-  void update(const mc::sig::SelfTouch& s, uint8_t events, const Setup& set, uint32_t nowMs, Send&& send) {
+  void update(const mc::sig::Contact& s, uint8_t events, const Setup& set, uint32_t nowMs, Send&& send) {
     if (set.plays != was.plays || set.number != was.number) letGo(send), was = set, value = 0;
     if (set.plays == PLAYS_NOTE) {
       if (events & mc::sig::TOUCH_ON) {
@@ -91,7 +91,7 @@ public:
 
   explicit Routed(const mc::route::RouteTable& t) : table(t), router(t) {}
 
-  void update(uint8_t pin, const mc::sig::SelfTouch& s, uint8_t events, const Setup& set) {
+  void update(uint8_t pin, const mc::sig::Contact& s, uint8_t events, const Setup& set) {
     if (events & mc::sig::TOUCH_ON) bus.gateOn(pin, s.velocity(), set.number);
     if (events & mc::sig::TOUCH_OFF) bus.gateOff(pin);
     if (bus.at(pin).gate) bus.set(pin, set.plays == PLAYS_CC ? s.amount() : s.pressure());
@@ -100,6 +100,7 @@ public:
   void letGo() {
     for (uint8_t i = 0; i < bus.size(); ++i) bus.gateOff(i);
   }
+  void letGo(int pin) { bus.gateOff(static_cast<uint8_t>(pin)); }
   void process(mc::route::Sink& to, uint32_t nowMs) {
     if (seen != table.revision()) {
       seen = table.revision();

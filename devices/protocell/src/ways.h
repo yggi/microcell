@@ -1,7 +1,7 @@
 #pragma once
-// The console's `ways`: whether every pin can be read all three ways in turn (lib microcell/in/sense_round.h) within the
-// 4 ms the pins have, no noisier than touch is read today (lib microcell/in/sense_pin.h). A reading for step 1 of the
-// touch driver; nothing plays by it yet. It holds the pins' task off and blocks the loop for some 10 s.
+// The console's `ways`: every pin read all three ways in turn (lib microcell/in/sense_round.h), at four lengths of the
+// touch reading, beside Arduino's touchRead: whether a round fits the 4 ms the pins have, and how much each reading
+// wanders. The pins play by rounds of 100 charges. It holds the pins' task off and blocks the loop for some 10 s.
 #include <microcell/in/sense_pin.h>
 #include <microcell/in/sense_round.h>
 #include <microcell/rt/console.h>
@@ -41,7 +41,7 @@ inline void measure(mc::rt::Console& console) {
   TickType_t at = xTaskGetTickCount();
   for (int r = 0; r < READINGS; ++r, xTaskDelayUntil(&at, pdMS_TO_TICKS(sensing::PERIOD_MS)))
     for (int i = 0; i < N; ++i) today[i].add(pin[i].read());
-  console.printf("today: touch alone, a new count every %.1f ms on pin %u", static_cast<double>(READINGS * sensing::PERIOD_MS) / today[0].fresh(), board::PADS[0]);
+  console.printf("touchRead: touch alone, a new count every %.1f ms on pin %u", static_cast<double>(READINGS * sensing::PERIOD_MS) / today[0].fresh(), board::PADS[0]);
 
   bool any = false;
   for (int l = 0; l < LENGTHS; ++l) {
@@ -71,20 +71,20 @@ inline void measure(mc::rt::Console& console) {
       console.printf("%lu charges: a touch reading never ended", static_cast<unsigned long>(CHARGES[l]));
       continue;
     }
-    const checks::Result v = checks::ways(worst, today, own[l], N);
+    const checks::Result v = checks::ways(worst, own[l], N);
     any = any || v.verdict == checks::Verdict::Pass;
     console.printf("%lu charges: touch %lu, charge %lu, resistance %lu us; %s: %s", static_cast<unsigned long>(CHARGES[l]), static_cast<unsigned long>(sum[0] / READINGS),
                    static_cast<unsigned long>(sum[1] / READINGS), static_cast<unsigned long>(sum[2] / READINGS), checks::word(v.verdict), v.detail);
   }
-  console.printf("touch at rest, and how far it wanders: today; then in rounds of 500, 200, 100, 50 charges");
+  console.printf("touch at rest, and how far it wanders: by touchRead; then in rounds of 500, 200, 100, 50 charges");
   for (int i = 0; i < N; ++i)
     console.printf("  pin %-2u %7.0f %.3f%%; %7.0f %.3f%%, %.0f %.3f%%, %.0f %.3f%%, %.0f %.3f%%", board::PADS[i], today[i].mean(), today[i].percent(), own[0][i].mean(),
                    own[0][i].percent(), own[1][i].mean(), own[1][i].percent(), own[2][i].mean(), own[2][i].percent(), own[3][i].mean(), own[3][i].percent());
-  console.printf("charge in us, resistance in ohms (300000: open): today; then in rounds of 100 charges");
+  console.printf("charge in us, resistance in ohms (300000: open): each by itself; then in rounds of 100 charges");
   for (int i = 0; i < N; ++i)
     console.printf("  pin %-2u %.3f %.0f; %.3f %.0f", board::PADS[i], static_cast<double>(before[0][i]), static_cast<double>(before[1][i]), static_cast<double>(after[2][0][i]),
                    static_cast<double>(after[2][1][i]));
-  console.printf("ways: %s", any ? "all three fit, so the pins can be read by all of them together" : "none of these fits; the pins go on as they are");
+  console.printf("ways: %s", any ? "all three fit together" : "none of these lengths fits");
 }
 
 }  // namespace protocell::ways

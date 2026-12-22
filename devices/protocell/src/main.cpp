@@ -236,7 +236,7 @@ static void saveState() {
   store.putBytes("kept", s, n * sizeof(KeptValue));
   sensing::Kept k[board::PAD_COUNT];
   sensing::keep(k);
-  store.putBytes("found", k, sizeof(k));
+  store.putBytes("contact", k, sizeof(k));
   static uint8_t blob[mc::route::RouteTable::BLOB_MAX];
   store.putBytes("routes", blob, sensing::routes.save(blob, sizeof(blob)));
 }
@@ -250,8 +250,10 @@ static void loadState() {
     if (!s.empty()) p.getBytes("kept", s.data(), s.size() * sizeof(KeptValue));
   });
   sensing::Kept found[board::PAD_COUNT];
-  const bool finds = store.getBytes("found", found, sizeof(found));  // (saved by a firmware whose pins find their own way)
-  if (finds) sensing::restore(found);
+  const bool kept = store.getBytes("contact", found, sizeof(found));
+  if (kept) sensing::restore(found);
+  uint8_t before[16 * board::PAD_COUNT];  // (what the firmware before found, one way a pin: its ranges say nothing here)
+  const bool finds = kept || store.getBytes("found", before, sizeof(before));  // saved by a firmware whose pins find their own way
   // (the channels' programs are given out anew: the drums' default could hold the engine a kept one needs)
   if (std::any_of(s.begin(), s.end(), [](const KeptValue& k) { return k.nrpn == N_PROGRAM + DRUM_CHANNEL - 1; }))
     for (int ch = 2; ch <= 16; ++ch) channels.set(ch, AS_CHANNEL_1);
@@ -712,10 +714,10 @@ static void addCommands() {
       if (i >= 0 && k != i) continue;
       const sensing::Pin& pin = sensing::pins[k];
       const uint8_t way = pin.wayNow();
-      const float full = pin.full > 0 ? expf(pin.falls ? -pin.full : pin.full.load()) : 0;
-      console.printf("pin %-2u %s %u, on a kit drum %u, channel %u, by %s%s: %.4g %s, %.0f%%; a full touch is %.2f times its rest, from %u touches", board::PADS[k], PIN_PLAYS[pin.plays], pin.number.load(),
-                     pin.drum.load(), pinChannel[k] ? pinChannel[k].load() : pinsChannel.load(), PIN_WAYS[way], pin.way == WAY_AUTO ? " (found)" : "", static_cast<double>(pin.reading), sensing::detail::UNITS[way], static_cast<double>(pin.amount * 100),
-                     static_cast<double>(full), pin.touches.load());
+      const float range = pin.full[way], full = range > 0 ? expf(pin.falls && way == static_cast<uint8_t>(mc::sig::Way::Resistance) ? -range : range) : 0;
+      console.printf("pin %-2u %s %u, on a kit drum %u, channel %u: %.0f counts, %.3f us, %.4g ohms, %.0f%%; by %s%s, where a full touch is %.2f times its rest, from %u touches", board::PADS[k], PIN_PLAYS[pin.plays], pin.number.load(),
+                     pin.drum.load(), pinChannel[k] ? pinChannel[k].load() : pinsChannel.load(), static_cast<double>(pin.reading[0]), static_cast<double>(pin.reading[1]), static_cast<double>(pin.reading[2]), static_cast<double>(pin.amount * 100),
+                     PIN_WAYS[way], pin.way == WAY_AUTO ? " most (found)" : " alone", static_cast<double>(full), pin.touches[way].load());
     }
   });
   console.add("pins", "[engine|usb|both] [channel 1-16] [pressure off|key|channel]", "where the pins play, and what the computer is sent", [](const mc::rt::Console::Args& a) {
