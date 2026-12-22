@@ -29,6 +29,7 @@
 
 #include "drawkey.h"
 #include "parser.h"
+#include "swing.h"
 
 namespace mc::cells::plan {
 
@@ -128,6 +129,7 @@ class Planner {
     unlaid_.clear();
     derived_.clear();
     clocks_.clear();
+    taps_.clear();
     lines_.clear();
     error_.clear();
     tracks_.clear();
@@ -164,6 +166,8 @@ class Planner {
         if (std::string(k) == "pan" && isVoice(c) && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber) continue;
         // (a selector's restart=, read where it switches: a section's plan, a band's selector)
         if (std::string(k) == "restart" && c.hasOver && !c.paramCell(k)) continue;
+        // (a meter's swing, and a cell of swing= alone that a meter's names: read where its taps are laid, swungTap)
+        if (std::string(k) == "swing" && (c.perBeat > 0 || (c.blank && !c.swing.empty()))) continue;
         if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + k + "= is not laid by the planner yet");
       }
       // (a voice's parameter moved by lines: an envelope, or its points under each note; what MIDI sends of a voice isn't
@@ -1075,10 +1079,28 @@ class Planner {
     if (!flatten(c, l, 1, 0, drawnOk)) return nullptr;
     return &lines_.at(&c).second;
   }
-  const Clock* clockOf(const Cell& c) const {
+  const Clock* plainClockOf(const Cell& c) const {
     Clock k;
     if (!clock(c, &k)) return nullptr;
     return &clocks_.at(&c).second;
+  }
+  // A cell's clock where nothing of it is placed by a swing: a line read for a level or a held term on a swung meter
+  // whose steps the swing moves isn't read yet (laidNotes places a note line's steps through it).
+  const Clock* clockOf(const Cell& c) const { return swingMoves(c) ? nullptr : plainClockOf(c); }
+  bool swingMoves(const Cell& c) const {
+    const SwungTap* t = swungTap(c);
+    if (!t) return false;
+    for (long j = 0; j < t->tap.k; j++)
+      if (std::fabs(t->tap.positions[j] - static_cast<double>(j) * t->tap.step) > 1e-12) return true;
+    Line l;
+    if (!flatten(c, l, 1, 0, true)) return true;
+    // (a part of a tap step moves under it: each step and length a whole number of tap steps, none does)
+    for (const Step& x : l.steps)
+      for (double v : {x.at, x.len}) {
+        const double q = v / t->rate;
+        if (std::fabs(q - std::round(q)) > 1e-9) return true;
+      }
+    return false;
   }
 
   // A cell's clock, worked out once a piece.
@@ -1091,6 +1113,74 @@ class Planner {
     }
     *out = it->second.second;
     return it->second.first;
+  }
+
+  // ---- swing (meter.ts, clocking.ts: cells #18, decisions 040, 071)
+
+  // The meter's swing as its bar reads it: its pulses, beats and the levels that lean (signatureOfLevels' note value of a
+  // pulse); its swing= written there, or a cell's that it names (`swing=&lean`, `&lean swing=8n:.6`). False where it
+  // leans nothing.
+  bool meterSwing(const Cell& m, swing::Meter* out) const {
+    const Cell* from = &m;
+    if (const ParamCell* pc = m.paramCell("swing")) {
+      if (pc->factors.size() != 1 || pc->hasRange || !pc->to.empty()) return false;
+      from = find(pc->factors[0].name);
+      if (!from) return false;
+    }
+    if (from->swing.empty()) return false;
+    const std::vector<int> beats = beatsOf(m);
+    const double per = static_cast<double>(m.braid.size()) / std::max<size_t>(1, beats.size());
+    const double lg = std::log2(per);
+    const double unit = std::fabs(lg - std::round(lg)) < 1e-12 ? 4 * per : 8;
+    out->pulses = static_cast<double>(m.braid.size());
+    out->beats.assign(beats.begin(), beats.end());
+    out->levels.clear();
+    for (const Cell::SwingLevel& l : from->swing)
+      if (l.share != .5) out->levels.push_back({swing::noteValue(l.level) * unit, l.share});
+    return out->swings();
+  }
+
+  // A line on a tap of a swung meter (clocks.ts tapOf: a chain of k on a tap is k steps between each two of its own, each
+  // placed through the swing), or driven from one (its rate times its chain): the tap and its line steps a tap step.
+  struct SwungTap {
+    swing::Tap tap;
+    double rate = 1;  // line steps a tap step
+  };
+  const SwungTap* swungTap(const Cell& c) const {
+    auto it = taps_.find(&c);
+    if (it != taps_.end()) return it->second ? &*it->second : nullptr;
+    std::optional<SwungTap> got;
+    double rate = 1;
+    const Cell* at = &c;
+    for (int depth = 0; depth < 8 && at && at->hasStep && !at->step.whole && !at->step.cycle; depth++) {
+      const mc::cells::Step& st = at->step;
+      if (st.kind == mc::cells::Step::Driven) {
+        rate *= st.ratio;
+        at = find(st.driver.name);
+        continue;
+      }
+      const Cell* m = meter();
+      swing::Meter sm;
+      if (st.kind == mc::cells::Step::Tap && m && meterSwing(*m, &sm)) {
+        const double base = st.name == "beat" ? m->perBeat : 1;
+        const double r = st.ratio;
+        const double split = std::fabs(r - std::round(r)) < 1e-12 && r > 1 ? std::round(r) : 1;
+        SwungTap t;
+        if (t.tap.begin(sm, base / split)) {
+          t.rate = rate * r / split;
+          got = t;
+        }
+      }
+      break;
+    }
+    it = taps_.emplace(&c, got).first;
+    return it->second ? &*it->second : nullptr;
+  }
+  // A line step written at `s` where the swing plays it, in line steps; `grid` the division it is a point of, in line
+  // steps (0: none).
+  static double swungStep(const SwungTap& t, double s, double grid) {
+    const double j = s / t.rate;
+    return t.tap.place(j, grid / t.rate) / t.tap.step * t.rate;
   }
 
   // A pitch `x` (semitones) moved onto a scale lock's table as it stands at `at` (series.ts snapTo, #1246): the
@@ -2205,7 +2295,7 @@ class Planner {
   }
 
   void laidNotes(const Track& t, double from, double to, std::vector<Note>& out) const {
-    const Clock* ckp = clockOf(*t.line);
+    const Clock* ckp = plainClockOf(*t.line);
     const Line* lp = lineOf(*t.line, true);
     if (!ckp || !lp || lp->length <= 0) return;
     const Clock& ck = *ckp;
@@ -2213,21 +2303,32 @@ class Planner {
     // (its draws keyed on its seed, the lap and the step: realize.ts drawnIn, drawkey.ts drawSeedOf for a cell that
     // writes seed=)
     const std::string seed = l.drawn ? "0|" + drawkey::base36(static_cast<uint64_t>(t.line->seed)) : std::string();
+    const SwungTap* tap = swungTap(*t.line);
     for (const Seg& g : ck) {
       const double lo = std::max(from, g.t0), hi = std::min(to, g.t1);
       if (hi <= lo) continue;
       const double sLo = g.s0 + (lo - g.t0) * g.rate, sEnd = g.s0 + (hi - g.t0) * g.rate;
-      for (long k = static_cast<long>(std::floor(sLo / l.length)) - 1; k * l.length < sEnd; k++)
+      for (long k = static_cast<long>(std::floor(sLo / l.length)) - 1; k * l.length < sEnd + (tap ? l.length : 0); k++)
         for (const Step& s : l.steps) {
           if (s.rest || k * l.length + s.at < g.s0 - TIME_SLACK) continue;
           if (s.of > 1 && ((k % s.of) + s.of) % s.of != s.is) continue;
           // (on a clock driven from a steady root, placed as cells places it: the step over the rate to the root, over
           // the root's steps a second)
           const bool rooted = g.base > 0 && g.t0 == 0 && g.s0 == 0;
-          const double at = rooted ? (k * l.length + s.at) / g.rel / g.base : g.t0 + (k * l.length + s.at - g.s0) / g.rate;
+          auto time = [&](double x) { return rooted ? x / g.rel / g.base : g.t0 + (x - g.s0) / g.rate; };
+          const double written = k * l.length + s.at;
+          // (on a swung meter, its onset and its end where the swing places them, a part of a step as a division of
+          // its length: realize.ts make, clocking.ts swungTapMap)
+          double at = time(written), dur = NAN;
+          if (tap) {
+            const double grid = swing::divisionOf(written, s.len);
+            const double share = t.line->hasLegato ? t.line->legato : 1;
+            at = time(swungStep(*tap, written, grid));
+            dur = time(swungStep(*tap, share == 1 ? written + s.len : written + share * s.len, grid)) - at;
+          }
           if (at < lo - TIME_SLACK || at >= hi - TIME_SLACK) continue;
           if (s.chance < 0 && s.options.empty()) {
-            note(t, s, at, g.rate, out);
+            note(t, s, at, g.rate, out, dur);
             continue;
           }
           const std::string key = seed + "|" + std::to_string(k) + "|" + toFixed(s.at, 6);
@@ -2237,14 +2338,14 @@ class Planner {
             const auto& o = s.options[static_cast<size_t>(std::floor(drawkey::chanceOf(key + "|picks") * s.options.size()))];
             d.value = o.first, d.alter = o.second;
           }
-          note(t, d, at, g.rate, out);
+          note(t, d, at, g.rate, out, dur);
         }
     }
   }
 
   // A step's note, or where a chord is held in its pitch sum, a note an entry of each chord held (realize.ts voicings:
   // every entry of the first crossed with every entry of the next).
-  void note(const Track& t, const Step& s, double at, double rate, std::vector<Note>& out) const {
+  void note(const Track& t, const Step& s, double at, double rate, std::vector<Note>& out, double dur = NAN) const {
     std::vector<std::vector<int>> picks{{}};
     bool chords = false;
     if (!s.voice)
@@ -2261,15 +2362,16 @@ class Planner {
         picks.swap(more);
       }
     }
-    for (const auto& pk : picks) noteOf(t, s, at, rate, chords ? &pk : nullptr, out);
+    for (const auto& pk : picks) noteOf(t, s, at, rate, chords ? &pk : nullptr, out, dur);
   }
-  void noteOf(const Track& t, const Step& s, double at, double rate, const std::vector<int>* picks, std::vector<Note>& out) const {
+  void noteOf(const Track& t, const Step& s, double at, double rate, const std::vector<int>* picks, std::vector<Note>& out, double dur = NAN) const {
     {
       {
         Note n;
         n.at = at;
         // (its line's legato=, #94: its written length's share; realize.ts shareAt)
         n.dur = s.len / rate * (t.line && t.line->hasLegato ? t.line->legato : 1);
+        if (std::isfinite(dur)) n.dur = dur;  // (its end placed through a swing: laidNotes)
         // (a line stepped by the keys held: its notes last, and tie where a load's piece sounds them too)
         if (t.line && heldClock(*t.line)) n.lasting = true, n.ties = t.kit.empty() && !t.gate;
         const Cell* voice = s.voice ? s.voice : t.voice;
@@ -2685,6 +2787,7 @@ class Planner {
   std::map<std::string, const Cell*> cells_;
   mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
+  mutable std::map<const Cell*, std::optional<SwungTap>> taps_;  // (swungTap)
   std::set<std::string> held_;
   std::map<std::string, double> struckAt_;  // (strike)
   struct Led {
