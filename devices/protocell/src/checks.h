@@ -1,6 +1,7 @@
 #pragma once
 // What protocell's hardware test makes of what it measured: each check's verdict and a line saying why. Pure; the
 // measuring is hardware_test.h's.
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -85,6 +86,43 @@ inline Result steady(const Steady& s, uint32_t rate, uint32_t block) {
   return say(clean && right ? Verdict::Pass : Verdict::Fail,
              "%lu blocks at %.0f Hz, mean %lu us, worst %lu of %lu; %lu late, %lu underruns, %lu messages late, %lu lost", n(s.blocks), hz,
              n(s.meanUs), n(s.worstUs), n(s.budgetUs), n(s.over), n(s.underruns), n(s.late), n(s.dropped));
+}
+
+// Readings in a row: how far they wander about their mean, as a share of it
+class Wander {
+public:
+  void add(float v) {
+    const double d = static_cast<double>(v) - middle;
+    middle += d / ++n;
+    squares += d * (static_cast<double>(v) - middle);
+    if (n == 1 || v != last) ++changes;
+    last = v;
+  }
+  double mean() const { return middle; }
+  double percent() const { return n > 1 && middle > 0 ? 100 * std::sqrt(squares / (n - 1)) / middle : 0; }
+  uint32_t fresh() const { return changes; }  // readings that differ from the one before: a slow scan repeats itself
+
+private:
+  uint32_t n = 0, changes = 0;
+  double middle = 0, squares = 0;
+  float last = 0;
+};
+
+// The three ways read in turn beside what reads the pins today: every pin in 4 ms, and no pin's touch count wandering
+// more than it does now. A count is whole, so one that never moves is held to a count's worth.
+static constexpr uint32_t ROUND_US = 4000;
+inline Result ways(uint32_t worstUs, const Wander* today, const Wander* own, uint8_t n) {
+  static constexpr double END = 4194303;  // the chip's counter's
+  uint8_t noisier = 0, dead = 0;
+  for (uint8_t i = 0; i < n; ++i) {
+    dead += own[i].mean() <= 0 || own[i].mean() >= END;
+    const double least = today[i].mean() > 0 ? 100 / today[i].mean() : 0;
+    noisier += own[i].percent() > (today[i].percent() > least ? today[i].percent() : least);
+  }
+  const unsigned long us = worstUs;
+  if (dead) return say(Verdict::Fail, "%u of %u pins read nothing, or the counter's end", dead, n);
+  return say(worstUs <= ROUND_US && !noisier ? Verdict::Pass : Verdict::Fail, "a round in %lu us at worst, of %lu; %u of %u pins wander more than today", us,
+             static_cast<unsigned long>(ROUND_US), noisier, n);
 }
 
 inline Result memory(uint32_t flash, uint32_t psram, uint32_t wantFlash, uint32_t wantPsram) {
