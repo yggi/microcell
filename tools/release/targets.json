@@ -128,6 +128,17 @@
       "board": "4848s040",
       "chip": "esp32s3",
       "version_macro": "VOXCELL_VERSION"
+    },
+    {
+      "device": "protocell",
+      "name": "protocell",
+      "model": 7,
+      "env": "zero",
+      "board": "s3-zero",
+      "chip": "esp32s3",
+      "controls": "src/controls.h",
+      "decl": "protocell::PROTOCELL",
+      "version_macro": "PROTOCELL_VERSION"
     }
   ]
 }

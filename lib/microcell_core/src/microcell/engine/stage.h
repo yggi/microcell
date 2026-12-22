@@ -45,8 +45,22 @@ public:
   }
   void setMaster(float g) { master.store(g, std::memory_order_relaxed); }
 
+  float masterLevel() const { return master.load(std::memory_order_relaxed); }
+
   // `n` frames (at most MAX_BLOCK) into `out`, left and right interleaved.
   void render(int16_t* out, size_t n) {
+    if (n > MAX_BLOCK) n = MAX_BLOCK;
+    mix(n);
+    const float g = masterLevel() * 32767.0f;
+    for (size_t k = 0; k < n; ++k) {
+      out[2 * k] = sample(mixL[k] * g);
+      out[2 * k + 1] = sample(mixR[k] * g);
+    }
+  }
+
+  // The same mixed only: left() and right() hold it at full precision, before the master and with nothing clipped,
+  // for a device with an output stage of its own (protocell's limiter).
+  void mix(size_t n) {
     if (n > MAX_BLOCK) n = MAX_BLOCK;
     const uint32_t start = frames.rendered.load(std::memory_order_relaxed), end = start + static_cast<uint32_t>(n);
     for (size_t k = 0; k < n; ++k) mixL[k] = mixR[k] = 0;
@@ -67,14 +81,11 @@ public:
       const float gl = level * std::cos(pan * QUARTER_TURN), gr = level * std::sin(pan * QUARTER_TURN);
       for (size_t k = 0; k < n; ++k) mixL[k] += tmpL[k] * gl, mixR[k] += tmpR[k] * gr;
     }
-    const float g = master.load(std::memory_order_relaxed) * 32767.0f;
-    for (size_t k = 0; k < n; ++k) {
-      out[2 * k] = sample(mixL[k] * g);
-      out[2 * k + 1] = sample(mixR[k] * g);
-    }
     ++stats_.blocks;
     frames.rendered.store(end, std::memory_order_release);
   }
+  const float* left() const { return mixL; }
+  const float* right() const { return mixR; }
 
 private:
   static constexpr float QUARTER_TURN = 1.57079632679f;  // (Arduino defines HALF_PI)

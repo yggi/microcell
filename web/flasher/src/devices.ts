@@ -55,6 +55,9 @@ export const DEVICES: readonly DeviceInfo[] = [
   // USB pins carry the touch bus and the panel), so no USB MIDI; BOOT and RST, and esptool resets it by DTR/RTS.
   { id: 'voxcell', name: 'vox-cell', chips: ['esp32s3'], usb: 'none', updates: false,
     blurb: 'An ambient synth on a square 4-inch touch panel; for now the board’s hardware test.' },
+  // A Waveshare ESP32-S3-Zero with a MAX98357A (devices/protocell/README.md): no Wi-Fi, so no host and no network of its own.
+  { id: 'protocell', name: 'protocell', model: 7, chips: ['esp32s3'], usb: 'protocol', updates: true,
+    blurb: 'The reference device for sound engines and cells: an ESP32-S3-Zero, an I2S amplifier and nothing else.' },
 ];
 
 export const deviceById = (id: string | undefined) => DEVICES.find((d) => d.id === id);

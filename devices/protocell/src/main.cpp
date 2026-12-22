@@ -1,0 +1,441 @@
+// protocell: microcell's reference device for sound engines and cells, an ESP32-S3-Zero with a MAX98357A amplifier.
+//
+//   Core 1: the audio task alone (audio.h). Nothing else is ever placed there: a task that names no core gets core 0.
+//   Core 0: the midi task (every millisecond, the only one that writes to the engines), then Arduino's loop: SysEx
+//   replies, the console, the LED, the button, what is kept in NVS; and the hardware test while it runs.
+//
+// Everything a host can change is a control in controls.h. There is no Wi-Fi.
+#include <Arduino.h>
+#include <USB.h>
+#include <USBCDC.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/semphr.h>
+#include <microcell/control_protocol.h>
+#include <microcell/controls.h>
+#include <microcell/engine/port.h>
+#include <microcell/in/button.h>
+#include <microcell/log.h>
+#include <microcell/ota/health_esp.h>
+#include <microcell/ota/receiver_esp.h>
+#include <microcell/out/ws2812.h>
+#include <microcell/rt/console.h>
+#include <microcell/rt/probe.h>
+#include <microcell/rt/report.h>
+#include <microcell/setup_about_esp.h>
+#include <microcell/storage.h>
+#include <microcell/usb_device_midi.h>
+
+#include "audio.h"
+#include "board.h"
+#include "controls.h"
+#include "hardware_test.h"
+
+using namespace protocell;
+
+SET_LOOP_TASK_STACK_SIZE(12 * 1024);  // the log is copied on it whole (6 KB)
+MC_RT_COUNT_ALLOCATIONS();
+
+// A task made without a core (FreeRTOS's "either") runs on core 0. TinyUSB's is one, at the highest priority there is:
+// on core 1 it would run before the audio task.
+extern "C" BaseType_t __real_xTaskCreatePinnedToCore(TaskFunction_t, const char*, uint32_t, void*, UBaseType_t, TaskHandle_t*, BaseType_t);
+extern "C" BaseType_t __wrap_xTaskCreatePinnedToCore(TaskFunction_t f, const char* name, uint32_t stack, void* arg, UBaseType_t priority,
+                                                     TaskHandle_t* out, BaseType_t core) {
+  return __real_xTaskCreatePinnedToCore(f, name, stack, arg, priority, out, core == tskNO_AFFINITY ? 0 : core);
+}
+
+static mc::Storage store("protocell");
+static const mc::ControlTable controlTable(PROTOCELL);
+
+static constexpr uint8_t CONFIG_CABLE = 1;
+static const char* const CABLE_NAMES[] = {"protocell", "protocell Config"};
+static mc::UsbDeviceMidi usbMidi;
+static USBCDC usbSerial;
+
+static mc::AboutSetup setupPort;
+static mc::SetupSysEx setupSysEx(setupPort);
+
+// A new firmware proves itself before it is kept, else the previous one boots (ota/health.h).
+MC_OTA_HEALTH();
+// Updates over SysEx on the configuration port (ota/receiver.h), signed, checked, then confirmed.
+MC_OTA_UPDATES("protocell", 7);
+
+// ---- the console: UART0 (pins 43 and 44) and the USB-C's serial port, the same lines on both ---------------------
+static SemaphoreHandle_t printing = nullptr;
+static void print(const char* line) {
+  xSemaphoreTake(printing, portMAX_DELAY);
+  Serial.println(line);
+  if (usbSerial) usbSerial.println(line);
+  xSemaphoreGive(printing);
+}
+static mc::rt::Console console("protocell", print);
+static mc::rt::Probe probe(console);
+
+// ---- messages to the engines -------------------------------------------------------------------------------------
+static QueueHandle_t injected = nullptr;  // from the console, the button, the test: handed to the midi task
+static mc::engine::Port port(audio::stage.events(audio::SLOT_OWN), audio::stage.clock());
+static std::atomic<uint32_t> lost{0}, playedAtMs{0};
+
+static void inject(const mc::MidiMsg& m) {
+  if (xQueueSend(injected, &m, pdMS_TO_TICKS(5)) != pdTRUE) ++lost;
+}
+static void silence() { inject(mc::MidiMsg::cc(1, 120, 0)); }
+
+// ============================================================================
+// The control host: a control's value, by its index in the table. Set from the midi task or the loop.
+// ============================================================================
+static std::atomic<float> volume{0.7f};
+static std::atomic<uint8_t> gain{GAIN_9DB};
+static std::atomic<uint32_t> dirtyAtMs{0};  // something kept in NVS changed: saved 2 s after the last change
+
+class Host : public mc::ControlHost {
+public:
+  float get(uint16_t i) override {
+    switch (controlTable.at(i).nrpn) {
+      case N_VOLUME: return volume;
+      case N_GAIN: return gain;
+      case N_MGMT_CHANNEL: return management();
+      default: return 0;
+    }
+  }
+  void set(uint16_t i, float v) override {
+    if (i >= controlTable.size()) return;
+    const mc::Control& c = controlTable.at(i);
+    v = mc::clampControl(c, v);
+    switch (c.nrpn) {
+      case N_VOLUME: volume = v; break;
+      case N_GAIN: gain = static_cast<uint8_t>(v); break;
+      case N_MGMT_CHANNEL: setManagement(static_cast<uint8_t>(v)); break;
+      case N_PANIC:
+        if (v >= 0.5f) silence();
+        break;
+      default: return;
+    }
+    if (c.flags & mc::CTL_PERSIST) dirtyAtMs = millis() | 1;
+  }
+  bool recall(uint8_t, uint8_t) override { return false; }
+  uint8_t slotCount(uint8_t) override { return 0; }
+  const char* slotName(uint8_t, uint8_t) override { return ""; }
+  bool slotValue(uint8_t, uint8_t, uint16_t, float&) override { return false; }
+  void versionBytes(uint8_t out[4]) override {
+    int v[3] = {0, 0, 0};
+    sscanf(PROTOCELL_VERSION, "%d.%d.%d", &v[0], &v[1], &v[2]);
+    for (int k = 0; k < 3; ++k) out[k] = static_cast<uint8_t>(v[k] & 0x7F);
+    out[3] = 0;
+  }
+
+private:
+  static uint8_t management();
+  static void setManagement(uint8_t ch);
+};
+
+static Host host;
+static mc::ControlProtocol protocol(controlTable, host);
+uint8_t Host::management() { return protocol.managementChannel(); }
+void Host::setManagement(uint8_t ch) { protocol.setManagementChannel(ch); }
+
+static void setControl(uint16_t nrpn, float v) { host.set(static_cast<uint16_t>(controlTable.indexOfNrpn(nrpn)), v); }
+
+// ---- NVS: every kept control's value in table order, under a hash of the table's ids -----------------------------
+struct SavedState {
+  uint32_t key;
+  float v[CONTROL_COUNT];
+};
+
+static uint32_t tableKey() {
+  uint32_t h = 2166136261u;
+  for (uint16_t i = 0; i < controlTable.size(); ++i) {
+    for (const char* p = controlTable.at(i).id; *p; ++p) h = (h ^ static_cast<uint8_t>(*p)) * 16777619u;
+    h = (h ^ 0xFF) * 16777619u;
+  }
+  return h;
+}
+
+static void saveState() {
+  SavedState s;
+  s.key = tableKey();
+  for (uint16_t i = 0; i < CONTROL_COUNT; ++i) s.v[i] = host.get(i);
+  store.putBytes("state", &s, sizeof(s));
+}
+
+static void loadState() {
+  SavedState s;
+  const bool saved = store.getBytes("state", &s, sizeof(s)) && s.key == tableKey();
+  for (uint16_t i = 0; i < CONTROL_COUNT; ++i) {
+    const mc::Control& c = controlTable.at(i);
+    if (c.flags & mc::CTL_PERSIST) host.set(i, saved ? s.v[i] : c.def);
+  }
+  dirtyAtMs = 0;
+}
+
+// ============================================================================
+// MIDI, on the midi task
+// ============================================================================
+static void play(const mc::MidiMsg& m) {
+  port.send(m);
+  playedAtMs = millis() | 1;
+}
+
+static void handleUsb(const mc::MidiMsg& m) {
+  if (m.isRealtime() || protocol.handle(m) || m.port == CONFIG_CABLE) return;
+  if (m.isCc() && m.data1 == CC_VOLUME) return setControl(N_VOLUME, m.data2 / 127.0f);
+  play(m);
+}
+
+static void midiTask(void*) {
+  for (;;) {
+    mc::MidiMsg m;
+    TickType_t wait = 1;
+    while (xQueueReceive(injected, &m, wait) == pdTRUE) play(m), wait = 0;
+    usbMidi.drain([](const mc::MidiMsg& in) { handleUsb(in); });
+  }
+}
+
+// SysEx is answered in the loop: a manifest is many messages.
+struct SysExRequest {
+  uint8_t cable, len;
+  uint8_t data[mc::SysExAssembler::CAP];
+};
+static_assert(mc::SysExAssembler::CAP <= 255, "a SysEx's length fits its byte");
+static QueueHandle_t sysexQueue = nullptr;
+
+static void queueSysEx(void*, const uint8_t* d, size_t n, uint8_t cable) {
+  SysExRequest r;
+  if (n > sizeof(r.data)) return;
+  r.cable = cable;
+  r.len = static_cast<uint8_t>(n);
+  memcpy(r.data, d, n);
+  xQueueSend(sysexQueue, &r, 0);
+}
+
+// ============================================================================
+// The LED: the sound's health, brighter for a moment as something is played
+// ============================================================================
+static mc::out::Ws2812<1> led;
+static const uint8_t* volatile ledHeld = nullptr;  // the hardware test's colour
+
+static void serviceLed(uint32_t nowMs) {
+  static uint32_t shown = UINT32_MAX, lastMs = 0;
+  if (nowMs - lastMs < 20) return;
+  lastMs = nowMs;
+  uint8_t rgb[3] = {0, 0, 0};
+  if (const uint8_t* held = ledHeld) {
+    memcpy(rgb, held, 3);
+  } else {
+    const uint8_t level = playedAtMs && nowMs - playedAtMs < 80 ? 40 : 6;
+    const mc::rt::Health h = audio::i2s.running() ? audio::health.health() : mc::rt::Health::Late;
+    if (h != mc::rt::Health::Ok) rgb[0] = level;                             // red: late (or no sound at all)
+    if (h != mc::rt::Health::Late) rgb[1] = h == mc::rt::Health::Ok ? level : level / 2;  // green: well; amber: strained
+  }
+  const uint32_t colour = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+  if (colour != shown && led.show(rgb)) shown = colour;
+}
+
+// ============================================================================
+// The BOOT button: a tap plays a short phrase (there are no pieces to load yet), a hold silences
+// ============================================================================
+static mc::in::Button button;
+
+static void servicePhrase(uint32_t nowMs, uint8_t gestures) {
+  static constexpr uint8_t NOTES[] = {60, 64, 67, 71, 74, 72};
+  static constexpr uint32_t STEP_MS = 160;
+  static int at = -1;
+  static uint32_t nextMs = 0;
+  if (gestures & mc::sig::G_TAP) {
+    if (at > 0) inject(mc::MidiMsg::noteOff(1, NOTES[at - 1]));
+    at = 0, nextMs = nowMs;
+  }
+  if (gestures & mc::sig::G_HOLD) at = -1, silence();
+  if (at < 0 || static_cast<int32_t>(nowMs - nextMs) < 0) return;
+  if (at > 0) inject(mc::MidiMsg::noteOff(1, NOTES[at - 1]));
+  if (at == sizeof(NOTES)) {
+    at = -1;
+    return;
+  }
+  inject(mc::MidiMsg::noteOn(1, NOTES[at++], 90));
+  nextMs = nowMs + STEP_MS;
+}
+
+// ============================================================================
+// The console's commands
+// ============================================================================
+static uint32_t messagesLost() { return lost + port.dropped(); }
+
+static HardwareTest hardwareTest(console, {inject, [] { return static_cast<Gain>(gain.load()); }, [] { return volume.load(); },
+                                           [](const uint8_t* rgb) { ledHeld = rgb; }, messagesLost});
+
+static TaskHandle_t midiHandle = nullptr, loopHandle = nullptr;
+static bool scanning = false;  // every touch pin read each turn of the loop, for its cost
+
+static mc::rt::Memory readMemory() {
+  const TaskHandle_t tasks[] = {audio::task, midiHandle, loopHandle};
+  return mc::rt::memory::read(tasks, 3);
+}
+
+// The meter has one reader at a time: the test's while it runs, the probe's while that does.
+static bool meterBusy() {
+  if (hardwareTest.running()) console.printf("the hardware test is measuring (test stop ends it)");
+  else if (probe.running()) console.printf("a probe is measuring (probe stop ends it)");
+  return hardwareTest.running() || probe.running();
+}
+
+static void holdChord(long voices) {
+  static constexpr uint8_t SHAPE[8] = {48, 55, 60, 64, 67, 71, 74, 79};
+  static uint8_t held = 0;
+  while (held) inject(mc::MidiMsg::noteOff(1, SHAPE[--held]));
+  while (held < voices && held < 8) inject(mc::MidiMsg::noteOn(1, SHAPE[held++], 70));
+}
+
+static const mc::rt::Probe::Step VOICE_STEPS[] = {
+    {"silence", "chord 0; scan off"}, {"1 voice", "chord 1"}, {"4 voices", "chord 4"}, {"8 voices", "chord 8"}, {"8 and touch", "scan on"},
+};
+
+static void addCommands() {
+  console.add("load", "", "what the audio task's blocks cost since the last look", [](const mc::rt::Console::Args&) {
+    if (meterBusy()) return;
+    mc::rt::Report r;
+    audio::take(r);
+    mc::rt::printReport(console, r);
+    mc::rt::printStalls(console, audio::sound);
+    mc::rt::printGovernor(console, audio::health);
+    console.printf("engines: %lu messages late, %lu lost; the limiter turned down %.1f dB at most", static_cast<unsigned long>(audio::stage.stats().late),
+                   static_cast<unsigned long>(messagesLost()), -20.0 * log10f(audio::output.takeReduction()));
+    audio::stage.resetStats();
+  });
+  console.add("mem", "", "the memory, and what changed since the last look", [](const mc::rt::Console::Args&) {
+    static mc::rt::Memory last;
+    static bool looked = false;
+    const mc::rt::Memory m = readMemory();
+    mc::rt::printMemory(console, m, looked ? &last : nullptr);
+    last = m, looked = true;
+  });
+  console.add("note", "N [VELOCITY]", "plays note N for half a second", [](const mc::rt::Console::Args& a) {
+    long n = 60, v = 100;
+    a.num(1, n), a.num(2, v);
+    inject(mc::MidiMsg::noteOn(1, static_cast<uint8_t>(n), static_cast<uint8_t>(v)));
+    delay(500);
+    inject(mc::MidiMsg::noteOff(1, static_cast<uint8_t>(n)));
+  });
+  console.add("chord", "N (0-8)", "holds N notes until the next chord", [](const mc::rt::Console::Args& a) {
+    long n = 0;
+    a.num(1, n);
+    holdChord(n);
+  });
+  console.add("off", "", "all sound off", [](const mc::rt::Console::Args&) {
+    holdChord(0);
+    silence();
+  });
+  console.add("volume", "[0-100]", "the volume, in percent", [](const mc::rt::Console::Args& a) {
+    long v;
+    if (a.num(1, v)) setControl(N_VOLUME, v / 100.0f);
+    console.printf("volume %.0f", static_cast<double>(volume * 100));
+  });
+  console.add("gain", "[3|9|12]", "the amplifier's gain, in dB", [](const mc::rt::Console::Args& a) {
+    long v;
+    if (a.num(1, v))
+      for (uint8_t g = 0; g < 3; ++g)
+        if (GAIN_DB[g] == v) setControl(N_GAIN, g);
+    console.printf("gain %d dB, no sample above %.1f dB of full scale", GAIN_DB[gain], 20.0 * log10f(ceilingFor(static_cast<Gain>(gain.load()))));
+  });
+  console.add("touch", "", "the touch pins as they read now", [](const mc::rt::Console::Args&) {
+    for (uint8_t p : board::PADS) touchRead(p);  // (a pin's first read starts its channel)
+    delay(50);
+    for (uint8_t p : board::PADS) console.printf("pin %-2u %lu", p, static_cast<unsigned long>(touchRead(p)));
+  });
+  console.add("scan", "on|off", "reads every touch pin all the time, for its cost", [](const mc::rt::Console::Args& a) { scanning = a.is(1, "on"); });
+  console.add("log", "", "what the firmware logged since the start", [](const mc::rt::Console::Args&) {
+    String s;
+    mc::log.dumpTo(s);
+    console.raw(s.c_str());
+  });
+  console.add("test", "[NAME|list|stop]", "the hardware test, whole or one check of it", [](const mc::rt::Console::Args& a) {
+    if (a.is(1, "list")) return hardwareTest.list();
+    if (a.is(1, "stop")) return hardwareTest.stop();
+    if (meterBusy()) return;
+    if (!audio::i2s.running() || !hardwareTest.start(a[1])) console.printf(audio::i2s.running() ? "test: no check \"%s\" (test list)" : "test: there is no sound (log)", a[1]);
+  });
+
+  probe.columns[0] = "mean us", probe.columns[1] = "worst us", probe.columns[2] = "load %", probe.columns[3] = "underruns";
+  probe.columnCount = 4;
+  probe.settleMs = 500, probe.measureMs = 3000;
+  probe.start = [] {
+    mc::rt::Report r;
+    audio::take(r);
+  };
+  probe.finish = [](const char*, float* v) {
+    mc::rt::Report r;
+    if (!audio::take(r)) return;
+    v[0] = r.meanUs(), v[1] = r.block.worstUs, v[2] = r.load() * 100, v[3] = r.underruns;
+  };
+  probe.plan({"voices", "the sine's voices, then every touch pin read beside them", "", "chord 0; scan off", VOICE_STEPS, 5});
+  probe.attach();
+}
+
+// ============================================================================
+void setup() {
+  health.begin();
+  loopHandle = xTaskGetCurrentTaskHandle();
+  printing = xSemaphoreCreateMutex();
+  injected = xQueueCreate(64, sizeof(mc::MidiMsg));
+  sysexQueue = xQueueCreate(8, sizeof(SysExRequest));
+  Serial.setTxBufferSize(2048);
+  Serial.begin(115200);
+  led.begin(board::LED, 1);
+  button.begin(board::BUTTON);
+
+  const int bad = controlTable.firstProblem();
+  if (bad < 0) health.pass(mc::ota::CHECK_CONTROLS);
+  else health.fail(mc::ota::CHECK_CONTROLS);
+  loadState();
+  audio::output.setVolume(volume);
+  audio::setGain(static_cast<Gain>(gain.load()));
+  const bool sounding = audio::start();
+  if (!sounding) mc::logPrintf("audio: %s", audio::i2s.error());
+
+  usbMidi.begin("protocell", "microcell", 2, CABLE_NAMES);
+  usbMidi.onSysEx(queueSysEx, nullptr);
+  usbSerial.begin();
+  protocol.setConfigPort(CONFIG_CABLE);
+  updates.setVersion(PROTOCELL_VERSION);
+  protocol.setExtension(&updates);
+  protocol.addExtension(&setupSysEx);
+  xTaskCreatePinnedToCore(midiTask, "midi", 4096, nullptr, 10, &midiHandle, 0);
+
+  addCommands();
+  console.printf("%s: sound %s, %lu KB of internal RAM free, %lu KB of PSRAM; help lists what it does", PROTOCELL_VERSION,
+                 sounding ? "on" : audio::i2s.error(), static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                 static_cast<unsigned long>(ESP.getPsramSize() / 1024));
+  health.pass(mc::ota::CHECK_SETUP);
+}
+
+void loop() {
+  health.step();
+  mc::ota::serviceUpdates(updates, health);
+
+  SysExRequest rq;
+  while (xQueueReceive(sysexQueue, &rq, 0) == pdTRUE) {
+    mc::UsbDeviceCable reply(usbMidi, rq.cable);
+    protocol.handleSysEx(rq.data, rq.len, reply, rq.cable);
+  }
+
+  while (Serial.available()) console.feed(Serial.read());
+  while (usbSerial.available()) console.feed(usbSerial.read());
+
+  const uint32_t now = millis();
+  probe.tick(now);
+  if (!hardwareTest.running()) {  // (which sets both itself, and puts them back)
+    static Gain applied = static_cast<Gain>(gain.load());
+    const Gain want = static_cast<Gain>(gain.load());
+    if (want != applied) audio::setGain(want), applied = want;
+    audio::output.setVolume(volume);
+  }
+  if (const uint32_t at = dirtyAtMs; at && now - at > 2000 && !probe.running() && !hardwareTest.running()) {
+    dirtyAtMs = 0;
+    saveState();  // (a flash write stops both cores for its length: not while something is measured)
+  }
+  servicePhrase(now, button.update(now));
+  serviceLed(now);
+  if (scanning)
+    for (uint8_t p : board::PADS) touchRead(p);
+  delay(1);
+}

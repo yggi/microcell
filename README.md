@@ -19,6 +19,7 @@ devices/
   fifth/                  M5Stack Tab5 (ESP32-P4): the DAW-less brain; today its hardware test
   cellphone/              classic Cheap Yellow Display (ESP32): cell-phone, the groove phone; its shell, with the hardware test as test mode (plan: docs/cell-phone.md)
   voxcell/                Guition ESP32-4848S040 (S3, 4" 480x480 touch): vox-cell, the ambient synth: a Game of Life field you play by touch, its hardware test behind a corner
+  protocell/              Waveshare ESP32-S3-Zero + MAX98357A: the reference device for sound engines, cells and their measurement; today its sound path and hardware test
 examples/
   input_monitor/          the input modules on real pins, printed over USB serial (bring-up of a device's controls)
   light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)
@@ -73,7 +74,8 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `control_protocol.h` | `mc::ControlProtocol`: NRPN, Bank Select + Program Change and SysEx on a config port or management channel ([docs/control-protocol.md](docs/control-protocol.md)) |
 | `storage.h` | `mc::Storage` (NVS) |
 | `net_shell.h`, `net_http_sync.h` | on-demand Core-0 Wi-Fi/HTTP/OTA shell, `/api/params` |
-| `log.h` | `mc::RemoteLog` (UDP :5555) |
+| `setup_about_esp.h` | what a device without a network answers the flasher's setup with: its chip, flash and MAC |
+| `log.h` | `mc::RemoteLog` (UDP :5555; `MC_LOG_UDP=0` keeps the ring buffer alone and links no Wi-Fi) |
 | `chip/osc.h`, `chip/kits.h`, `chip/chip.h` | `mc::chip::Chip`: four chip voices (pulse, 4-bit triangle, saw, wavetable, pitched LFSR noise; ring, sync, xor), a frame clock stepping envelopes, arps and sweeps, a melody and a rhythm engine, filter and crush; pure, integer at audio rate |
 | `chip/controls.h`, `chip/presets.h` | the chip engines' control rows (`MC_CHIP_ENGINE_CONTROLS`, pinned NRPN 0x100-0x2FF), their engine declarations and factory patches and kits, shared by every device that carries the chip |
 | `rhythm/tap_rhythm.h` | `mc::rhythm::TapRhythm`: tap tempo's next generation: a rhythm recovered from taps on a few channels as its shortest description (MDL: a grid with swing and drift, a loop, each channel's chance of a hit per step), the clock followed tap by tap, the player's stop noticed, the model written as cells text; pure ([docs/tap-rhythm.md](docs/tap-rhythm.md)) |
@@ -112,6 +114,10 @@ pio test -e native
 
 cd ../soundpal
 pio run -e esp32-s3                # see devices/soundpal/README.md for wiring
+pio test -e native
+
+cd ../protocell
+pio run -t upload -t monitor       # then type help, or test; see devices/protocell/README.md for wiring
 pio test -e native
 ```
 
