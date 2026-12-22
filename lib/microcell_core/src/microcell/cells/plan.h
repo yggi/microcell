@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -116,10 +117,14 @@ class Planner {
   // A harmony struck anew at `at` (seconds), where a host's load holds new keys into it (Plan.struck, #1222): a figure
   // over it counts its steps from there.
   void strike(const std::string& table, double at) { struckAt_[table] = at; }
+  // The chord the piece this one took over from sounded at `at` (MIDI note numbers, Plan.led): a line under `lead`
+  // leads from it there (takeover.ts).
+  void lead(double at, std::vector<double> notes) { led_ = Led{at, std::move(notes)}; }
 
   bool lay(const std::vector<Cell>& cells) {
     cells_.clear();
     struckAt_.clear();
+    led_.reset();
     unlaid_.clear();
     derived_.clear();
     clocks_.clear();
@@ -1703,9 +1708,42 @@ class Planner {
       }
     }
     if (t->map == "ratios") return ratioSemitones(*t, s.value + s.alter + s.transpose, semis, why);
+    // (on=&in: its degrees counted from the table's degree nearest the lowest note &in holds, series.ts degreeOn)
+    double from = 0;
+    if (line.hasOn) {
+      if (line.each) return *why = "&" + line.name + ": each, a chord on every note held, is not read yet", false;
+      if (!degreeOn(line, *t, at, &from, why)) return false;
+    }
     double v;
-    if (!through(*t, s.value, at, &v, why)) return false;
+    if (!through(*t, s.value + from, at, &v, why)) return false;
     *semis = v + s.alter + s.transpose;
+    return true;
+  }
+
+  // The table's degree nearest the lowest note `line`'s on= holds in force at `at` (series.ts degreeOn, heldOn): false,
+  // with no reason, where it holds none (no note).
+  bool degreeOn(const Cell& line, const Cell& table, double at, double* degree, std::string* why) const {
+    const Cell* on = find(line.on.name);
+    if (!on) return *why = "&" + line.on.name + " is no cell of this piece", false;
+    std::vector<Step> chord;
+    double struck;
+    if (!chordInForce(*on, at, &chord, &struck, why)) return false;
+    double lowest = INFINITY;
+    for (const Step& x : chord) {
+      double p;
+      if (!semitones(*on, x, at, &p, why)) return false;
+      lowest = std::min(lowest, p);
+    }
+    if (!std::isfinite(lowest)) return *why = "", false;
+    static constexpr int ON_REACH = 70;
+    double best = 0, gap = INFINITY;
+    for (int d = -ON_REACH; d <= ON_REACH; d++) {
+      double p;
+      if (!through(table, d, at, &p, why)) return false;
+      const double g = std::fabs(p - lowest);
+      if (g < gap - TIME_SLACK) best = d, gap = g;
+    }
+    *degree = best;
     return true;
   }
 
@@ -2071,7 +2109,102 @@ class Planner {
 
   // ---- notes
 
+  // A track's notes in [from, to): as its line lays them, then, under `lead`, each chord led from the one before.
   void notes(const Track& t, double from, double to, std::vector<Note>& out) const {
+    const size_t first = out.size();
+    laidNotes(t, from, to, out);
+    if (!t.line || !t.line->lead || out.size() == first) return;
+    // (lead, #1243: each chord's tones at the octaves nearest the chord before; the chord before a lasting line's one
+    // step is the one the piece it took over from sounded there, Plan.led; a line that steps leads from its own, not
+    // read yet)
+    if (!heldClock(*t.line)) return void(unlaid("&" + t.line->name + ": lead on a line that steps is not read yet"));
+    if (!led_) return;
+    auto semi = [](double f) { return 69 + 12 * std::log2(f / 440); };
+    for (size_t a = first; a < out.size();) {
+      size_t b = a;
+      while (b < out.size() && std::fabs(out[b].at - out[a].at) < TIME_SLACK) b++;
+      if (out[a].at <= led_->at + TIME_SLACK && led_->at < out[a].at + out[a].dur - TIME_SLACK) {
+        std::vector<double> as;
+        for (size_t k = a; k < b; k++) as.push_back(semi(out[k].freq));
+        const double lo = *std::min_element(as.begin(), as.end()) - 12, hi = *std::max_element(as.begin(), as.end()) + 12;
+        const std::vector<double> to = leadTones(as, led_->notes, lo, hi);
+        for (size_t k = a; k < b; k++)
+          if (std::fabs(to[k - a] - as[k - a]) > TIME_SLACK) out[k].freq *= std::pow(2.0, (to[k - a] - as[k - a]) / 12);
+      }
+      a = b;
+    }
+  }
+
+  // Voice leading (lead.ts leadTones, #1243): each of `tones` moved by whole octaves within lo..hi so the voices move
+  // least from `before` (Kuhn and Munkres): past as many tones as voices, a tone goes nearest any voice; ties lower.
+  static std::vector<double> leadTones(const std::vector<double>& tones, const std::vector<double>& before, double lo, double hi) {
+    if (before.empty() || tones.empty()) return tones;
+    std::vector<std::vector<double>> places;
+    for (double m : tones) {
+      std::vector<double> o;
+      for (double k = std::ceil((lo - m) / 12 - 1e-9); m + 12 * k <= hi + 1e-9; k++) o.push_back(m + 12 * k);
+      if (o.empty()) o.push_back(m);
+      places.push_back(o);
+    }
+    auto dist = [&](double p) {
+      double d = INFINITY;
+      for (double x : before) d = std::min(d, std::fabs(p - x));
+      return d;
+    };
+    auto nearest = [&](size_t i, double x) {
+      double best = places[i][0];
+      for (double p : places[i])
+        if (std::fabs(p - x) < std::fabs(best - x) - 1e-9) best = p;
+      return best;
+    };
+    auto nearestAny = [&](size_t i) {
+      double best = places[i][0];
+      for (double p : places[i])
+        if (dist(p) < dist(best) - 1e-9) best = p;
+      return best;
+    };
+    const size_t n = std::max(tones.size(), before.size());
+    auto cost = [&](size_t i, size_t j) { return i >= tones.size() ? 0.0 : j >= before.size() ? dist(nearestAny(i)) : std::fabs(nearest(i, before[j]) - before[j]); };
+    // (the least-cost assignment, rows to columns, with potentials: lead.ts assign)
+    std::vector<double> u(n + 1, 0), v(n + 1, 0);
+    std::vector<size_t> p(n + 1, 0), way(n + 1, 0);
+    for (size_t i = 1; i <= n; i++) {
+      p[0] = i;
+      size_t j0 = 0;
+      std::vector<double> minv(n + 1, INFINITY);
+      std::vector<bool> used(n + 1, false);
+      do {
+        used[j0] = true;
+        const size_t i0 = p[j0];
+        double delta = INFINITY;
+        size_t j1 = 0;
+        for (size_t j = 1; j <= n; j++) {
+          if (used[j]) continue;
+          const double cur = cost(i0 - 1, j - 1) - u[i0] - v[j];
+          if (cur < minv[j] - 1e-12) minv[j] = cur, way[j] = j0;
+          if (minv[j] < delta - 1e-12) delta = minv[j], j1 = j;
+        }
+        for (size_t j = 0; j <= n; j++) {
+          if (used[j]) u[p[j]] += delta, v[j] -= delta;
+          else minv[j] -= delta;
+        }
+        j0 = j1;
+      } while (p[j0] != 0);
+      do {
+        const size_t j1 = way[j0];
+        p[j0] = p[j1];
+        j0 = j1;
+      } while (j0);
+    }
+    std::vector<size_t> to(n, 0);
+    for (size_t j = 1; j <= n; j++)
+      if (p[j]) to[p[j] - 1] = j - 1;
+    std::vector<double> out;
+    for (size_t i = 0; i < tones.size(); i++) out.push_back(to[i] >= before.size() ? nearestAny(i) : nearest(i, before[to[i]]));
+    return out;
+  }
+
+  void laidNotes(const Track& t, double from, double to, std::vector<Note>& out) const {
     const Clock* ckp = clockOf(*t.line);
     const Line* lp = lineOf(*t.line, true);
     if (!ckp || !lp || lp->length <= 0) return;
@@ -2553,7 +2686,12 @@ class Planner {
   mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
   std::set<std::string> held_;
-  std::map<std::string, double> struckAt_;  // (strike)  // the stepless lines another steps by: the keys held (clocks.ts, #1234)
+  std::map<std::string, double> struckAt_;  // (strike)
+  struct Led {
+    double at;
+    std::vector<double> notes;
+  };
+  std::optional<Led> led_;  // (lead)  // the stepless lines another steps by: the keys held (clocks.ts, #1234)
   mutable std::string unlaid_;  // the first form a window met that the planner doesn't lay: unlaid()
   mutable std::map<const Cell*, std::pair<bool, Line>> lines_;
   std::vector<Track> tracks_;

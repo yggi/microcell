@@ -179,7 +179,20 @@ constexpr size_t MAX_HELD = 16;  // the most keys a load holds: past it, the low
 class Score {
  public:
   // The piece (a parsed core, copied). False and `error()` where the planner refuses it.
-  bool begin(const std::vector<Cell>& cells, double rate = 48000) {
+  bool begin(const std::vector<Cell>& cells, double rate = 48000) { return start(cells, rate, nullptr); }
+  // A processor begun over the keys held now (`hold`'s): the piece laid with them written in, as a host loads it first.
+  bool begin(const std::vector<Cell>& cells, const std::vector<int>& keys, const std::vector<int>& velocities, const std::string& into = "in", double rate = 48000) {
+    Held h{&keys, &velocities, &into};
+    return start(cells, rate, &h);
+  }
+
+ private:
+  struct Held {
+    const std::vector<int>* keys;
+    const std::vector<int>* velocities;
+    const std::string* into;
+  };
+  bool start(const std::vector<Cell>& cells, double rate, const Held* held) {
     rate_ = rate;
     next_ = 0;
     pending_.clear();
@@ -191,6 +204,7 @@ class Score {
     waiting_.reset();
     piece_ = std::make_unique<Piece>();
     piece_->cells = cells;
+    if (held && !heldInto(*held->keys, *held->velocities, *held->into, piece_->cells)) return false;
     if (!piece_->planner.lay(piece_->cells)) return error_ = piece_->planner.error(), false;
     voices_ = piece_->planner.heardVoices();
     // (every key a cue can move, known before the first cue: the stage reads this list on the other core)
@@ -202,6 +216,8 @@ class Score {
     return true;
   }
 
+
+ public:
   // The keys a player holds now (decision 128, heldnotes.ts withHeldNotes): the piece begun, its cell `into` written as
   // the chord of them in the order struck (semitones from C4; a rest where none is held) and `<into>Level` as the
   // loudest velocity on MIDI's square law, laid and swapped in at the first window at or after `at` (seconds), as cells'
@@ -209,44 +225,9 @@ class Score {
   // tie, and the piece before's let go (takeover.ts). A later hold replaces one still waiting. False and `error()` where
   // the planner refuses the piece so held (the one playing plays on).
   bool hold(const std::vector<int>& keys, const std::vector<int>& velocities, double at, const std::string& into = "in") {
-    std::vector<int> held;
-    for (int k : keys) {
-      if (k < 0 || k > 127) return error_ = "a held key is a MIDI key, 0 to 127", false;
-      if (std::find(held.begin(), held.end(), k) == held.end()) held.push_back(k);
-    }
-    if (held.size() > MAX_HELD) {
-      std::vector<int> low = held;
-      std::sort(low.begin(), low.end());
-      low.resize(MAX_HELD);
-      held.erase(std::remove_if(held.begin(), held.end(), [&](int k) { return std::find(low.begin(), low.end(), k) == low.end(); }), held.end());
-    }
-    int loudest = 0;
-    for (int v : velocities) loudest = std::max(loudest, std::min(127, std::max(0, v)));
     auto next = std::make_unique<Piece>();
     next->cells = base_;
-    // (the lines withHeldNotes writes: in place of the cell's own, or added at the end)
-    Cell line;
-    line.name = into;
-    line.blank = false;
-    Atom a;
-    if (held.empty()) a.kind = Atom::Rest;
-    else {
-      a.kind = Atom::Chord;
-      for (int k : held) a.notes.push_back(k - 60), a.alters.push_back(0), a.pitchedNotes.push_back(false);
-    }
-    line.braid.push_back(a);
-    Cell level;
-    level.name = into + "Level";
-    level.map = "amp";
-    level.blank = false;
-    Atom l;
-    l.value = std::strtod(toFixed(std::pow(loudest / 127.0, 2), 2).c_str(), nullptr);
-    level.braid.push_back(l);
-    for (const Cell* c : {&line, &level}) {
-      auto it = std::find_if(next->cells.begin(), next->cells.end(), [&](const Cell& x) { return x.name == c->name; });
-      if (it != next->cells.end()) *it = *c;
-      else next->cells.push_back(*c);
-    }
+    if (!heldInto(keys, velocities, into, next->cells)) return false;
     if (!next->planner.lay(next->cells)) return error_ = next->planner.error(), false;
     waiting_ = std::move(next);
     into_ = into;
@@ -373,6 +354,47 @@ class Score {
     return true;
   }
 
+  // `cells` with the keys written into `into` and `<into>Level` (withHeldNotes): in place of their own, or added.
+  bool heldInto(const std::vector<int>& keys, const std::vector<int>& velocities, const std::string& into, std::vector<Cell>& cells) {
+    std::vector<int> held;
+    for (int k : keys) {
+      if (k < 0 || k > 127) return error_ = "a held key is a MIDI key, 0 to 127", false;
+      if (std::find(held.begin(), held.end(), k) == held.end()) held.push_back(k);
+    }
+    if (held.size() > MAX_HELD) {
+      std::vector<int> low = held;
+      std::sort(low.begin(), low.end());
+      low.resize(MAX_HELD);
+      held.erase(std::remove_if(held.begin(), held.end(), [&](int k) { return std::find(low.begin(), low.end(), k) == low.end(); }), held.end());
+    }
+    int loudest = 0;
+    for (int v : velocities) loudest = std::max(loudest, std::min(127, std::max(0, v)));
+    // (the lines withHeldNotes writes: in place of the cell's own, or added at the end)
+    Cell line;
+    line.name = into;
+    line.blank = false;
+    Atom a;
+    if (held.empty()) a.kind = Atom::Rest;
+    else {
+      a.kind = Atom::Chord;
+      for (int k : held) a.notes.push_back(k - 60), a.alters.push_back(0), a.pitchedNotes.push_back(false);
+    }
+    line.braid.push_back(a);
+    Cell level;
+    level.name = into + "Level";
+    level.map = "amp";
+    level.blank = false;
+    Atom l;
+    l.value = std::strtod(toFixed(std::pow(loudest / 127.0, 2), 2).c_str(), nullptr);
+    level.braid.push_back(l);
+    for (const Cell* c : {&line, &level}) {
+      auto it = std::find_if(cells.begin(), cells.end(), [&](const Cell& x) { return x.name == c->name; });
+      if (it != cells.end()) *it = *c;
+      else cells.push_back(*c);
+    }
+    return true;
+  }
+
   // The piece waiting at `T` (seconds) takes over (takeover.ts): the lasting notes under way in the one playing let go,
   // the new one's struck there, a tone both sound that the new one ties held on.
   void takeover(double T) {
@@ -384,6 +406,12 @@ class Score {
       return out;
     };
     const std::vector<plan::Note> was = lasting(piece_->planner);
+    // (its lines under `lead` led from the chord the heard piece sounds there: takeover.ts, one output's)
+    if (!was.empty()) {
+      std::vector<double> notes;
+      for (const plan::Note& w : was) notes.push_back(69 + 12 * std::log2(w.freq / 440));
+      waiting_->planner.lead(T, notes);
+    }
     std::vector<plan::Note> now = lasting(waiting_->planner);
     std::vector<bool> kept(was.size(), false);
     auto same = [](const plan::Note& a, const plan::Note& b) { return a.voice == b.voice && std::fabs(1200 * std::log2(a.freq / b.freq)) < 1; };

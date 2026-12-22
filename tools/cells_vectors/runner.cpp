@@ -861,7 +861,18 @@ bool held(const std::string& id, const std::string& json, const std::vector<mc::
     if (verbose) std::printf("  held refused %s: %s\n", id.c_str(), why.c_str());
     return true;
   };
-  if (!score.begin(cells, rate)) return refuse(score.error());
+  const std::vector<std::string> changes = elements(value(h, "timeline"));
+  auto keysOf = [&](const std::string& c, std::vector<int>* keys, std::vector<int>* velocities) {
+    for (double k : numbers(value(c, "keys"))) keys->push_back(static_cast<int>(k));
+    for (double v : numbers(value(c, "velocities"))) velocities->push_back(static_cast<int>(v));
+  };
+  // (begun over the keys held first, as a host loads a processor; a later change held at its time)
+  size_t next = 0;
+  {
+    std::vector<int> keys, velocities;
+    if (!changes.empty() && std::strtod(value(changes[0], "at").c_str(), nullptr) == 0) keysOf(changes[next++], &keys, &velocities);
+    if (!score.begin(cells, keys, velocities, into, rate)) return refuse(score.error());
+  }
   struct Onset {
     double at, end;
     uint16_t voice;
@@ -870,8 +881,6 @@ bool held(const std::string& id, const std::string& json, const std::vector<mc::
     double over = INFINITY;  // where a load let it go
   };
   std::vector<Onset> got;
-  const std::vector<std::string> changes = elements(value(h, "timeline"));
-  size_t next = 0;
   const long total = static_cast<long>(std::llround(seconds * rate));
   static Cues q;
   for (Cue stale; q.pop(&stale);) {
@@ -881,8 +890,7 @@ bool held(const std::string& id, const std::string& json, const std::vector<mc::
     while (next < changes.size() && std::llround(std::strtod(value(changes[next], "at").c_str(), nullptr) * rate) < frame + WINDOW) {
       const std::string& c = changes[next++];
       std::vector<int> keys, velocities;
-      for (double k : numbers(value(c, "keys"))) keys.push_back(static_cast<int>(k));
-      for (double v : numbers(value(c, "velocities"))) velocities.push_back(static_cast<int>(v));
+      keysOf(c, &keys, &velocities);
       if (!score.hold(keys, velocities, std::strtod(value(c, "at").c_str(), nullptr), into)) return refuse(score.error());
     }
     score.fill(q, frame);
