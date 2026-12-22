@@ -701,7 +701,7 @@ bool live(const std::string& id, const std::vector<mc::cells::Cell>& cells, Play
     return false;
   }
   // (both channels: the left is what a mono stage plays, sample for sample)
-  if (!stage.begin(cells, score.voices(), &score.keys(), 48000, true) || !all.begin(cells, whole.voices(), &whole.keys(), 48000, true)) {
+  if (!stage.begin(cells, score.voices(), &score.keys(), 48000, true, &score.tapes()) || !all.begin(cells, whole.voices(), &whole.keys(), 48000, true, &whole.tapes())) {
     // (every example of profile 1 or less plays: one the stage refuses fails the run)
     tally.refused++;
     std::printf("FAIL %s: the live stage refuses it: %s\n", id.c_str(), stage.error().c_str());
