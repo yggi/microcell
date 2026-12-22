@@ -14,6 +14,7 @@
 #include "../../src/checks.h"
 #include "../../src/controls.h"
 #include "../../src/held.h"
+#include "../../src/usb_watch.h"
 #include "../../src/output.h"
 #include "../../src/pins.h"
 
@@ -573,6 +574,38 @@ void test_a_notes_light() {
   TEST_ASSERT_EQUAL_UINT8_ARRAY(c[0], up, 3);
 }
 
+// Stepped a millisecond at a time from `from` to `to`; what it said, one letter each: L lost, B back, D detach, A attach
+static std::string watched(UsbWatch& w, bool up, bool touched, uint32_t from, uint32_t to) {
+  std::string said;
+  for (uint32_t t = from; t < to; ++t)
+    if (const int a = w.step(up, touched, t)) said += " LBDA"[a];
+  return said;
+}
+
+void test_usb_lost_to_a_touch_is_offered_anew() {
+  UsbWatch w;
+  TEST_ASSERT_EQUAL_STRING("", watched(w, false, false, 0, 300).c_str());  // (no computer yet: nothing lost)
+  TEST_ASSERT_EQUAL_STRING("", watched(w, true, true, 300, 1000).c_str());
+  TEST_ASSERT_EQUAL_STRING("L", watched(w, false, false, 1000, 2900).c_str());  // the computer's own chance first
+  TEST_ASSERT_EQUAL_STRING("DA", watched(w, false, false, 2900, 4000).c_str());
+  TEST_ASSERT_EQUAL_STRING("B", watched(w, true, false, 4000, 5000).c_str());
+  TEST_ASSERT_EQUAL_UINT32(3000, w.awayMs);
+  // never answered: three tries, then left alone
+  watched(w, true, true, 5000, 5010);
+  TEST_ASSERT_EQUAL_STRING("LDADADA", watched(w, false, true, 5010, 200000).c_str());
+  TEST_ASSERT_EQUAL_UINT32(2, w.touchLosses);
+}
+
+void test_usb_lost_with_nobody_touching_is_left_alone() {
+  UsbWatch w;
+  watched(w, true, true, 0, 100), watched(w, true, false, 100, 5000);
+  TEST_ASSERT_EQUAL_STRING("L", watched(w, false, false, 5000, 100000).c_str());
+  // (nor does a touch later on wake a sleeping computer)
+  TEST_ASSERT_EQUAL_STRING("", watched(w, false, true, 100000, 200000).c_str());
+  TEST_ASSERT_EQUAL_UINT32(1, w.losses);
+  TEST_ASSERT_EQUAL_UINT32(0, w.touchLosses);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_table_is_sound);
@@ -607,5 +640,7 @@ int main() {
   RUN_TEST(test_a_pins_range_in_percent);
   RUN_TEST(test_the_first_note_held_has_the_led);
   RUN_TEST(test_a_notes_light);
+  RUN_TEST(test_usb_lost_to_a_touch_is_offered_anew);
+  RUN_TEST(test_usb_lost_with_nobody_touching_is_left_alone);
   return UNITY_END();
 }

@@ -115,6 +115,8 @@ It is cells' piece as cells writes it, some 670 bytes, run by the library (`cell
 
 Pins 7 to 13 play what is wired to them, nothing added: at first the notes C4, D4, E4, G4, A4, C5 and D5.
 Put about 1 kΩ in series with any wire that people touch, against static.
+A computer may drop the USB connection while bare wires are touched, and the board plays on without it (seen on 2026-12-22 as universe losing it; the cause is inferred, not measured).
+When that happens within a second of a touch and the computer doesn't take the device back by itself, protocell lets go and offers itself anew, three times at most; `usb` counts the losses and `log` has each with its time.
 
 Every pin is read three ways, one after the other, some 250 times a second:
 
