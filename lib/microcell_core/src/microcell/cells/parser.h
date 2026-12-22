@@ -133,6 +133,8 @@ struct Step {
   Free free;
   int restart = 0;            // Driven, Tap: `%n`, from its top every n of its steps (decision 113); 0: never
   bool restartBars = false;   // Tap: `%nm`, every n bars of the meter
+  bool hasMeter = false;      // Tap: of another meter than the main one, `step=&clave:pulse` (time.md)
+  Ref meter;
 };
 
 // A parameter's value as written: a number or a word (`s=saw`, `range=E1..G3`).
@@ -1066,6 +1068,17 @@ class Parser {
       } else if (a->t->kind == Token::Name) {
         st.kind = Step::Driven;
         ref(&st.driver);
+        // (a tap of another meter, `&clave:pulse`: its level after a colon)
+        if (isMark(peek(), ":") && touching(&line_->tokens[i_ - 1], peek())) {
+          const At* w = peek(1);
+          if (!w || !(isWord(w, "pulse") || isWord(w, "beat")) || !touching(peek(), w)) { fail("a tap of another meter: &" + st.driver.name + ":pulse or :beat (a note value isn't read yet)"); return; }
+          st.kind = Step::Tap;
+          st.hasMeter = true;
+          st.meter = st.driver;
+          st.driver = Ref();
+          st.name = w->spelled;
+          i_ += 2;
+        }
       } else {
         st.kind = Step::Tap;
         st.name = a->spelled;

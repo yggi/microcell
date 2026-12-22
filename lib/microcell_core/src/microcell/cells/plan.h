@@ -178,6 +178,19 @@ class Planner {
       d->hasLegato = true, d->legato = v;
       cells_[c.name] = derived_.emplace("legato:" + c.name, std::move(d)).first->second.get();
     }
+    // (a tap of another meter, `step=&clave:pulse`: a line driven by that meter, whose steps are its pulses; its beats,
+    // uneven where it is, aren't laid yet)
+    for (const Cell& c : cells) {
+      if (!c.hasStep || c.step.kind != mc::cells::Step::Tap || !c.step.hasMeter) continue;
+      const Cell* m = find(c.step.meter.name);
+      if (!m || !m->hasStep) return fail("&" + c.name + ": step=&" + c.step.meter.name + ":" + c.step.name + " taps no meter of this piece");
+      if (c.step.name != "pulse" || c.step.restartBars) return fail("&" + c.name + ": a tap of another meter's " + c.step.name + (c.step.restartBars ? " restarted by its bars" : "") + " is not laid yet");
+      auto d = std::make_unique<Cell>(*cells_[c.name]);
+      d->step.kind = mc::cells::Step::Driven;
+      d->step.driver = c.step.meter;
+      d->step.hasMeter = false;
+      cells_[c.name] = derived_.emplace("tap:" + c.name, std::move(d)).first->second.get();
+    }
     // (a table read turned, `over=&harm[>>]`: over a braid of stacks the next chord, tables.md; the reader made to read a
     // copy of the table that reads so, by a name of its own)
     for (const Cell& c : cells) {
@@ -1336,6 +1349,21 @@ class Planner {
     const Cell* at = &c;
     for (int depth = 0; depth < 8 && at && at->hasStep && !at->step.cycle; depth++) {
       const mc::cells::Step& st = at->step;
+      // (driven by a meter of its own that bends, `step=&clave:pulse`: through that meter's bend, at its own rate,
+      // clocking.ts plainMap)
+      if (at != &c && at->hasBend && at != meter()) {
+        SwungTap t;
+        const Clock* mk = plainClockOf(*at);
+        if (bentOf(*at, &t.positions, &t.lap) && mk && mk->size() == 1 && (*mk)[0].t0 == 0 && (*mk)[0].s0 == 0) {
+          t.bent = true;
+          t.chain = rate;
+          t.perTap = 1;
+          t.rate = rate;
+          t.perSecond = (*mk)[0].rate;
+          got = t;
+        }
+        break;
+      }
       // (a loop= of a line, its lap a step of its driver: clocks.ts timeOf, the driver's rate times its own steps)
       if (st.kind == mc::cells::Step::Driven) {
         rate *= st.ratio * (st.whole ? flatLength(*at) : 1);
