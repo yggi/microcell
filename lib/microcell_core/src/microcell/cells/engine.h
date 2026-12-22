@@ -10,7 +10,7 @@
 // The cells engine: a cells Instrument (instrument.h) in an engine slot (engine/stage.h), played by MIDI: notes with
 // velocity, the sustain pedal (CC 64), pitch bend (2 semitones either way), CC 120 and 123.
 //
-// Instruments are built elsewhere, never on the audio task (a first saw takes over a second on an S3): a loader takes
+// Instruments are built elsewhere, never on the audio task (waves, noises and delay lines are far more than a block's work): a loader takes
 // the one playing back (retire(): it fades and is handed over), builds the next and offers it (offer()). In between
 // the engine is silent and forgets what it was sent.
 //

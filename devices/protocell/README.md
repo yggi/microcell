@@ -5,7 +5,7 @@ The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX
 
 It has no Wi-Fi: the radio's tasks and interrupts would be in every measurement.
 
-Step 1 has run on hardware ([runs](runs/README.md)); the cells instruments and the slots have not yet.
+The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)); switching instruments failed there, and its fix has yet to run.
 
 ## Wiring
 
@@ -56,9 +56,9 @@ Eight of cells' seed instruments are built in (`tools/instruments.py` writes `sr
 | 7 | drumkit | six drums on 36 to 40 and 42 | snare, hats, space |
 
 Programs count from 0, as MIDI sends them; many hosts show them from 1. The one chosen is kept over a restart.
-An instrument is built on core 0 while nothing sounds: the first with a new wave or noise takes seconds, the same again far less.
-At most 12 keys sound at once (`keys N`, up to 32); past that the oldest is let go.
-A key's start is expected to cost a block or more (the bench), so a chord's keys start one after another as the blocks allow, a few milliseconds apart; `load` says how long one waited.
+An instrument is built on core 0 while nothing sounds; the first with a new wave or noise takes longest, and `instrument` says how long the last one took.
+At most 12 keys sound at once (`keys N`, up to 32); past that the oldest is let go. ensemble_keys, two voices a key, plays 8 and breaks up at 12.
+A key's start costs a block and a half (measured), so a chord's keys start one after another as the blocks allow, a few milliseconds apart; `load` says how long one waited.
 `engine sine` puts the test sine on the keys instead, to compare; the hardware test always plays the sine.
 
 ## Its slots
@@ -108,7 +108,7 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/controls.h` | the controls and the identity |
 | `src/output.h` | the output stage: mono, volume, limiter; pure |
 | `src/audio.h` | the audio task: the library's engine stage (the cells engine in the first slot, the sine in the second), the output stage, I2S |
-| `src/loader.h` | an instrument built on core 0, its memory placed, handed to the cells engine |
+| `src/loader.h` | an instrument built on core 0 by a task made once, its memory placed, handed to the cells engine |
 | `src/slots.h` | the slots: their files, and what a host asks of them (the library's `cells/library.h`) |
 | `src/instruments.h` | the built-in instruments' bytecode, generated |
 | `src/checks.h`, `src/hardware_test.h` | the checks' verdicts (pure), and the measuring |

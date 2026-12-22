@@ -339,8 +339,8 @@ static TaskHandle_t midiHandle = nullptr, loopHandle = nullptr;
 static bool scanning = false;  // every touch pin read each turn of the loop, for its cost
 
 static mc::rt::Memory readMemory() {
-  const TaskHandle_t tasks[] = {audio::task, midiHandle, loopHandle};
-  return mc::rt::memory::read(tasks, 3);
+  const TaskHandle_t tasks[] = {audio::task, midiHandle, loopHandle, loader::task};
+  return mc::rt::memory::read(tasks, 4);
 }
 
 // The meter has one reader at a time: the test's while it runs, the probe's while that does.
@@ -446,7 +446,7 @@ static void addCommands() {
       holdChord(0);
       if (probe.running()) measuredInstrument = static_cast<int>(n);
       else setControl(N_INSTRUMENT, static_cast<float>(n));
-      awaitInstrument();
+      if (!awaitInstrument()) console.printf("instrument %ld can't be loaded: %s plays on", n, loader::loaded.name.c_str());
       if (probe.running()) return;
     }
     printInstrument();
@@ -510,6 +510,8 @@ static void addCommands() {
     static float silent = 0;
     mc::rt::Report r;
     if (!audio::take(r)) return;
+    // (a step whose instrument didn't load has nothing to say: zeros, never another's figures under its name)
+    if (measuredInstrument >= 0 && (loader::loaded.index != measuredInstrument || !loader::loaded.error.empty())) return;
     const float keys = engineNow() == SLOT_CELLS ? static_cast<float>(audio::cells.held()) : static_cast<float>(audio::sine.sounding());
     if (strcmp(label, "silence") == 0) silent = r.meanUs();
     const float over = r.meanUs() - silent;
@@ -519,7 +521,7 @@ static void addCommands() {
   };
   seedSteps[0] = {"silence", "off"};
   for (int k = 0; k < instruments::COUNT; ++k) {
-    snprintf(seedCommands[k], sizeof(seedCommands[k]), "off; instrument %d; chord 8; wait 500", k);
+    snprintf(seedCommands[k], sizeof(seedCommands[k]), "instrument %d; chord 8; wait 500", k);
     seedSteps[k + 1] = {instruments::NAMES[k], seedCommands[k]};
   }
   static constexpr const char* AFTER = "scan off; off";
@@ -545,6 +547,7 @@ void setup() {
   if (bad < 0) health.pass(mc::ota::CHECK_CONTROLS);
   else health.fail(mc::ota::CHECK_CONTROLS);
   slots::begin();  // (before the sound: formatting an empty partition stops it for seconds)
+  if (!loader::begin()) mc::logPrintf("cells: no memory for the loader, no instrument can play");
   loadState();
   if (const int b = loader::blamed(); b >= 0 && b == instrument) {
     mc::logPrintf("cells: %d %s was playing when the device crashed: not taken up again (choose it to try)", b, slots::nameOf(b).c_str());
