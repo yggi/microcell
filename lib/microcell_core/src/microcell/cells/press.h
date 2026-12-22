@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "instruments.h"
 #include "parser.h"
 #include "wave.h"
 
@@ -150,6 +151,11 @@ class Press {
     error_.clear();
     const Cell* c = find(voice);
     if (!c || !isVoice(*c)) return fail("&" + voice + " is no voice of this piece");
+    // (what it takes from the instruments it plays only through, decision 067: their filters and sends as its own)
+    if (!instruments::inherited(cells, *c).empty()) {
+      played_ = instruments::asPlayed(cells, *c);
+      c = &played_;
+    }
     if (!(velocity >= 0 && velocity <= 1)) return fail("a velocity is 0 to 1");
     *note = Pressed{};
     note->voice = voice;
@@ -600,6 +606,7 @@ class Press {
   }
 
   const std::vector<Cell>* cells_ = nullptr;
+  Cell played_;  // (a voice with what it takes from its instruments, instruments.h)
   const std::map<std::string, std::string>* places_ = nullptr;
   std::string error_;
   bool planned_ = false;

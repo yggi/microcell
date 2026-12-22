@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "drawkey.h"
+#include "instruments.h"
 #include "parser.h"
 #include "swing.h"
 
@@ -82,6 +83,14 @@ struct Note {
   std::vector<PointParam> moves;  // its parameters moved by lines
   std::string instrument;  // the mix between it and its card, where there is one
   std::vector<Midi> midi;
+  // the instruments with sound parameters of their own it plays through, the innermost first (decision 067,
+  // realize.ts stagesOf): each its moving parameters, as the note's
+  struct Through {
+    std::string instrument;
+    std::vector<EnvParam> params;
+    std::vector<PointParam> moves;
+  };
+  std::vector<Through> through;
   bool held = false;  // a drone
   // a note of a line stepped by the keys held (realize.ts lasting, #1234): it lasts until a load takes over, which lets
   // it go, or holds it on where the load's piece sounds it too and ties it (`ties`, #1244)
@@ -132,6 +141,8 @@ class Planner {
 
   bool lay(const std::vector<Cell>& cells) {
     cells_.clear();
+    all_ = &cells;
+    played_.clear();
     struckAt_.clear();
     led_.reset();
     unlaid_.clear();
@@ -519,6 +530,8 @@ class Planner {
     bool led = false;  // its line chosen from its pitch terms (`lead`), the rest held under it: once, in a mix's own mix
     const Cell* gate = nullptr;  // the gate it plays through, where a band's selector switches it (band.ts)
     const Cell* lock = nullptr;  // the mix whose snap= moves its pitch onto that mix's table (#1246)
+    const Cell* env = nullptr;  // an envelope in its product (map=adsr), shaping its notes in place of its voice's
+    std::vector<const Cell*> path;  // the mixes it is found in, the outermost first
   };
   // A held term of a pitch sum under the line that starts the notes: its sign.
   using Mod = std::pair<const Cell*, int>;
@@ -540,6 +553,8 @@ class Planner {
     const Cell* lock = nullptr;  // (Term::lock)
     bool off = false;  // something it plays through switched off (realize.ts outputOn): its notes laid, not heard
     const Cell* gate = nullptr;  // (Term::gate)
+    const Cell* env = nullptr;  // (Term::env)
+    std::vector<const Cell*> path;  // (Term::path)
     // a band's selectors that switch its gate (band.ts banded): each the entry that picks it, of how many
     struct Select {
       const Cell* cell = nullptr;
@@ -847,7 +862,7 @@ class Planner {
       // (a line of voices: its voices numbered as the mix meets them, over the whole output)
       Track* tr = nullptr;
       for (Track& x : tracks_)
-        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset && x.ampLed == t.ampLed && x.gate == t.gate && x.lock == t.lock) tr = &x;
+        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset && x.ampLed == t.ampLed && x.gate == t.gate && x.lock == t.lock && x.env == t.env && x.path == t.path) tr = &x;
       if (!tr) {
         tracks_.push_back({});
         tr = &tracks_.back();
@@ -859,6 +874,8 @@ class Planner {
         tr->ampLed = t.ampLed;
         tr->gate = t.gate;
         tr->lock = t.lock;
+        tr->env = t.env;
+        tr->path = t.path;
       }
       if (side) tr->sided = true, tr->sides[side - 1] += t.gain;
       if (switchedOff(o, t)) tr->off = true;
@@ -1028,7 +1045,9 @@ class Planner {
               break;
             }
             std::vector<Term> got;
-            expand(inner, p, c->name, depth + 1, got);
+            Term in = p;
+            in.path.push_back(c);
+            expand(inner, in, c->name, depth + 1, got);
             // (the outermost mix a voice is found in is its instrument, outputs.ts through; a mix of lines alone, its
             // voice outside it, `[&tune * .5] * &lead`, is none)
             for (Term& g : got) {
@@ -1040,6 +1059,11 @@ class Planner {
         } else if (c->map == "amp" || (c->map == "lin" && !p.pitches.empty())) {
           // (a level line, or a ramp beside a line that pitches: a volume that moves, read under each note)
           p.levels.push_back(c);
+          next.push_back(p);
+        } else if (c->map == "adsr" && c->braid.size() == 4 && !f->ref.moved() && f->ref.slot.empty()) {
+          // (an envelope in the product: its notes' shape, in place of their voice's, outputs.ts envelopes)
+          if (p.env) return void(fail("One envelope per note: &" + p.env->name + " and &" + c->name + " both shape it"));
+          p.env = c;
           next.push_back(p);
         } else if (!c->blank && c->map.empty()) {
           // (a line times a line: transposing twice adds, a pitch sum)
@@ -2966,8 +2990,9 @@ class Planner {
         if (picked) voice = picked;
         if (!voice) return;
         // (a oneshot voice: a hit as long as its envelope's attack and decay, whatever its step: realize.ts)
-        if (voice->oneshot && voice->hasEnv)
-          if (const Cell* e = find(voice->env.name); e && e->map == "adsr" && e->braid.size() == 4) {
+        const Cell* envCell = t.env ? t.env : voice->hasEnv ? find(voice->env.name) : nullptr;
+        if (voice->oneshot && envCell)
+          if (const Cell* e = envCell; e && e->map == "adsr" && e->braid.size() == 4) {
             double v[4];
             if (!envAt(*e, at, v)) return;
             n.dur = v[0] + v[1];
@@ -2998,7 +3023,10 @@ class Planner {
           std::vector<Mod> mods = t.mods;
           if (voice->hasPitch) {
             const Cell* pc = find(voice->pitch.name);
-            if (!pc || pc->map != "lin" || voice->pitch.moved()) return void(unlaid("&" + voice->name + ": pitch= a ramp is laid; &" + voice->pitch.name + " is not yet"));
+            // (or a line held under it, `pitch=&q` with `&q 0`: a held term, as a pitch sum's)
+            const bool held = pc && pc->map.empty() && !pc->blank && !isVoice(*pc) && !isMix(*pc);
+            if (!pc || !(pc->map == "lin" || held) || voice->pitch.moved())
+              return void(unlaid("&" + voice->name + ": pitch= a ramp or a line is laid; &" + voice->pitch.name + " is not yet"));
             mods.push_back({pc, 1});
           }
           // (a ramped term, a vibrato: its series over the note, which ramps the whole sum to each of its points)
@@ -3016,7 +3044,9 @@ class Planner {
               const Mod& m = mods[k];
               if (m.first->map == "lin") continue;
               double v;
-              if (!modAt(m, time, &v, picks ? (*picks)[k] : -1)) return false;
+              // (a held term's series runs over the note, its end left out: at the end, the value just before it)
+              const double when = std::min(time, at + n.dur - 1e-6);
+              if (!modAt(m, std::max(at, when), &v, picks ? (*picks)[k] : -1)) return false;
               *total += v;
             }
             for (const auto& r : ramps) *total += time == at ? r[0].v : valueThen(r, time);
@@ -3102,14 +3132,19 @@ class Planner {
           if (d == drums_.end()) n.midi.clear();  // (a member past 127 has no note, and isn't sent)
           else n.drum = d->second;
         }
-        if (voice->hasEnv)
-          if (const Cell* e = find(voice->env.name); e && e->map == "adsr" && e->braid.size() == 4) {
+        if (envCell)
+          if (const Cell* e = envCell; e && e->map == "adsr" && e->braid.size() == 4) {
             double v[4];
             if (!envAt(*e, at, v)) return;
             n.hasEnv = true;
             n.env = {v[0], v[1], v[2], v[3]};
           }
-        for (const auto& [key, pc] : voice->paramCells) {
+        // (what it takes from the instruments it plays through, and those instruments' own moving parameters)
+        const Cell* own = voice;
+        if (!t.path.empty()) {
+          if (!throughOf(t, *voice, &own, n)) return;
+        }
+        for (const auto& [key, pc] : own->paramCells) {
           if (key == "pan") {
             // (a moving pan=: where it stands at the note's start, read there and held, as its balance, realize.ts
             // movingPan)
@@ -3139,6 +3174,47 @@ class Planner {
         out.push_back(n);
       }
     }
+  }
+
+  // A note's instruments with sound parameters of their own (realize.ts stagesOf), the innermost first, each with its
+  // moving parameters; `own` set to its voice with what it takes from them (instruments.h). False, the note unlaid,
+  // where one can't be played as its voice's own: a parameter a stage of the sum alone plays (pan=, grit), a voice that
+  // sets one itself, or plays it some other way too.
+  bool throughOf(const Track& t, const Cell& voice, const Cell** own, Note& n) const {
+    const auto taken = all_ ? instruments::inherited(*all_, voice) : std::vector<std::pair<std::string, const Cell*>>{};
+    for (auto it = t.path.rbegin(); it != t.path.rend(); ++it) {
+      const Cell& m = **it;
+      std::vector<std::string> keys;
+      for (const auto& [k, v] : m.params) keys.push_back(k);
+      for (const auto& [k, pc] : m.paramCells) keys.push_back(k);
+      for (const auto& [k, st] : m.paramClocks) keys.push_back(k);
+      bool sound = false;
+      for (const std::string& k : keys) {
+        if (!instruments::voiceParam(k)) continue;
+        sound = true;
+        if (!instruments::linear(k)) return unlaid("&" + m.name + ": an instrument's " + k + "= is not laid yet");
+        bool mine = false;
+        for (const auto& [x, from] : taken) mine = mine || (x == k && from == &m);
+        if (!mine) return unlaid("&" + voice.name + ": an instrument's " + k + "= its voice sets too, or plays without, is not laid yet");
+      }
+      if (!sound) continue;
+      Note::Through x;
+      x.instrument = m.name;
+      Note tmp;
+      tmp.at = n.at;
+      tmp.dur = n.dur;
+      for (const auto& [k, pc] : m.paramCells)
+        if (!moved(k, pc, tmp)) return unlaid("&" + m.name + ": " + k + "= moved this way is not read yet");
+      x.params = std::move(tmp.params);
+      x.moves = std::move(tmp.moves);
+      n.through.push_back(std::move(x));
+    }
+    if (!taken.empty()) {
+      auto p = played_.find(voice.name);
+      if (p == played_.end()) p = played_.emplace(voice.name, instruments::asPlayed(*all_, voice)).first;
+      *own = &p->second;
+    }
+    return true;
   }
 
   // An envelope's four times and level at a note's start: as written, or moved by cells (`attack=0..4 * &r`: the range
@@ -3422,13 +3498,18 @@ class Planner {
     }
     if (!slot.empty() || c.hasOver || !(c.map.empty() || c.map == "lin" || c.map == "amp")) return false;
     Line l;
-    // (a ramp's steps may be left to a choice: ramp() draws them)
-    if (!flatten(c, l, 1, 0, c.map == "lin")) return false;
+    // (a ramp's steps, or a seeded line's, may be left to a choice: drawn below, or by ramp())
+    if (!flatten(c, l, 1, 0, c.map == "lin" || c.hasSeed)) return false;
     if (c.map == "lin") {
       const Line* lp = lineOf(c, true);
       if (!lp) return false;
       l = *lp;
-    } else if (l.drawn || l.lapped) return false;
+    } else if (l.lapped || (l.drawn && !c.hasSeed)) return false;
+    // (a step left to a choice, [a|b]: drawn on each lap as a track's is, realize.ts drawnIn; to chance, not yet)
+    const std::string seed = l.drawn ? "0|" + drawkey::base36(static_cast<uint64_t>(c.seed)) : std::string();
+    if (c.map != "lin")
+      for (const Step& x : l.steps)
+        if (x.chance >= 0) return false;
     std::vector<Step> starts;  // (each step's last event where it starts, series.ts stepIndex)
     for (const Step& x : l.steps) {
       if (x.rest) continue;
@@ -3436,7 +3517,15 @@ class Planner {
       if (!starts.empty() && std::fabs(starts.back().at - x.at) < SERIES_EPS) starts.back() = x;
       else starts.push_back(x);
     }
-    auto val = [](const Step& x) { return std::max(0.0, x.value + x.alter); };
+    auto val = [&](const Step& x, double lap = 0) {
+      double v = x.value + x.alter;
+      if (!x.options.empty()) {
+        const std::string key = seed + "|" + std::to_string(static_cast<long>(lap)) + "|" + toFixed(x.at, 6);
+        const auto& o = x.options[static_cast<size_t>(std::floor(drawkey::chanceOf(key + "|picks") * x.options.size()))];
+        v = o.first + o.second;
+      }
+      return std::max(0.0, v);
+    };
     if (starts.empty()) return out->push_back({from, 0, false}), true;
     if (!c.hasStep) return out->push_back({from, val(starts[0]), false}), true;
     // (on a bent meter, its steps where the bend places them: bentTime, and back)
@@ -3469,7 +3558,7 @@ class Planner {
       const double lap = lapOf(k), local = k - lap * period;
       double best = -1;
       for (const Step& x : l.steps)
-        if (!x.rest && local >= x.at - SERIES_EPS && local < x.at + x.len - SERIES_EPS) best = std::max(best, val(x));
+        if (!x.rest && local >= x.at - SERIES_EPS && local < x.at + x.len - SERIES_EPS) best = std::max(best, val(x, lap));
       if (best < 0) unset = true;
       return best;
     };
@@ -3491,6 +3580,8 @@ class Planner {
   }
 
   std::map<std::string, const Cell*> cells_;
+  const std::vector<Cell>* all_ = nullptr;
+  mutable std::map<std::string, Cell> played_;  // (a voice with what it takes from its instruments, throughOf)
   mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
   mutable std::map<const Cell*, std::optional<SwungTap>> taps_;  // (swungTap)

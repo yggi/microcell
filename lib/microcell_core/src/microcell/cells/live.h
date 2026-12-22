@@ -198,7 +198,7 @@ class Score {
     pending_.clear();
     voices_.clear();
     keys_.clear();
-    laid_ = dropped_ = 0;
+    laid_ = dropped_ = unkeyed_ = 0;
     error_.clear();
     base_ = cells;
     waiting_.reset();
@@ -207,11 +207,12 @@ class Score {
     if (held && !heldInto(*held->keys, *held->velocities, *held->into, piece_->cells)) return false;
     if (!piece_->planner.lay(piece_->cells)) return error_ = piece_->planner.error(), false;
     voices_ = piece_->planner.heardVoices();
-    // (every key a cue can move, known before the first cue: the stage reads this list on the other core)
+    // (every key a cue can move, known before the first cue: the stage reads this list on the other core; a voice's
+    // own and what it takes from the instruments it plays through, instruments.h)
     for (const std::string& v : voices_)
       for (const Cell& c : cells)
         if (c.name == v)
-          for (const auto& [key, pc] : c.paramCells)
+          for (const auto& [key, pc] : instruments::asPlayed(cells, c).paramCells)
             if (std::find(keys_.begin(), keys_.end(), key) == keys_.end()) keys_.push_back(key);
     return true;
   }
@@ -293,6 +294,8 @@ class Score {
   // Notes laid so far; notes dropped (a voice not played, more moving parameters than a cue holds).
   size_t laid() const { return laid_; }
   size_t dropped() const { return dropped_; }
+  // Of those, notes moving a parameter no key was known for when it began (a slip of the score's, never meant).
+  size_t unkeyed() const { return unkeyed_; }
   // The first form a window met that the planner doesn't lay (its notes there left out); empty where none.
   const std::string& unlaid() const { return piece_ ? piece_->planner.unlaid() : error_; }
   // The first frame no window covers yet.
@@ -312,7 +315,7 @@ class Score {
     auto v = std::find(voices_.begin(), voices_.end(), n.voice);
     size_t points = 0;
     for (const plan::PointParam& m : n.moves) {
-      if (std::find(keys_.begin(), keys_.end(), m.key) == keys_.end()) return ++dropped_, false;
+      if (std::find(keys_.begin(), keys_.end(), m.key) == keys_.end()) return ++dropped_, ++unkeyed_, false;
       points += m.points.size();
     }
     if (n.params.size() > MOST_PARAMS || n.midi.size() > MOST_SENDS || n.bends.size() > 0xffff || n.levels.size() > 0xffff || points > 0xffff) return ++dropped_, false;
@@ -348,7 +351,7 @@ class Score {
     c->params = 0;
     for (const plan::EnvParam& p : n.params) {
       auto k = std::find(keys_.begin(), keys_.end(), p.key);
-      if (k == keys_.end()) return ++dropped_, false;
+      if (k == keys_.end()) return ++dropped_, ++unkeyed_, false;
       c->body.param[c->params++] = {static_cast<uint8_t>(k - keys_.begin()), p.from, p.peak, {p.env.attack, p.env.decay, p.env.sustain, p.env.release}};
     }
     return true;
@@ -455,7 +458,7 @@ class Score {
   long next_ = 0;  // the next window to lay
   std::vector<Cue> pending_;
   std::vector<std::string> voices_, keys_;
-  size_t laid_ = 0, dropped_ = 0;
+  size_t laid_ = 0, dropped_ = 0, unkeyed_ = 0;
   std::string error_;
 };
 
