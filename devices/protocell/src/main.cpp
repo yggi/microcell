@@ -39,6 +39,7 @@
 #include "loader.h"
 #include "sensing.h"
 #include "slots.h"
+#include "usb_watch.h"
 #include "ways.h"
 
 using namespace protocell;
@@ -435,6 +436,24 @@ static void queueSysEx(void*, const uint8_t* d, size_t n, uint8_t cable) {
 static mc::out::Ws2812<1> led;
 static const uint8_t* volatile ledHeld = nullptr;  // the hardware test's colour
 
+// The computer's hold on the USB device (usb_watch.h): each loss and return logged, and offered anew where it should be.
+static UsbWatch usbWatch;
+
+static void serviceUsb(uint32_t nowMs) {
+  bool touched = false;
+  for (const sensing::Pin& p : sensing::pins) touched |= p.open;
+  const bool mounted = tud_mounted();
+  switch (usbWatch.step(mounted && !tud_suspended(), touched, nowMs)) {
+    case UsbWatch::LOST:
+      mc::logPrintf("usb: the computer %s, %s", mounted ? "went silent" : "reset the port", usbWatch.byTouch ? "while the pins were touched" : "nobody touching");
+      break;
+    case UsbWatch::BACK: mc::logPrintf("usb: back after %lu ms, offered anew %d times", static_cast<unsigned long>(usbWatch.awayMs), usbWatch.tried); break;
+    case UsbWatch::DETACH: tud_disconnect(); break;
+    case UsbWatch::ATTACH: tud_connect(); break;
+    default: break;
+  }
+}
+
 static void serviceLed(uint32_t nowMs) {
   static uint32_t shown = UINT32_MAX, lastMs = 0;
   if (nowMs - lastMs < 20) return;
@@ -792,6 +811,10 @@ static void addCommands() {
     ways::measure(console);  // (the loop lets go of the pins as it goes on)
   });
   console.add("scan", "on|off", "reads the free pins while a probe runs, for their cost", [](const mc::rt::Console::Args& a) { scanning = a.is(1, "on"); });
+  console.add("usb", "", "how often the computer let go of the USB connection", [](const mc::rt::Console::Args&) {
+    console.printf("usb: lost %lu times since the start, %lu of them while the pins were touched; the last for %lu ms (log)",
+                   static_cast<unsigned long>(usbWatch.losses), static_cast<unsigned long>(usbWatch.touchLosses), static_cast<unsigned long>(usbWatch.awayMs));
+  });
   console.add("log", "", "what the firmware logged since the start", [](const mc::rt::Console::Args&) {
     String s;
     mc::log.dumpTo(s);
@@ -948,6 +971,7 @@ void loop() {
     saveState();  // (a flash write stops both cores for its length: not while something is measured)
   }
   serviceButton(now, button.update(now));
+  serviceUsb(now);
   serviceLed(now);
   delay(1);
 }
