@@ -1,7 +1,7 @@
 #pragma once
 // What the free pins play: each a note (its strike the velocity, its pressure polyphonic aftertouch) or a controller (how
 // near, how firm), from its touch signal (lib microcell/sig/sense.h). CC 70 to 77 are the instrument's knobs, 7 the
-// volume, as from a host. Pure; sensing.h reads the pins.
+// volume, as from a host. While a kit is loaded a pin's note is one of its drums (drumNote). Pure; sensing.h reads the pins.
 #include <microcell/midi.h>
 #include <microcell/sig/sense.h>
 
@@ -14,6 +14,10 @@ namespace protocell::pins {
 struct Setup {
   uint8_t plays = PLAYS_OFF, number = 0;
 };
+
+// The note of a kit's `drum`th drum (from 1), of the `count` it answers to; round again past its last, so every pin
+// sounds on a small kit. -1: it has none.
+inline int drumNote(int drum, const uint8_t* notes, int count) { return count > 0 && drum > 0 ? notes[(drum - 1) % count] : -1; }
 
 class Player {
 public:

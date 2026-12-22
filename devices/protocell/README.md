@@ -5,7 +5,7 @@ The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX
 
 It has no Wi-Fi: the radio's tasks and interrupts would be in every measurement.
 
-The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)); switching instruments failed there, and its fix has yet to run. So has the playing of the pins, whose touch counts were measured there; reading them by charge time and resistance has only been calculated.
+The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Charge time felt a touch there too; resistance has only read an open pin so far, and what a pin plays on a kit has yet to run.
 
 ## Wiring
 
@@ -88,7 +88,8 @@ It prints what each way felt, keeps the clearest, and takes that touch as a full
 A new thing wired to a pin wants a new `learn`. Without one, touch counts from a tenth above their rest.
 
 What a pin plays is a note, its strike the velocity and its pressure aftertouch (to the computer: no engine here reads it), or a controller, which follows how near and how firm. CC 70 to 77 are the instrument's knobs, 7 the volume.
-`pin 9 cc 70 resistance` sets all three on the console, `pin` alone lists every pin with its reading; the same are controls for a host (`pin9.plays`, `.number`, `.way`, and `pins.learn`).
+While a kit is loaded, a pin's note is one of its drums instead: pin 7 the first, pin 8 the second and so on, round again past the last (`pin 9 drum 1` changes one). The computer is still sent the pin's own note.
+`pin 9 cc 70 resistance` sets all three on the console, `pin` alone lists every pin with its reading; the same are controls for a host (`pin9.plays`, `.number`, `.drum`, `.way`, and `pins.learn`).
 `pins.to` sends them to the engine, over USB, or both. All of it is kept over a restart.
 
 While a probe or the hardware test runs, the pins play nothing.

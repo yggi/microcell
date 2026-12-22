@@ -47,4 +47,4 @@ As little as a sound device can be: one core renders, the other serves MIDI and 
 
 Eight of cells' seed instruments are built in and play from USB MIDI, their knobs on CCs, and a probe says how many notes each leaves room for. Programs 8 to 127 are slots: an instrument sent from cell-universe is kept there and plays without the computer. The seven free pins are keys or controllers: touch a pin, or wire foil, a lamp or a pressure sensor to it, and it learns how to read it.
 
-Its sound path, serial loop, instruments and touch counts have passed on hardware; playing the pins has so far run on the computer alone.
+Its sound path, serial loop, instruments and touch pins have run on hardware.

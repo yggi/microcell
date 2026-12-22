@@ -21,7 +21,7 @@ static constexpr int REST_ROUNDS = 2, TOUCH_ROUNDS = 3, READS = 10;  // rounds o
 
 // What a pin is asked to be. `way`, `full` and `falls` are the learned, or the way's own to start from.
 struct Pin {
-  std::atomic<uint8_t> way{0}, plays{PLAYS_OFF}, number{0};
+  std::atomic<uint8_t> way{0}, plays{PLAYS_OFF}, number{0}, drum{1};
   std::atomic<float> full{0};
   std::atomic<bool> falls{false};
   std::atomic<float> reading{0}, amount{0};  // as last read: counts, microseconds or ohms; 0 to 1
@@ -43,7 +43,7 @@ inline std::atomic<bool> learned{false};             // something was: to be kep
 enum Phase : uint8_t { NONE, HANDS_OFF, TOUCH_IT };  // what the LED asks for meanwhile
 inline std::atomic<uint8_t> phase{NONE};
 
-inline QueueHandle_t out = nullptr;  // MidiMsg, for the midi task
+inline QueueHandle_t out = nullptr;  // MidiMsg, for the midi task: its `port` the pin's place
 inline std::atomic<uint32_t> lost{0};
 inline TaskHandle_t task = nullptr;
 
@@ -54,11 +54,15 @@ inline mc::sig::TouchSignal signal[board::PAD_COUNT];
 inline pins::Player player[board::PAD_COUNT];
 inline mc::sig::Sensing used[board::PAD_COUNT];
 
-inline void send(const mc::MidiMsg& m) {
-  if (xQueueSend(out, &m, 0) != pdTRUE) ++lost;
+// Pin i's messages
+inline auto send(int i) {
+  return [i](mc::MidiMsg m) {
+    m.port = static_cast<uint8_t>(i);
+    if (xQueueSend(out, &m, 0) != pdTRUE) ++lost;
+  };
 }
 inline void letGo() {
-  for (pins::Player& p : player) p.letGo(send);
+  for (int i = 0; i < board::PAD_COUNT; ++i) player[i].letGo(send(i));
 }
 
 // Pin i read the way it is set to, its rest measured anew
@@ -92,7 +96,7 @@ inline void readAll(bool play) {
     if (!play) continue;
     pins::Setup set;
     set.plays = pins[i].plays, set.number = pins[i].number;
-    player[i].update(signal[i], events, set, now, send);
+    player[i].update(signal[i], events, set, now, send(i));
   }
 }
 

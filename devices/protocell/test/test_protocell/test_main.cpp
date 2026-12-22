@@ -272,6 +272,30 @@ void test_a_pin_as_a_controller_and_changed_while_held() {
   TEST_ASSERT_TRUE(f.sent.back().isNoteOff() && f.sent.back().data1 == 60);
 }
 
+// On each kit it carries, every pin as it comes sounds a drum, and together they reach them all
+void test_every_pin_plays_a_drum_of_a_kit() {
+  int kits = 0;
+  for (int k = 0; k < instruments::COUNT; ++k) {
+    mc::cells::Instrument in;
+    TEST_ASSERT_TRUE(in.begin(instruments::BYTECODE[k].data, instruments::BYTECODE[k].size, 48000));
+    if (!in.kit()) continue;
+    ++kits;
+    uint8_t notes[mc::cells::Instrument::VOICES];
+    for (int v = 0; v < in.voices(); ++v) notes[v] = static_cast<uint8_t>(in.kitNote(v));
+    int reached = 0;
+    for (int i = 0; i < board::PAD_COUNT; ++i) {
+      const int at = table.indexOfNrpn(static_cast<uint16_t>(N_DRUM + i));
+      const int note = protocell::pins::drumNote(static_cast<int>(table.at(static_cast<uint16_t>(at)).def), notes, in.voices());
+      mc::cells::Instrument::Key key;
+      TEST_ASSERT_TRUE(note >= 0 && in.press(note, 1, &key));
+      reached += i < in.voices() && note == notes[i];
+    }
+    TEST_ASSERT_EQUAL_INT(in.voices(), reached);
+  }
+  TEST_ASSERT_EQUAL_INT(2, kits);
+  TEST_ASSERT_EQUAL_INT(-1, protocell::pins::drumNote(1, nullptr, 0));
+}
+
 void test_the_pins_controls_come_three_a_pin() {
   for (uint8_t i = 0; i < board::PAD_COUNT; ++i) {
     const std::string pin = "pin" + std::to_string(board::PADS[i]);
@@ -281,6 +305,11 @@ void test_the_pins_controls_come_three_a_pin() {
       TEST_ASSERT_TRUE(at >= 0);
       TEST_ASSERT_EQUAL_STRING((pin + IDS[k]).c_str(), table.at(static_cast<uint16_t>(at)).id);
     }
+  }
+  for (uint8_t i = 0; i < board::PAD_COUNT; ++i) {
+    const int at = table.indexOfNrpn(static_cast<uint16_t>(N_DRUM + i));
+    TEST_ASSERT_TRUE(at >= 0);
+    TEST_ASSERT_EQUAL_STRING(("pin" + std::to_string(board::PADS[i]) + ".drum").c_str(), table.at(static_cast<uint16_t>(at)).id);
   }
   TEST_ASSERT_EQUAL_INT(mc::sig::WAYS, static_cast<int>(sizeof(PIN_WAYS) / sizeof(PIN_WAYS[0])));
 }
@@ -304,6 +333,7 @@ int main() {
   RUN_TEST(test_memory_verdicts);
   RUN_TEST(test_every_touch_of_the_boards_runs_is_a_note);
   RUN_TEST(test_a_pin_as_a_controller_and_changed_while_held);
+  RUN_TEST(test_every_pin_plays_a_drum_of_a_kit);
   RUN_TEST(test_the_pins_controls_come_three_a_pin);
   return UNITY_END();
 }

@@ -114,6 +114,7 @@ public:
           const sensing::Pin& pin = sensing::pins[p / 3];
           return p % 3 == 0 ? pin.plays : p % 3 == 1 ? pin.number : pin.way;
         }
+        if (const int d = drumOf(controlTable.at(i)); d >= 0) return sensing::pins[d].drum;
         return isKnob(controlTable.at(i)) ? audio::cells.knob(controlTable.at(i).nrpn - N_KNOB) : 0;
     }
   }
@@ -148,6 +149,10 @@ public:
           else pin.setWay(n);
           break;
         }
+        if (const int d = drumOf(c); d >= 0) {
+          sensing::pins[d].drum = static_cast<uint8_t>(v);
+          break;
+        }
         return;
     }
     if (c.flags & mc::CTL_PERSIST) dirtyAtMs = millis() | 1;
@@ -173,6 +178,7 @@ private:
   static bool isKnob(const mc::Control& c) { return c.nrpn >= N_KNOB && c.nrpn < N_KNOB + KNOBS; }
   // A free pin's control: three times the pin's place, and which of its three; else -1
   static int pinOf(const mc::Control& c) { return c.nrpn >= N_PIN && c.nrpn < N_PIN + 3 * board::PAD_COUNT ? c.nrpn - N_PIN : -1; }
+  static int drumOf(const mc::Control& c) { return c.nrpn >= N_DRUM && c.nrpn < N_DRUM + board::PAD_COUNT ? c.nrpn - N_DRUM : -1; }
   static uint8_t management();
   static void setManagement(uint8_t ch);
 };
@@ -184,40 +190,37 @@ void Host::setManagement(uint8_t ch) { protocol.setManagementChannel(ch); }
 
 static void setControl(uint16_t nrpn, float v) { host.set(static_cast<uint16_t>(controlTable.indexOfNrpn(nrpn)), v); }
 
-// ---- NVS: every kept control's value in table order, under a hash of the table's ids -----------------------------
-struct SavedState {
-  uint32_t key;
-  float v[CONTROL_COUNT];
+// ---- NVS: every kept control's value beside its NRPN, which never changes: a control added since has its default -----
+struct KeptValue {
+  uint32_t nrpn;
+  float v;
 };
 
-static uint32_t tableKey() {
-  uint32_t h = 2166136261u;
-  for (uint16_t i = 0; i < controlTable.size(); ++i) {
-    for (const char* p = controlTable.at(i).id; *p; ++p) h = (h ^ static_cast<uint8_t>(*p)) * 16777619u;
-    h = (h ^ 0xFF) * 16777619u;
-  }
-  return h;
-}
-
 static void saveState() {
-  SavedState s;
-  s.key = tableKey();
-  for (uint16_t i = 0; i < CONTROL_COUNT; ++i) s.v[i] = host.get(i);
-  store.putBytes("state", &s, sizeof(s));
+  KeptValue s[CONTROL_COUNT];
+  size_t n = 0;
+  for (uint16_t i = 0; i < CONTROL_COUNT; ++i)
+    if (controlTable.at(i).flags & mc::CTL_PERSIST) s[n++] = {controlTable.at(i).nrpn, host.get(i)};
+  store.putBytes("kept", s, n * sizeof(KeptValue));
   sensing::Kept k[board::PAD_COUNT];
   sensing::keep(k);
   store.putBytes("pins", k, sizeof(k));
 }
 
 static void loadState() {
-  SavedState s;
-  const bool saved = store.getBytes("state", &s, sizeof(s)) && s.key == tableKey();
-  for (uint16_t i = 0; i < CONTROL_COUNT; ++i) {
-    const mc::Control& c = controlTable.at(i);
-    if (c.flags & mc::CTL_PERSIST) host.set(i, saved ? s.v[i] : c.def);
+  for (uint16_t i = 0; i < CONTROL_COUNT; ++i)
+    if (controlTable.at(i).flags & mc::CTL_PERSIST) host.set(i, controlTable.at(i).def);
+  std::vector<KeptValue> s;
+  store.readSession([&](Preferences& p) {
+    s.resize(p.getBytesLength("kept") / sizeof(KeptValue));
+    if (!s.empty()) p.getBytes("kept", s.data(), s.size() * sizeof(KeptValue));
+  });
+  for (const KeptValue& k : s) {
+    const int i = controlTable.indexOfNrpn(static_cast<uint16_t>(k.nrpn));
+    if (i >= 0 && controlTable.at(static_cast<uint16_t>(i)).flags & mc::CTL_PERSIST) host.set(static_cast<uint16_t>(i), k.v);
   }
   sensing::Kept k[board::PAD_COUNT];
-  if (saved && store.getBytes("pins", k, sizeof(k))) sensing::restore(k);
+  if (store.getBytes("pins", k, sizeof(k))) sensing::restore(k);
   dirtyAtMs = 0;
 }
 
@@ -255,11 +258,30 @@ static void handleUsb(const mc::MidiMsg& m) {
   perform(m);
 }
 
-// What the pins play, to the engine, the computer or both. A note ends where it began, whatever was chosen since.
-static void handlePin(const mc::MidiMsg& m) {
+// The note a pin plays on the engine: its own, or its drum of the kit that is loaded
+static uint8_t engineNote(int pin, uint8_t own) {
+  if (engineNow() != SLOT_CELLS || loader::busy || !loader::loaded.kit) return own;
+  const int n = pins::drumNote(sensing::pins[pin].drum, loader::loaded.notes, loader::loaded.noteCount);
+  return n < 0 ? own : static_cast<uint8_t>(n);
+}
+
+// What the pins play, to the engine, the computer or both. A note ends where it began, whatever was chosen since. The
+// computer is sent a pin's own note, also while a kit is loaded here.
+static void handlePin(mc::MidiMsg m) {
+  static int playing[board::PAD_COUNT] = {-1, -1, -1, -1, -1, -1, -1};  // each pin's note on the engine
+  static_assert(board::PAD_COUNT == 7, "a note for every pin");
+  const int pin = m.port;
+  m.port = 0;
   const uint8_t to = pinsTo;
-  const bool aftertouch = m.type() == 0xA0;  // (no engine here reads it)
-  if ((to != TO_USB || m.isNoteOff()) && !aftertouch) perform(m);
+  if (m.isNoteOff()) {
+    if (playing[pin] >= 0) perform(mc::MidiMsg::noteOff(1, static_cast<uint8_t>(playing[pin])));
+    playing[pin] = -1;
+  } else if (to != TO_USB && m.isNoteOn()) {
+    playing[pin] = engineNote(pin, m.data1);
+    perform(mc::MidiMsg::noteOn(1, static_cast<uint8_t>(playing[pin]), m.data2));
+  } else if (to != TO_USB && m.isCc()) {
+    perform(m);  // (aftertouch no engine here reads)
+  }
   static bool there[128] = {};  // notes the computer was sent
   if (m.isNoteOff() ? !there[m.data1] : to == TO_ENGINE) return;
   if (m.isNoteOn() || m.isNoteOff()) there[m.data1] = m.isNoteOn();
@@ -535,7 +557,7 @@ static void addCommands() {
         if (GAIN_DB[g] == v) setControl(N_GAIN, g);
     console.printf("gain %d dB, no sample above %.1f dB of full scale", GAIN_DB[gain], 20.0 * log10f(ceilingFor(static_cast<Gain>(gain.load()))));
   });
-  console.add("pin", "[7-13 [off|note|cc N] [touch|charge|resistance]]", "what the free pins play and how each is read", [](const mc::rt::Console::Args& a) {
+  console.add("pin", "[7-13 [off|note N|cc N] [drum N] [touch|charge|resistance]]", "what the free pins play and how each is read", [](const mc::rt::Console::Args& a) {
     long p = 0;
     const int i = pinArg(a, p);
     if (a.count > 1 && i < 0) return;
@@ -549,13 +571,14 @@ static void addCommands() {
       if (a.is(k, "off")) setControl(at, PLAYS_OFF);
       else if (way >= 0) setControl(static_cast<uint16_t>(at + 2), static_cast<float>(way));
       else if ((note || cc) && a.num(k + 1, n) && n >= 0 && n <= 127) setControl(static_cast<uint16_t>(at + 1), static_cast<float>(n)), setControl(at, note ? PLAYS_NOTE : PLAYS_CC), ++k;
-      else return console.printf("pin %ld takes off, note N, cc N, touch, charge or resistance", p);
+      else if (a.is(k, "drum") && a.num(k + 1, n) && n >= 1 && n <= DRUMS) setControl(static_cast<uint16_t>(N_DRUM + i), static_cast<float>(n)), ++k;
+      else return console.printf("pin %ld takes off, note N, cc N, drum N, touch, charge or resistance", p);
     }
     if (a.count > 2) delay(100);  // (read anew)
     for (int k = 0; k < board::PAD_COUNT; ++k) {
       if (i >= 0 && k != i) continue;
       const sensing::Pin& pin = sensing::pins[k];
-      console.printf("pin %-2u %s %u, by %s: %.4g %s, %.0f%%", board::PADS[k], PIN_PLAYS[pin.plays], pin.number.load(), PIN_WAYS[pin.way],
+      console.printf("pin %-2u %s %u, on a kit drum %u, by %s: %.4g %s, %.0f%%", board::PADS[k], PIN_PLAYS[pin.plays], pin.number.load(), pin.drum.load(), PIN_WAYS[pin.way],
                      static_cast<double>(pin.reading), sensing::detail::UNITS[pin.way], static_cast<double>(pin.amount * 100));
     }
   });
