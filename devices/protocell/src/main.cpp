@@ -32,6 +32,7 @@
 #include "audio.h"
 #include "board.h"
 #include "channels.h"
+#include "clock.h"
 #include "controls.h"
 #include "hardware_test.h"
 #include "held.h"
@@ -118,6 +119,10 @@ public:
       case N_VOLUME: return volume;
       case N_GAIN: return gain;
       case N_ENGINE: return engine;
+      case N_BPM: return clock::bpm;
+      case N_PLAY: return clock::playing;
+      case N_CLOCK_SOURCE: return clock::source;
+      case N_CLICK: return clock::click;
       case N_MGMT_CHANNEL: return management();
       case N_INSTRUMENT: return channels.program(1);
       case N_KEYS: return keysAtOnce;
@@ -145,6 +150,15 @@ public:
       case N_VOLUME: volume = v; break;
       case N_GAIN: gain = static_cast<uint8_t>(v); break;
       case N_ENGINE: engine = static_cast<uint8_t>(v); break;
+      case N_BPM: clock::bpm = v; break;
+      case N_PLAY:
+        if (clock::source == CLOCK_OWN) clock::playing = v >= 0.5f;  // (a computer's clock is started and stopped there)
+        break;
+      case N_CLOCK_SOURCE:
+        if (clock::source != static_cast<uint8_t>(v)) clock::playing = false;
+        clock::source = static_cast<uint8_t>(v);
+        break;
+      case N_CLICK: clock::click = v >= 0.5f; break;
       case N_INSTRUMENT:
         if (!slots::holds(static_cast<int>(v))) return;  // (an empty slot: what plays stays)
         channels.set(1, static_cast<uint8_t>(v));
@@ -335,7 +349,8 @@ static void perform(const mc::MidiMsg& m) {
 }
 
 static void handleUsb(const mc::MidiMsg& m) {
-  if (m.isRealtime() || protocol.handle(m) || m.port == CONFIG_CABLE) return;
+  if (m.isRealtime()) return m.port == CONFIG_CABLE ? void() : clock::heard(m.status);
+  if (protocol.handle(m) || m.port == CONFIG_CABLE) return;
   perform(m);
 }
 
@@ -393,6 +408,7 @@ static void midiTask(void*) {
       else m.port = 0, handleRouted(m);
     }
     usbMidi.drain([](const mc::MidiMsg& in) { handleUsb(in); });
+    clock::service(ports[audio::STAGE_OWN]);
   }
 }
 
@@ -690,6 +706,25 @@ static void addCommands() {
     a.num(1, ms);
     delay(static_cast<uint32_t>(ms < 0 ? 0 : ms > 10000 ? 10000 : ms));
   });
+  console.add("clock", "[start|stop] [own|usb] [40-240] [click on|off]", "the clock: its own tempo, or the computer's", [](const mc::rt::Console::Args& a) {
+    for (int k = 1; k < a.count; ++k) {
+      long n;
+      if (a.is(k, "own") || a.is(k, "usb")) setControl(N_CLOCK_SOURCE, a.is(k, "usb") ? CLOCK_USB : CLOCK_OWN);
+      else if (a.is(k, "start") || a.is(k, "stop")) setControl(N_PLAY, a.is(k, "start"));
+      else if (a.is(k, "click")) setControl(N_CLICK, a.is(++k, "on"));
+      else if (a.num(k, n) && n >= 40 && n <= 240) setControl(N_BPM, static_cast<float>(n));
+      else return console.printf("clock takes start, stop, own, usb, a tempo from 40 to 240, click on, click off");
+    }
+    delay(20);  // (taken up)
+    const clock::Figures f = clock::take();
+    const auto ms = [](double frames) { return frames * 1000 / audio::RATE; };
+    const bool usb = clock::source == CLOCK_USB;
+    console.printf("clock %s, %s, %.2f bpm, beat %lu, click %s", usb ? "from USB" : "its own", f.running ? "running" : "stopped", f.tempo,
+                   static_cast<unsigned long>(f.position / mc::engine::Beat::PER_BEAT), clock::click ? "on" : "off");
+    if (f.ticks) console.printf("  %lu ticks since the last look, each told %.1f ms ahead or more", static_cast<unsigned long>(f.ticks), ms(f.least));
+    if (usb && !f.wander.ticks) console.printf("  no clock from the computer to speak of yet");
+    else if (usb) console.printf("  the computer's ticks come %.2f ms off its beat on average, %.2f at worst, of %lu", ms(f.wander.mean), ms(f.wander.worst), static_cast<unsigned long>(f.wander.ticks));
+  });
   console.add("volume", "[0-100]", "the volume, in percent", [](const mc::rt::Console::Args& a) {
     long v;
     if (a.num(1, v)) setControl(N_VOLUME, v / 100.0f);
@@ -859,6 +894,7 @@ void setup() {
   };
   protocol.addExtension(&slots::library);
   if (!sensing::begin(console)) mc::logPrintf("pins: no memory to read them");
+  clock::begin();
   xTaskCreatePinnedToCore(midiTask, "midi", 4096, nullptr, 10, &midiHandle, 0);
 
   addCommands();

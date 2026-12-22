@@ -39,6 +39,13 @@ public:
   }
   bool isActive(uint32_t, uint32_t) const override { return active; }
 
+  // A message for a frame of its own (beat.h), instead of the soonest. The queue is read in order: what is sent after it
+  // for an earlier frame waits for it.
+  bool put(const MidiMsg& m, uint32_t frame) {
+    if (queue.push(Event{frame, m})) return true;
+    return ++dropped_, false;
+  }
+
   // Messages lost to a full queue.
   uint32_t dropped() const { return dropped_; }
 

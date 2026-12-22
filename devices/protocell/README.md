@@ -86,6 +86,17 @@ A program change on a channel gives that channel an instrument of its own; its k
 The knob controls are channel 1's; another's knobs are turned by CC 70 to 77 on its channel. The control protocol's `playing` answer is of the channel asked about.
 On the board four instruments with 6 keys between them take 77 % of the core; 12 keys break up ([the run](runs/2026-12-22-ways.md)). `probe parts` plays a bass, a pad, a lead and a kit together and says so, without the limit of `keys`.
 
+## The clock
+
+It keeps a tempo, 24 ticks a beat, each at an exact frame of the sound. Nothing but its click plays by it yet: it is there for the step sequencer.
+
+- `clock start`, `clock stop`, `clock 96`: its own tempo, 40 to 240 beats a minute.
+- `clock usb` follows the MIDI clock a computer sends on the **protocell** port, with its start, stop and continue; `clock own` goes back. A computer's ticks arrive unevenly, so each is weighed against the line through those before it, and its next one is played from that line, before it is heard. Where the computer falls silent, so does this. The song position isn't read.
+- `clock click on` plays each beat on the sine, a fourth one higher.
+- `clock` alone says the tempo, how far ahead each tick was told, and how unevenly the computer's come.
+
+For a host they are controls (`clock.bpm`, `.play`, `.source`, `.click`); the tempo and the source are kept over a restart.
+
 ## The free pins
 
 Pins 7 to 13 play what is wired to them, nothing added: at first the notes C4, D4, E4, G4, A4, C5 and D5.
@@ -130,7 +141,7 @@ While a probe or the hardware test runs, the pins play nothing.
 
 ## The hardware test
 
-`test` runs every check, `test NAME` one, `test list` says what they are, `test stop` ends it. It takes under two minutes, a line a check: `pass`, `FAIL`, or `yours` where only you can say.
+`test` runs every check, `test NAME` one, `test list` says what they are, `test stop` ends it. It takes a little over two minutes, a line a check: `pass`, `FAIL`, or `yours` where only you can say.
 
 | Check | What it does |
 | --- | --- |
@@ -142,6 +153,8 @@ While a probe or the hardware test runs, the pins play nothing.
 | `loop` | 64 MIDI messages out of 5 and into 6, each timed |
 | `led` | red, green, blue: yours |
 | `steady` | a minute of eight voices, the chord changed every half second: no late block, no underrun, no message late or lost, and as many blocks as 48 kHz makes |
+| `clock` | ten seconds of its own clock at 137 beats a minute, clicking under a chord: no tick missing, each told a block ahead of its frame at least |
+| `plan` | cells' step sequencer planned for eight seconds as it would play, the chord held changed eight times: four of them fit in one window of 43 ms, at worst. It isn't heard; this says how it can be built in |
 | `touch` | pins 7 to 13 at rest, then touched: their raw counts and how far they rise |
 
 ## Measuring
@@ -172,10 +185,12 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/loader.h` | an instrument built on core 0 by a task made once, its memory placed, handed to the cells engine |
 | `src/slots.h` | the slots: their files, and what a host asks of them (the library's `cells/library.h`) |
 | `src/sensing.h` | the free pins read all three ways, their contacts and ranges found, on a task of its own |
+| `src/clock.h` | the clock (the library's `engine/beat.h`), its click and what it measured |
+| `src/planning.h` | the `plan` check's sequencer |
 | `src/held.h` | the notes held, and a note's colour on the LED; pure |
 | `src/pins.h` | what a pin's touch plays, here and on a computer; pure |
 | `src/ways.h` | the console's `ways` |
-| `src/instruments.h` | the built-in instruments' bytecode, generated |
+| `src/instruments.h` | the built-in instruments' bytecode, and the `plan` check's sequencer's, generated |
 | `src/checks.h`, `src/hardware_test.h` | the checks' verdicts (pure), and the measuring |
 | `src/main.cpp` | the tasks, MIDI, the console, the LED, the button |
 

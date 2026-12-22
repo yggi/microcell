@@ -20,7 +20,8 @@ using mc::CTL_PERSIST;
 using mc::CtlType;
 
 enum Nrpn : uint16_t {
-  N_VOLUME = 0x001, N_GAIN = 0x002, N_ENGINE = 0x003, N_MGMT_CHANNEL = 0x020, N_PANIC = 0x030,
+  N_VOLUME = 0x001, N_GAIN = 0x002, N_ENGINE = 0x003,
+  N_BPM = 0x010, N_PLAY = 0x011, N_CLOCK_SOURCE = 0x012, N_CLICK = 0x013, N_MGMT_CHANNEL = 0x020, N_PANIC = 0x030,
   N_PINS_PRESSURE = 0x03C, N_PINS_CHANNEL = 0x03D, N_PINS_TO = 0x03E, N_PINS_LEARN = 0x03F,
   N_PIN = 0x040,  // three a pin, 7 to 13: what it plays, its number, how it is read
   N_DRUM = 0x058,  // one a pin: which of a kit's drums it plays
@@ -45,6 +46,8 @@ static constexpr uint8_t SLOT_FIRST = instruments::COUNT, PROGRAM_LAST = 127;
 
 static const char* const GAINS[] = {"3 dB", "9 dB", "12 dB"};
 static const char* const ENGINES[] = {"Cells", "Sine"};
+enum ClockSource : uint8_t { CLOCK_OWN = 0, CLOCK_USB };
+static const char* const CLOCK_SOURCES[] = {"Own", "USB"};
 // The free pins: what each plays, how it is read (lib microcell/sig/sense.h Way, in its order, or found by the pin
 // itself), where it goes, and what the computer is sent of a key's pressure
 enum PinPlays : uint8_t { PLAYS_OFF = 0, PLAYS_NOTE, PLAYS_CC };
@@ -68,6 +71,10 @@ static const mc::Control CONTROLS[] = {
   {"play.engine", "Engine", "Play", DEVICE, CtlType::Enum, 0, SLOTS - 1, SLOT_CELLS, N_ENGINE, CTL_NO_CC, CTL_PERSIST, ENGINES, SLOTS, ""},
   {"midi.management_channel", "Management channel", "MIDI", DEVICE, CtlType::Enum, 0, 16, 0, N_MGMT_CHANNEL, CTL_NO_CC, CTL_PERSIST, MGMT_CHANNELS, 17, ""},
   {"play.panic", "All sound off", "Play", DEVICE, CtlType::Trigger, 0, 1, 0, N_PANIC, CTL_NO_CC, 0, nullptr, 0, ""},
+  {"clock.bpm", "Tempo", "Clock", DEVICE, CtlType::Int, 40, 240, 120, N_BPM, CTL_NO_CC, CTL_PERSIST, nullptr, 0, "bpm"},
+  {"clock.play", "Play", "Clock", DEVICE, CtlType::Bool, 0, 1, 0, N_PLAY, CTL_NO_CC, 0, nullptr, 0, ""},
+  {"clock.source", "Clock from", "Clock", DEVICE, CtlType::Enum, 0, 1, CLOCK_OWN, N_CLOCK_SOURCE, CTL_NO_CC, CTL_PERSIST, CLOCK_SOURCES, 2, ""},
+  {"clock.click", "Click", "Clock", DEVICE, CtlType::Bool, 0, 1, 0, N_CLICK, CTL_NO_CC, 0, nullptr, 0, ""},
   {"pins.to", "Pins play", "Pins", DEVICE, CtlType::Enum, 0, 2, TO_ENGINE, N_PINS_TO, CTL_NO_CC, CTL_PERSIST, PINS_TO, 3, ""},
   {"pins.channel", "Channel", "Pins", DEVICE, CtlType::Int, 1, 16, 1, N_PINS_CHANNEL, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"pins.pressure", "USB pressure", "Pins", DEVICE, CtlType::Enum, 0, 2, PRESSURE_KEY, N_PINS_PRESSURE, CTL_NO_CC, CTL_PERSIST, PINS_PRESSURE, 3, ""},

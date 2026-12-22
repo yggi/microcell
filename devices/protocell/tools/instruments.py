@@ -16,6 +16,9 @@ for i in IDS:
     b = base64.b64decode(json.load(open(f"{folder}/{i}.json"))["bytecode"])
     rows = [", ".join(f"0x{x:02x}" for x in b[k:k + 16]) for k in range(0, len(b), 16)]
     print(f"inline constexpr uint8_t {i.upper()}[] = {{\n    " + ",\n    ".join(rows) + "};")
+print("\n// Not a program: cells' seed Sequencer, a processor over the keys held, for its cost (planning.h)")
+b = base64.b64decode(json.load(open(f"{folder}/processor-sequencer.json"))["bytecode"])
+print("inline constexpr uint8_t SEQUENCER[] = {\n    " + ",\n    ".join(", ".join(f"0x{x:02x}" for x in b[k:k + 16]) for k in range(0, len(b), 16)) + "};")
 print(f"\ninline constexpr int COUNT = {len(IDS)};")
 print("inline constexpr const char* NAMES[COUNT] = {" + ", ".join(f'"{i}"' for i in IDS) + "};")
 print("struct Bytes {\n  const uint8_t* data;\n  size_t size;\n};")
