@@ -285,6 +285,7 @@ void test_keys_at_random_leave_nothing_hanging() {
       else r.p.noteOff(key);
       if (draw(40) == 0) r.stop(), r.start();
       if (draw(40) == 0) r.p.letGo();
+      if (draw(40) == 0) r.p.follow(draw(2), static_cast<Processor::Take>(draw(3)));
       r.planner = draw(10) > 0;
       r.bpm = 40 + draw(200);
       r.run(48 * (1 + draw(100)));
@@ -297,6 +298,110 @@ void test_keys_at_random_leave_nothing_hanging() {
     r.run(48000 * 3);
     TEST_ASSERT_TRUE(r.down.empty());
   }
+}
+
+// ---- run by key (follow)
+
+namespace {
+// What was played from `at` on, as whole() says a piece over `key` is: from its top there
+void runs(const std::vector<Played>& got, int key, double top, double from, double to) {
+  std::vector<Played> want;
+  for (const Played& w : whole(SEQUENCER, {key}, (to - top) / 48000 + 1))
+    if (top + w.at * 48000 >= from - 1 && top + w.at * 48000 < to) want.push_back(w);
+  size_t k = 0;
+  for (const Played& x : got) {
+    if (x.at < from - 1 || x.at >= to) continue;
+    TEST_ASSERT_TRUE_MESSAGE(k < want.size(), "a note too many");
+    TEST_ASSERT_EQUAL(want[k].key, x.key);
+    TEST_ASSERT_FLOAT_WITHIN(1, top + want[k].at * 48000, x.at);
+    k++;
+  }
+  TEST_ASSERT_EQUAL(want.size(), k);
+  TEST_ASSERT_TRUE(k > 2);
+}
+constexpr double BEAT = 24000, SIXTEENTH = BEAT / 4;
+}  // namespace
+
+// The first key starts it from its first step, on the next sixteenth of a clock that runs; the latest transposes it; the
+// last let go stops it, and the next starts it from the top again
+void test_run_by_key() {
+  Rig r(SEQUENCER);
+  r.p.follow(true, Processor::Take::NextNote);
+  r.start();
+  const double from = r.next;
+  r.run(BEAT * 2.6);
+  r.p.noteOn(60, 100);
+  const double pressed = r.now;
+  r.run(BEAT * 3);
+  TEST_ASSERT_TRUE(r.notes.size() > 4);
+  const double top = r.notes[0].at;
+  TEST_ASSERT_TRUE(top > pressed && top - pressed < SIXTEENTH * 1.5);
+  TEST_ASSERT_FLOAT_WITHIN(1, 0, std::remainder(top - from, SIXTEENTH));
+  const double second = r.now;
+  r.p.noteOn(67, 100);  // (the first still held)
+  r.run(BEAT * 2);
+  runs(r.notes, 60, top, top, second);
+  runs(r.notes, 67, top, second + SIXTEENTH, r.now);
+  const double back = r.now;
+  r.p.noteOff(67);
+  r.run(BEAT * 2);
+  runs(r.notes, 60, top, back + SIXTEENTH, r.now);
+  r.p.noteOff(60);
+  const size_t n = r.notes.size();
+  r.run(BEAT * 1.3);
+  TEST_ASSERT_EQUAL(n, r.notes.size());
+  r.p.noteOn(62, 100);
+  r.run(BEAT * 3);
+  runs(r.notes, 62, r.notes[n].at, r.notes[n].at, r.now);
+  TEST_ASSERT_TRUE(r.ordered);
+  TEST_ASSERT_FALSE(r.strays);
+}
+
+// A new key waits for the bar, or for the sequence to come round, counted from where it was started; nothing is missed
+// or doubled at the change
+void test_a_change_waits_for_the_bar_or_the_loop() {
+  for (const auto when : {Processor::Take::NextBar, Processor::Take::NextLoop})
+    for (const double at : {.4, 3.2, 3.98}) {
+      Rig r(SEQUENCER);
+      r.p.follow(true, when);
+      r.start();
+      r.run(BEAT * 1.3);
+      r.p.noteOn(60, 100);
+      r.run(BEAT);
+      const double top = r.notes[0].at;
+      r.run(top + BEAT * at - r.now);
+      r.p.noteOn(72, 100);
+      r.run(BEAT * 6);
+      runs(r.notes, 60, top, top, top + BEAT * 4 - 1);
+      // (pressed just before it, its first note is a few milliseconds late rather than missed)
+      size_t k = 0;
+      while (k < r.notes.size() && r.notes[k].at < top + BEAT * 4 - 1) k++;
+      TEST_ASSERT_TRUE(r.notes[k].at < top + BEAT * 4 + 480);
+      const size_t first = k;
+      for (const Played& w : whole(SEQUENCER, {72}, 5)) {
+        if (w.at < 2 || top + w.at * 48000 > r.now) continue;
+        TEST_ASSERT_EQUAL(w.key, r.notes[k].key);
+        if (k > first) TEST_ASSERT_FLOAT_WITHIN(1, top + w.at * 48000, r.notes[k].at);
+        k++;
+      }
+      TEST_ASSERT_TRUE(k > first + 5);
+      TEST_ASSERT_EQUAL(r.notes.size(), k);
+      TEST_ASSERT_TRUE(r.ordered);
+      TEST_ASSERT_FALSE(r.strays);
+    }
+}
+
+// A clock that stands is started by the first key, the sequence with it
+void test_by_key_from_a_clock_that_stands() {
+  Rig r(SEQUENCER);
+  r.p.follow(true, Processor::Take::NextLoop);
+  r.p.noteOn(65, 100);
+  r.run(480);
+  TEST_ASSERT_TRUE(r.p.set());
+  r.start();
+  const double from = r.next;
+  r.run(48000 * 4);
+  same(whole(SEQUENCER, {65}, 5), r.notes, from, 120, (r.now + 208 - from) / 48000);
 }
 
 // Another piece in the same place, as when it is changed for one: nothing of the first is left
@@ -383,6 +488,9 @@ int main() {
   RUN_TEST(test_stopped_it_starts_again_from_the_top);
   RUN_TEST(test_a_late_planner_misses_notes_and_catches_up);
   RUN_TEST(test_keys_at_random_leave_nothing_hanging);
+  RUN_TEST(test_run_by_key);
+  RUN_TEST(test_a_change_waits_for_the_bar_or_the_loop);
+  RUN_TEST(test_by_key_from_a_clock_that_stands);
   RUN_TEST(test_one_piece_after_another);
   RUN_TEST(test_a_piece_changed_as_it_plays);
   RUN_TEST(test_what_is_no_processor_is_said);

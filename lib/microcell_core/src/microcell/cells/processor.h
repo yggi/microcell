@@ -12,6 +12,13 @@
 // after the windows laid already: each change of them is a take of its own, laid from the window being played, and the
 // notes of the take before are dropped when the new one's are there.
 //
+// Two ways it may be handed the keys (follow()), whatever the piece is:
+//   which   all of them held, or the latest alone: the piece then runs by key. The first key starts it from its first step,
+//           on the clock's next sixteenth where that runs already, the last let go stops it, and the latest held is what it
+//           is played from: a sequence transposed, as a mono keyboard would.
+//   when    a change of keys is taken up: at the next note, at the next bar (four beats), or once the piece's line of notes
+//           comes round (a bar, where it has no length of its own). Until then the keys before play on.
+//
 // The piece is laid at the 120 beats a minute it is written for and its time read as beats: a quarter note is 24 ticks,
 // whatever the clock's tempo. A piece whose notes last until its keys change (a transposer) isn't played yet: refused.
 #include <algorithm>
@@ -33,7 +40,10 @@ namespace mc::cells {
 class Processor {
 public:
   static constexpr uint32_t RATE = 48000, TICK = RATE / 2 / 24;  // the piece's own frames: a second, and a tick
+  static constexpr uint32_t SIXTEENTH = 6, BAR = 96;             // in ticks
   static constexpr int MOST = 16;                                // keys held, and notes sounding, at once
+
+  enum class Take : uint8_t { NextNote, NextBar, NextLoop };
 
   // ---- the builder's
 
@@ -46,6 +56,8 @@ public:
     if (!b.read(code, size) || !p.parse(b)) return error_ = "it can't be read", false;
     if (!s->begin(p.cells, {}, {}, "in", RATE)) return error_ = s->error(), false;
     if (!s->rekeys()) return error_ = "its keys can't be changed as it plays", false;
+    const double lap = std::round(s->lapSeconds() * 48);  // (120 beats a minute, 24 ticks each)
+    loop_.store(lap >= 1 ? static_cast<uint32_t>(lap) : BAR, std::memory_order_release);
     score_ = std::move(s);
     laid_ = planned_;  // (one that was here before took keys up too: their count goes on)
     ready_.store(true, std::memory_order_release);
@@ -82,7 +94,7 @@ public:
     if (!asks_.pop(&a)) return false;
     while (asks_.pop(&next)) a = next;
     std::vector<int> keys(a.keys, a.keys + a.count), velocities(a.velocities, a.velocities + a.count);
-    if (!score_->jump(keys, velocities, static_cast<long>(position_.load(std::memory_order_acquire)) / live::WINDOW)) error_ = score_->error();
+    if (!score_->jump(keys, velocities, std::max(static_cast<long>(position_.load(std::memory_order_acquire)), a.from) / live::WINDOW)) error_ = score_->error();
     Out out{*this, a.take};
     lay(out);
     laid_.store(a.take, std::memory_order_release);
@@ -97,14 +109,26 @@ public:
 
   // ---- the player's
 
+  // How keys are handed on, from now on
+  void follow(bool latest, Take when) {
+    if (latest != alone) alone = latest, changed = true;
+    take_ = when;
+  }
   void noteOn(uint8_t key, uint8_t velocity) {
+    if (!count) fresh = true;
     drop(key);
     if (count == MOST) drop(keys[0]);
     keys[count] = key, velocities[count++] = velocity;
     changed = true;
   }
   // False for a key it doesn't hold
-  bool noteOff(uint8_t key) { return drop(key) && (changed = true); }
+  bool noteOff(uint8_t key) {
+    const bool newest = count && keys[count - 1] == key;
+    if (!drop(key)) return false;
+    // (run by the latest key, another let go changes nothing)
+    if (newest || !alone) changed = true;
+    return true;
+  }
   void letGo() {
     if (count) count = 0, changed = true;
   }
@@ -116,10 +140,13 @@ public:
   void tick(uint32_t n, double frame, double every) {
     const bool on = running && n == last + 1;
     // (a clock that starts anywhere but at the top, or jumps: laid from there)
-    if (!on && (running || n)) changed = true;
-    if (!on) sent = static_cast<double>(n) * TICK;
+    if (!on && (running || n)) changed = urgent = true;
+    if (!on) {
+      gated = false, origin = 0, sent = static_cast<double>(n) * TICK;
+      for (int k = 0; k < sounding; ++k) sounds[k].until = std::min(sounds[k].until, sent);
+    }
     running = true, last = n, at = frame, per = every;
-    position_.store(n * TICK, std::memory_order_release);
+    tell();
   }
   bool ticking() const { return running; }
 
@@ -128,7 +155,8 @@ public:
   void stop(Put&& put) {
     for (int k = 0; k < sounding; ++k) put(MidiMsg::noteOff(1, sounds[k].key), -1);
     sounding = waiting = 0;
-    if (running) running = false, changed = true;
+    if (running) running = false, changed = urgent = true;
+    gated = false, origin = 0;
     position_.store(0, std::memory_order_release);
     sent = 0;
   }
@@ -136,23 +164,27 @@ public:
   // Every note due before frame `until`: `put(message, frame)`, in order
   template <typename Put>
   void play(double until, Put&& put) {
-    if (const uint32_t p = pieces_.load(std::memory_order_acquire); p != piece) piece = p, changed = true;
-    if (changed && ask()) changed = false;
+    if (const uint32_t p = pieces_.load(std::memory_order_acquire); p != piece) piece = p, changed = urgent = true;
+    if (changed) takeUp();
     // (no key held: nothing more starts, whatever is laid already)
     if (!count) waiting = 0;
     const uint32_t laid = laid_.load(std::memory_order_acquire);
+    // (a take is over once the next is there, or from where that starts)
+    if (gated && laid == gateTake && sent >= gate + LATE) gated = false;
+    int kept = 0;
+    for (int k = 0; k < waiting; ++k)
+      if (plays(wait[k], laid)) wait[kept++] = wait[k];
+    waiting = kept;
     Note n;
     while (notes_.peek(&n) && static_cast<int32_t>(n.take - laid) <= 0) {
-      if (waiting == ROOM && n.take == laid) break;
+      const bool wanted = count && plays(n, laid);
+      if (waiting == ROOM && wanted) break;
       notes_.pop(&n);
-      if (n.take != laid || !count) continue;
-      if (taken != laid) taken = laid, waiting = 0;
-      wait[waiting++] = n;
+      if (wanted) wait[waiting++] = n;
     }
-    // (a take that starts with rests: the one before is over all the same)
-    if (taken != laid) taken = laid, waiting = 0;
+    taken = laid;
     if (!running) return;
-    const double top = static_cast<double>(last) * TICK;
+    const double top = place(last);
     const double end = std::min(top + (until - at) / per * TICK, top + TICK);
     for (;;) {
       int off = -1, on = -1;
@@ -169,7 +201,8 @@ public:
       }
       const Note x = wait[on];
       wait[on] = wait[--waiting];
-      if (x.at < sent) continue;  // (before the keys came: over)
+      // (before the keys came: over; the first of a take that starts at its place, a little late rather than not at all)
+      if (x.at < sent && !(gated && x.take == gateTake && sent - x.at < LATE)) continue;
       for (int k = 0; k < sounding; ++k)
         if (sounds[k].key == x.key || sounding == MOST) {
           put(MidiMsg::noteOff(1, sounds[k].key), frame(x.at));
@@ -185,6 +218,7 @@ public:
 private:
   struct Ask {
     uint32_t take = 0;
+    long from = 0;  // the piece's frame it starts at, or before
     uint8_t count = 0, keys[MOST] = {}, velocities[MOST] = {};
   };
   struct Note {
@@ -216,6 +250,7 @@ private:
   std::atomic<bool> ready_{false};
   std::atomic<uint32_t> pieces_{0};    // the builder's: how many it has begun
   std::atomic<uint32_t> position_{0};  // the player's: the piece's frame at the last tick
+  std::atomic<uint32_t> loop_{BAR};    // the builder's: how many ticks its line of notes takes to come round
   std::atomic<uint32_t> laid_{0};      // the planner's: the newest take whose first window is there
   engine::Queue<Ask, 8> asks_;
   engine::Queue<Note, 64> notes_;
@@ -229,7 +264,16 @@ private:
   static constexpr int ROOM = 64;
   uint8_t keys[MOST] = {}, velocities[MOST] = {};
   int count = 0;
-  bool changed = false, running = false;
+  bool alone = false, changed = false, running = false;
+  Take take_ = Take::NextNote;
+  bool fresh = false, urgent = false;  // the first key since none was held; a change that waits for no bar
+  uint32_t origin = 0;                 // the clock's tick the piece's top is at
+  // A take that starts at a place of its own, `gate`: the one before it plays up to there
+  static constexpr uint32_t NONE = UINT32_MAX;
+  static constexpr double LEAD = live::WINDOW, LATE = 2 * live::WINDOW;  // asked for this far ahead; its notes played this late
+  bool gated = false;
+  double gate = 0;
+  uint32_t gateTake = 0, before = NONE;
   uint32_t asked_ = 0, taken = 0, last = 0, piece = 0;
   double at = 0, per = 1, sent = 0;  // the last tick's frame, the frames to the next, and the piece's frame played up to
   Note wait[ROOM];
@@ -248,10 +292,47 @@ private:
     }
     return false;
   }
-  bool ask() {
+  // A tick's place in the piece, in its frames; before its top, less than none
+  double place(uint32_t n) const { return static_cast<double>(static_cast<int32_t>(n - origin)) * TICK; }
+  void tell() { position_.store(static_cast<uint32_t>(std::max(0.0, place(last))), std::memory_order_release); }
+  bool plays(const Note& x, uint32_t laid) const {
+    if (!gated) return x.take == laid;
+    // (a frame either way: a time in seconds may fall a hair before its place)
+    return x.take == gateTake ? x.at >= gate - 1 : x.take == before && x.at < gate - 1;
+  }
+  // The keys as they are now asked for, from where they are to be heard
+  void takeUp() {
+    double from = -1;
+    uint32_t until = before;
+    if (running && count) {
+      if (fresh && alone) {
+        // (two ticks at least for its first notes to be laid)
+        const uint32_t top = (last + 2 + SIXTEENTH - 1) / SIXTEENTH * SIXTEENTH;
+        const double by = static_cast<double>(static_cast<int32_t>(top - origin)) * TICK;
+        for (int k = 0; k < sounding; ++k) sounds[k].until -= by;
+        origin = top, sent -= by;
+        tell();
+        gated = true, gate = 0, gateTake = asked_ + 1, before = until = NONE;
+        fresh = false;
+      }
+      if (gated && sent < gate) from = gate;
+      else if (!urgent && !fresh && take_ != Take::NextNote) {
+        const double unit = static_cast<double>(take_ == Take::NextBar ? BAR : loop_.load(std::memory_order_acquire)) * TICK;
+        from = std::ceil(sent / unit - 1e-9) * unit;
+        if (from - sent > LEAD) return;
+        until = taken;
+      }
+    }
+    if (!ask(from)) return;
+    changed = urgent = fresh = false;
+    gated = from >= 0;
+    if (gated) gate = from, gateTake = asked_, before = until;
+  }
+  bool ask(double from) {
     Ask a;
-    a.take = asked_ + 1, a.count = static_cast<uint8_t>(count);
-    std::copy(keys, keys + count, a.keys), std::copy(velocities, velocities + count, a.velocities);
+    const int first = alone && count ? count - 1 : 0;
+    a.take = asked_ + 1, a.from = static_cast<long>(from), a.count = static_cast<uint8_t>(count - first);
+    std::copy(keys + first, keys + count, a.keys), std::copy(velocities + first, velocities + count, a.velocities);
     return asks_.push(a) && (++asked_, true);
   }
 };

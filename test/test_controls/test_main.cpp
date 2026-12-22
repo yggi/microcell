@@ -232,7 +232,8 @@ void test_manifest_carries_the_layout_face() {
 void test_manifest_carries_the_stage() {
   static const mc::StageSourceDecl SOURCES[] = {{"usb", "USB", nullptr, "usb.midi.in"}, {"pads", "Pads", "its own", nullptr}};
   const char* const id = CONTROLS[0].id;
-  const mc::StagePartDecl parts[] = {{"a", "A", "and the rest", 1, 0b11, 1, id, -1, id, nullptr}, {"b", "B", nullptr, 2, 0b10, 1, id, 128, nullptr, id}};
+  const char* const takes[] = {id, id};
+  const mc::StagePartDecl parts[] = {{"a", "A", "and the rest", 1, 0b11, 1, id, -1, id, nullptr}, {"b", "B", nullptr, 2, 0b10, 1, id, 128, nullptr, id, id, takes, 2}};
   const char* const controls[] = {id};
   const mc::StageEffectDecl chain[] = {{"out", "Output", nullptr, controls, 1}};
   static const char* const TO[] = {"speaker.audio.out"};
@@ -250,7 +251,7 @@ void test_manifest_carries_the_stage() {
   const std::string c = std::string("\"") + id + "\"", engine = std::string("\"") + ENGINES[0].id + "\"";
   const std::string tail = ",\"stage\":{\"sources\":[{\"id\":\"usb\",\"label\":\"USB\",\"stream\":\"usb.midi.in\"},{\"id\":\"pads\",\"label\":\"Pads\",\"sub\":\"its own\"}],"
                            "\"parts\":[{\"id\":\"a\",\"label\":\"A\",\"note\":\"and the rest\",\"channel\":1,\"from\":[\"usb\",\"pads\"],\"engine\":" + engine + ",\"program\":" + c + ",\"level\":" + c + "},"
-                           "{\"id\":\"b\",\"label\":\"B\",\"channel\":2,\"from\":[\"pads\"],\"engine\":" + engine + ",\"program\":" + c + ",\"none\":128,\"pan\":" + c + "}],"
+                           "{\"id\":\"b\",\"label\":\"B\",\"channel\":2,\"from\":[\"pads\"],\"engine\":" + engine + ",\"program\":" + c + ",\"none\":128,\"pan\":" + c + ",\"processor\":" + c + ",\"processing\":[" + c + "," + c + "]}],"
                            "\"at_once\":2,\"main\":[{\"id\":\"out\",\"label\":\"Output\",\"controls\":[" + c + "]}],\"to\":[\"speaker.audio.out\"]}}";
   TEST_ASSERT_EQUAL_STRING((a.substr(0, a.size() - 1) + tail).c_str(), b.c_str());
   TEST_ASSERT_EQUAL_UINT32(b.size(), staged.manifestLength());

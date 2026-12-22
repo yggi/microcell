@@ -103,6 +103,8 @@ For a host they are controls (`clock.bpm`, `.play`, `.source`, `.click`); the te
 
 - **The key struck first is the root**, two octaves lower: middle C plays the pattern from C2, which a small speaker barely gives, so play it high. Another key is heard at the next step, the pattern going on where it is.
 - **With its own clock stopped**, the first key starts it from the top and the last one let go stops it. With the clock running, a key joins in where the beat is. With the clock from USB it plays only while the computer's runs.
+- **Run by the latest key** (`run 1 latest`, the control `ch1.run`): the first key starts the sequence from its first step, at the next sixteenth where the clock runs already; the latest key held transposes it; the last one let go stops it. As it ships (`run 1 all`) it plays over the chord held, as cells' own does.
+- **When a new key is taken up** (`run 1 latest bar`, the control `ch1.change`): at the next note, at the next bar of four beats, or when the sequence comes round, both counted from where it started. Until then it plays on as it was. A key struck a few milliseconds before the bar is still in time for it, its first note a little late.
 - **A kit** plays only the notes it has a drum for, so the pattern suits a pitched instrument.
 - **The pedal, bend, knobs and CC** go to the instrument itself; a key's own aftertouch is dropped.
 - **Each channel with an instrument of its own** has its own choice (`ch3.processor`, kept over a restart); a channel without one plays through channel 1's. Four may run at once.

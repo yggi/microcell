@@ -493,6 +493,24 @@ class Planner {
     return out;
   }
 
+  // How long the piece's line of notes takes to come round, in seconds: the longest of those on a steady clock of their
+  // own; 0 where none is (a line of one step,
+  // a figure over a chord, as long as the chord).
+  double lapSeconds() const {
+    double most = 0;
+    auto look = [&](const Cell* c) {
+      if (!c || !c->hasStep || !c->figure.empty()) return;
+      const Clock* k = plainClockOf(*c);
+      const Line* l = lineOf(*c, true);
+      if (k && l && l->steps.size() > 1 && k->size() == 1 && (*k)[0].rate > 0) most = std::max(most, l->length / (*k)[0].rate);
+    };
+    for (const Track& t : tracks_) {
+      look(t.line);
+      for (const Mod& m : t.mods) look(m.first);
+    }
+    return most;
+  }
+
   // The notes that start in [from, to), in no particular order.
   std::vector<Note> between(double from, double to) const { return laid(from, to, false); }
 

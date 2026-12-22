@@ -214,6 +214,10 @@ inline bool note(int part, const mc::MidiMsg& m) {
   if (m.isNoteOff()) return p.noteOff(m.data1);  // (one struck before it was there: the instrument's)
   return m.type() == 0xA0;  // (a key's pressure: that key doesn't sound)
 }
+// How a part's processor is handed its keys from now on (controls.h RunBy, ChangeAt)
+inline void follow(int part, uint8_t run, uint8_t change) {
+  if (on(part)) places[part].p->follow(run == RUN_LATEST, static_cast<mc::cells::Processor::Take>(change));
+}
 inline void letGo(int part) {
   if (on(part)) places[part].p->letGo();
 }
