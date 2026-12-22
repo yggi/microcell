@@ -337,6 +337,8 @@ void test_run_by_key() {
   const double top = r.notes[0].at;
   TEST_ASSERT_TRUE(top > pressed && top - pressed < SIXTEENTH * 1.5);
   TEST_ASSERT_FLOAT_WITHIN(1, 0, std::remainder(top - from, SIXTEENTH));
+  // (where it is counts from its own start, not the clock's)
+  TEST_ASSERT_INT_WITHIN(1, static_cast<int>((r.now + 208 - top) / 1000), r.p.heard());
   const double second = r.now;
   r.p.noteOn(67, 100);  // (the first still held)
   r.run(BEAT * 2);
@@ -349,6 +351,7 @@ void test_run_by_key() {
   r.p.noteOff(60);
   const size_t n = r.notes.size();
   r.run(BEAT * 1.3);
+  TEST_ASSERT_EQUAL(-1, r.p.heard());
   TEST_ASSERT_EQUAL(n, r.notes.size());
   r.p.noteOn(62, 100);
   r.run(BEAT * 3);

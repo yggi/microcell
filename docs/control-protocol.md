@@ -102,7 +102,7 @@ A device whose channels pass their notes through a processor first (a step seque
 | `78` abort | | `7F` ack |
 | `79` read, slot (u14), chunk (u14) | | `7A` slot, chunk, chunks (u14 each), up to 98 bytes of it packed |
 | `7B` erase, slot (u14) | | `7F` ack |
-| `7C` playing | channel (1 to 16; none given: 1) | `7D` state (0 nothing, 1 being built, 2 ready, 3 refused), program (u14), a kit (0/1), name, 00, why it was refused, 00, count, count × (nrpn u14, value u14, name, 00): the instrument's own knobs, on the controls they turn (nrpn 16383: on none, but by its CC, 70 for the first, on that channel), then count, count × note: a kit's drums in its order; then, of a device with a clock, whether it runs (0/1) and its ticks since the start (u21, 24 a beat); nak 2 for another channel |
+| `7C` playing | channel (1 to 16; none given: 1) | `7D` state (0 nothing, 1 being built, 2 ready, 3 refused), program (u14), a kit (0/1), name, 00, why it was refused, 00, count, count × (nrpn u14, value u14, name, 00): the instrument's own knobs, on the controls they turn (nrpn 16383: on none, but by its CC, 70 for the first, on that channel), then count, count × note: a kit's drums in its order; then, of a device with a clock, whether it runs (0/1) and its ticks since the start (u21, 24 a beat), or where the channel has a processor, whether that plays and its ticks since it started; nak 2 for another channel |
 
 A slot changes only at an `end` that is acknowledged: a transfer that is refused, aborted, or quiet for ten seconds leaves it as it was, and a write interrupted by power is found and dropped at the next start.
 Up to four `data` may be in flight. The instrument is chosen as any program is: Bank Select, then Program Change.

@@ -68,6 +68,8 @@ public:
     ready_.store(false, std::memory_order_release);
     score_.reset();
   }
+  // Where it is, in ticks since it started, for whoever shows it; -1 while it plays nothing
+  int32_t heard() const { return heard_.load(std::memory_order_relaxed); }
   // Whether it can be read, and is a processor; false and why. Cheap beside begin(), which finds the rest.
   static bool check(const uint8_t* code, size_t size, std::string& why) {
     bytecode::Bytecode b;
@@ -166,6 +168,7 @@ public:
   void play(double until, Put&& put) {
     if (const uint32_t p = pieces_.load(std::memory_order_acquire); p != piece) piece = p, changed = urgent = true;
     if (changed) takeUp();
+    heard_.store(running && count ? std::max<int32_t>(0, static_cast<int32_t>(last - origin)) : -1, std::memory_order_relaxed);
     // (no key held: nothing more starts, whatever is laid already)
     if (!count) waiting = 0;
     const uint32_t laid = laid_.load(std::memory_order_acquire);
@@ -251,6 +254,7 @@ private:
   std::atomic<uint32_t> pieces_{0};    // the builder's: how many it has begun
   std::atomic<uint32_t> position_{0};  // the player's: the piece's frame at the last tick
   std::atomic<uint32_t> loop_{BAR};    // the builder's: how many ticks its line of notes takes to come round
+  std::atomic<int32_t> heard_{-1};     // the player's: the ticks since the piece's top
   std::atomic<uint32_t> laid_{0};      // the planner's: the newest take whose first window is there
   engine::Queue<Ask, 8> asks_;
   engine::Queue<Note, 64> notes_;
