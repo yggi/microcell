@@ -61,6 +61,36 @@ void test_the_stage_is_a_part_a_channel() {
 }
 
 // A channel's level is its own: heard on whichever engine it has, kept while it has none
+void test_the_clock_check_wants_every_tick_a_block_ahead() {
+  checks::Clock c;
+  TEST_ASSERT_TRUE(checks::clock(c, 48000, 64).verdict == checks::Verdict::Fail);
+  c.bpm = 137, c.seconds = 10, c.ticks = 548, c.least = 190;
+  TEST_ASSERT_TRUE(checks::clock(c, 48000, 64).verdict == checks::Verdict::Pass);
+  c.least = 63;
+  TEST_ASSERT_TRUE(checks::clock(c, 48000, 64).verdict == checks::Verdict::Fail);
+  c.least = 190, c.ticks = 540;
+  TEST_ASSERT_TRUE(checks::clock(c, 48000, 64).verdict == checks::Verdict::Fail);
+  c.ticks = 548, c.late = 1;
+  TEST_ASSERT_TRUE(checks::clock(c, 48000, 64).verdict == checks::Verdict::Fail);
+}
+
+void test_the_plan_check_wants_room_for_every_part() {
+  checks::Plan p;
+  TEST_ASSERT_TRUE(checks::plan(p, 4).verdict == checks::Verdict::Fail);
+  p.windowUs = 42000, p.notes = 47;
+  p.window(6000, false), p.window(3000, false), p.window(24000, true);
+  TEST_ASSERT_EQUAL(0, p.worstAt);
+  // (three parts' windows, and one whose keys change: 3 * 6 + 24)
+  const checks::Result r = checks::plan(p, 4);
+  TEST_ASSERT_TRUE(r.verdict == checks::Verdict::Pass);
+  TEST_ASSERT_NOT_NULL(strstr(r.detail, "a window in 11.0 ms, 6.0 at worst (window 0), new keys 24.0: 4 parts in 42.0 of 42.0 ms"));
+  p.window(6001, false);
+  TEST_ASSERT_EQUAL(3, p.worstAt);
+  TEST_ASSERT_TRUE(checks::plan(p, 4).verdict == checks::Verdict::Fail);
+  snprintf(p.error, sizeof(p.error), "no room");
+  TEST_ASSERT_EQUAL_STRING("no room", checks::plan(p, 4).detail);
+}
+
 void test_a_level_goes_with_its_channel() {
   Channels c;
   TEST_ASSERT_EQUAL_FLOAT(1, c.gainOf(0));
@@ -531,6 +561,8 @@ int main() {
   RUN_TEST(test_table_is_sound);
   RUN_TEST(test_the_manifest_says_what_it_takes);
   RUN_TEST(test_the_stage_is_a_part_a_channel);
+  RUN_TEST(test_the_clock_check_wants_every_tick_a_block_ahead);
+  RUN_TEST(test_the_plan_check_wants_room_for_every_part);
   RUN_TEST(test_a_level_goes_with_its_channel);
   RUN_TEST(test_the_instruments_are_the_engines_programs);
   RUN_TEST(test_the_knobs_are_eight_controls_in_a_row);

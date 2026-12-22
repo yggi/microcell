@@ -1,8 +1,9 @@
 #pragma once
 // protocell's hardware test, run from the console (`test`, or `test NAME` for one check): a line a check,
 //   protocell check amp pass: GAIN rests at 2412 mV, about half the amplifier's supply
-// `yours` where only ears or eyes can say. It runs on a task of its own on core 0, below everything else, so the
-// device keeps answering; the console holds back what would read the same meter meanwhile.
+// `yours` where only ears or eyes can say. It runs on a task of its own on core 0, below everything else, made at the
+// start and asleep between tests: later the instruments' tables may leave no room for its stack. The device
+// keeps answering; the console holds back what would read the same meter meanwhile.
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <esp_random.h>
@@ -15,6 +16,9 @@
 #include "audio.h"
 #include "board.h"
 #include "checks.h"
+#include "clock.h"
+#include "loader.h"
+#include "planning.h"
 
 namespace protocell {
 
@@ -32,12 +36,16 @@ public:
 
   HardwareTest(mc::rt::Console& c, const Host& h) : console(c), host(h) {}
 
+  // Once, at the start, before the instruments take the memory
+  bool begin() { return xTaskCreatePinnedToCore([](void* self) { static_cast<HardwareTest*>(self)->sleep(); }, "test", 6144, this, 1, &task, 0) == pdPASS; }
+
+  bool ready() const { return task; }
   bool running() const { return busy; }
   void stop() { stopping = true; }
 
-  // `name` one check, or "" for them all; false when there is no such check
+  // `name` one check, or "" for them all; false when there is no such check, or a test runs
   bool start(const char* name) {
-    if (running()) return false;
+    if (running() || !task) return false;
     only = -1;
     if (name[0]) {
       for (int i = 0; i < COUNT; ++i)
@@ -46,8 +54,8 @@ public:
     }
     stopping = false;
     busy = true;
-    if (xTaskCreatePinnedToCore([](void* self) { static_cast<HardwareTest*>(self)->run(); }, "test", 6144, this, 1, nullptr, 0) != pdPASS) busy = false;
-    return busy;
+    xTaskNotifyGive(task);
+    return true;
   }
 
   void list() {
@@ -63,13 +71,21 @@ private:
     const char* what;
     Result (HardwareTest::*run)();
   };
-  static constexpr int COUNT = 9;
+  static constexpr int COUNT = 11;
   static const Check CHECKS[COUNT];
 
   mc::rt::Console& console;
   const Host host;
   std::atomic<bool> busy{false}, stopping{false};
   int only = -1;
+  TaskHandle_t task = nullptr;
+
+  void sleep() {
+    for (;;) {
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      run();
+    }
+  }
 
   void run() {
     int passed = 0, failed = 0, yours = 0;
@@ -85,7 +101,6 @@ private:
     if (stopping) console.printf("test stopped");
     else console.printf("test done: %d passed, %d failed, %d yours to say", passed, failed, yours);
     busy = false;
-    vTaskDelete(nullptr);
   }
 
   // Waits, in steps, so `test stop` is heard; false once it is
@@ -246,6 +261,36 @@ private:
     s.over = r.over, s.underruns = r.underruns, s.late = audio::stage.stats().late, s.dropped = host.lost() - dropped;
     return checks::steady(s, audio::RATE, audio::BLOCK);
   }
+
+  // Its own clock with the click, a tempo no tick of which falls on a whole frame, six voices beside it
+  Result clock() {
+    static constexpr float BPM = 137;
+    for (uint8_t n : {48, 55, 60, 64, 67, 71}) on(n, 40);
+    wait(100);
+    audio::stage.resetStats();
+    const uint32_t dropped = host.lost();
+    clock::measured = BPM;
+    wait(500);
+    clock::take();
+    const uint64_t t0 = audio::nowUs();
+    wait(10000);
+    const clock::Figures f = clock::take();
+    checks::Clock c;
+    c.bpm = BPM, c.seconds = static_cast<double>(audio::nowUs() - t0) / 1e6;
+    clock::measured = 0;
+    c.ticks = f.ticks, c.least = f.least, c.late = audio::stage.stats().late, c.lost = host.lost() - dropped;
+    return checks::clock(c, audio::RATE, audio::BLOCK);
+  }
+
+  // cells' step sequencer planned for eight seconds, eight voices sounding
+  Result plan() {
+    planning::done = planning::stop = false;
+    for (const uint32_t t0 = millis(); !loader::lend(planning::run);)
+      if (millis() - t0 > 10000 || !wait(20)) return checks::say(Verdict::Fail, "the loader is busy");
+    for (uint8_t n : {48, 55, 60, 64, 67, 71, 74, 79}) on(n, 40);
+    while (!planning::done.load(std::memory_order_acquire)) planning::stop = !wait(10), delay(planning::stop ? 10 : 0);
+    return checks::plan(planning::result, PARTS);
+  }
 };
 
 inline const HardwareTest::Check HardwareTest::CHECKS[HardwareTest::COUNT] = {
@@ -257,6 +302,8 @@ inline const HardwareTest::Check HardwareTest::CHECKS[HardwareTest::COUNT] = {
     {"loop", "MIDI from 5 to 6 over the jumper", &HardwareTest::loop},
     {"led", "the LED's colours", &HardwareTest::led},
     {"steady", "a minute of eight voices with no late block", &HardwareTest::steady},
+    {"clock", "ten seconds of its own clock, each tick in time", &HardwareTest::clock},
+    {"plan", "cells' step sequencer planned as it would play", &HardwareTest::plan},
     {"touch", "raw touch on pins 7 to 13", &HardwareTest::touch},
 };
 

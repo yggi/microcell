@@ -25,6 +25,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -46,6 +47,23 @@ inline bool sentParam(const std::string& k) {
 
 inline std::string toFixed(double x, int d) {
   if (x == 0) x = 0;  // (-0).toFixed(d) has no sign; (-1e-9).toFixed(6) keeps it, "-0.000000"
+  // (nearly every number: scaled, it is off by less than 2^-13, so away from a tie it rounds as the exact one does; the
+  // rest is printed digit by digit, some thirty times slower)
+  static constexpr double TEN[] = {1, 10, 100, 1e3, 1e4, 1e5, 1e6};
+  if (d >= 0 && d <= 6) {
+    const double p = std::fabs(x) * TEN[d], whole = std::floor(p);
+    if (p < 0x1p40 && std::fabs(p - whole - .5) > 1e-3) {
+      uint64_t n = static_cast<uint64_t>(whole) + (p - whole > .5);
+      char t[32];
+      size_t i = sizeof t;
+      for (int k = 0; k <= d || n; k++) {
+        if (k == d && d) t[--i] = '.';
+        t[--i] = static_cast<char>('0' + n % 10), n /= 10;
+      }
+      if (x < 0) t[--i] = '-';
+      return std::string(t + i, sizeof t - i);
+    }
+  }
   char s[400];
   std::snprintf(s, sizeof s, "%.*f", d + 330, x);  // every digit of the double: it is exact
   std::string t(s);
@@ -314,12 +332,12 @@ struct Cell {
   std::string lambda;  // an unnamed cell's body as written
   std::string tags;    // `tags="bass, x"`: its clusters in the graph, as written; it plays nothing
 
-  const Value* param(const std::string& key) const {
+  const Value* param(std::string_view key) const {
     for (const auto& [k, v] : params)
       if (k == key) return &v;
     return nullptr;
   }
-  const ParamCell* paramCell(const std::string& key) const {
+  const ParamCell* paramCell(std::string_view key) const {
     for (const auto& [k, v] : paramCells)
       if (k == key) return &v;
     return nullptr;

@@ -88,6 +88,46 @@ inline Result steady(const Steady& s, uint32_t rate, uint32_t block) {
              n(s.meanUs), n(s.worstUs), n(s.budgetUs), n(s.over), n(s.underruns), n(s.late), n(s.dropped));
 }
 
+// Ten seconds of the clock at a tempo of its own under a chord: every tick told in time for its frame. `least` is the
+// fewest frames one was told ahead: a block at least, or the block it falls in may have begun.
+struct Clock {
+  double bpm = 0, seconds = 0;
+  uint32_t ticks = 0, late = 0, lost = 0;
+  int32_t least = 0;
+};
+inline Result clock(const Clock& c, uint32_t rate, uint32_t block) {
+  const double want = c.seconds * c.bpm * 24 / 60;
+  if (!c.ticks) return say(Verdict::Fail, "the clock didn't run");
+  const bool all = std::fabs(c.ticks - want) <= 2;
+  return say(all && c.least >= static_cast<int32_t>(block) && !c.late && !c.lost ? Verdict::Pass : Verdict::Fail,
+             "%lu ticks of %.0f, each told %.1f ms ahead or more (%.1f needed); %lu messages late, %lu lost", static_cast<unsigned long>(c.ticks), want,
+             c.least * 1000.0 / rate, block * 1000.0 / rate, static_cast<unsigned long>(c.late), static_cast<unsigned long>(c.lost));
+}
+
+// A step sequencer of cells planned as it would play (planning.h): its windows as they pass (`worstUs`, the slowest) and
+// those where the keys held change (`keysUs`). In one window every part's is
+// planned, and one part's keys change: the others' new keys wait for the next.
+struct Plan {
+  uint32_t windowUs = 0, windows = 0, worstUs = 0, worstAt = 0, keysUs = 0, beginUs = 0, notes = 0, bytes = 0;
+  uint64_t sumUs = 0;
+  char error[80] = "";
+  void window(uint32_t us, bool keys) {
+    if (keys) keysUs = us > keysUs ? us : keysUs;
+    else if (us > worstUs) worstUs = us, worstAt = windows;
+    ++windows, sumUs += us;
+  }
+};
+inline Result plan(const Plan& p, uint32_t parts) {
+  const auto ms = [](uint64_t us) { return static_cast<double>(us) / 1000; };
+  if (p.error[0]) return say(Verdict::Fail, "%s", p.error);
+  if (!p.windows || !p.notes) return say(Verdict::Fail, "nothing was planned");
+  const uint32_t together = (parts - 1) * p.worstUs + (p.keysUs > p.worstUs ? p.keysUs : p.worstUs);
+  return say(together <= p.windowUs ? Verdict::Pass : Verdict::Fail,
+             "a window in %.1f ms, %.1f at worst (window %lu), new keys %.1f: %lu parts in %.1f of %.1f ms; begun in %.0f ms, %lu KB, %lu notes",
+             ms(p.sumUs / p.windows), ms(p.worstUs), static_cast<unsigned long>(p.worstAt), ms(p.keysUs), static_cast<unsigned long>(parts), ms(together),
+             ms(p.windowUs), ms(p.beginUs), static_cast<unsigned long>(p.bytes / 1024), static_cast<unsigned long>(p.notes));
+}
+
 // Readings in a row: how far they wander about their mean, as a share of it
 class Wander {
 public:
