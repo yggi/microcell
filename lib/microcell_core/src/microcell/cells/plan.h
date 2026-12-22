@@ -192,10 +192,6 @@ class Planner {
       if (!c.hasStep || c.step.kind != mc::cells::Step::Tap || !c.step.hasMeter) continue;
       const Cell* m = find(c.step.meter.name);
       if (!m || !m->hasStep) return fail("&" + c.name + ": step=&" + c.step.meter.name + ":" + c.step.name + " taps no meter of this piece");
-      // (a meter stepping at the tap of a main one with a signature, `meter("2/2", 2)`, tapped in turn: what its note
-      // value counts there is not read yet)
-      if (m != meter() && m->step.kind == mc::cells::Step::Tap && meter() && meter()->hasSignature)
-        return fail("&" + c.name + ": step=&" + m->name + ":" + c.step.name + ", a tap of a meter stepping at the tap of one with a signature, is not read yet");
       if (m == meter()) {
         // (the main meter named: its tap, as step=pulse or step=beat)
         auto d = std::make_unique<Cell>(*cells_[c.name]);
@@ -1399,13 +1395,13 @@ class Planner {
         if (bentOf(*m, &t.positions, &t.lap) && mk && mk->size() == 1 && (*mk)[0].t0 == 0 && (*mk)[0].s0 == 0) {
           t.bent = true;
           t.chain = rate * st.ratio;
-          t.perTap = st.name == "beat" ? m->perBeat : 1;
+          t.perTap = st.name == "beat" ? m->perBeat : perPulse(*m);
           t.rate = t.chain / t.perTap;
           t.perSecond = (*mk)[0].rate;
           got = t;
         }
       } else if (st.kind == mc::cells::Step::Tap && !st.whole && m && meterSwing(*m, &sm)) {
-        const double base = st.name == "beat" ? m->perBeat : 1;
+        const double base = st.name == "beat" ? m->perBeat : perPulse(*m);
         const double r = st.ratio;
         const double split = std::fabs(r - std::round(r)) < 1e-12 && r > 1 ? std::round(r) : 1;
         SwungTap t;
@@ -1594,7 +1590,7 @@ class Planner {
         // (an uneven meter's beats: the line laid on its pulses, onBeats)
         if (s.ratio != 1 || s.restart || s.whole) return false;
         *out = under;
-      } else *out = times(under, (s.name == "beat" ? 1 / m->perBeat : 1) * s.ratio);
+      } else *out = times(under, (s.name == "beat" ? 1 / m->perBeat : 1 / perPulse(*m)) * s.ratio);
     } else return false;
     // (loop=: laps, a k-step braid moving at k steps a lap, time.md)
     if (s.whole) {
@@ -1603,8 +1599,8 @@ class Planner {
       if (s.kind == mc::cells::Step::Driven && kept.base > 0) (*out)[0].base = kept.base, (*out)[0].rel = kept.rel;
     }
     // (a meter steps at its beats, its clock its pulses: perBeat of them a beat, meter.ts; 1 where each pulse is one)
-    // (a meter that taps another and drives none, read only as a line of its levels, steps at its tap: clocks.ts)
-    if (c.perBeat > 0 && c.perBeat != 1 && (s.kind != mc::cells::Step::Tap || drives(c.name))) *out = times(*out, c.perBeat);
+    // (a meter that taps another, `step=pulse*4`, steps at that tap, its entries so many a pulse of it: clocks.ts tapOf)
+    if (c.perBeat > 0 && c.perBeat != 1 && s.kind != mc::cells::Step::Tap) *out = times(*out, c.perBeat);
     if (c.laps) cut(out, c.laps * flatLength(c));
     for (const Seg& g : *out)
       if (!(g.rate > 0)) return false;
@@ -1671,12 +1667,12 @@ class Planner {
     return true;
   }
 
-  // Does any cell step by this one, driven by it or tapping it (clocks.ts drivers)?
-  bool drives(const std::string& name) const {
-    for (const auto& [n, c] : cells_)
-      if (c->hasStep && ((c->step.kind == mc::cells::Step::Driven && c->step.driver.name == name) || (c->step.hasMeter && c->step.meter.name == name))) return true;
-    return false;
+  // A meter's steps a pulse (meter.ts stepsPerPulse): more than one where its signature divides the pulse,
+  // `meter("2/2", 2)` two quarters a half; its pulse tap comes that much slower than its steps.
+  static double perPulse(const Cell& m) {
+    return m.hasSignature && m.sigPulses > 0 && !m.braid.empty() ? static_cast<double>(m.braid.size()) / m.sigPulses : 1;
   }
+
   // The piece's main meter, its root (decision 095): the meter with a tempo of its own, not one that taps another.
   const Cell* meter() const {
     const Cell* any = nullptr;
@@ -1732,7 +1728,7 @@ class Planner {
     {
       const Cell* m = meter();
       if (!m || s.kind != mc::cells::Step::Tap) return false;
-      k *= static_cast<double>(m->braid.size()) * (s.name == "beat" ? 1 / m->perBeat : 1) * s.ratio;
+      k *= static_cast<double>(m->braid.size()) * (s.name == "beat" ? 1 / m->perBeat : 1 / perPulse(*m)) * s.ratio;
       if (std::fabs(k - std::round(k)) > 1e-9) return false;
       k = std::round(k);
     }
