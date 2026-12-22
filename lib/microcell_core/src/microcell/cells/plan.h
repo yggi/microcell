@@ -1161,7 +1161,8 @@ class Planner {
   // Does a line strike voices by name (a line of voices, `&beat &bd ~ &sd`)?
   bool strikes(const Cell& line) {
     Line l;
-    if (!flatten(line, l, 1, 0)) return false;
+    // (its steps drawn by chance or not, `&hh?`: whether it strikes a voice)
+    if (!flatten(line, l, 1, 0, true)) return false;
     for (const Step& x : l.steps)
       if (x.voice) return true;
     return false;
@@ -2720,9 +2721,11 @@ class Planner {
         n.voice = voice->name;
         n.hasValue = true;
         if (picked || t.ampLed) {
+          if (voice->hasPitch) return void(unlaid("&" + voice->name + ": pitch= on a voice picked or led by a level is not laid yet"));
           n.value = s.value + s.alter;
           n.freq = baseFreq(*voice);
         } else if (s.voice) {
+          if (voice->hasPitch) return void(unlaid("&" + voice->name + ": pitch= on a hit is not laid yet"));
           n.value = t.kit.count(s.voice->name) ? t.kit.at(s.voice->name) : 0;
           n.freq = baseFreq(*voice);
         } else {
@@ -2737,9 +2740,16 @@ class Planner {
             if (!t.mods.empty() || t.offset != 0) return void(unlaid("&" + t.lock->name + ": a pitch sum through a scale lock is not read yet"));
             if (!snapTo(*t.lock, semis, at, &semis, &why)) return void(unlaid(why));
           }
+          // (the voice's own pitch stream, `pitch=&vibrato`, a ramp: a term of the sum, outputs.ts; another is refused)
+          std::vector<Mod> mods = t.mods;
+          if (voice->hasPitch) {
+            const Cell* pc = find(voice->pitch.name);
+            if (!pc || pc->map != "lin" || voice->pitch.moved()) return void(unlaid("&" + voice->name + ": pitch= a ramp is laid; &" + voice->pitch.name + " is not yet"));
+            mods.push_back({pc, 1});
+          }
           // (a ramped term, a vibrato: its series over the note, which ramps the whole sum to each of its points)
           std::vector<std::vector<Pt>> ramps;
-          for (const Mod& m : t.mods) {
+          for (const Mod& m : mods) {
             if (m.first->map != "lin") continue;
             const Line* ml = lineOf(*m.first);
             ramps.emplace_back();
@@ -2748,8 +2758,8 @@ class Planner {
           }
           auto sumAt = [&](double time, double* total) {
             *total = 0;
-            for (size_t k = 0; k < t.mods.size(); k++) {
-              const Mod& m = t.mods[k];
+            for (size_t k = 0; k < mods.size(); k++) {
+              const Mod& m = mods[k];
               if (m.first->map == "lin") continue;
               double v;
               if (!modAt(m, time, &v, picks ? (*picks)[k] : -1)) return false;
@@ -2760,9 +2770,9 @@ class Planner {
           };
           double start;
           if (!sumAt(at, &start)) return;
-          if (!t.mods.empty()) {
+          if (!mods.empty()) {
             std::vector<double> times;
-            for (const Mod& m : t.mods)
+            for (const Mod& m : mods)
               if (m.first->map != "lin") modChanges(m, at, at + n.dur, &times);
             for (const auto& r : ramps)
               for (size_t k = 1; k < r.size(); k++) times.push_back(r[k].at);
