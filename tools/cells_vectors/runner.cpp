@@ -1002,6 +1002,49 @@ bool held(const std::string& id, const std::string& json, const std::vector<mc::
   return false;
 }
 
+// A processor's keys changed 600 times at random, each change written anew in place (Score::hold) and each by laying the
+// piece again: the same cues, whatever was held before. Up to 7 keys, often none, some changed again before they sound.
+bool rekeyed(const std::string& id, const std::vector<mc::cells::Cell>& cells, int* inPlace) {
+  using namespace mc::cells::live;
+  Score a, b;
+  b.relays = true;
+  static Cues qa, qb;
+  for (Cue c; qa.pop(&c) || qb.pop(&c);) {
+  }
+  if (!a.begin(cells, {60, 64, 67}, {100, 90, 80}) || !b.begin(cells, {60, 64, 67}, {100, 90, 80})) return true;  // (refused: told by `held`)
+  if (a.rekeys()) ++*inPlace;
+  uint32_t seed = 1;
+  auto draw = [&](uint32_t n) { return seed = seed * 1664525 + 1013904223, (seed >> 8) % n; };
+  auto told = [](const Cue& c) {
+    std::string s;
+    auto add = [&](double x) { char t[40]; std::snprintf(t, sizeof t, "%.17g ", x); s += t; };
+    for (double x : {c.at, c.dur, c.freq, c.gains[0], c.gains[1], c.level, c.env.attack, c.env.decay, c.env.sustain, c.env.release}) add(x);
+    for (int x : {int(c.voice), int(c.held), int(c.lasting), int(c.hasEnv), int(c.params), int(c.sends), int(c.isBend), int(c.isPoint), int(c.isLevel), int(c.isRelease), int(c.marks), int(c.ramps), int(c.bends), int(c.points), int(c.levels)}) add(x);
+    for (int k = 0; k < c.marks; k++) add(c.body.mark[k].at), add(c.body.mark[k].value);
+    if (!c.marks)
+      for (int k = 0; k < c.params; k++) add(c.body.param[k].key), add(c.body.param[k].from), add(c.body.param[k].peak);
+    return s;
+  };
+  int changes = 0;
+  long cues = 0;
+  for (long w = 0; changes < 600; w++) {
+    for (uint32_t n = draw(4) == 0 ? 1 + draw(2) : 0; n; n--, changes++) {
+      std::vector<int> keys, velocities;
+      for (uint32_t k = draw(4) ? draw(8) : 0; k; k--) keys.push_back(36 + static_cast<int>(draw(60))), velocities.push_back(static_cast<int>(draw(128)));
+      const double at = static_cast<double>((w + static_cast<long>(draw(2))) * WINDOW) / 48000;
+      if (a.hold(keys, velocities, at) != b.hold(keys, velocities, at)) return std::printf("FAIL %s: keys held anew are refused one way alone: %s%s\n", id.c_str(), a.error().c_str(), b.error().c_str()), false;
+    }
+    a.fill(qa, w * WINDOW), b.fill(qb, w * WINDOW);
+    for (Cue x, y;; cues++) {
+      const bool ga = qa.pop(&x), gb = qb.pop(&y);
+      if (!ga && !gb) break;
+      if (ga != gb || told(x) != told(y)) return std::printf("FAIL %s: keys held anew differ from the piece laid again, at window %ld after %d changes\n", id.c_str(), w, changes), false;
+    }
+  }
+  if (cues < 100 || a.error() != b.error()) return std::printf("FAIL %s: %ld cues in 600 changes of keys; %s\n", id.c_str(), cues, a.error().c_str()), false;
+  return true;
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) { std::fprintf(stderr, "usage: runner <fixtures/native>\n"); return 2; }
   const std::string dir = argv[1];
@@ -1020,6 +1063,7 @@ int main(int argc, char** argv) {
   const bool verbose = argc > 2 && std::string(argv[2]) == "-v";
   int trees[2] = {0, 0}, refused[2] = {0, 0}, steppedTrees = 0;
   Events plays, beyond, processors;
+  int inPlace = 0;
   Played played, playedBeyond;
   int beyondTrees = 0;
   Renders renders;
@@ -1081,6 +1125,7 @@ int main(int argc, char** argv) {
         trees[instrument]++;
         if (kind == "processor") {
           if (!held(id, json, parser.cells, processors, verbose)) failed++;
+          if (!rekeyed(id, parser.cells, &inPlace)) failed++;
         } else if (!instrument && b.profile <= 1) {
           steppedTrees++;
           if (!events(id, json, parser.cells, plays, verbose)) failed++;
@@ -1110,7 +1155,7 @@ int main(int argc, char** argv) {
               steppedTrees, profiles[0][0] + profiles[0][1], EVENT_SECONDS, plays.equal, plays.refused, plays.differ);
   std::printf("examples past profile 1 (#64): %d parsed as cells parses them; their events over %g s: %d as cells', %d refused, %d differ; played live: %d as pressed whole, %d refused, %d differ, %d within %.0f dB of cells' player, %d further off\n",
               beyondTrees, EVENT_SECONDS, beyond.equal, beyond.refused, beyond.differ, playedBeyond.equal, playedBeyond.refused, playedBeyond.differ, playedBeyond.heard, WITHIN, playedBeyond.off);
-  std::printf("processors over the keys held (cells #1238): %d as cells plays them, %d refused, %d differ\n", processors.equal, processors.refused, processors.differ);
+  std::printf("processors over the keys held (cells #1238): %d as cells plays them, %d refused, %d differ; the keys of %d changed in place, as the piece laid again\n", processors.equal, processors.refused, processors.differ, inPlace);
   std::printf("played live (#63), the planner a window ahead of the renderer, over %g s: %d sample for sample as pressed whole, %d refused, %d differ; %d within %.0f dB of cells' player, %d further off%s\n",
               LIVE_SECONDS, played.equal, played.refused, played.differ, played.heard, WITHIN, played.off, std::getenv("CELLS_PIECES") ? "" : " (not rendered: CELLS_PIECES)");
   std::printf("their MIDI (map=midi), as cells sends it, profiles 0 to 3: %d pieces, %d notes; %d differ; %d of cells' notes on a key another holds then, not compared\n", played.midiPieces + playedBeyond.midiPieces, played.midiNotes + playedBeyond.midiNotes, played.midiOff + playedBeyond.midiOff, played.midiCollided + playedBeyond.midiCollided);
