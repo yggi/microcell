@@ -178,6 +178,40 @@ class Planner {
       d->hasLegato = true, d->legato = v;
       cells_[c.name] = derived_.emplace("legato:" + c.name, std::move(d)).first->second.get();
     }
+    // (a scale's mode read from a cell, scale(&mode, &tonic), declare.ts modes: its table, `0 2 3 5 7 8 11` or a scan
+    // alone, or a diatonic mode's phase, 0 the darkest to 6; one stepped or turned is refused)
+    for (const Cell& c : cells) {
+      if (!c.hasScanMode) continue;
+      const Cell* m = find(c.scanMode.name);
+      if (!m) return fail("&" + c.scanMode.name + " is no cell of this piece");
+      if (c.scanMode.moved() || m->hasStep) return fail("scale(&" + m->name + ", …): a mode stepped or turned is not laid yet");
+      std::vector<double> steps;
+      if (m->scan && !m->hasScanMode) {
+        double sum = 0;
+        bool good = true;
+        for (double x : m->scanSteps) good = good && x > 0, sum += x;
+        if (good && sum == 12) steps = m->scanSteps;
+      } else if (m->braid.size() >= 2) {
+        std::vector<double> v;
+        for (const Atom& a : m->braid) {
+          if (a.kind != Atom::Note || a.pitched || a.repeat != 1 || a.subdivide != 1 || a.elongate != 1) { v.clear(); break; }
+          v.push_back(a.value + a.alter);
+        }
+        bool good = !v.empty() && v[0] == 0;
+        for (size_t i = 0; good && i < v.size(); i++) good = v[i] == std::floor(v[i]) && v[i] < 12 && (i == 0 || v[i] > v[i - 1]);
+        if (good)
+          for (size_t i = 0; i < v.size(); i++) steps.push_back((i + 1 < v.size() ? v[i + 1] : 12) - v[i]);
+      } else if (m->braid.size() == 1) {
+        const Atom& a = m->braid[0];
+        if (a.kind == Atom::Note && !a.pitched && !a.alter && a.repeat == 1 && a.subdivide == 1 && a.value == std::floor(a.value) && a.value >= 0 && a.value <= 6)
+          Parser::evenOf(7, 12, static_cast<int>(a.value), &steps);
+      }
+      if (steps.empty()) return fail("&" + m->name + " holds a scale's mode: a mode's table or its phase is laid; a name is not yet");
+      auto e = std::make_unique<Cell>(*cells_[c.name]);
+      e->hasScanMode = false;
+      e->scanSteps = steps;
+      cells_[c.name] = derived_.emplace("mode:" + c.name, std::move(e)).first->second.get();
+    }
     // (a generator whose numbers are read from cells, filled as the piece is built, declare.ts meters: a cell of one
     // number, or one stepped each time the line comes round, the call filled with its entry each lap and the line the
     // alternation of the laps, <[lap 0] [lap 1] …>@n, over the least common multiple of the moving cells' lengths)

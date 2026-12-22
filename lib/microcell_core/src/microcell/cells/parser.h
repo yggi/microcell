@@ -286,6 +286,8 @@ struct Cell {
   double perBeat = 0;
   bool scan = false;
   std::vector<double> scanSteps;
+  bool hasScanMode = false;  // scale(&mode, …): the steps the mode the cell holds, the planner's (declare.ts modes)
+  Ref scanMode;
   bool hasShift = false;
   double shift = 0;
   bool hasLegato = false;  // legato=: on a line, the share of its written length each note sounds (#94)
@@ -343,6 +345,8 @@ class Parser {
  public:
   // euclid(k, n, r)'s steps, for a call the planner fills (declare.ts meters)
   static void euclid(int k, int n, int r, std::vector<Atom>* out) { euclidSteps(k, n, r, out); }
+  // even(k, n, p)'s intervals, for a mode the planner reads from a cell (declare.ts modes)
+  static void evenOf(int k, int n, int phase, std::vector<double>* steps) { evenSteps(k, n, phase, steps); }
   // Parses every line of `b` into `cells` (each line's cell, then its unnamed cells). False and `error()` where a line
   // holds a form this parser doesn't read.
   bool parse(const bytecode::Bytecode& b) {
@@ -2143,9 +2147,14 @@ class Parser {
     const At* open = peek();
     const int column = open->col;
     i_ += 2;
-    if (!isWord(peek(), "even") || !isMark(peek(1), "(")) { fail("scale(even(k, n, p), tonic) is read; a scale by name or scan(…) is not yet"); return; }
-    int k, n, phase;
-    if (!even(&k, &n, &phase)) return;
+    // (a mode read from a cell, scale(&mode, &tonic): major's steps until the planner reads the cell, declare.ts modes)
+    const bool byCell = peek() && peek()->t->kind == Token::Name;
+    if (!byCell && (!isWord(peek(), "even") || !isMark(peek(1), "("))) { fail("scale(even(k, n, p), tonic) and scale(&mode, tonic) are read; a scale by name or scan(…) is not yet"); return; }
+    int k = 7, n = 12, phase = 5;
+    if (byCell) {
+      if (!ref(&c.scanMode)) return;
+      c.hasScanMode = true;
+    } else if (!even(&k, &n, &phase)) return;
     Cell key;
     key.name = "key:\xCE\xBB" + std::to_string(line_->number) + "_" + std::to_string(column);
     key.isLambda = true;
