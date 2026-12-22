@@ -20,6 +20,8 @@ using mc::CtlType;
 
 enum Nrpn : uint16_t {
   N_VOLUME = 0x001, N_GAIN = 0x002, N_ENGINE = 0x003, N_MGMT_CHANNEL = 0x020, N_PANIC = 0x030,
+  N_PINS_TO = 0x03E, N_PINS_LEARN = 0x03F,
+  N_PIN = 0x040,  // three a pin, 7 to 13: what it plays, its number, how it is read
   N_INSTRUMENT = 0x100, N_KEYS = 0x101,
   N_KNOB = 0x110,  // the first of KNOBS
 };
@@ -38,6 +40,13 @@ static constexpr uint8_t SLOT_FIRST = instruments::COUNT, PROGRAM_LAST = 127;
 
 static const char* const GAINS[] = {"3 dB", "9 dB", "12 dB"};
 static const char* const ENGINES[] = {"Cells", "Sine"};
+// The free pins: what each plays, how it is read (lib microcell/sig/sense.h Way, in its order), where it goes
+enum PinPlays : uint8_t { PLAYS_OFF = 0, PLAYS_NOTE, PLAYS_CC };
+enum PinsTo : uint8_t { TO_ENGINE = 0, TO_USB, TO_BOTH };
+static const char* const PIN_PLAYS[] = {"Off", "Note", "CC"};
+static const char* const PIN_WAYS[] = {"Touch", "Charge", "Resistance"};
+static const char* const PINS_TO[] = {"Engine", "USB", "Both"};
+static const char* const PINS_LEARN[] = {"Off", "Pin 7", "Pin 8", "Pin 9", "Pin 10", "Pin 11", "Pin 12", "Pin 13"};
 static const char* const MGMT_CHANNELS[] = {"Off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"};
 
 static const mc::Control CONTROLS[] = {
@@ -46,6 +55,29 @@ static const mc::Control CONTROLS[] = {
   {"play.engine", "Engine", "Play", DEVICE, CtlType::Enum, 0, SLOTS - 1, SLOT_CELLS, N_ENGINE, CTL_NO_CC, CTL_PERSIST, ENGINES, SLOTS, ""},
   {"midi.management_channel", "Management channel", "MIDI", DEVICE, CtlType::Enum, 0, 16, 0, N_MGMT_CHANNEL, CTL_NO_CC, CTL_PERSIST, MGMT_CHANNELS, 17, ""},
   {"play.panic", "All sound off", "Play", DEVICE, CtlType::Trigger, 0, 1, 0, N_PANIC, CTL_NO_CC, 0, nullptr, 0, ""},
+  {"pins.to", "Pins play", "Pins", DEVICE, CtlType::Enum, 0, 2, TO_ENGINE, N_PINS_TO, CTL_NO_CC, CTL_PERSIST, PINS_TO, 3, ""},
+  {"pins.learn", "Learn", "Pins", DEVICE, CtlType::Enum, 0, 7, 0, N_PINS_LEARN, CTL_NO_CC, 0, PINS_LEARN, 8, ""},
+  {"pin7.plays", "Plays", "Pin 7", DEVICE, CtlType::Enum, 0, 2, PLAYS_NOTE, N_PIN + 0, CTL_NO_CC, CTL_PERSIST, PIN_PLAYS, 3, ""},
+  {"pin7.number", "Note or CC", "Pin 7", DEVICE, CtlType::Int, 0, 127, 60, N_PIN + 1, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"pin7.way", "Read by", "Pin 7", DEVICE, CtlType::Enum, 0, 2, 0, N_PIN + 2, CTL_NO_CC, CTL_PERSIST, PIN_WAYS, 3, ""},
+  {"pin8.plays", "Plays", "Pin 8", DEVICE, CtlType::Enum, 0, 2, PLAYS_NOTE, N_PIN + 3, CTL_NO_CC, CTL_PERSIST, PIN_PLAYS, 3, ""},
+  {"pin8.number", "Note or CC", "Pin 8", DEVICE, CtlType::Int, 0, 127, 62, N_PIN + 4, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"pin8.way", "Read by", "Pin 8", DEVICE, CtlType::Enum, 0, 2, 0, N_PIN + 5, CTL_NO_CC, CTL_PERSIST, PIN_WAYS, 3, ""},
+  {"pin9.plays", "Plays", "Pin 9", DEVICE, CtlType::Enum, 0, 2, PLAYS_NOTE, N_PIN + 6, CTL_NO_CC, CTL_PERSIST, PIN_PLAYS, 3, ""},
+  {"pin9.number", "Note or CC", "Pin 9", DEVICE, CtlType::Int, 0, 127, 64, N_PIN + 7, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"pin9.way", "Read by", "Pin 9", DEVICE, CtlType::Enum, 0, 2, 0, N_PIN + 8, CTL_NO_CC, CTL_PERSIST, PIN_WAYS, 3, ""},
+  {"pin10.plays", "Plays", "Pin 10", DEVICE, CtlType::Enum, 0, 2, PLAYS_NOTE, N_PIN + 9, CTL_NO_CC, CTL_PERSIST, PIN_PLAYS, 3, ""},
+  {"pin10.number", "Note or CC", "Pin 10", DEVICE, CtlType::Int, 0, 127, 67, N_PIN + 10, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"pin10.way", "Read by", "Pin 10", DEVICE, CtlType::Enum, 0, 2, 0, N_PIN + 11, CTL_NO_CC, CTL_PERSIST, PIN_WAYS, 3, ""},
+  {"pin11.plays", "Plays", "Pin 11", DEVICE, CtlType::Enum, 0, 2, PLAYS_NOTE, N_PIN + 12, CTL_NO_CC, CTL_PERSIST, PIN_PLAYS, 3, ""},
+  {"pin11.number", "Note or CC", "Pin 11", DEVICE, CtlType::Int, 0, 127, 69, N_PIN + 13, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"pin11.way", "Read by", "Pin 11", DEVICE, CtlType::Enum, 0, 2, 0, N_PIN + 14, CTL_NO_CC, CTL_PERSIST, PIN_WAYS, 3, ""},
+  {"pin12.plays", "Plays", "Pin 12", DEVICE, CtlType::Enum, 0, 2, PLAYS_NOTE, N_PIN + 15, CTL_NO_CC, CTL_PERSIST, PIN_PLAYS, 3, ""},
+  {"pin12.number", "Note or CC", "Pin 12", DEVICE, CtlType::Int, 0, 127, 72, N_PIN + 16, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"pin12.way", "Read by", "Pin 12", DEVICE, CtlType::Enum, 0, 2, 0, N_PIN + 17, CTL_NO_CC, CTL_PERSIST, PIN_WAYS, 3, ""},
+  {"pin13.plays", "Plays", "Pin 13", DEVICE, CtlType::Enum, 0, 2, PLAYS_NOTE, N_PIN + 18, CTL_NO_CC, CTL_PERSIST, PIN_PLAYS, 3, ""},
+  {"pin13.number", "Note or CC", "Pin 13", DEVICE, CtlType::Int, 0, 127, 74, N_PIN + 19, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"pin13.way", "Read by", "Pin 13", DEVICE, CtlType::Enum, 0, 2, 0, N_PIN + 20, CTL_NO_CC, CTL_PERSIST, PIN_WAYS, 3, ""},
   {"cells.instrument", "Instrument", "Instrument", CELLS, CtlType::Int, 0, PROGRAM_LAST, 0, N_INSTRUMENT, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.keys", "Keys at once", "Instrument", CELLS, CtlType::Int, 1, 32, 8, N_KEYS, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.knob1", "Knob 1", "Knobs", CELLS, CtlType::Float, 0, 1, 0, N_KNOB + 0, CC_KNOB + 0, 0, nullptr, 0, ""},

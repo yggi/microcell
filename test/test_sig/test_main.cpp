@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include <microcell/sig/sense.h>
 #include <microcell/sig/sig.h>
 
 using namespace mc::sig;
@@ -243,6 +244,71 @@ void test_touch_baseline_strike_pressure_release() {
   TEST_ASSERT_EQUAL_FLOAT(0, p.pressure());
 }
 
+// ---------------------------------------------------------------- a bare pin, read three ways (sense.h)
+
+// A finger, foil, a big metal thing, a pressure sensor and two bare contacts, each as the three ways would read it: at
+// rest, touched, and how far it wanders, as a share. The first is a protocell's pin; the others are worked out from the
+// pull-up and Espressif's figures, not measured.
+struct Thing {
+  float rest[WAYS], touched[WAYS], wander[WAYS];
+};
+static bool learnt(const Thing& x, Sensing* out, Learner* l) {
+  Lcg n;
+  l->begin();
+  for (int w = 0; w < WAYS; ++w) {
+    for (int i = 0; i < 20; ++i) l->rest(static_cast<Way>(w), logOf(x.rest[w] * (1 + x.wander[w] * n.next())));
+    l->touched(static_cast<Way>(w), logOf(x.rest[w]));  // (a round before the finger came)
+    l->touched(static_cast<Way>(w), logOf(x.touched[w]));
+  }
+  return l->result(out);
+}
+
+void test_learning_keeps_the_way_that_fits() {
+  Learner l;
+  Sensing s;
+  TEST_ASSERT_TRUE(learnt({{14432, 0.45f, MOST_OHMS}, {94464, 5, MOST_OHMS}, {0.001f, 0.05f, 0}}, &s, &l));
+  TEST_ASSERT_TRUE(s.way == Way::Touch && !s.falls);
+  TEST_ASSERT_FLOAT_WITHIN(0.02f, std::log(94464.0f / 14432), s.full);
+  // so much metal that the count hardly moves: the time to fill it does
+  TEST_ASSERT_TRUE(learnt({{200000, 45, MOST_OHMS}, {202000, 52, MOST_OHMS}, {0.002f, 0.004f, 0}}, &s, &l));
+  TEST_ASSERT_TRUE(s.way == Way::Charge && !s.falls);
+  // it conducts when pressed, which upsets the other two as well
+  TEST_ASSERT_TRUE(learnt({{16000, 0.6f, MOST_OHMS}, {400000, 1000, 8000}, {0.001f, 0.05f, 0}}, &s, &l));
+  TEST_ASSERT_TRUE(s.way == Way::Resistance && s.falls);
+  // a light sensor shaded: its resistance grows
+  TEST_ASSERT_TRUE(learnt({{16000, 1000, 5000}, {16000, 1000, 40000}, {0.001f, 0, 0.01f}}, &s, &l));
+  TEST_ASSERT_TRUE(s.way == Way::Resistance && !s.falls);
+  // nobody touched it
+  TEST_ASSERT_FALSE(learnt({{16000, 0.45f, MOST_OHMS}, {16010, 0.46f, MOST_OHMS}, {0.001f, 0.05f, 0}}, &s, &l));
+}
+
+void test_a_learnt_pin_feels_light_and_firm_touches_alike() {
+  Lcg n;
+  TouchSignal p;
+  p.cfg = sense({Way::Touch, false, 2.2f});  // learnt from the firmest of the runs, +786 %
+  uint32_t t = 0;
+  const auto play = [&](float raw, uint32_t ms) {
+    uint8_t all = 0;
+    for (uint32_t i = 0; i < ms; i += 4, t += 4) all |= p.update(logOf(raw + 16 * n.next()), t);
+    return all;
+  };
+  TEST_ASSERT_EQUAL_HEX8(0, play(16315, 3000));
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, play(16315 * 8.86f, 60));
+  TEST_ASSERT_TRUE(p.velocity() > 0.99f);
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_OFF, play(16315, 60));
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, play(18279, 60));  // the lightest, +12 %, after the firmest
+  TEST_ASSERT_TRUE(p.velocity() < 0.2f);
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_OFF, play(16315, 60));
+}
+
+void test_readings_of_a_pin() {
+  TEST_ASSERT_FLOAT_WITHIN(1, 45000, ohms(1650));
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, MOST_OHMS, ohms(3100));  // an open pin, as far as the ADC reads
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, MOST_OHMS, ohms(3050));  // and with something humming on it
+  uint32_t times[5] = {108, 5000, 110, 109, 700};  // two fills an interrupt fell into
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 109, fillTime(times, 5));
+}
+
 // ---------------------------------------------------------------- proximity (an antenna)
 
 static float feedP(Proximity& p, uint32_t& t, float raw, uint32_t ms) {
@@ -416,6 +482,9 @@ int main(int, char**) {
   RUN_TEST(test_touch_light_touch_is_soft_and_blip_is_silent);
   RUN_TEST(test_touch_baseline_follows_drift_and_drops);
   RUN_TEST(test_touch_falling_counts);
+  RUN_TEST(test_learning_keeps_the_way_that_fits);
+  RUN_TEST(test_a_learnt_pin_feels_light_and_firm_touches_alike);
+  RUN_TEST(test_readings_of_a_pin);
   RUN_TEST(test_proximity_follows_a_hand);
   RUN_TEST(test_quadrature_decoding);
   RUN_TEST(test_detents_keep_partial_counts);

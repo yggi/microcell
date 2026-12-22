@@ -1,11 +1,11 @@
 # protocell
 
 microcell's reference device: a Waveshare **ESP32-S3-Zero** and a **MAX98357A** amplifier with a speaker, for writing sound engines, running cells' microcode, measuring both, and trying cell-universe against something small.
-The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX8C) (approved 2026-12-21). It is at step 3: the sound path and its proof, cells instruments played over USB MIDI, and slots a host sends instruments to. Touch pins as keys come next.
+The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX8C) (approved 2026-12-21). It is at step 4: the sound path and its proof, cells instruments played over USB MIDI, slots a host sends instruments to, and the free pins as keys and controllers. Scores and plays come next.
 
 It has no Wi-Fi: the radio's tasks and interrupts would be in every measurement.
 
-The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)); switching instruments failed there, and its fix has yet to run.
+The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)); switching instruments failed there, and its fix has yet to run. So has the playing of the pins, whose touch counts were measured there; reading them by charge time and resistance has only been calculated.
 
 ## Wiring
 
@@ -58,7 +58,6 @@ Eight of cells' seed instruments are built in (`tools/instruments.py` writes `sr
 Programs count from 0, as MIDI sends them; many hosts show them from 1. The one chosen is kept over a restart.
 An instrument is built on core 0 while nothing sounds; the first with a new wave or noise takes longest, and `instrument` says how long the last one took.
 At most 8 keys sound at once (`keys N`, up to 32); past that the oldest is let go. ensemble_keys, two voices a key, plays those 8 at 81 % of the core and breaks up at 12; a single voice has room for more.
-The number is kept over an update: a board that ran with the earlier default of 12 stays there until `keys 8`.
 A key's start costs a block and a half (measured), so a chord's keys start one after another as the blocks allow, a few milliseconds apart; `load` says how long one waited.
 `engine sine` puts the test sine on the keys instead, to compare; the hardware test always plays the sine.
 
@@ -70,6 +69,29 @@ They live in the flash's `library` partition (LittleFS, 896 KB; an instrument is
 The one chosen plays again after a restart. If the device crashed while playing a slot's instrument, it starts with program 0 instead and says so on the console, so a bad piece can't keep it from starting.
 An instrument too big for the memory left is refused and named; the built waves of others are let go first.
 `instrument list` on the console lists the slots and the room left.
+
+## The free pins
+
+Pins 7 to 13 play what is wired to them, nothing added: at first the notes C4, D4, E4, G4, A4, C5 and D5, by touch.
+Put about 1 kΩ in series with any wire that people touch, against static.
+
+A pin is read one of three ways:
+
+| Read by | Good for | How |
+| --- | --- | --- |
+| Touch | foil, fruit, wires, a bare pin, a hand coming near | the chip's touch counts; a finger on a bare pin raised them by 12 to 1012 % |
+| Charge | large metal things, long cables | the time the chip's own pull-up (about 45 kΩ) takes to fill the pin, up to 1 ms, about 20 nF |
+| Resistance | pressure and light sensors, conductive rubber, two bare contacts | from the pin to GND, the pull-up as half of a divider: about 1 to 300 kΩ |
+
+`learn N` finds the one that fits: hands off while the LED is violet, then touch and hold while it is white.
+It prints what each way felt, keeps the clearest, and takes that touch as a full one. A pin that felt nothing in 10 s stays as it was.
+A new thing wired to a pin wants a new `learn`. Without one, touch counts from a tenth above their rest.
+
+What a pin plays is a note, its strike the velocity and its pressure aftertouch (to the computer: no engine here reads it), or a controller, which follows how near and how firm. CC 70 to 77 are the instrument's knobs, 7 the volume.
+`pin 9 cc 70 resistance` sets all three on the console, `pin` alone lists every pin with its reading; the same are controls for a host (`pin9.plays`, `.number`, `.way`, and `pins.learn`).
+`pins.to` sends them to the engine, over USB, or both. All of it is kept over a restart.
+
+While a probe or the hardware test runs, the pins play nothing.
 
 ## The hardware test
 
@@ -95,7 +117,7 @@ An instrument too big for the memory left is refused and named; the built waves 
 - `probe seeds`: every instrument with 8 keys held (a kit: each of its drums once).
 - `probe sine`: the same for 0, 1, 4 and 8 sine voices.
 - `instrument [N|NAME|list]`, `knob N PERCENT`, `keys N`, `engine cells|sine`: what plays; `instrument` alone also says how long it took to build and where its memory went.
-- `chord N`, `note N`, `volume`, `gain`, `touch`, `scan on|off`, `log`.
+- `chord N`, `note N`, `volume`, `gain`, `pin`, `log`; `scan on|off` has the pins read while a probe runs, to see what that costs.
 
 A run worth comparing with goes into [`runs/`](runs/README.md), with its commit and board.
 
@@ -111,6 +133,8 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/audio.h` | the audio task: the library's engine stage (the cells engine in the first slot, the sine in the second), the output stage, I2S |
 | `src/loader.h` | an instrument built on core 0 by a task made once, its memory placed, handed to the cells engine |
 | `src/slots.h` | the slots: their files, and what a host asks of them (the library's `cells/library.h`) |
+| `src/sensing.h` | the free pins read and learned, on a task of its own |
+| `src/pins.h` | what a pin's touch plays; pure |
 | `src/instruments.h` | the built-in instruments' bytecode, generated |
 | `src/checks.h`, `src/hardware_test.h` | the checks' verdicts (pure), and the measuring |
 | `src/main.cpp` | the tasks, MIDI, the console, the LED, the button |

@@ -13,6 +13,7 @@
 #include "../../src/checks.h"
 #include "../../src/controls.h"
 #include "../../src/output.h"
+#include "../../src/pins.h"
 
 using namespace protocell;
 
@@ -206,6 +207,84 @@ void test_memory_verdicts() {
   TEST_ASSERT_TRUE(checks::memory(4 << 20, 0, board::FLASH_BYTES, board::PSRAM_BYTES).verdict == Verdict::Fail);
 }
 
+// ---- the free pins
+
+namespace {
+struct Finger {
+  mc::sig::TouchSignal signal;
+  protocell::pins::Player player;
+  protocell::pins::Setup set;
+  std::vector<mc::MidiMsg> sent;
+  uint32_t t = 0;
+  uint32_t seed = 1;
+  // `raw` counts for `ms`, wandering by `spread` as the board's did
+  void hold(float raw, uint32_t ms, float spread) {
+    for (uint32_t i = 0; i < ms; i += 4, t += 4) {
+      seed = seed * 1664525u + 1013904223u;
+      const float v = raw + spread * (static_cast<float>(seed >> 16) / 65535 - 0.5f);
+      const uint8_t e = signal.update(mc::sig::logOf(v), t);
+      player.update(signal, e, set, t, [&](const mc::MidiMsg& m) { sent.push_back(m); });
+    }
+  }
+};
+}  // namespace
+
+// Every pin of both runs on the board (runs/), unlearned: at rest it plays nothing, touched one note as strong as the touch
+void test_every_touch_of_the_boards_runs_is_a_note() {
+  static constexpr struct { float rest, wander, touched; } RUNS[] = {
+      {14433, 8, 16191},  {14560, 10, 73499}, {14160, 14, 154895}, {15204, 8, 169133},  {15938, 8, 126977},  {16472, 16, 140606}, {16310, 16, 144574},
+      {14432, 8, 94464},  {14556, 8, 69812},  {14161, 11, 87503},  {15209, 14, 113356}, {15943, 16, 106863}, {16495, 9, 27148},   {16315, 12, 18279}};
+  for (const auto& r : RUNS) {
+    Finger f;
+    f.signal.cfg = mc::sig::sense(mc::sig::sensingOf(mc::sig::Way::Touch));
+    f.set.plays = PLAYS_NOTE, f.set.number = 64;
+    f.hold(r.rest, 5000, r.wander);
+    TEST_ASSERT_EQUAL_INT(0, static_cast<int>(f.sent.size()));
+    f.hold(r.touched, 200, r.wander);
+    TEST_ASSERT_TRUE(!f.sent.empty() && f.sent[0].isNoteOn());
+    TEST_ASSERT_EQUAL_UINT8(64, f.sent[0].data1);
+    if (r.touched > 5 * r.rest) TEST_ASSERT_TRUE(f.sent[0].data2 > 110);
+    if (r.touched < 1.2f * r.rest) TEST_ASSERT_TRUE(f.sent[0].data2 >= 24 && f.sent[0].data2 < 50);
+    f.hold(r.rest, 200, r.wander);
+    int on = 0, off = 0;
+    for (const mc::MidiMsg& m : f.sent) on += m.isNoteOn(), off += m.isNoteOff();
+    TEST_ASSERT_EQUAL_INT(1, on);
+    TEST_ASSERT_EQUAL_INT(1, off);
+    TEST_ASSERT_TRUE(f.sent.back().isNoteOff());
+  }
+}
+
+void test_a_pin_as_a_controller_and_changed_while_held() {
+  Finger f;
+  f.signal.cfg = mc::sig::sense(mc::sig::sensingOf(mc::sig::Way::Touch));
+  f.set.plays = PLAYS_CC, f.set.number = CC_KNOB;
+  f.hold(16000, 1000, 16);
+  TEST_ASSERT_EQUAL_INT(0, static_cast<int>(f.sent.size()));
+  f.hold(16000 * 7, 100, 16);
+  TEST_ASSERT_TRUE(f.sent.back().isCc() && f.sent.back().data1 == CC_KNOB && f.sent.back().data2 == 127);
+  f.hold(16000, 100, 16);
+  TEST_ASSERT_EQUAL_UINT8(0, f.sent.back().data2);
+  // a note whose number is changed under the finger ends as it began
+  f.set.plays = PLAYS_NOTE, f.set.number = 60;
+  f.hold(16000 * 7, 100, 0);
+  f.set.number = 62;
+  f.hold(16000 * 7, 20, 0);
+  TEST_ASSERT_TRUE(f.sent.back().isNoteOff() && f.sent.back().data1 == 60);
+}
+
+void test_the_pins_controls_come_three_a_pin() {
+  for (uint8_t i = 0; i < board::PAD_COUNT; ++i) {
+    const std::string pin = "pin" + std::to_string(board::PADS[i]);
+    const char* const IDS[3] = {".plays", ".number", ".way"};
+    for (int k = 0; k < 3; ++k) {
+      const int at = table.indexOfNrpn(static_cast<uint16_t>(N_PIN + 3 * i + k));
+      TEST_ASSERT_TRUE(at >= 0);
+      TEST_ASSERT_EQUAL_STRING((pin + IDS[k]).c_str(), table.at(static_cast<uint16_t>(at)).id);
+    }
+  }
+  TEST_ASSERT_EQUAL_INT(mc::sig::WAYS, static_cast<int>(sizeof(PIN_WAYS) / sizeof(PIN_WAYS[0])));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_table_is_sound);
@@ -223,5 +302,8 @@ int main() {
   RUN_TEST(test_touch_verdicts);
   RUN_TEST(test_steady_verdicts);
   RUN_TEST(test_memory_verdicts);
+  RUN_TEST(test_every_touch_of_the_boards_runs_is_a_note);
+  RUN_TEST(test_a_pin_as_a_controller_and_changed_while_held);
+  RUN_TEST(test_the_pins_controls_come_three_a_pin);
   return UNITY_END();
 }

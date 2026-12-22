@@ -37,6 +37,8 @@ struct TouchConfig {
   float dropS = 0.25f;       // baseline time constant when the reading falls below it
   uint16_t settleScans = 16; // readings averaged into the first baseline
   bool falling = false;
+  float fullRise = 0;        // a full contact's rise as a number, where it is known (0: from fullRatio)
+  bool learnFull = true;     // a firmer contact than any yet widens the range; false: it stays, and reads as full
 };
 
 class TouchSignal {
@@ -63,7 +65,7 @@ public:
       sum += raw;
       if (++settled >= cfg.settleScans) {
         base = sum / (cfg.settleScans ? cfg.settleScans : 1);
-        full = std::fabs(base) * cfg.fullRatio;
+        full = firstFull();
         noiseLevel = 0;
       }
       amt = 0;
@@ -71,10 +73,10 @@ public:
     }
 
     float rise = cfg.falling ? base - raw : raw - base;
-    float floorFull = std::fabs(base) * cfg.fullRatio * 0.25f;
+    float floorFull = firstFull() * 0.25f;
     if (full < floorFull) full = floorFull;
     if (full <= 0) full = 1;
-    if (gate && rise > full) full = rise;  // learn a full contact from the firmest one yet
+    if (cfg.learnFull && gate && rise > full) full = rise;  // learn a full contact from the firmest one yet
     amt = clamp01(rise / full);
 
     uint8_t ev = 0;
@@ -114,6 +116,7 @@ public:
   }
 
 private:
+  float firstFull() const { return cfg.fullRise > 0 ? cfg.fullRise : std::fabs(base) * cfg.fullRatio; }
   static float towards(float diff, float dt, float tau) {
     if (tau <= 0 || dt <= 0) return diff;
     return diff * (1.0f - std::exp(-dt / tau));
