@@ -131,7 +131,12 @@ class Planner {
   // leads from it there (takeover.ts).
   void lead(double at, std::vector<double> notes) { led_ = Led{at, std::move(notes)}; }
 
-  bool lay(const std::vector<Cell>& cells) {
+  //
+  // `keys` and `level`, where given, are cells of it whose braids the keys held are written into (live.h heldInto), a
+  // chord or a rest and a number: `rekey` reads them again, in place, with nothing else laid.
+  bool lay(const std::vector<Cell>& cells, const std::string& keys = "", const std::string& level = "") {
+    keyCells_[0] = keyCells_[1] = nullptr;
+    keyed_.clear();
     cells_.clear();
     struckAt_.clear();
     led_.reset();
@@ -143,12 +148,17 @@ class Planner {
     error_.clear();
     tracks_.clear();
     drones_.clear();
-    for (const Cell& c : cells) cells_[c.name] = &c;
+    for (const Cell& c : cells) {
+      cells_[c.name] = &c;
+      if (!keys.empty() && c.name == keys) keyCells_[0] = &c;
+      if (!level.empty() && c.name == level) keyCells_[1] = &c;
+    }
     // (a line with no step= that steps another, `&a step=&in`: one step that lasts, HELD_STEP, clocks.ts #1234)
     held_.clear();
     for (const Cell& c : cells)
       if (c.hasStep && c.step.kind == mc::cells::Step::Driven)
         if (const Cell* d = find(c.step.driver.name); d && !d->hasStep && !isVoice(*d) && d->perBeat == 0 && d->map != "kit") held_.insert(d->name);
+    touched_ = false;
     // (a spell that reads a cell's text, spelled now that the piece is read: declare.ts deferred)
     for (const Cell& c : cells) {
       if (!c.deferred) continue;
@@ -316,6 +326,8 @@ class Planner {
       }
       cells_[c.name] = derived_.emplace("filled:" + c.name, std::move(e)).first->second.get();
     }
+    // (what is built above from the keys held, a table turned or a number read from them, stays as built: laid again)
+    rekeys_ = keyCells_[0] && keyCells_[1] && !touched_;
     // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
     static constexpr std::string_view UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "glide", "velocity", "chance", "spread", "body", "restart"};
     for (const Cell& c : cells) {
@@ -355,28 +367,7 @@ class Planner {
     for (const Cell& c : cells)
       if (isOutputCell(c)) output(c);
     if (!ok()) return false;
-    // each line's clock and steps read, or the piece refused
-    for (const Track& t : tracks_) {
-      Clock ck;
-      Line l;
-      if (!clock(*t.line, &ck)) return fail("&" + t.line->name + "'s clock (step=) is not read yet");
-      // (a line on a swung or bent meter is placed through it as a tap or a line driven from one, an uneven meter's
-      // beats as its pulses; read otherwise, as a loop= or a cycle(…), not yet)
-      if (onMovingMeter(*t.line) && !swungTap(*t.line))
-        return fail("&" + t.line->name + ": a line on a swung or bent meter read this way is not read yet");
-      if (!flatten(*t.line, l, 1, 0, true)) return fail("&" + t.line->name + ": a step it holds is not read yet");
-      for (const Step& x : l.steps)
-        if (x.sum) return fail("&" + t.line->name + ": a line of value sums played as notes is not read yet");
-      // (a step that drops by chance 0 draws nothing: it always sounds, whatever its key)
-      bool draws = false;
-      for (const Step& x : l.steps) draws = draws || x.chance > 0 || !x.options.empty();
-      if (l.drawn && draws && !t.line->hasSeed)
-        return fail("&" + t.line->name + ": steps left to chance in a cell of no seed= (drawn on its draw key) are not laid yet");
-      for (const Cell* lc : t.levels) {
-        double v;
-        if (!levelAt(*lc, 0, &v)) return fail("&" + lc->name + " as a level is not read yet");
-      }
-    }
+    if (!readable(nullptr)) return false;
     if (!bands()) return false;
     drums(cells);
     if (tracks_.empty()) {
@@ -385,6 +376,19 @@ class Planner {
         if (isVoice(c) && !c.hasEnv) drones_.push_back(&c);
     }
     return ok();
+  }
+
+  // The keys held written anew into the cells `lay` was told of: what was read from them forgotten, all else kept. Call
+  // it only where `rekeys()`; false where the piece so held is refused, as `lay` would.
+  bool rekeys() const { return rekeys_; }
+  bool rekey() {
+    struckAt_.clear();
+    led_.reset();
+    error_.clear();
+    const std::set<const Cell*> was = std::move(keyed_);
+    keyed_.clear();
+    for (const Cell* c : was) lines_.erase(c), clocks_.erase(c), taps_.erase(c);
+    return readable(&was);
   }
 
   const std::string& error() const { return error_; }
@@ -553,6 +557,35 @@ class Planner {
     std::vector<Select> selects;
   };
 
+  // Each line's clock and steps read, or the piece refused; of the cells in `only` alone, where given.
+  bool readable(const std::set<const Cell*>* only) {
+    for (const Track& t : tracks_) {
+      if (!only || only->count(t.line)) {
+        Clock ck;
+        Line l;
+        if (!clock(*t.line, &ck)) return fail("&" + t.line->name + "'s clock (step=) is not read yet");
+        // (a line on a swung or bent meter is placed through it as a tap or a line driven from one, an uneven meter's
+        // beats as its pulses; read otherwise, as a loop= or a cycle(…), not yet)
+        if (onMovingMeter(*t.line) && !swungTap(*t.line))
+          return fail("&" + t.line->name + ": a line on a swung or bent meter read this way is not read yet");
+        if (!flatten(*t.line, l, 1, 0, true)) return fail("&" + t.line->name + ": a step it holds is not read yet");
+        for (const Step& x : l.steps)
+          if (x.sum) return fail("&" + t.line->name + ": a line of value sums played as notes is not read yet");
+        // (a step that drops by chance 0 draws nothing: it always sounds, whatever its key)
+        bool draws = false;
+        for (const Step& x : l.steps) draws = draws || x.chance > 0 || !x.options.empty();
+        if (l.drawn && draws && !t.line->hasSeed)
+          return fail("&" + t.line->name + ": steps left to chance in a cell of no seed= (drawn on its draw key) are not laid yet");
+      }
+      for (const Cell* lc : t.levels) {
+        double v;
+        if (only && !only->count(lc)) continue;
+        if (!levelAt(*lc, 0, &v)) return fail("&" + lc->name + " as a level is not read yet");
+      }
+    }
+    return true;
+  }
+
   bool ok() const { return error_.empty(); }
   bool fail(const std::string& why) {
     if (error_.empty()) error_ = why;
@@ -561,8 +594,26 @@ class Planner {
 
   const Cell* find(const std::string& n) const {
     auto it = cells_.find(n);
-    return it == cells_.end() ? nullptr : it->second;
+    if (it == cells_.end()) return nullptr;
+    touch(*it->second);
+    return it->second;
   }
+
+  // What is read from the keys held: a cell looked up, or a line, clock or tap kept, notes it in `touched_`, and what
+  // is worked out meanwhile is kept as theirs (`keyed_`), for `rekey` to forget.
+  void touch(const Cell& c) const {
+    if (&c == keyCells_[0] || &c == keyCells_[1] || (!keyed_.empty() && keyed_.count(&c))) touched_ = true;
+  }
+  struct Reading {
+    const Planner& p;
+    const Cell& c;
+    const bool before = p.touched_;
+    Reading(const Planner& planner, const Cell& cell) : p(planner), c(cell) { p.touched_ = false, p.touch(c); }
+    ~Reading() {
+      if (p.touched_) p.keyed_.insert(&c);
+      p.touched_ = p.touched_ || before;
+    }
+  };
 
   // A cell a mix reads, turned or picked there (`&e[<<]`, `&e[0:4]`): a line of its own, the cell spliced in so turned,
   // on the cell's clock and table (realize.ts series; read as values, `climbs` false, its wrapped units climb no lap).
@@ -1287,14 +1338,12 @@ class Planner {
 
   // A cell's line and clock as laid once a piece; null where they aren't read.
   const Line* lineOf(const Cell& c, bool drawnOk = false) const {
-    Line l;
-    if (!flatten(c, l, 1, 0, drawnOk)) return nullptr;
-    return &lines_.at(&c).second;
+    const auto& [good, l] = laidLine(c);
+    return good && (drawnOk || (!l.drawn && !l.lapped)) ? &l : nullptr;
   }
   const Clock* plainClockOf(const Cell& c) const {
-    Clock k;
-    if (!clock(c, &k)) return nullptr;
-    return &clocks_.at(&c).second;
+    const auto& [good, k] = laidClock(c, 0);
+    return good ? &k : nullptr;
   }
   // A cell's clock where nothing of it is placed by a swing: a line read for a level or a held term on a swung meter
   // whose steps the swing moves isn't read yet (laidNotes places a note line's steps through it).
@@ -1318,14 +1367,20 @@ class Planner {
 
   // A cell's clock, worked out once a piece.
   bool clock(const Cell& c, Clock* out, int depth = 0) const {
+    const auto& [good, ck] = laidClock(c, depth);
+    *out = ck;
+    return good;
+  }
+  const std::pair<bool, Clock>& laidClock(const Cell& c, int depth) const {
+    touch(c);
     auto it = clocks_.find(&c);
     if (it == clocks_.end()) {
+      const Reading reading(*this, c);
       Clock ck;
       const bool good = computeClock(c, &ck, depth);
       it = clocks_.emplace(&c, std::make_pair(good, ck)).first;
     }
-    *out = it->second.second;
-    return it->second.first;
+    return it->second;
   }
 
   // A cell that holds one value throughout (valuesum.ts constantOf, or a line of one value, rests none): that value.
@@ -1377,8 +1432,10 @@ class Planner {
     double chain = 1, perTap = 1, perSecond = 0;  // (the line's chain to its tap, the meter's steps a tap step, its steps a second)
   };
   const SwungTap* swungTap(const Cell& c) const {
+    touch(c);
     auto it = taps_.find(&c);
     if (it != taps_.end()) return it->second ? &*it->second : nullptr;
+    const Reading reading(*this, c);
     std::optional<SwungTap> got;
     double rate = 1;
     const Cell* at = &c;
@@ -1730,26 +1787,34 @@ class Planner {
     return l.length;
   }
 
+  // A cell's own line, worked out once a piece, and whether it is read.
+  const std::pair<bool, Line>& laidLine(const Cell& c) const {
+    touch(c);
+    auto it = lines_.find(&c);
+    if (it == lines_.end()) {
+      const Reading reading(*this, c);
+      Line got;
+      std::vector<const Atom*> atoms;
+      for (const Atom& a : c.braid) atoms.push_back(&a);
+      // (a braid that is played or steps, turned by its own shift=: not read yet)
+      bool good = !(c.hasShift && !c.blank) && flattenAtoms(atoms, got, 1, 0, 0, 0, tableOf(c, nullptr));
+      for (const Step& x : got.steps) got.drawn = got.drawn || x.chance >= 0 || !x.options.empty(), got.lapped = got.lapped || x.of > 1;
+      // (a drawn line restarted would count its laps from the restart: not read yet)
+      good = good && !((got.drawn || got.lapped) && c.hasStep && c.step.restart) && restarted(c, got);
+      if (good && beatTapped(c)) good = !got.drawn && !got.lapped && onBeats(got);
+      it = lines_.emplace(&c, std::make_pair(good, got)).first;
+    }
+    return it->second;
+  }
+
   // A line's steps over a lap (flatten.ts): each token its repeats, each as long as its @; a cell spliced in plays its
   // steps in this one's, each one step; a mix of voices strikes them together.
   bool flatten(const Cell& c, Line& l, double level, int depth, bool drawnOk = false) const {
     if (depth > 8) return false;
     if (level == 1 && depth == 0) {
-      auto it = lines_.find(&c);
-      if (it == lines_.end()) {
-        Line got;
-        std::vector<const Atom*> atoms;
-        for (const Atom& a : c.braid) atoms.push_back(&a);
-        // (a braid that is played or steps, turned by its own shift=: not read yet)
-        bool good = !(c.hasShift && !c.blank) && flattenAtoms(atoms, got, 1, 0, 0, 0, tableOf(c, nullptr));
-        for (const Step& x : got.steps) got.drawn = got.drawn || x.chance >= 0 || !x.options.empty(), got.lapped = got.lapped || x.of > 1;
-        // (a drawn line restarted would count its laps from the restart: not read yet)
-        good = good && !((got.drawn || got.lapped) && c.hasStep && c.step.restart) && restarted(c, got);
-        if (good && beatTapped(c)) good = !got.drawn && !got.lapped && onBeats(got);
-        it = lines_.emplace(&c, std::make_pair(good, got)).first;
-      }
-      l = it->second.second;
-      return it->second.first && (drawnOk || (!l.drawn && !l.lapped));
+      const auto& [good, laid] = laidLine(c);
+      l = laid;
+      return good && (drawnOk || (!l.drawn && !l.lapped));
     }
     std::vector<const Atom*> atoms;
     for (const Atom& a : c.braid) atoms.push_back(&a);
@@ -3395,6 +3460,10 @@ class Planner {
   std::optional<Led> led_;  // (lead)  // the stepless lines another steps by: the keys held (clocks.ts, #1234)
   mutable std::string unlaid_;  // the first form a window met that the planner doesn't lay: unlaid()
   mutable std::map<const Cell*, std::pair<bool, Line>> lines_;
+  const Cell* keyCells_[2] = {nullptr, nullptr};  // (the keys held and their level: lay, rekey)
+  bool rekeys_ = false;
+  mutable bool touched_ = false;
+  mutable std::set<const Cell*> keyed_;  // the cells whose line, clock or tap was worked out from them
   std::vector<Track> tracks_;
   std::map<std::string, int> kit_;  // the piece's voices struck by name, each its number
   std::vector<const Cell*> drones_;

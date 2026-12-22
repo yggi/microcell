@@ -204,8 +204,10 @@ class Score {
     waiting_.reset();
     piece_ = std::make_unique<Piece>();
     piece_->cells = cells;
-    if (held && !heldInto(*held->keys, *held->velocities, *held->into, piece_->cells)) return false;
-    if (!piece_->planner.lay(piece_->cells)) return error_ = piece_->planner.error(), false;
+    keysWaiting_.reset();
+    into_ = held ? *held->into : "";
+    if (held && !heldInto(*held->keys, *held->velocities, into_, piece_->cells)) return false;
+    if (!layHeld(*piece_, into_)) return error_ = piece_->planner.error(), false;
     voices_ = piece_->planner.heardVoices();
     // (every key a cue can move, known before the first cue: the stage reads this list on the other core)
     for (const std::string& v : voices_)
@@ -222,18 +224,32 @@ class Score {
   // the chord of them in the order struck (semitones from C4; a rest where none is held) and `<into>Level` as the
   // loudest velocity on MIDI's square law, laid and swapped in at the first window at or after `at` (seconds), as cells'
   // live player loads a text there: its lasting notes then struck, held on where the piece before sounds them and they
-  // tie, and the piece before's let go (takeover.ts). A later hold replaces one still waiting. False and `error()` where
-  // the planner refuses the piece so held (the one playing plays on).
+  // tie, and the piece before's let go (takeover.ts). A later hold replaces one still waiting. The keys alone are
+  // written anew where nothing else of the piece was laid from them, at the takeover; else the piece is laid again here.
+  // False and `error()` where the planner refuses the piece so held (the one playing plays on); one refused at the
+  // takeover plays on too, `error()` saying why.
   bool hold(const std::vector<int>& keys, const std::vector<int>& velocities, double at, const std::string& into = "in") {
-    auto next = std::make_unique<Piece>();
-    next->cells = base_;
-    if (!heldInto(keys, velocities, into, next->cells)) return false;
-    if (!next->planner.lay(next->cells)) return error_ = next->planner.error(), false;
-    waiting_ = std::move(next);
-    into_ = into;
+    if (into == into_ && rekeys()) {
+      auto next = std::make_unique<std::vector<Cell>>();
+      if (!heldInto(keys, velocities, into, *next)) return false;
+      keysWaiting_ = std::move(next);
+      waiting_.reset();
+    } else {
+      auto next = std::make_unique<Piece>();
+      next->cells = base_;
+      if (!heldInto(keys, velocities, into, next->cells)) return false;
+      if (!layHeld(*next, into)) return error_ = next->planner.error(), false;
+      waiting_ = std::move(next);
+      keysWaiting_.reset();
+      intoNext_ = into;
+    }
     swapAt_ = std::max(next_, static_cast<long>(std::ceil(at * rate_ / WINDOW - 1e-9)));
     return true;
   }
+
+  // Are the keys held written anew in place (nothing else of the piece was laid from them).
+  bool rekeys() const { return !relays && piece_ && piece_->planner.rekeys(); }
+  bool relays = false;  // lay the whole piece again at every hold (what a test holds the keys written anew against)
 
   // Each window the renderer, at frame `position`, will reach before the next one is laid: the window it is in and the
   // one after. Cues the queue has no room for wait here for the next call. Returns the cues pushed.
@@ -242,7 +258,7 @@ class Score {
     size_t pushed = flush(q);
     while (pending_.empty() && next_ * WINDOW <= position + WINDOW) {
       const double from = static_cast<double>(next_ * WINDOW) / rate_, to = static_cast<double>((next_ + 1) * WINDOW) / rate_;
-      if (waiting_ && next_ >= swapAt_) takeover(from);
+      if ((waiting_ || keysWaiting_) && next_ >= swapAt_) takeover(from);
       next_++;
       auto notes = piece_->planner.between(from, to);
       // (in the order cells' renderer adds them: by time, then voice, pitch and length)
@@ -399,13 +415,28 @@ class Score {
   // the new one's struck there, a tone both sound that the new one ties held on.
   void takeover(double T) {
     const std::vector<plan::Note> was = piece_->planner.lastingAt(T);
+    if (waiting_) piece_ = std::move(waiting_), into_ = intoNext_;
+    else {
+      // (written in place: the planner points into these cells)
+      const std::vector<Cell> next = std::move(*keysWaiting_);
+      keysWaiting_.reset();
+      std::vector<Cell> before;
+      for (const Cell& c : next) before.push_back(*cellOf(c.name));
+      for (const Cell& c : next) *cellOf(c.name) = c;
+      if (!piece_->planner.rekey()) {
+        error_ = piece_->planner.error();
+        for (const Cell& c : before) *cellOf(c.name) = c;
+        piece_->planner.rekey();
+      }
+    }
+    plan::Planner& planner = piece_->planner;
     // (its lines under `lead` led from the chord the heard piece sounds there: takeover.ts, one output's)
     if (!was.empty()) {
       std::vector<double> notes;
       for (const plan::Note& w : was) notes.push_back(69 + 12 * std::log2(w.freq / 440));
-      waiting_->planner.lead(T, notes);
+      planner.lead(T, notes);
     }
-    std::vector<plan::Note> now = waiting_->planner.lastingAt(T);
+    std::vector<plan::Note> now = planner.lastingAt(T);
     std::vector<bool> kept(was.size(), false);
     auto same = [](const plan::Note& a, const plan::Note& b) { return a.voice == b.voice && std::fabs(1200 * std::log2(a.freq / b.freq)) < 1; };
     for (plan::Note& n : now) {
@@ -432,18 +463,22 @@ class Score {
       pending_.push_back(go);
     }
     // (the keys' harmony struck anew there: a figure over it starts again, #1222)
-    waiting_->planner.strike(into_, T);
-    piece_ = std::move(waiting_);
+    planner.strike(into_, T);
   }
 
   struct Piece {
     std::vector<Cell> cells;
     plan::Planner planner;
   };
+  static bool layHeld(Piece& p, const std::string& into) { return into.empty() ? p.planner.lay(p.cells) : p.planner.lay(p.cells, into, into + "Level"); }
+  Cell* cellOf(const std::string& name) {
+    return &*std::find_if(piece_->cells.begin(), piece_->cells.end(), [&](const Cell& c) { return c.name == name; });
+  }
   std::vector<Cell> base_;                  // the piece as begun: what a hold writes the keys into
   std::unique_ptr<Piece> piece_, waiting_;  // (each its cells beside the planner that points into them)
   long swapAt_ = 0;
-  std::string into_;  // the cell the waiting piece holds its keys into
+  std::unique_ptr<std::vector<Cell>> keysWaiting_;  // (or the two cells the piece's keys are written anew from)
+  std::string into_, intoNext_;  // the cell the piece holds its keys into; the waiting one's
   double rate_ = 48000;
   long next_ = 0;  // the next window to lay
   std::vector<Cue> pending_;
