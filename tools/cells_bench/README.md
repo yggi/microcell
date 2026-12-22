@@ -16,6 +16,8 @@ pio device monitor -d tools/cells_bench
 - `s3-psram`: an S3 with 8 MB of octal PSRAM (N16R8, N8R8). Each instrument is timed twice: with its wave tables and delay lines in internal RAM, then in PSRAM. The gap between the two is PSRAM's own cost, with no panel reading it.
 - `s3-psram-quad`: the same on an S3 with 2 MB of quad PSRAM (FH4R2: the ESP32-S3-Zero, protocell's board).
 
+protocell's figures of 2026-12-22 are in [`devices/protocell/runs`](../../devices/protocell/runs/2026-12-22.md).
+
 The table prints over native USB and over UART0, at boot and again for each line you send. A run takes about five minutes (the live pieces are three and a half of it).
 
 ## What it measures

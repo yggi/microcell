@@ -3,7 +3,7 @@ device: protocell
 name: protocell
 tagline: "The reference device: an ESP32-S3-Zero, an I2S amplifier and a speaker, for building and measuring sound engines."
 role: reference device
-status: built
+status: running
 order: 8
 look:
   hue: orange
@@ -41,6 +41,6 @@ links:
 
 As little as a sound device can be: one core renders, the other serves MIDI and a console, and there is no screen, no Wi-Fi and nothing else to share the chip with. So what is measured here is the engine alone.
 
-So far it plays a sine from USB MIDI and tests its own hardware. Cells instruments come next, then slots to send them to, and the seven free pins as touch keys.
+Eight of cells' seed instruments are built in and play from USB MIDI, their knobs on CCs, and a probe says how many notes each leaves room for. Slots to send instruments to come next, then the seven free pins as touch keys.
 
-Not yet run on hardware: the pure parts are tested on the computer and the firmware builds.
+Its sound path, serial loop and touch pins have passed on hardware; the cells instruments have so far run on the computer alone.

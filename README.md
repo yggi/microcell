@@ -19,7 +19,7 @@ devices/
   fifth/                  M5Stack Tab5 (ESP32-P4): the DAW-less brain; today its hardware test
   cellphone/              classic Cheap Yellow Display (ESP32): cell-phone, the groove phone; its shell, with the hardware test as test mode (plan: docs/cell-phone.md)
   voxcell/                Guition ESP32-4848S040 (S3, 4" 480x480 touch): vox-cell, the ambient synth: a Game of Life field you play by touch, its hardware test behind a corner
-  protocell/              Waveshare ESP32-S3-Zero + MAX98357A: the reference device for sound engines, cells and their measurement; today its sound path and hardware test
+  protocell/              Waveshare ESP32-S3-Zero + MAX98357A: the reference device for sound engines, cells and their measurement; plays eight seed instruments over USB MIDI
 examples/
   input_monitor/          the input modules on real pins, printed over USB serial (bring-up of a device's controls)
   light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)
@@ -64,6 +64,7 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `cells/live.h` | a piece played live (#63): the planner on one core a window ahead, a lock-free queue of cues, a synth for each voice on the other core, in mono or stereo, its MIDI cards sent as timed messages (held to cells' own player by `tools/cells_vectors`); pure |
 | `cells/press.h`, `cells/render.h` | `mc::cells::render::Synth`: a cells instrument rendered as cells renders it (held within -80 dB of cells' own vectors in CI), knobs turned live, `MC_CELLS_FAST` for MCUs (choke, forget, tables) |
 | `cells/voice.h` | `mc::cells::Voice`: a polyphonic voice from a cells instrument's bytecode, one `Synth` a layer, each layer at its own octave, mixed by share, its knobs turned one at a time, its history forgotten; vox-cell's voice |
+| `cells/instrument.h`, `cells/engine.h` | `mc::cells::Instrument`: any cells instrument played by keys, how they reach its voices worked out from its bytecode (a kit's drums on their notes, a mix's voices together), a silent voice costing nothing; `mc::cells::Engine`: one in an engine slot, by MIDI, exchanged while the sound runs, the start of a chord's keys spread over the blocks that can pay for them; protocell's instruments |
 | `screen/compositor.h` | `mc::screen::Compositor`: a screen in square tiles, three layers (the device's ground, a grid of cells, an overlay of shapes), a tile drawn whole into a sprite only where what it wants differs from what it shows |
 | `screen/elements.h` | round touch elements drawn into a tile: a halo, a bevelled button, a knob (segmented track, lit rising arc, pointer, setting tick), a pill, a 565 blend |
 | `screen/dream.h` | `mc::screen::dream::Dream`: an endless zoom into patterned tiles whose pixels become tiles again, for an idle screen; pure, deterministic from its seed |

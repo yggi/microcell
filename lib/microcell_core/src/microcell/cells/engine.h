@@ -1,0 +1,287 @@
+#pragma once
+#include <atomic>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+#include "../engine/engine.h"
+#include "instrument.h"
+
+// The cells engine: a cells Instrument (instrument.h) in an engine slot (engine/stage.h), played by MIDI: notes with
+// velocity, the sustain pedal (CC 64), pitch bend (2 semitones either way), CC 120 and 123.
+//
+// Instruments are built elsewhere, never on the audio task (a first saw takes over a second on an S3): a loader takes
+// the one playing back (retire(): it fades and is handed over), builds the next and offers it (offer()). In between
+// the engine is silent and forgets what it was sent.
+//
+// A key's start costs a millisecond or more on an S3, about a block of 64 frames, so a chord pressed in one block would
+// stall the sound. Events wait in line instead, in order: the engine keeps account of the time their work has taken
+// beyond the blocks' own, and starts the next once that debt is under `credit`. A chord is then spread by a few
+// milliseconds a note; `waited` says by how much at most. With no clock (a test on the computer) nothing waits.
+// Pure: the device gives the clock.
+namespace mc::cells {
+
+class Engine : public engine::Engine {
+public:
+  static constexpr int KEYS = Instrument::KEYS, QUEUE = 128;
+  static constexpr float LEVEL = 2;          // a seed instrument's note peaks at .06 to .1: at 2 it is as loud as the test sine's
+  static constexpr float TURN_GAP = 0.05f;   // seconds between two knobs' turns: a turn lays every sounding note again
+  static constexpr float FADE = 0.01f, STOLEN_FADE = 0.03f;  // seconds
+  static constexpr float SHORTEST = 0.022f;  // seconds: a note sounds 20 ms at least, and is a tail only after them
+  static constexpr float BEND = 2;           // semitones
+
+  const char* id() const override { return "cells"; }
+  void begin(uint32_t r) override { rate = static_cast<float>(r); }
+
+  // ---- from any task
+  std::atomic<int> most{16};         // keys held at once; past it the oldest is let go
+  std::atomic<uint32_t> credit{2000};  // microseconds of work ahead of the blocks before events wait
+  uint64_t (*clock)() = nullptr;     // microseconds, set before the first render
+
+  // Knob k (0 to 1) of the instrument playing; the audio task turns them one at a time
+  void turn(int k, float v) {
+    if (k >= 0 && k < Instrument::KNOBS) wanted[k].store(v, std::memory_order_relaxed);
+  }
+  float knob(int k) const { return k >= 0 && k < Instrument::KNOBS ? wanted[k].load(std::memory_order_relaxed) : 0; }
+
+  // ---- from the loader's task
+  // Asks for the instrument playing; take() has it once it has faded (null: nothing was playing)
+  void retire() { wantBack.store(true, std::memory_order_release); }
+  bool take(Instrument** out) {
+    if (wantBack.load(std::memory_order_acquire)) return false;
+    *out = returned.exchange(nullptr, std::memory_order_acq_rel);
+    return true;
+  }
+  // The next one to play (begun), after a take(): the engine's until it is retired
+  void offer(Instrument* i) {
+    for (int k = 0; k < Instrument::KNOBS; ++k) wanted[k].store(i->knobWritten(k), std::memory_order_relaxed);
+    offered.store(i, std::memory_order_release);
+  }
+
+  // ---- what it did, written by the audio task, cleared by takeStats()
+  struct Stats {
+    uint32_t presses = 0, pressMeanUs = 0, pressWorstUs = 0, releaseWorstUs = 0;
+    uint32_t waitedMs = 0;  // the longest an event waited in line
+    uint32_t stolen = 0, lost = 0;
+  };
+  Stats takeStats() {
+    Stats s;
+    s.presses = presses.exchange(0);
+    const uint32_t us = pressUs.exchange(0);
+    s.pressMeanUs = s.presses ? us / s.presses : 0;
+    s.pressWorstUs = pressWorst.exchange(0), s.releaseWorstUs = releaseWorst.exchange(0);
+    s.waitedMs = static_cast<uint32_t>(static_cast<float>(waited.exchange(0)) * 1000 / rate + 0.5f);
+    s.stolen = stolen.exchange(0), s.lost = lost.exchange(0);
+    return s;
+  }
+  int held() const { return heldNow.load(std::memory_order_relaxed); }
+  int sounding() const { return soundingNow.load(std::memory_order_relaxed); }
+  int awake() const { return awakeNow.load(std::memory_order_relaxed); }  // voices rendered: some ring on past their notes
+
+  // ---- the audio task's
+  void midi(const MidiMsg& m) override {
+    if (!playing) return;
+    if (m.isCc() && m.data1 == 120) {  // all sound off: at once, whatever waits
+      head = count = 0;
+      letAllGo();
+      playing->choke(0, FADE);
+      return;
+    }
+    const bool on = m.isNoteOn();
+    if (!on && !m.isNoteOff() && !m.isPitchBend() && !(m.isCc() && (m.data1 == 64 || m.data1 == 123))) return;
+    if (count == QUEUE) {  // (a note's end lost would hang it: everything is let go instead)
+      lost.fetch_add(static_cast<uint32_t>(count) + 1, std::memory_order_relaxed);
+      head = count = 0;
+      letAllGo();
+      return;
+    }
+    line[(head + count++) % QUEUE] = {m, frames};
+  }
+
+  void render(float* left, float* right, size_t n) override {
+    exchange();
+    if (playing) work();
+    for (size_t done = 0; done < n;) {
+      const size_t m = n - done < Instrument::MAX_BLOCK ? n - done : Instrument::MAX_BLOCK;
+      if (playing) playing->render(left + done, m);
+      else
+        for (size_t k = 0; k < m; ++k) left[done + k] = 0;
+      done += m;
+    }
+    if (playing) {
+      const float step = 1 / (FADE * rate);
+      for (size_t k = 0; k < n; ++k) {
+        if (leaving) fade = fade > step ? fade - step : 0;
+        left[k] *= LEVEL * fade;
+      }
+      if (leaving && fade <= 0) handOver();
+    }
+    for (size_t k = 0; k < n; ++k) right[k] = left[k];
+    frames += static_cast<uint32_t>(n);
+    const float earned = static_cast<float>(n) * 1e6f / rate;
+    debt = debt > earned ? debt - earned : 0;
+    soundingNow.store(playing ? playing->sounding() : 0, std::memory_order_relaxed);
+    awakeNow.store(playing ? playing->awake() : 0, std::memory_order_relaxed);
+  }
+
+private:
+  struct Waiting {
+    MidiMsg msg;
+    uint32_t at = 0;  // the frame it came at
+  };
+  struct Held {
+    bool on = false, down = false;  // sounding held; its key still down (else the pedal's)
+    uint8_t note = 0;
+    uint32_t age = 0;
+    Instrument::Key key;
+  };
+
+  float rate = 48000;
+  Instrument* playing = nullptr;
+  std::atomic<Instrument*> offered{nullptr}, returned{nullptr};
+  std::atomic<bool> wantBack{false};
+  bool leaving = false;
+  float fade = 1;
+
+  Waiting line[QUEUE];
+  int head = 0, count = 0;
+  Held keys[KEYS];
+  bool pedal = false;
+  bool trim = false;  // keys were let go to make room: the tails past the limit are faded at trimAt, once they can be
+  uint32_t trimAt = 0;
+  uint32_t ages = 0, frames = 0, turnedAt = 0;
+  float debt = 0;  // microseconds of events' work the blocks have yet to make up for
+  std::atomic<float> wanted[Instrument::KNOBS] = {};
+  float turned[Instrument::KNOBS] = {};
+
+  std::atomic<uint32_t> presses{0}, pressUs{0}, pressWorst{0}, releaseWorst{0}, waited{0}, stolen{0}, lost{0};
+  std::atomic<int> heldNow{0}, soundingNow{0}, awakeNow{0};
+
+  static void raise(std::atomic<uint32_t>& a, uint32_t v) {
+    if (v > a.load(std::memory_order_relaxed)) a.store(v, std::memory_order_relaxed);
+  }
+
+  void exchange() {
+    if (wantBack.load(std::memory_order_acquire)) {
+      if (!playing) {  // (one offered and not begun yet goes back as it is)
+        returned.store(offered.exchange(nullptr, std::memory_order_acq_rel), std::memory_order_release);
+        wantBack.store(false, std::memory_order_release);
+      } else {
+        leaving = true;
+      }
+    } else if (!playing) {
+      playing = offered.exchange(nullptr, std::memory_order_acq_rel);
+      if (!playing) return;
+      for (int k = 0; k < Instrument::KNOBS; ++k) turned[k] = playing->knobWritten(k);
+      leaving = false, fade = 1, head = count = 0, pedal = false, debt = 0;
+      for (Held& h : keys) h = Held{};
+      countHeld();
+    }
+  }
+  void handOver() {
+    returned.store(playing, std::memory_order_release);
+    playing = nullptr, leaving = false;
+    head = count = 0;
+    for (Held& h : keys) h = Held{};
+    countHeld();
+    wantBack.store(false, std::memory_order_release);
+  }
+
+  // The events in line, while the account allows, then one knob
+  void work() {
+    if (trim && static_cast<int32_t>(frames - trimAt) >= 0) playing->choke(static_cast<size_t>(limit()), STOLEN_FADE), trim = false;
+    while (count && (!clock || debt < static_cast<float>(credit.load(std::memory_order_relaxed)))) {
+      const Waiting w = line[head];
+      head = (head + 1) % QUEUE, --count;
+      raise(waited, frames - w.at);
+      const uint64_t t0 = clock ? clock() : 0;
+      const bool on = w.msg.isNoteOn();
+      apply(w.msg);
+      if (!clock) continue;
+      const uint32_t us = static_cast<uint32_t>(clock() - t0);
+      debt += static_cast<float>(us);
+      if (on) pressUs.fetch_add(us, std::memory_order_relaxed), raise(pressWorst, us);
+      else raise(releaseWorst, us);
+    }
+    if (static_cast<float>(frames - turnedAt) < TURN_GAP * rate || count) return;
+    int far = -1;
+    float most = 0.004f;  // (half a CC's step)
+    for (int k = 0; k < playing->knobs(); ++k) {
+      const float d = std::fabs(wanted[k].load(std::memory_order_relaxed) - turned[k]);
+      if (d > most) far = k, most = d;
+    }
+    if (far < 0) return;
+    const uint64_t t0 = clock ? clock() : 0;
+    turned[far] = wanted[far].load(std::memory_order_relaxed);
+    playing->turn(far, turned[far]);
+    turnedAt = frames;
+    if (clock) debt += static_cast<float>(clock() - t0);
+  }
+
+  void apply(const MidiMsg& m) {
+    if (m.isNoteOn()) return press(m.data1, static_cast<float>(m.data2) / 127.0f);
+    if (m.isNoteOff()) {
+      for (Held& h : keys)
+        if (h.on && h.down && h.note == m.data1) {
+          h.down = false;
+          if (!pedal) letGo(h);
+        }
+      return countHeld();
+    }
+    if (m.isPitchBend()) return playing->bend(BEND * static_cast<float>((m.data2 << 7 | m.data1) - 8192) / 8192.0f);
+    if (m.data1 == 123) return letAllGo();
+    pedal = m.data2 >= 64;
+    if (!pedal)
+      for (Held& h : keys)
+        if (h.on && !h.down) letGo(h);
+    countHeld();
+  }
+
+  int limit() const {
+    const int n = most.load(std::memory_order_relaxed);
+    return n < 1 ? 1 : n > KEYS ? KEYS : n;
+  }
+  void press(uint8_t note, float velocity) {
+    const int limit = this->limit();
+    int n = 0;
+    for (Held& h : keys) {
+      if (h.on && h.note == note) letGo(h);  // (struck again)
+      n += h.on;
+    }
+    for (; n >= limit; --n) {
+      Held* oldest = nullptr;
+      for (Held& h : keys)
+        if (h.on && (!oldest || static_cast<int32_t>(h.age - oldest->age) < 0)) oldest = &h;
+      letGo(*oldest);
+      if (!trim) trim = true, trimAt = frames + static_cast<uint32_t>(SHORTEST * rate);
+      stolen.fetch_add(1, std::memory_order_relaxed);
+    }
+    playing->choke(static_cast<size_t>(limit - 1), STOLEN_FADE);
+    for (Held& h : keys) {
+      if (h.on) continue;
+      if (playing->press(note, velocity, &h.key)) {
+        h.on = h.down = true, h.note = note, h.age = ++ages;
+        presses.fetch_add(1, std::memory_order_relaxed);
+      }
+      break;
+    }
+    countHeld();
+  }
+  void letGo(Held& h) {
+    playing->release(h.key);
+    h.on = h.down = false;
+  }
+  void letAllGo() {
+    for (Held& h : keys)
+      if (h.on) letGo(h);
+    pedal = false;
+    countHeld();
+  }
+  void countHeld() {
+    int n = 0;
+    for (const Held& h : keys) n += h.on;
+    heldNow.store(n, std::memory_order_relaxed);
+  }
+};
+
+}  // namespace mc::cells

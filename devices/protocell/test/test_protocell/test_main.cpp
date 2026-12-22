@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include <microcell/cells/instrument.h>
 #include <microcell/controls.h>
 
 #include "../../src/board.h"
@@ -27,6 +28,31 @@ void test_table_is_sound() {
   table.appendManifest(m);
   TEST_ASSERT_TRUE(m.find("\"device\":\"protocell\"") != std::string::npos);
   TEST_ASSERT_EQUAL_UINT32(m.size(), table.manifestLength());
+}
+
+// Every instrument it carries is played by the cells library as it is, is a program of the cells engine's bank, and has
+// no more knobs than the controls reach
+void test_the_instruments_are_the_engines_programs() {
+  const mc::EngineDecl* cells = table.engineByBank(BANK_INSTRUMENTS);
+  TEST_ASSERT_NOT_NULL(cells);
+  TEST_ASSERT_EQUAL_STRING("cells", cells->id);
+  TEST_ASSERT_EQUAL_UINT8(instruments::COUNT, cells->factoryCount);
+  for (int k = 0; k < instruments::COUNT; ++k) {
+    mc::cells::Instrument in;
+    TEST_ASSERT_TRUE_MESSAGE(in.begin(instruments::BYTECODE[k].data, instruments::BYTECODE[k].size, 48000), in.why().c_str());
+    TEST_ASSERT_TRUE(in.knobs() <= KNOBS);
+    mc::cells::Instrument::Key key;
+    TEST_ASSERT_TRUE(in.press(in.kit() ? in.kitNote(0) : 60, 1, &key));
+  }
+}
+
+void test_the_knobs_are_eight_controls_in_a_row() {
+  for (uint8_t k = 0; k < KNOBS; ++k) {
+    const int i = table.indexOfNrpn(static_cast<uint16_t>(N_KNOB + k));
+    TEST_ASSERT_TRUE(i >= 0);
+    TEST_ASSERT_EQUAL_UINT8(CC_KNOB + k, table.at(static_cast<uint16_t>(i)).cc);
+    TEST_ASSERT_EQUAL_UINT8(CELLS, table.at(static_cast<uint16_t>(i)).scope);
+  }
 }
 
 void test_identity_is_model_7() { TEST_ASSERT_EQUAL_UINT8(0x07, PROTOCELL.identityModel); }
@@ -171,6 +197,8 @@ void test_memory_verdicts() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_table_is_sound);
+  RUN_TEST(test_the_instruments_are_the_engines_programs);
+  RUN_TEST(test_the_knobs_are_eight_controls_in_a_row);
   RUN_TEST(test_identity_is_model_7);
   RUN_TEST(test_ceiling_follows_the_gain);
   RUN_TEST(test_a_voice_keeps_its_level_and_both_slots_carry_it);

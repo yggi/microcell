@@ -20,7 +20,7 @@ namespace protocell {
 
 class HardwareTest {
 public:
-  // What the test asks of the device: a message to the engines, the amplifier's gain and volume as they are set (put
+  // What the test asks of the device: a message to the engines (the sine's while it runs), the amplifier's gain and volume as they are set (put
   // back when a check is done), the LED (null: the device's own again)
   struct Host {
     void (*send)(const mc::MidiMsg&);
