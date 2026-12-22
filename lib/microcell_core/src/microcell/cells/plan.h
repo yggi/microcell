@@ -33,6 +33,7 @@
 #include "laws.h"
 #include "parser.h"
 #include "swing.h"
+#include "warp.h"
 
 namespace mc::cells::plan {
 
@@ -151,6 +152,7 @@ class Planner {
     all_ = &cells;
     played_.clear();
     laps_.clear();
+    warps_.clear();
     struckAt_.clear();
     led_.reset();
     unlaid_.clear();
@@ -365,7 +367,7 @@ class Planner {
     // (what is built above from the keys held, a table turned or a number read from them, stays as built: laid again)
     rekeys_ = keyCells_[0] && keyCells_[1] && !touched_;
     // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
-    static constexpr std::string_view UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "glide", "velocity", "chance", "spread", "body", "restart"};
+    static constexpr std::string_view UNREAD[] = {"motor", "mass", "friction", "wind", "wow", "varispeed", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "glide", "velocity", "chance", "spread", "body", "restart"};
     for (const Cell& c : cells) {
       // (a helix is laid on a voice's waveform and on a line that comes round on a tap's restart; elsewhere, not yet)
       if (c.helix != 0 && !isVoice(c) && !(c.hasStep && c.step.restart && c.step.restartBars))
@@ -378,6 +380,12 @@ class Planner {
         if (k == "pan" && !isVoice(c) && !isMix(c) && c.hasStep && ((!c.paramCell(k) && c.param(k) && c.param(k)->isNumber) || c.paramCell(k))) continue;
         // (a selector's restart=, read where it switches: a section's plan, a band's selector)
         if (k == "restart" && c.hasOver && !c.paramCell(k)) continue;
+        // (a meter's motor, its body and spring, and what taps it as its load: its time warped, physics.ts; warpOf)
+        if ((k == "motor" || k == "mass" || k == "friction" || k == "wind" || k == "wow") && c.perBeat > 0 && motorized(c) && !c.paramCell(k)) continue;
+        if (k == "varispeed" && moverOf(c) == &c && !c.paramCell(k)) continue;
+        if ((k == "mass" || k == "friction") && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber && (loads(c) || (k == "mass" && belted(c)))) continue;
+        // (a belt's spring, its damping and its grip: the cell's own clock follows its driver's through it, warpOf)
+        if ((k == "belt" || k == "damping" || k == "slip") && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber && belted(c)) continue;
         // (a meter's swing, and a cell of swing= alone that a meter's names: read where its taps are laid, swungTap)
         if (k == "swing" && (c.perBeat > 0 || (c.blank && !c.swing.empty()))) continue;
         if (k == "legato" && cells_[c.name]->hasLegato && !cells_[c.name]->paramCell(k)) continue;
@@ -1423,10 +1431,78 @@ class Planner {
     const auto& [good, l] = laidLine(c);
     return good && (drawnOk || (!l.drawn && !l.lapped)) ? &l : nullptr;
   }
+  // (a clock a motor turns, warpOf, is read where its notes are laid alone: laidNotes; elsewhere not yet)
   const Clock* plainClockOf(const Cell& c) const {
+    if (warpOf(c)) return nullptr;
     const auto& [good, k] = laidClock(c, 0);
     return good ? &k : nullptr;
   }
+
+  // ---- physical clocks (physics.ts, clocking.ts: a meter with a motor= turns, its time warped)
+
+  bool motorized(const Cell& c) const {
+    const Value* m = c.param("motor");
+    return m && m->isNumber;
+  }
+  // A cell that taps a meter with a motor, or is driven by it, directly: its mass= and friction= are the motor's load.
+  const Cell* driverOf(const Cell& c) const {
+    if (!c.hasStep) return nullptr;
+    if (c.step.kind == mc::cells::Step::Tap) return meter();
+    if (c.step.kind == mc::cells::Step::Driven) return find(c.step.driver.name);
+    return nullptr;
+  }
+  // The cell whose physics a cell's clock turns by: a meter with a motor it taps or is driven through, or a belt.
+  const Cell* moverOf(const Cell& c, int depth = 0) const {
+    if (depth > 8 || !c.hasStep) return nullptr;
+    if (belted(c) || (c.perBeat > 0 && c.step.kind != mc::cells::Step::Tap && motorized(c))) return &c;
+    if (c.perBeat > 0 && c.step.kind != mc::cells::Step::Tap && c.step.kind != mc::cells::Step::Driven) return nullptr;
+    const Cell* d = driverOf(c);
+    return d && d != &c ? moverOf(*d, depth + 1) : nullptr;
+  }
+  // varispeed= on the cell whose physics turns a line's clock (clocking.ts varispeedOf): how fully its notes' pitch
+  // follows its speed, as tape does (0: not at all).
+  double varispeedOf(const Cell& line) const {
+    const Cell* m = moverOf(line);
+    const Value* v = m ? m->param("varispeed") : nullptr;
+    return v && v->isNumber ? v->number : 0;
+  }
+  bool belted(const Cell& c) const {
+    const Value* b = c.param("belt");
+    return b && b->isNumber && c.hasStep && !c.step.whole && (c.step.kind == mc::cells::Step::Tap || c.step.kind == mc::cells::Step::Driven);
+  }
+  bool loads(const Cell& c) const {
+    const Cell* d = driverOf(c);
+    return d && d != &c && d->perBeat > 0 && motorized(*d);
+  }
+  // The physics a cell's clock turns by (physics.ts warpOf, clocking.ts base), worked out once a piece: a meter's motor
+  // (and what taps it, or is driven by it, through it), a belt's spring; null where it turns ideally.
+  const Motion* warpOf(const Cell& line) const {
+    const Cell* mover = moverOf(line);
+    if (!mover) return nullptr;
+    const Cell& c = *mover;
+    auto num = [](const Cell& x, const char* k, double d) {
+      const Value* v = x.param(k);
+      return v && v->isNumber ? v->number : d;
+    };
+    const bool motor = !belted(c);
+    auto it = warps_.find(c.name);
+    if (it != warps_.end()) return it->second.get();
+    Motion* w;
+    if (motor) {
+      // (the load: what this clock drives brings its mass and its drag)
+      double mass = std::max(1e-6, num(c, "mass", 1)), friction = std::max(0.0, num(c, "friction", 0));
+      for (const auto& [name, d] : cells_)
+        if (d != &c && driverOf(*d) == &c) mass += num(*d, "mass", 0), friction += num(*d, "friction", 0);
+      w = makeMotor(num(c, "motor", 1), mass, friction, num(c, "wind", INFINITY), num(c, "wow", 0));
+    } else {
+      // (a belt follows where its driver's clock would put it, that clock's own physics and all)
+      const Cell* d = driverOf(c);
+      const Motion* under = d && d != &c ? warpOf(*d) : nullptr;
+      w = makeBelt(num(c, "belt", 200), num(c, "mass", 1), num(c, "damping", NAN), num(c, "slip", INFINITY), under);
+    }
+    return warps_.emplace(c.name, std::unique_ptr<Motion>(w)).first->second.get();
+  }
+
   // A cell's clock where nothing of it is placed by a swing: a line read for a level or a held term on a swung meter
   // whose steps the swing moves isn't read yet (laidNotes places a note line's steps through it).
   const Clock* clockOf(const Cell& c) const { return swingMoves(c) ? nullptr : plainClockOf(c); }
@@ -3098,21 +3174,31 @@ class Planner {
   }
 
   void laidNotes(const Track& t, double from, double to, std::vector<Note>& out) const {
+    // (a line on a clock a motor turns: its steps where the clock has come that far, clocking.ts base, physics.ts)
+    const Motion* warp = warpOf(*t.line);
     const Clock* ckp = plainClockOf(*t.line);
+    if (warp) {
+      const auto& [good, k] = laidClock(*t.line, 0);
+      ckp = good ? &k : nullptr;
+    }
     const Line* lp = lineOf(*t.line, true);
     if (!ckp || !lp || lp->length <= 0) return;
     const Clock& ck = *ckp;
     const Line& l = *lp;
     const Value* gv = t.voice && t.kit.empty() && !t.gate ? t.voice->param("glide") : nullptr;
+    const SwungTap* tap = swungTap(*t.line);
+    if (warp && ((gv && gv->isNumber && gv->number > 0) || tap || ck.size() != 1 || ck[0].t0 != 0 || ck[0].t1 != INFINITY || t.line->step.restart || t.selects.size()))
+      return void(unlaid("&" + t.line->name + ": a line on a motor's clock that glides, swings, restarts or is switched is not laid yet"));
     if (gv && gv->isNumber && gv->number > 0) return glided(t, l, ck, gv->number, from, to, out);
     // (its draws keyed on its seed, the lap and the step: realize.ts drawnIn, drawkey.ts drawSeedOf for a cell that
     // writes seed=)
     const std::string seed = l.drawn ? "0|" + drawkey::base36(static_cast<uint64_t>(t.line->seed)) : std::string();
-    const SwungTap* tap = swungTap(*t.line);
     for (const Seg& g : ck) {
       const double lo = std::max(from, g.t0), hi = std::min(to, g.t1);
       if (hi <= lo) continue;
-      const double sLo = g.s0 + (lo - g.t0) * g.rate, sEnd = g.s0 + (hi - g.t0) * g.rate;
+      // (a motor's window: the nominal seconds it covers, its steps then placed in real time)
+      const double nLo = warp ? warp->nominal(lo) : lo, nHi = warp ? warp->nominal(hi) + Motion::DT : hi;
+      const double sLo = g.s0 + (nLo - g.t0) * g.rate, sEnd = g.s0 + (nHi - g.t0) * g.rate;
       for (long k = static_cast<long>(std::floor(sLo / l.length)) - 1; k * l.length < sEnd + (tap ? l.length : 0); k++)
         for (const Step& s : l.steps) {
           if (s.rest || k * l.length + s.at < g.s0 - TIME_SLACK) continue;
@@ -3120,11 +3206,21 @@ class Planner {
           // (on a clock driven from a steady root, placed as cells places it: the step over the rate to the root, over
           // the root's steps a second)
           const bool rooted = g.base > 0 && g.t0 == 0 && g.s0 == 0;
-          auto time = [&](double x) { return rooted ? x / g.rel / g.base : g.t0 + (x - g.s0) / g.rate; };
+          auto time = [&](double x) {
+            const double ideal = rooted ? x / g.rel / g.base : g.t0 + (x - g.s0) / g.rate;
+            return warp ? warp->real(ideal) : ideal;
+          };
           const double written = k * l.length + s.at;
           // (on a swung meter, its onset and its end where the swing places them, a part of a step as a division of
           // its length: realize.ts make, clocking.ts swungTapMap)
           double at = time(written), dur = NAN;
+          if (warp) {
+            // (a step its clock never reaches, run down: none; a note whose clock stops beneath it rings 8 s at most)
+            if (!std::isfinite(at)) continue;
+            const double share = t.line->hasLegato ? t.line->legato : 1;
+            const double end = time(written + share * s.len);
+            dur = std::isfinite(end) ? end - at : 8;
+          }
           if (tap && tap->bent) {
             const double share = t.line->hasLegato ? t.line->legato : 1;
             at = bentTime(*tap, written);
@@ -3286,6 +3382,8 @@ class Planner {
           }
         n.voice = voice->name;
         n.hasValue = true;
+        if ((picked || t.ampLed || s.voice) && !t.gate && varispeedOf(*t.line))
+          return void(unlaid("&" + t.line->name + ": varispeed= under a hit or a picked voice is not laid yet"));
         if (picked || t.ampLed) {
           if (voice->hasPitch) return void(unlaid("&" + voice->name + ": pitch= on a voice picked or led by a level is not laid yet"));
           n.value = s.value + s.alter;
@@ -3360,6 +3458,19 @@ class Planner {
             }
           }
           semis += start;
+          // varispeed: on a physical clock that asks for it, pitch follows its speed, as tape does (realize.ts made)
+          if (const double vs = t.gate ? 0 : varispeedOf(*t.line)) {
+            const Motion* w = warpOf(*t.line);
+            auto sp = [&](double x) { return std::max(1e-3, w->speed(x)); };
+            const double s0 = sp(at);
+            if (s0 < 0.05) return;  // (tape at a standstill: nothing sounds)
+            semis += 12 * vs * std::log2(s0);
+            if (n.bends.empty())
+              for (double x = at + 0.04, k = 0; x < at + n.dur && k < 400; x += 0.04, k++) {
+                const double cents = 1200 * vs * std::log2(sp(x) / s0);
+                if (std::fabs(cents) > 1) n.bends.push_back({x, cents, true});
+              }
+          }
           n.freq = baseFreq(*voice) * std::pow(2.0, semis / 12);
         }
         double level = s.level * (t.ampLed ? std::max(0.0, s.value + s.alter) : 1);
@@ -3897,6 +4008,7 @@ class Planner {
   const std::vector<Cell>* all_ = nullptr;
   mutable std::map<std::string, Cell> played_;  // (a voice with what it takes from its instruments, throughOf)
   mutable std::map<std::pair<const Track*, long>, std::vector<LapNote>> laps_;  // (a stream's laps laid, lawLap)
+  mutable std::map<std::string, std::unique_ptr<Motion>> warps_;  // (each motor's physics, by its meter: warpOf)  // (a stream's laps laid, lawLap)
   mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
   mutable std::map<const Cell*, std::optional<SwungTap>> taps_;  // (swungTap)
