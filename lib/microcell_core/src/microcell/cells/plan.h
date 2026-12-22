@@ -24,6 +24,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -316,19 +317,20 @@ class Planner {
       cells_[c.name] = derived_.emplace("filled:" + c.name, std::move(e)).first->second.get();
     }
     // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
-    static const char* UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "glide", "velocity", "chance", "spread", "body", "restart"};
+    static constexpr std::string_view UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "glide", "velocity", "chance", "spread", "body", "restart"};
     for (const Cell& c : cells) {
-      for (const char* k : UNREAD) {
+      for (const std::string_view k : UNREAD) {
+        if (c.params.empty() && c.paramCells.empty()) break;
         // (a voice's own pan= as a number is read: its balance, program.ts balance)
-        if (std::string(k) == "pan" && isVoice(c) && ((!c.paramCell(k) && c.param(k) && c.param(k)->isNumber) || c.paramCell(k))) continue;
+        if (k == "pan" && isVoice(c) && ((!c.paramCell(k) && c.param(k) && c.param(k)->isNumber) || c.paramCell(k))) continue;
         // (a selector's restart=, read where it switches: a section's plan, a band's selector)
-        if (std::string(k) == "restart" && c.hasOver && !c.paramCell(k)) continue;
+        if (k == "restart" && c.hasOver && !c.paramCell(k)) continue;
         // (a meter's swing, and a cell of swing= alone that a meter's names: read where its taps are laid, swungTap)
-        if (std::string(k) == "swing" && (c.perBeat > 0 || (c.blank && !c.swing.empty()))) continue;
-        if (std::string(k) == "legato" && cells_[c.name]->hasLegato && !cells_[c.name]->paramCell(k)) continue;
+        if (k == "swing" && (c.perBeat > 0 || (c.blank && !c.swing.empty()))) continue;
+        if (k == "legato" && cells_[c.name]->hasLegato && !cells_[c.name]->paramCell(k)) continue;
         // (a voice's glide= as a number: its runs laid as one note each, laidNotes)
-        if (std::string(k) == "glide" && isVoice(c) && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber) continue;
-        if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + k + "= is not laid by the planner yet");
+        if (k == "glide" && isVoice(c) && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber) continue;
+        if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + std::string(k) + "= is not laid by the planner yet");
       }
       // (a voice's parameter moved by lines: an envelope, or its points under each note; what MIDI sends of a voice isn't
       // its sound, and cells' player sends none of it, midicontrols.ts being the MIDI file's; a blend of two waves, not
@@ -431,9 +433,23 @@ class Planner {
   }
 
   // The notes that start in [from, to), in no particular order.
-  std::vector<Note> between(double from, double to) const {
+  std::vector<Note> between(double from, double to) const { return laid(from, to, false); }
+
+  // The lasting notes that sound across `at`: those of the lines stepped by the keys held. No other line is laid, so
+  // its cost doesn't grow with how long the piece has played (a held step reaches back HELD_STEP seconds).
+  std::vector<Note> lastingAt(double at) const {
     std::vector<Note> out;
-    for (const Cell* d : drones_) {
+    if (!(at > 0)) return out;
+    for (Note& n : laid(std::max(0.0, at - HELD_STEP), at, true))
+      if (n.lasting && !n.off && n.at + n.dur > at + 1e-9) out.push_back(std::move(n));
+    return out;
+  }
+
+ private:
+  // The notes that start in a window, of every line, or of the lines stepped by the keys held alone.
+  std::vector<Note> laid(double from, double to, bool lastingOnly) const {
+    std::vector<Note> out;
+    if (!lastingOnly) for (const Cell* d : drones_) {
       if (from > 0) continue;
       Note n;
       n.at = 0;
@@ -444,6 +460,7 @@ class Planner {
       out.push_back(n);
     }
     for (const Track& t : tracks_) {
+      if (lastingOnly && !(t.line && heldClock(*t.line))) continue;
       const size_t was = out.size();
       notes(t, from, to, out);
       if (!t.selects.empty()) {
@@ -469,7 +486,6 @@ class Planner {
     return out;
   }
 
- private:
   // A step of a line, flattened: where it starts and how long it lasts, in the line's steps; what it plays.
   struct Step {
     double at = 0, len = 1;

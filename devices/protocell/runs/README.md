@@ -9,3 +9,4 @@ A change that means to make something cheaper adds its own run beside the one it
 | [2026-12-22, later](2026-12-22-instruments.md) | an instrument's keys, sending one, every touch pin | `main` after #153 |
 | [2026-12-22, last](2026-12-22-pins.md) | every built-in instrument's cost and build time, playing by touch, learning a pin | `main` after #158 |
 | [2026-12-22, evening](2026-12-22-ways.md) | every pin read all three ways, four instruments at once, pins gone deaf | `main` after #165 |
+| [2026-12-22, night](2026-12-22-clock.md) | the clock, the step sequencer planned: too slow | `main` after #173 |
