@@ -356,6 +356,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
         }
         else if (a.kind == Atom::Cellref)
           atom = "{\"kind\":\"ref\",\"name\":" + quote(a.ref.name) + ",\"shift\":" + std::to_string(a.shift) + (a.ref.slot.empty() ? "" : ",\"slot\":" + quote(a.ref.slot)) +
+                 (a.ref.digit.empty() ? "" : ",\"digit\":" + quote(a.ref.digit)) +
                  pickJson(a.pick) +
                  (a.transpose ? ",\"transpose\":" + std::to_string(a.transpose) : "") +
                  (a.degree || a.mul != 1 ? ",\"values\":{\"mul\":" + std::to_string(a.mul) + ",\"add\":" + std::to_string(a.degree) + "}" : "") + "}";
@@ -392,6 +393,16 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
           reads += std::string(reads.empty() ? "" : ",") + "{\"ref\":{\"name\":" + quote(n) + "},\"kind\":\"text\",\"from\":" + std::to_string(at.first) + ",\"to\":" + std::to_string(at.second) + "}";
         o += ",\"braid\":{\"kind\":\"list\",\"deferred\":{\"generator\":\"spell\",\"call\":" + quote(sp.call) + ",\"at\":{\"line\":" + std::to_string(sp.line) +
              ",\"col\":" + std::to_string(sp.col) + ",\"len\":" + std::to_string(sp.len) + "},\"reads\":[" + reads + "]}}";
+      } else if (c.hasDeferred) {
+        const auto& d = c.deferredCall;
+        std::string reads;
+        for (const auto& r : d.reads)
+          reads += std::string(reads.empty() ? "" : ",") + "{\"ref\":{\"name\":" + quote(r.ref.name) + "},\"kind\":\"number\",\"from\":" + std::to_string(r.from) + ",\"to\":" + std::to_string(r.to) + "}";
+        o += ",\"braid\":{\"kind\":\"list\",\"deferred\":{\"generator\":" + quote(d.generator) + ",\"call\":" + quote(d.call) + ",\"at\":{\"line\":" + std::to_string(c.builtLine) +
+             ",\"col\":" + std::to_string(d.col + 1) + ",\"len\":" + std::to_string(d.len) + "},\"reads\":[" + reads + "]}}";
+      } else if (!c.noise.empty()) {
+        o += ",\"braid\":{\"kind\":\"noise\",\"color\":" + quote(c.noise) + ",\"n\":" + std::to_string(c.noiseN) + (c.noiseHasStep ? ",\"step\":" + num(c.noiseStep) : "") +
+             (c.noiseHasRange ? ",\"range\":[" + num(c.noiseLo) + "," + num(c.noiseHi) + "]" : "") + (c.noiseHasFrom ? ",\"from\":" + num(c.noiseFrom) : "") + "}";
       } else if (c.scan) {
         std::string st;
         for (double x : c.scanSteps) st += (st.empty() ? "" : ",") + num(x);
