@@ -8,6 +8,7 @@
 //
 // Everything a host can change is a control in controls.h. There is no Wi-Fi.
 #include <Arduino.h>
+#include <algorithm>
 #include <USB.h>
 #include <USBCDC.h>
 #include <freertos/FreeRTOS.h>
@@ -30,6 +31,7 @@
 
 #include "audio.h"
 #include "board.h"
+#include "channels.h"
 #include "controls.h"
 #include "hardware_test.h"
 #include "loader.h"
@@ -82,19 +84,23 @@ static mc::rt::Probe probe(console);
 
 // ---- messages to the engines -------------------------------------------------------------------------------------
 static QueueHandle_t injected = nullptr;  // from the console, the button, the test: handed to the midi task
-static mc::engine::Port ports[SLOTS] = {{audio::stage.events(SLOT_CELLS), audio::stage.clock()}, {audio::stage.events(SLOT_OWN), audio::stage.clock()}};
+static mc::engine::Port ports[] = {{audio::stage.events(0), audio::stage.clock()}, {audio::stage.events(1), audio::stage.clock()}, {audio::stage.events(2), audio::stage.clock()},
+                                   {audio::stage.events(3), audio::stage.clock()}, {audio::stage.events(audio::STAGE_OWN), audio::stage.clock()}};
+static_assert(PARTS == 4 && sizeof(ports) / sizeof(ports[0]) == audio::STAGE_OWN + 1, "a port for every part, then the sine's");
 static std::atomic<uint32_t> lost{0}, playedAtMs{0};
 
 static void inject(const mc::MidiMsg& m) {
   if (xQueueSend(injected, &m, pdMS_TO_TICKS(5)) != pdTRUE) ++lost;
 }
-static void silence() { inject(mc::MidiMsg::cc(1, 120, 0)); }
+static constexpr uint8_t EVERYWHERE = 0xFF;  // the port of a message meant for every engine
+static void silence() { inject(mc::MidiMsg::cc(1, 120, 0, EVERYWHERE)); }
 
 // ============================================================================
 // The control host: a control's value, by its index in the table. Set from the midi task or the loop.
 // ============================================================================
 static std::atomic<float> volume{0.7f};
-static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, instrument{0}, keysAtOnce{8}, pinsTo{TO_ENGINE}, pinsChannel{1}, pinsPressure{PRESSURE_KEY};
+static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, keysAtOnce{8}, pinsTo{TO_ENGINE}, pinsChannel{1}, pinsPressure{PRESSURE_KEY}, pinChannel[board::PAD_COUNT] = {};
+static Channels channels;
 static std::atomic<uint32_t> dirtyAtMs{0};  // something kept in NVS changed: saved 2 s after the last change
 
 class Host : public mc::ControlHost {
@@ -105,7 +111,7 @@ public:
       case N_GAIN: return gain;
       case N_ENGINE: return engine;
       case N_MGMT_CHANNEL: return management();
-      case N_INSTRUMENT: return instrument;
+      case N_INSTRUMENT: return channels.program(1);
       case N_KEYS: return keysAtOnce;
       case N_PINS_TO: return pinsTo;
       case N_PINS_CHANNEL: return pinsChannel;
@@ -117,7 +123,9 @@ public:
           return p % 3 == 0 ? pin.plays : p % 3 == 1 ? pin.number : pin.way;
         }
         if (const int d = drumOf(controlTable.at(i)); d >= 0) return sensing::pins[d].drum;
-        return isKnob(controlTable.at(i)) ? audio::cells.knob(controlTable.at(i).nrpn - N_KNOB) : 0;
+        if (const int k = pinChannelOf(controlTable.at(i)); k >= 0) return pinChannel[k];
+        if (const int ch = channelOf(controlTable.at(i)); ch > 0) return channels.program(ch);
+        return isKnob(controlTable.at(i)) ? audio::parts[0].knob(controlTable.at(i).nrpn - N_KNOB) : 0;
     }
   }
   void set(uint16_t i, float v) override {
@@ -130,7 +138,7 @@ public:
       case N_ENGINE: engine = static_cast<uint8_t>(v); break;
       case N_INSTRUMENT:
         if (!slots::holds(static_cast<int>(v))) return;  // (an empty slot: what plays stays)
-        instrument = static_cast<uint8_t>(v);
+        channels.set(1, static_cast<uint8_t>(v));
         break;
       case N_KEYS: keysAtOnce = static_cast<uint8_t>(v); break;
       case N_MGMT_CHANNEL: setManagement(static_cast<uint8_t>(v)); break;
@@ -144,7 +152,7 @@ public:
         if (sensing::learning < 0 && sensing::wanted == sensing::PLAYING) sensing::learning = static_cast<int>(v) - 1;
         return;
       default:
-        if (isKnob(c)) return audio::cells.turn(c.nrpn - N_KNOB, v);
+        if (isKnob(c)) return audio::parts[0].turn(c.nrpn - N_KNOB, v);
         if (const int p = pinOf(c); p >= 0) {
           sensing::Pin& pin = sensing::pins[p / 3];
           const uint8_t n = static_cast<uint8_t>(v);
@@ -155,6 +163,18 @@ public:
         }
         if (const int d = drumOf(c); d >= 0) {
           sensing::pins[d].drum = static_cast<uint8_t>(v);
+          break;
+        }
+        if (const int k = pinChannelOf(c); k >= 0) {
+          pinChannel[k] = static_cast<uint8_t>(v);
+          break;
+        }
+        if (const int ch = channelOf(c); ch > 0) {
+          const uint8_t program = static_cast<uint8_t>(v);
+          if (program < AS_CHANNEL_1 && !slots::holds(program)) return;
+          if (program == AS_CHANNEL_1 && channels.partOf(ch)) audio::stage.setLevel(static_cast<size_t>(channels.partOf(ch)), 1);
+          if (!channels.set(ch, program))
+            return void(mc::logPrintf("channel %d: %u instruments play already, so it keeps channel 1's (set another channel's to 128 first)", ch, PARTS));
           break;
         }
         return;
@@ -183,6 +203,8 @@ private:
   // A free pin's control: three times the pin's place, and which of its three; else -1
   static int pinOf(const mc::Control& c) { return c.nrpn >= N_PIN && c.nrpn < N_PIN + 3 * board::PAD_COUNT ? c.nrpn - N_PIN : -1; }
   static int drumOf(const mc::Control& c) { return c.nrpn >= N_DRUM && c.nrpn < N_DRUM + board::PAD_COUNT ? c.nrpn - N_DRUM : -1; }
+  static int pinChannelOf(const mc::Control& c) { return c.nrpn >= N_PIN_CHANNEL && c.nrpn < N_PIN_CHANNEL + board::PAD_COUNT ? c.nrpn - N_PIN_CHANNEL : -1; }
+  static int channelOf(const mc::Control& c) { return c.nrpn > N_PROGRAM && c.nrpn < N_PROGRAM + 16 ? c.nrpn - N_PROGRAM + 1 : 0; }
   static uint8_t management();
   static void setManagement(uint8_t ch);
 };
@@ -222,6 +244,9 @@ static void loadState() {
   sensing::Kept found[board::PAD_COUNT];
   const bool finds = store.getBytes("found", found, sizeof(found));  // (saved by a firmware whose pins find their own way)
   if (finds) sensing::restore(found);
+  // (the channels' programs are given out anew: the drums' default could hold the engine a kept one needs)
+  if (std::any_of(s.begin(), s.end(), [](const KeptValue& k) { return k.nrpn == N_PROGRAM + DRUM_CHANNEL - 1; }))
+    for (int ch = 2; ch <= 16; ++ch) channels.set(ch, AS_CHANNEL_1);
   for (const KeptValue& k : s) {
     if (!finds && k.nrpn >= N_PIN && k.nrpn < N_PIN + 3 * board::PAD_COUNT && (k.nrpn - N_PIN) % 3 == 2) continue;  // (a way nobody chose)
     const int i = controlTable.indexOfNrpn(static_cast<uint16_t>(k.nrpn));
@@ -235,27 +260,46 @@ static void loadState() {
 // ============================================================================
 // What a measurement plays instead of what is set (the console's `engine` and `instrument` while a probe runs); -1: as set
 static std::atomic<int> measuredEngine{-1}, measuredInstrument{-1};
+static std::atomic<bool> measuredParts{false};  // every part, each on the channel after its number, with what `parts` gives it
 static std::atomic<bool> testing{false};  // the hardware test runs: it plays the sine, whose cost its verdicts know
 
 static uint8_t engineNow() { return testing ? SLOT_OWN : measuredEngine >= 0 ? static_cast<uint8_t>(measuredEngine.load()) : engine.load(); }
 
+// The part a channel plays
+static int partOf(int channel) { return measuredParts ? (channel - 1) % PARTS : channels.partOf(channel); }
+// What a part is to have loaded; -1: nothing
+static constexpr uint8_t PARTS_PROBED[PARTS] = {1, 3, 2, DRUM_PROGRAM};  // a bass, a pad, a lead and a kit
+static int programOf(int part) { return measuredParts ? PARTS_PROBED[part] : part == 0 && measuredInstrument >= 0 ? measuredInstrument.load() : channels.programOf(part); }
+
 static void play(const mc::MidiMsg& m) {
-  static uint8_t last = SLOT_CELLS;
+  static uint8_t last = SLOT_CELLS, heard[16] = {};  // the engine, and the part each channel played last
   const uint8_t to = engineNow();
-  if (to != last) ports[last].send(mc::MidiMsg::cc(1, 123, 0)), last = to;
-  if (m.isCc() && (m.data1 == 120 || m.data1 == 123)) {
+  const auto letGo = [](size_t port) { ports[port].send(mc::MidiMsg::cc(1, 123, 0)); };
+  if (to != last) {
+    for (size_t p = 0; p < audio::STAGE_OWN && last == SLOT_CELLS; ++p) letGo(p);
+    if (last == SLOT_OWN) letGo(audio::STAGE_OWN);
+    last = to;
+  }
+  if (m.port == EVERYWHERE) {
     for (mc::engine::Port& p : ports) p.send(m);
     return;
   }
-  ports[to].send(m);
+  const int ch = m.channel(), part = partOf(ch);
+  // (a channel given another part since: what it held on the last one ends)
+  if (heard[ch - 1] != part) letGo(heard[ch - 1]), heard[ch - 1] = static_cast<uint8_t>(part);
+  ports[to == SLOT_OWN ? audio::STAGE_OWN : static_cast<size_t>(part)].send(m);
   if (m.isNoteOn()) playedAtMs = millis() | 1;
 }
 
 // A message as a player means it: from a host, or a pin
 static void perform(const mc::MidiMsg& m) {
-  if (m.isProgramChange()) return void(host.recall(BANK_INSTRUMENTS, m.data1));
-  if (m.isCc() && m.data1 == CC_VOLUME) return setControl(N_VOLUME, m.data2 / 127.0f);
-  if (m.isCc() && m.data1 >= CC_KNOB && m.data1 < CC_KNOB + KNOBS) return setControl(N_KNOB + m.data1 - CC_KNOB, m.data2 / 127.0f);
+  const int ch = m.channel(), part = partOf(ch);
+  if (m.isProgramChange()) return setControl(ch == 1 ? N_INSTRUMENT : static_cast<uint16_t>(N_PROGRAM + ch - 1), m.data1);
+  if (m.isCc() && m.data1 == CC_VOLUME) {  // (the device's, or that of a channel's own instrument beside the others)
+    const float v = m.data2 / 127.0f;
+    return part ? audio::stage.setLevel(static_cast<size_t>(part), v * v) : setControl(N_VOLUME, v);
+  }
+  if (m.isCc() && m.data1 >= CC_KNOB && m.data1 < CC_KNOB + KNOBS) return audio::parts[part].turn(m.data1 - CC_KNOB, m.data2 / 127.0f);
   play(m);
 }
 
@@ -264,34 +308,37 @@ static void handleUsb(const mc::MidiMsg& m) {
   perform(m);
 }
 
-// The note a pin plays on the engine: its own, or its drum of the kit that is loaded
-static uint8_t engineNote(int pin, uint8_t own) {
-  if (engineNow() != SLOT_CELLS || loader::busy || !loader::loaded.kit) return own;
-  const int n = pins::drumNote(sensing::pins[pin].drum, loader::loaded.notes, loader::loaded.noteCount);
+// The note a pin plays on the engine: its own, or its drum of the kit its channel plays
+static uint8_t engineNote(int pin, int channel, uint8_t own) {
+  const int part = partOf(channel);
+  const loader::Loaded& l = loader::loaded[part];
+  if (engineNow() != SLOT_CELLS || loader::busy(part) || !l.kit) return own;
+  const int n = pins::drumNote(sensing::pins[pin].drum, l.notes, l.noteCount);
   return n < 0 ? own : static_cast<uint8_t>(n);
 }
 
 // What the pins play, to the engine, the computer or both. A note ends where it began, whatever was chosen since. The
-// computer is sent a pin's own note, also while a kit is loaded here (pins.h Controller).
+// computer is sent a pin's own note, also while a kit is loaded here (pins.h Controller), on the same channel.
 static void handlePin(mc::MidiMsg m) {
   static int playing[board::PAD_COUNT] = {-1, -1, -1, -1, -1, -1, -1};  // each pin's note on the engine
+  static uint8_t on[board::PAD_COUNT] = {};                               // and its channel
   static_assert(board::PAD_COUNT == 7, "a note for every pin");
   const int pin = m.port;
   m.port = 0;
-  const uint8_t to = pinsTo;
+  const uint8_t to = pinsTo, channel = pinChannel[pin] ? pinChannel[pin].load() : pinsChannel.load();
   if (m.isNoteOff()) {
-    if (playing[pin] >= 0) perform(mc::MidiMsg::noteOff(1, static_cast<uint8_t>(playing[pin])));
+    if (playing[pin] >= 0) perform(mc::MidiMsg::noteOff(on[pin], static_cast<uint8_t>(playing[pin])));
     playing[pin] = -1;
   } else if (to != TO_USB && m.isNoteOn()) {
-    playing[pin] = engineNote(pin, m.data1);
-    perform(mc::MidiMsg::noteOn(1, static_cast<uint8_t>(playing[pin]), m.data2));
+    playing[pin] = engineNote(pin, channel, m.data1), on[pin] = channel;
+    perform(mc::MidiMsg::noteOn(channel, static_cast<uint8_t>(playing[pin]), m.data2));
   } else if (to != TO_USB && m.isCc()) {
-    perform(m);
+    perform(mc::MidiMsg::cc(channel, m.data1, m.data2));
   } else if (m.type() == 0xA0 && playing[pin] >= 0) {
-    play({0, 0xA0, static_cast<uint8_t>(playing[pin]), m.data2});
+    play({0, static_cast<uint8_t>(0xA0 | mc::MidiMsg::chNib(on[pin])), static_cast<uint8_t>(playing[pin]), m.data2});
   }
   static pins::Controller computer;
-  computer.take(pin, m, to != TO_ENGINE, pinsChannel, pinsPressure, [](const mc::MidiMsg& x) {
+  computer.take(pin, m, to != TO_ENGINE, channel, pinsPressure, [](const mc::MidiMsg& x) {
     const uint8_t bytes[3] = {x.status, x.data1, x.data2};
     usbMidi.writeOn(0, bytes, x.byteLength());
   });
@@ -344,7 +391,7 @@ static void serviceLed(uint32_t nowMs) {
     if (h != mc::rt::Health::Late) rgb[1] = h == mc::rt::Health::Ok ? level : level / 2;  // green: well; amber: strained
     if (sensing::phase == sensing::HANDS_OFF) rgb[0] = 12, rgb[1] = 0, rgb[2] = 12;  // violet: learning a pin, hands off
     else if (sensing::phase == sensing::TOUCH_IT) rgb[0] = rgb[1] = rgb[2] = 30;     // white: touch it now
-    else if (loader::busy) rgb[0] = rgb[1] = 0, rgb[2] = 12;                       // blue: an instrument is being built
+    else if (loader::busy()) rgb[0] = rgb[1] = 0, rgb[2] = 12;                       // blue: an instrument is being built
   }
   const uint32_t colour = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
   if (colour != shown && led.show(rgb)) shown = colour;
@@ -359,8 +406,9 @@ static int noteOf(int k) {
   static constexpr uint8_t SPREAD[32] = {48, 55, 60, 64, 67, 71, 74, 79, 43, 52, 57, 62, 69, 76, 81, 84,
                                          45, 50, 53, 59, 65, 72, 77, 83, 41, 47, 56, 61, 66, 70, 75, 80};
   if (k < 0 || k >= 32) return -1;
-  if (engineNow() != SLOT_CELLS || loader::busy || !loader::loaded.kit) return SPREAD[k];
-  return k < loader::loaded.noteCount ? loader::loaded.notes[k] : -1;
+  const loader::Loaded& l = loader::loaded[0];
+  if (engineNow() != SLOT_CELLS || loader::busy(0) || !l.kit) return SPREAD[k];
+  return k < l.noteCount ? l.notes[k] : -1;
 }
 
 // `count` notes held, those held already left as they are
@@ -391,15 +439,16 @@ static void serviceButton(uint32_t nowMs, uint8_t gestures) {
   };
   if (gestures & mc::sig::G_DOUBLE) {
     let(), at = -1;
-    setControl(N_INSTRUMENT, static_cast<float>(slots::after(instrument)));
+    setControl(N_INSTRUMENT, static_cast<float>(slots::after(channels.program(1))));
   }
   if (gestures & mc::sig::G_TAP) let(), at = 0, nextMs = nowMs;
   if (gestures & mc::sig::G_HOLD) at = -1, note = -1, silence();
   if (at < 0 || static_cast<int32_t>(nowMs - nextMs) < 0) return;
   let();
   if (at == LENGTH) return void(at = -1);
-  const bool kit = engineNow() == SLOT_CELLS && !loader::busy && loader::loaded.kit && loader::loaded.noteCount;
-  note = kit ? loader::loaded.notes[at % loader::loaded.noteCount] : PHRASE[at];
+  const loader::Loaded& l = loader::loaded[0];
+  const bool kit = engineNow() == SLOT_CELLS && !loader::busy(0) && l.kit && l.noteCount;
+  note = kit ? l.notes[at % l.noteCount] : PHRASE[at];
   ++at;
   inject(mc::MidiMsg::noteOn(1, static_cast<uint8_t>(note), 90));
   nextMs = nowMs + STEP_MS;
@@ -408,7 +457,11 @@ static void serviceButton(uint32_t nowMs, uint8_t gestures) {
 // ============================================================================
 // The console's commands
 // ============================================================================
-static uint32_t messagesLost() { return lost + sensing::lost + ports[SLOT_CELLS].dropped() + ports[SLOT_OWN].dropped(); }
+static uint32_t messagesLost() { 
+  uint32_t n = lost + sensing::lost;
+  for (const mc::engine::Port& p : ports) n += p.dropped();
+  return n;
+}
 
 static HardwareTest hardwareTest(console, {inject, [] { return static_cast<Gain>(gain.load()); }, [] { return volume.load(); },
                                            [](const uint8_t* rgb) { ledHeld = rgb; }, messagesLost});
@@ -428,23 +481,22 @@ static bool meterBusy() {
   return hardwareTest.running() || probe.running();
 }
 
-// The instrument asked for loaded; false when that took over 30 s
-static bool awaitInstrument() {
-  const auto wanted = [] { return measuredInstrument >= 0 ? measuredInstrument.load() : instrument.load(); };
+// Every instrument asked for loaded; false when that took over 30 s
+static bool awaitInstruments() {
   for (const uint32_t t0 = millis(); audio::i2s.running() && millis() - t0 < 30000; delay(5))
-    if (!loader::service(wanted(), slots::find) && loader::loaded.index == wanted()) return true;
+    if (!loader::service(programOf, slots::find)) return true;
   return false;
 }
 
-static void printInstrument() {
-  if (loader::busy) return console.printf("instrument %s is being built", slots::nameOf(instrument).c_str());
-  const loader::Loaded& l = loader::loaded;
+static void printInstrument(int part = 0) {
+  if (loader::busy(part)) return console.printf("its instrument is being built");
+  const loader::Loaded& l = loader::loaded[part];
   if (l.index < 0) return console.printf("no instrument is loaded");
   if (!l.error.empty()) return console.printf("instrument %d %s can't be played: %s", l.index, l.name.c_str(), l.error.c_str());
   console.printf("instrument %d %s, built in %lu ms; its tables and delay lines: %u KB in internal RAM, %u KB in PSRAM", l.index, l.name.c_str(),
                  static_cast<unsigned long>(l.buildMs), static_cast<unsigned>(l.fast / 1024), static_cast<unsigned>(l.slow / 1024));
   for (int k = 0; k < l.knobCount; ++k)
-    console.printf("  knob %d (CC %d) %s %.2f", k + 1, CC_KNOB + k, l.knobs[k].c_str(), static_cast<double>(audio::cells.knob(k)));
+    console.printf("  knob %d (CC %d) %s %.2f", k + 1, CC_KNOB + k, l.knobs[k].c_str(), static_cast<double>(audio::parts[part].knob(k)));
   for (int k = 0; k < l.noteCount; ++k) console.printf("  drum on note %u", l.notes[k]);
 }
 
@@ -464,6 +516,10 @@ static const mc::rt::Probe::Step NOTE_STEPS[] = {
     {"silence", "off"}, {"1 key", "chord 1"}, {"4 keys", "chord 4"}, {"8 keys", "chord 8"}, {"8 and touch", "scan on"},
     {"12 keys", "scan off; chord 12"}, {"16 keys", "chord 16"}, {"20 keys", "chord 20"}, {"24 keys", "chord 24"}, {"32 keys", "chord 32"},
 };
+static const mc::rt::Probe::Step PART_STEPS[] = {
+    {"silence", "off"}, {"1 with 2 keys", "parts 1 2"}, {"2 with 2 keys", "parts 2 2"}, {"3 with 2 keys", "parts 3 2"}, {"4 with 2 keys", "parts 4 2"},
+    {"4 with 3 keys", "parts 4 3"}, {"and touch", "scan on"},
+};
 static mc::rt::Probe::Step seedSteps[1 + instruments::COUNT];
 static char seedCommands[instruments::COUNT][48];
 
@@ -477,9 +533,9 @@ static void addCommands() {
     mc::rt::printGovernor(console, audio::health);
     console.printf("engines: %lu messages late, %lu lost; the limiter turned down %.1f dB at most", static_cast<unsigned long>(audio::stage.stats().late),
                    static_cast<unsigned long>(messagesLost()), -20.0 * log10f(audio::output.takeReduction()));
-    const mc::cells::Engine::Stats c = audio::cells.takeStats();
+    const mc::cells::Engine::Stats c = audio::takeStats();
     console.printf("cells: %d keys held, %d notes sounding; %lu keys pressed, each %lu us (at most %lu; a release %lu); a key waited %lu ms at most; %lu let go for room, %lu events lost",
-                   audio::cells.held(), audio::cells.sounding(), static_cast<unsigned long>(c.presses), static_cast<unsigned long>(c.pressMeanUs),
+                   audio::held(), audio::sounding(), static_cast<unsigned long>(c.presses), static_cast<unsigned long>(c.pressMeanUs),
                    static_cast<unsigned long>(c.pressWorstUs), static_cast<unsigned long>(c.releaseWorstUs), static_cast<unsigned long>(c.waitedMs),
                    static_cast<unsigned long>(c.stolen), static_cast<unsigned long>(c.lost));
     audio::stage.resetStats();
@@ -508,7 +564,7 @@ static void addCommands() {
     silence();
     // (measuring silence: until every echo and room has rung out, at most 10 s)
     if (probe.running())
-      for (const uint32_t t0 = millis(); delay(50), audio::cells.awake() && millis() - t0 < 10000;) {}
+      for (const uint32_t t0 = millis(); delay(50), audio::awake() && millis() - t0 < 10000;) {}
   });
   console.add("engine", "[cells|sine]", "which engine the notes play", [](const mc::rt::Console::Args& a) {
     const int to = a.is(1, "cells") ? SLOT_CELLS : a.is(1, "sine") ? SLOT_OWN : -1;
@@ -517,7 +573,7 @@ static void addCommands() {
     else if (to >= 0) setControl(N_ENGINE, static_cast<float>(to));
     console.printf("engine %s", engineNow() == SLOT_CELLS ? "cells" : "sine");
   });
-  console.add("instrument", "[N|NAME|list]", "the cells instrument, its knobs or its drums", [](const mc::rt::Console::Args& a) {
+  console.add("instrument", "[N|NAME|list]", "channel 1's cells instrument, its knobs or its drums", [](const mc::rt::Console::Args& a) {
     if (a.is(1, "list")) {
       int k = 0;
       do console.printf("instrument %d %s%s", k, slots::nameOf(k).c_str(), k < SLOT_FIRST ? "" : " (from a host)");
@@ -533,10 +589,47 @@ static void addCommands() {
       holdChord(0);
       if (probe.running()) measuredInstrument = static_cast<int>(n);
       else setControl(N_INSTRUMENT, static_cast<float>(n));
-      if (!awaitInstrument()) console.printf("instrument %ld can't be loaded: %s plays on", n, loader::loaded.name.c_str());
+      if (!awaitInstruments()) console.printf("instrument %ld can't be loaded: %s plays on", n, loader::loaded[0].name.c_str());
       if (probe.running()) return;
     }
     printInstrument();
+  });
+  console.add("channel", "[1-16 [N|NAME|off]]", "the instrument a channel plays; off: channel 1's", [](const mc::rt::Console::Args& a) {
+    long ch = 0, n = -1;
+    if (a.count > 1 && (!a.num(1, ch) || ch < 1 || ch > 16)) return console.printf("channel takes a number from 1 to 16");
+    if (a.count > 2) {
+      if (a.is(2, "off") && ch > 1) n = AS_CHANNEL_1;
+      else if (!a.num(2, n))
+        for (int k = 0; k <= PROGRAM_LAST; ++k)
+          if (slots::holds(k) && a.is(2, slots::nameOf(k).c_str())) n = k;
+      if (n < 0 || n > (ch > 1 ? AS_CHANNEL_1 : PROGRAM_LAST) || (n < AS_CHANNEL_1 && !slots::holds(static_cast<int>(n))))
+        return console.printf("channel %ld takes a number or a name (instrument list)%s", ch, ch > 1 ? ", or off" : "");
+      setControl(ch == 1 ? N_INSTRUMENT : static_cast<uint16_t>(N_PROGRAM + ch - 1), static_cast<float>(n));
+      if (channels.program(static_cast<int>(ch)) != n) return console.printf("channel %ld: %u instruments play already; `channel N off` frees one", ch, PARTS);
+      awaitInstruments();
+    }
+    if (ch) return printInstrument(partOf(static_cast<int>(ch)));
+    for (int k = 1; k <= 16; ++k)
+      if (k == 1 || partOf(k)) console.printf("channel %d: %d %s", k, channels.program(k), slots::nameOf(channels.program(k)).c_str());
+    console.printf("every other channel plays channel 1's");
+  });
+  console.add("parts", "1-4 KEYS", "that many instruments at once, KEYS held on each (a probe's step)", [](const mc::rt::Console::Args& a) {
+    long count = 0, keys = 0;
+    if (!probe.running()) return console.printf("parts is a step of a probe: probe parts");
+    if (!a.num(1, count) || !a.num(2, keys) || count < 1 || count > PARTS || keys < 1 || keys > 8) return console.printf("parts takes 1 to %u and how many keys", PARTS);
+    measuredParts = true;
+    awaitInstruments();
+    static constexpr uint8_t ROOTS[PARTS] = {36, 55, 72, 0};
+    static constexpr uint8_t STEPS[8] = {0, 4, 7, 12, 16, 19, 24, 28};
+    silence();
+    for (int p = 0; p < count; ++p) {
+      const loader::Loaded& l = loader::loaded[p];
+      if (!l.error.empty()) console.printf("%s: %s", l.name.c_str(), l.error.c_str());
+      for (int k = 0; k < keys && !(l.kit && k >= l.noteCount); ++k)
+        inject(mc::MidiMsg::noteOn(static_cast<uint8_t>(p + 1), l.kit ? l.notes[k] : static_cast<uint8_t>(ROOTS[p] + STEPS[k]), 90));
+    }
+    console.printf("%ld of %u instruments; %u KB of internal RAM free, %u KB of PSRAM", count, PARTS, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                   static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
   });
   console.add("knob", "N 0-100", "turns the instrument's knob N, in percent", [](const mc::rt::Console::Args& a) {
     long k, v;
@@ -565,7 +658,7 @@ static void addCommands() {
         if (GAIN_DB[g] == v) setControl(N_GAIN, g);
     console.printf("gain %d dB, no sample above %.1f dB of full scale", GAIN_DB[gain], 20.0 * log10f(ceilingFor(static_cast<Gain>(gain.load()))));
   });
-  console.add("pin", "[7-13 [off|note N|cc N] [drum N] [auto|touch|charge|resistance]]", "what the free pins play and how each is read", [](const mc::rt::Console::Args& a) {
+  console.add("pin", "[7-13 [off|note N|cc N] [drum N] [channel N] [auto|touch|charge|resistance]]", "what the free pins play and how each is read", [](const mc::rt::Console::Args& a) {
     long p = 0;
     const int i = pinArg(a, p);
     if (a.count > 1 && i < 0) return;
@@ -580,7 +673,8 @@ static void addCommands() {
       else if (way >= 0) setControl(static_cast<uint16_t>(at + 2), static_cast<float>(way)), sensing::pins[i].renew = true;
       else if ((note || cc) && a.num(k + 1, n) && n >= 0 && n <= 127) setControl(static_cast<uint16_t>(at + 1), static_cast<float>(n)), setControl(at, note ? PLAYS_NOTE : PLAYS_CC), ++k;
       else if (a.is(k, "drum") && a.num(k + 1, n) && n >= 1 && n <= DRUMS) setControl(static_cast<uint16_t>(N_DRUM + i), static_cast<float>(n)), ++k;
-      else return console.printf("pin %ld takes off, note N, cc N, drum N, auto, touch, charge or resistance", p);
+      else if (a.is(k, "channel") && a.num(k + 1, n) && n >= 0 && n <= 16) setControl(static_cast<uint16_t>(N_PIN_CHANNEL + i), static_cast<float>(n)), ++k;
+      else return console.printf("pin %ld takes off, note N, cc N, drum N, channel N (0: the pins' own), auto, touch, charge or resistance", p);
     }
     if (a.count > 2) delay(100);  // (read anew)
     for (int k = 0; k < board::PAD_COUNT; ++k) {
@@ -588,8 +682,8 @@ static void addCommands() {
       const sensing::Pin& pin = sensing::pins[k];
       const uint8_t way = pin.wayNow();
       const float full = pin.full > 0 ? expf(pin.falls ? -pin.full : pin.full.load()) : 0;
-      console.printf("pin %-2u %s %u, on a kit drum %u, by %s%s: %.4g %s, %.0f%%; a full touch is %.2f times its rest, from %u touches", board::PADS[k], PIN_PLAYS[pin.plays], pin.number.load(),
-                     pin.drum.load(), PIN_WAYS[way], pin.way == WAY_AUTO ? " (found)" : "", static_cast<double>(pin.reading), sensing::detail::UNITS[way], static_cast<double>(pin.amount * 100),
+      console.printf("pin %-2u %s %u, on a kit drum %u, channel %u, by %s%s: %.4g %s, %.0f%%; a full touch is %.2f times its rest, from %u touches", board::PADS[k], PIN_PLAYS[pin.plays], pin.number.load(),
+                     pin.drum.load(), pinChannel[k] ? pinChannel[k].load() : pinsChannel.load(), PIN_WAYS[way], pin.way == WAY_AUTO ? " (found)" : "", static_cast<double>(pin.reading), sensing::detail::UNITS[way], static_cast<double>(pin.amount * 100),
                      static_cast<double>(full), pin.touches.load());
     }
   });
@@ -603,7 +697,7 @@ static void addCommands() {
       else if (a.is(k, "channel") && a.num(k + 1, n) && n >= 1 && n <= 16) setControl(N_PINS_CHANNEL, static_cast<float>(n)), ++k;
       else return console.printf("pins takes engine, usb or both, channel N, and pressure off, key or channel");
     }
-    console.printf("the pins play: %s; over USB on channel %u, pressure: %s", PINS_TO[pinsTo], pinsChannel.load(), PINS_PRESSURE[pinsPressure]);
+    console.printf("the pins play: %s; on channel %u, pressure over USB: %s", PINS_TO[pinsTo], pinsChannel.load(), PINS_PRESSURE[pinsPressure]);
   });
   console.add("learn", "7-13", "compares the three ways of reading a pin: hands off, then a touch", [](const mc::rt::Console::Args& a) {
     long p = 0;
@@ -642,12 +736,12 @@ static void addCommands() {
     mc::rt::Report r;
     if (!audio::take(r)) return;
     // (a step whose instrument didn't load has nothing to say: zeros, never another's figures under its name)
-    if (measuredInstrument >= 0 && (loader::loaded.index != measuredInstrument || !loader::loaded.error.empty())) return;
-    const float keys = engineNow() == SLOT_CELLS ? static_cast<float>(audio::cells.held()) : static_cast<float>(audio::sine.sounding());
+    if (measuredInstrument >= 0 && (loader::loaded[0].index != measuredInstrument || !loader::loaded[0].error.empty())) return;
+    const float keys = engineNow() == SLOT_CELLS ? static_cast<float>(audio::held()) : static_cast<float>(audio::sine.sounding());
     if (strcmp(label, "silence") == 0) silent = r.meanUs();
     const float over = r.meanUs() - silent;
     v[0] = keys, v[1] = r.meanUs(), v[2] = r.block.worstUs, v[3] = r.load() * 100, v[4] = r.underruns;
-    v[5] = audio::cells.takeStats().pressWorstUs;
+    v[5] = audio::takeStats().pressWorstUs;
     v[6] = keys > 0 && over > 0 ? floorf(keys * (audio::BLOCK_US / 2.0f - silent) / over) : 0;
   };
   seedSteps[0] = {"silence", "off"};
@@ -658,6 +752,7 @@ static void addCommands() {
   static constexpr const char* AFTER = "scan off; off";
   probe.plan({"notes", "the instrument playing, more and more keys held", "scan off; engine cells", AFTER, NOTE_STEPS, 10});
   probe.plan({"seeds", "every instrument, eight keys held (a kit: each of its drums)", "scan off; engine cells", AFTER, seedSteps, 1 + instruments::COUNT});
+  probe.plan({"parts", "a bass, a pad, a lead and a kit, together", "scan off; engine cells", AFTER, PART_STEPS, 7});
   probe.plan({"sine", "the sine's voices, then every touch pin read beside them", "scan off; engine sine", AFTER, SINE_STEPS, 5});
   probe.attach();
 }
@@ -680,10 +775,14 @@ void setup() {
   slots::begin();  // (before the sound: formatting an empty partition stops it for seconds)
   if (!loader::begin()) mc::logPrintf("cells: no memory for the loader, no instrument can play");
   loadState();
-  if (const int b = loader::blamed(); b >= 0 && b == instrument) {
-    mc::logPrintf("cells: %d %s was playing when the device crashed: not taken up again (choose it to try)", b, slots::nameOf(b).c_str());
-    instrument = 0;
-  }
+  int blamed[PARTS];
+  loader::blamed(blamed);
+  for (const int b : blamed)
+    for (int ch = 1; ch <= 16 && b >= 0; ++ch)
+      if (channels.program(ch) == b) {
+        mc::logPrintf("cells: %d %s was playing on channel %d when the device crashed: not taken up again (choose it to try)", b, slots::nameOf(b).c_str(), ch);
+        channels.set(ch, ch == 1 ? 0 : AS_CHANNEL_1);
+      }
   audio::output.setVolume(volume);
   audio::setGain(static_cast<Gain>(gain.load()));
   const bool sounding = audio::start();
@@ -699,7 +798,7 @@ void setup() {
   slots::player.measuring = [] { return probe.running() || hardwareTest.running(); };
   slots::player.knob = [](int k) {
     const mc::Control& c = controlTable.at(static_cast<uint16_t>(controlTable.indexOfNrpn(static_cast<uint16_t>(N_KNOB + k))));
-    return mc::toWire(c, audio::cells.knob(k));
+    return mc::toWire(c, audio::parts[0].knob(k));
   };
   protocol.addExtension(&slots::library);
   if (!sensing::begin(console)) mc::logPrintf("pins: no memory to read them");
@@ -733,11 +832,11 @@ void loop() {
   sensing::wanted = testing ? sensing::HELD : !probe.running() ? sensing::PLAYING : scanning ? sensing::QUIET : sensing::HELD;
   // (what the pins find as they are played is saved once nothing has sounded for two seconds: a flash write is heard)
   static uint32_t soundedAtMs = 0;
-  if (audio::cells.awake() || audio::sine.sounding()) soundedAtMs = now;
+  if (audio::awake() || audio::sine.sounding()) soundedAtMs = now;
   if (sensing::learned && now - soundedAtMs > 2000 && !dirtyAtMs) sensing::learned = false, dirtyAtMs = (now - 2001) | 1;
-  if (!probe.running()) measuredEngine = measuredInstrument = -1;
-  audio::cells.most = probe.running() ? mc::cells::Engine::KEYS : keysAtOnce.load();
-  loader::service(measuredInstrument >= 0 ? measuredInstrument.load() : instrument.load(), slots::find);
+  if (!probe.running()) measuredEngine = measuredInstrument = -1, measuredParts = false;
+  for (mc::cells::Engine& e : audio::parts) e.most = probe.running() ? mc::cells::Engine::KEYS : keysAtOnce.load();
+  loader::service(programOf, slots::find);
   if (!hardwareTest.running()) {  // (which sets both itself, and puts them back)
     static Gain applied = static_cast<Gain>(gain.load());
     const Gain want = static_cast<Gain>(gain.load());

@@ -10,6 +10,7 @@
 #include <microcell/controls.h>
 
 #include "../../src/board.h"
+#include "../../src/channels.h"
 #include "../../src/checks.h"
 #include "../../src/controls.h"
 #include "../../src/output.h"
@@ -272,6 +273,45 @@ void test_a_pin_as_a_controller_and_changed_while_held() {
   TEST_ASSERT_TRUE(f.sent.back().isNoteOff() && f.sent.back().data1 == 60);
 }
 
+// Four instruments at once: channel 1's, and three more channels' own; the others play channel 1's
+void test_channels_have_programs_of_their_own() {
+  Channels c;
+  TEST_ASSERT_TRUE(c.set(1, 5) && c.set(10, DRUM_PROGRAM) && c.set(3, 8));
+  TEST_ASSERT_EQUAL_INT(0, c.partOf(1));
+  TEST_ASSERT_EQUAL_INT(0, c.partOf(2));
+  TEST_ASSERT_TRUE(c.partOf(10) > 0 && c.partOf(3) > 0 && c.partOf(3) != c.partOf(10));
+  TEST_ASSERT_EQUAL_INT(DRUM_PROGRAM, c.programOf(c.partOf(10)));
+  TEST_ASSERT_EQUAL_INT(-1, c.programOf(3));
+  TEST_ASSERT_TRUE(c.set(4, 1));
+  TEST_ASSERT_FALSE(c.set(5, 1));  // the fifth: refused, and it goes on playing channel 1's
+  TEST_ASSERT_EQUAL_INT(0, c.partOf(5));
+  TEST_ASSERT_EQUAL_UINT8(AS_CHANNEL_1, c.program(5));
+  const int three = c.partOf(3);
+  TEST_ASSERT_TRUE(c.set(3, 9));  // another program: the same engine
+  TEST_ASSERT_EQUAL_INT(three, c.partOf(3));
+  TEST_ASSERT_TRUE(c.set(3, AS_CHANNEL_1) && c.set(5, 1));
+  TEST_ASSERT_EQUAL_INT(three, c.partOf(5));
+  TEST_ASSERT_EQUAL_INT(5, c.channelOf(three));
+  TEST_ASSERT_FALSE(c.set(1, AS_CHANNEL_1));
+}
+
+void test_each_channel_has_its_control() {
+  for (int ch = 2; ch <= 16; ++ch) {
+    const int at = table.indexOfNrpn(static_cast<uint16_t>(N_PROGRAM + ch - 1));
+    TEST_ASSERT_TRUE(at >= 0);
+    const mc::Control& c = table.at(static_cast<uint16_t>(at));
+    TEST_ASSERT_EQUAL_STRING(("ch" + std::to_string(ch) + ".program").c_str(), c.id);
+    TEST_ASSERT_EQUAL_FLOAT(ch == DRUM_CHANNEL ? DRUM_PROGRAM : AS_CHANNEL_1, c.def);
+    for (int p = 0; p <= AS_CHANNEL_1; ++p) TEST_ASSERT_EQUAL_FLOAT(p, mc::fromWire(c, mc::toWire(c, static_cast<float>(p))));
+  }
+  TEST_ASSERT_EQUAL_STRING("ensemble_kit", instruments::NAMES[DRUM_PROGRAM]);
+  for (int i = 0; i < board::PAD_COUNT; ++i) {
+    const int at = table.indexOfNrpn(static_cast<uint16_t>(N_PIN_CHANNEL + i));
+    TEST_ASSERT_TRUE(at >= 0);
+    TEST_ASSERT_EQUAL_STRING(("pin" + std::to_string(board::PADS[i]) + ".channel").c_str(), table.at(static_cast<uint16_t>(at)).id);
+  }
+}
+
 // To a computer: on its channel, the pressure as asked for, and no note left hanging by a setting changed under a finger
 void test_the_pins_as_a_computers_controller() {
   protocell::pins::Controller c;
@@ -365,6 +405,8 @@ int main() {
   RUN_TEST(test_memory_verdicts);
   RUN_TEST(test_every_touch_of_the_boards_runs_is_a_note);
   RUN_TEST(test_a_pin_as_a_controller_and_changed_while_held);
+  RUN_TEST(test_channels_have_programs_of_their_own);
+  RUN_TEST(test_each_channel_has_its_control);
   RUN_TEST(test_the_pins_as_a_computers_controller);
   RUN_TEST(test_every_pin_plays_a_drum_of_a_kit);
   RUN_TEST(test_the_pins_controls_come_three_a_pin);

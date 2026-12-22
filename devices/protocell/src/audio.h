@@ -28,8 +28,10 @@ static constexpr UBaseType_t PRIORITY = 20;
 
 inline uint64_t nowUs() { return static_cast<uint64_t>(esp_timer_get_time()); }
 
-inline mc::engine::Stage<SLOTS, BLOCK> stage;
-inline mc::cells::Engine cells;  // its instruments come from the loader (loader.h)
+inline constexpr size_t STAGE_OWN = PARTS;  // the sine's place, after the parts'
+inline mc::engine::Stage<PARTS + 1, BLOCK> stage;
+inline mc::cells::Engine parts[PARTS];  // their instruments come from the loader (loader.h), which channel plays which from channels.h
+inline mc::cells::EngineGroup together;  // the keys at once and the time for them, shared
 inline mc::engine::Sine sine;
 inline Output output;
 inline mc::out::AudioI2s i2s;
@@ -52,8 +54,8 @@ inline int engines = -1, out = -1;
 inline void run(void*) {
   arena.begin(arenaBytes, ARENA_BYTES);
   mc::rt::memory::install(arena, xTaskGetCurrentTaskHandle());
-  stage.add(SLOT_CELLS, cells, RATE);
-  stage.add(SLOT_OWN, sine, RATE);
+  for (size_t p = 0; p < PARTS; ++p) stage.add(p, parts[p], RATE);
+  stage.add(STAGE_OWN, sine, RATE);
   output.begin(RATE);
   if (!i2s.begin(RATE, board::I2S_BIT_CLOCK, board::I2S_WORD_CLOCK, board::I2S_DATA, BLOCK, BUFFERS)) {
     state = State::Failed;
@@ -85,7 +87,7 @@ inline bool start() {
   sound.setStall(BLOCK_US);
   sound.setCounter("allocations", mc::rt::memory::core1Events);
   stage.clock().lead = BLOCK;
-  cells.clock = nowUs;
+  for (mc::cells::Engine& e : parts) e.clock = nowUs, e.join(together);
   if (xTaskCreatePinnedToCore(detail::run, "audio", 12 * 1024, nullptr, PRIORITY, &task, 1) != pdPASS) return false;
   while (detail::state == detail::State::Starting) delay(1);
   if (detail::state == detail::State::Running) return true;
@@ -106,6 +108,35 @@ inline void setGain(Gain g) {
   }
   delay(5);
   output.setCeiling(next);
+}
+
+// Over all the parts: keys held, notes sounding, voices rendered, and what they did since the last look
+inline int held() {
+  int n = 0;
+  for (const mc::cells::Engine& e : parts) n += e.held();
+  return n;
+}
+inline int sounding() {
+  int n = 0;
+  for (const mc::cells::Engine& e : parts) n += e.sounding();
+  return n;
+}
+inline int awake() {
+  int n = 0;
+  for (const mc::cells::Engine& e : parts) n += e.awake();
+  return n;
+}
+inline mc::cells::Engine::Stats takeStats() {
+  mc::cells::Engine::Stats all;
+  const auto raise = [](uint32_t& a, uint32_t v) { a = v > a ? v : a; };
+  uint32_t us = 0;
+  for (mc::cells::Engine& e : parts) {
+    const mc::cells::Engine::Stats s = e.takeStats();
+    all.presses += s.presses, us += s.presses * s.pressMeanUs, all.stolen += s.stolen, all.lost += s.lost;
+    raise(all.pressWorstUs, s.pressWorstUs), raise(all.releaseWorstUs, s.releaseWorstUs), raise(all.waitedMs, s.waitedMs);
+  }
+  all.pressMeanUs = all.presses ? us / all.presses : 0;
+  return all;
 }
 
 inline bool take(mc::rt::Report& r) {

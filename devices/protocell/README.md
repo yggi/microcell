@@ -36,7 +36,7 @@ The first flash: hold BOOT while plugging it in, then upload. Once protocell run
 
 ## Playing it
 
-The USB-C carries two MIDI ports and a serial port. **protocell** plays: notes on any channel reach the engine, with velocity, the sustain pedal and pitch bend (2 semitones); a program change picks the instrument, CC 70 to 77 turn its knobs, CC 7 is the volume. **protocell Config** is the control protocol's configuration port ([control-protocol.md](../../docs/control-protocol.md)): identity model 7, the manifest, NRPNs, updates.
+The USB-C carries two MIDI ports and a serial port. **protocell** plays: notes with velocity, the sustain pedal and pitch bend (2 semitones); a program change picks a channel's instrument, CC 70 to 77 turn its knobs, CC 7 is the volume. **protocell Config** is the control protocol's configuration port ([control-protocol.md](../../docs/control-protocol.md)): identity model 7, the manifest, NRPNs, updates.
 
 A tap on BOOT plays a short phrase, two take the next instrument (the slots' after the built-in ones), holding it silences everything. The LED is the sound's health: green, amber under strain (over 80 % of a block), red late; it brightens as something plays, and is blue while an instrument is being built.
 
@@ -66,9 +66,24 @@ A key's start costs a block and a half (measured), so a chord's keys start one a
 Programs 8 to 127 are slots for instruments sent from a computer: cell-universe's *Send to a device* on an instrument's page, over the configuration port ([control-protocol.md](../../docs/control-protocol.md#cells)).
 One sent is read whole before it is kept: a piece this firmware can't play is refused with the reason, and the slot stays as it was.
 They live in the flash's `library` partition (LittleFS, 896 KB; an instrument is 100 to 600 bytes, and takes 4 KB there), a file a slot, and stay through an update of the firmware. A full flash of the merged image keeps them too, as long as the flash isn't erased first.
-The one chosen plays again after a restart. If the device crashed while playing a slot's instrument, it starts with program 0 instead and says so on the console, so a bad piece can't keep it from starting.
+The one chosen plays again after a restart. If the device crashed while playing a slot's instrument, it starts without it (channel 1 with program 0) and says so on the console, so a bad piece can't keep it from starting.
 An instrument too big for the memory left is refused and named; the built waves of others are let go first.
 `instrument list` on the console lists the slots and the room left.
+
+## Four instruments at once
+
+A program change on a channel gives that channel an instrument of its own; its knobs, pedal, bend and pressure reach that one alone.
+
+- **Channel 10** starts with ensemble_kit.
+- **A channel nobody gave a program** plays channel 1's instrument.
+- **Four play at once**, channel 1's among them. A fifth is refused, and its channel goes on playing channel 1's; `channel 3 off` frees channel 3's place.
+- **The keys are shared:** `keys` counts them over all four, and the oldest goes first, wherever it is.
+- **CC 7** on channel 1 is the device's volume, on a channel with its own instrument that instrument's.
+- An instrument is built while the others play on.
+
+`channel` lists them, `channel 3 synthpad` sets one; for a host they are controls (`ch3.program`, 128 for channel 1's). They are kept over a restart.
+The control protocol's `playing` answer and the knob controls are channel 1's.
+Four have yet to be measured on the board: `probe parts` plays a bass, a pad, a lead and a kit together and says what they cost.
 
 ## The free pins
 
@@ -95,10 +110,12 @@ It prints what each way felt and keeps the clearest. A pin that felt nothing in 
 
 What a pin plays is a note, or a controller, which follows how near and how firm. CC 70 to 77 are the instrument's knobs, 7 the volume.
 A note's velocity is its strike, and pressing on is aftertouch: the held note swells by up to 6 dB. A keyboard's aftertouch over USB does the same, a key's or the channel's.
-While a kit is loaded, a pin's note is one of its drums instead: pin 7 the first, pin 8 the second and so on, round again past the last (`pin 9 drum 1` changes one). The computer is still sent the pin's own note.
+Where a pin's channel plays a kit, its note is one of its drums instead: pin 7 the first, pin 8 the second and so on, round again past the last (`pin 9 drum 1` changes one). The computer is still sent the pin's own note.
 `pin 9 cc 70 resistance` sets all three on the console, `pin` alone lists every pin with its reading and its range; the same are controls for a host (`pin9.plays`, `.number`, `.drum`, `.way`, and `pins.learn`).
 
-**As a controller:** `pins both channel 3 pressure channel` sends what the pins play to the computer too, on channel 3, pressure as channel aftertouch (`pins.to`, `pins.channel`, `pins.pressure`).
+The pins play channel 1, or the one `pins channel N` sets; `pin 9 channel 10` gives one pin its own, so it plays a drum beside the others' notes.
+
+**As a controller:** `pins both channel 3 pressure channel` sends what the pins play to the computer too, both on channel 3, pressure as channel aftertouch (`pins.to`, `pins.channel`, `pins.pressure`).
 `usb` instead of `both` leaves the engine silent; `pressure key` is polyphonic aftertouch, `pressure off` none. All of it is kept over a restart.
 
 While a probe or the hardware test runs, the pins play nothing.
@@ -123,6 +140,7 @@ While a probe or the hardware test runs, the pins play nothing.
 
 - `load`: what the audio task's blocks cost since the last look (mean, worst, the engines and the output stage apart), its stalls, its health.
 - `mem`: the heaps, the allocations of each core, the stacks.
+- `probe parts`: four instruments at once, from one with 2 keys to four with 3 keys each, and the memory they leave.
 - `probe notes`: the instrument playing, from silence to 32 keys held, and 8 with every touch pin read beside them. Its last column, `fit`, is how many keys like these half a core holds, the bench's measure; the row where underruns start is how many really play. `key us` is the dearest key's start.
 - `probe seeds`: every instrument with 8 keys held (a kit: each of its drums once).
 - `probe sine`: the same for 0, 1, 4 and 8 sine voices.
@@ -138,6 +156,7 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | File | What it is |
 | --- | --- |
 | `src/board.h` | the pins |
+| `src/channels.h` | which instrument each MIDI channel plays; pure |
 | `src/controls.h` | the controls and the identity |
 | `src/output.h` | the output stage: mono, volume, limiter; pure |
 | `src/audio.h` | the audio task: the library's engine stage (the cells engine in the first slot, the sine in the second), the output stage, I2S |

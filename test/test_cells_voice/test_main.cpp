@@ -160,7 +160,7 @@ void test_a_boards_short_ways_give_what_the_long_ones_do() {
   for (int i = 0; i < TABLE; i++) TEST_ASSERT_TRUE(std::fabs(fromTable(full[i + 1]) - want[i] / peak) < 1e-4);
   // a white noise's numbers
   Seeded random(1);
-  const std::vector<float>& white = noise(0, 24000);
+  const std::vector<float> white = *noise(0, 24000);
   for (int i = 0; i < 1000; i++) TEST_ASSERT_TRUE(std::fabs(white[i] - (random.next() * 2 - 1)) < 1e-6);
 }
 

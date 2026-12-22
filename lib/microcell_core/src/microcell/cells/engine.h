@@ -19,8 +19,21 @@
 // stall the sound. Events wait in line instead, in order: the engine keeps account of the time their work has taken
 // beyond the blocks' own, and starts the next once that debt is under `credit`. A chord is then spread by a few
 // milliseconds a note; `waited` says by how much at most. With no clock (a test on the computer) nothing waits.
+// Several engines on one audio task, a part each, share what there is once they join() a Group: the keys held at once
+// (the oldest of them all goes) and the account of work ahead.
 // Pure: the device gives the clock.
 namespace mc::cells {
+
+class Engine;
+
+// The engines of one audio task that share its keys and its time; joined before it runs
+struct EngineGroup {
+  static constexpr int MOST = 8;
+  Engine* parts[MOST] = {};
+  int count = 0;
+  uint32_t ages = 0;
+  float debt = 0;  // microseconds of events' work the blocks have yet to make up for
+};
 
 class Engine : public engine::Engine {
 public:
@@ -34,9 +47,15 @@ public:
 
   const char* id() const override { return "cells"; }
   void begin(uint32_t r) override { rate = static_cast<float>(r); }
+  Engine() { join(alone); }
+  Engine(const Engine&) = delete;
+  Engine& operator=(const Engine&) = delete;
+  void join(EngineGroup& g) {
+    if (g.count < EngineGroup::MOST) g.parts[g.count++] = this, group = &g;
+  }
 
   // ---- from any task
-  std::atomic<int> most{16};         // keys held at once; past it the oldest is let go
+  std::atomic<int> most{16};         // keys held at once, a group's all counted; past it the oldest is let go
   std::atomic<uint32_t> credit{2000};  // microseconds of work ahead of the blocks before events wait
   uint64_t (*clock)() = nullptr;     // microseconds, set before the first render
 
@@ -128,7 +147,7 @@ public:
     for (size_t k = 0; k < n; ++k) right[k] = left[k];
     frames += static_cast<uint32_t>(n);
     const float earned = static_cast<float>(n) * 1e6f / rate;
-    debt = debt > earned ? debt - earned : 0;
+    if (group->parts[0] == this) group->debt = group->debt > earned ? group->debt - earned : 0;
     soundingNow.store(playing ? playing->sounding() : 0, std::memory_order_relaxed);
     awakeNow.store(playing ? playing->awake() : 0, std::memory_order_relaxed);
   }
@@ -158,8 +177,8 @@ private:
   bool pedal = false;
   bool trim = false;  // keys were let go to make room: the tails past the limit are faded at trimAt, once they can be
   uint32_t trimAt = 0;
-  uint32_t ages = 0, frames = 0, turnedAt = 0;
-  float debt = 0;  // microseconds of events' work the blocks have yet to make up for
+  uint32_t frames = 0, turnedAt = 0;
+  EngineGroup alone, *group = &alone;
   std::atomic<float> wanted[Instrument::KNOBS] = {};
   float turned[Instrument::KNOBS] = {};
 
@@ -182,7 +201,7 @@ private:
       playing = offered.exchange(nullptr, std::memory_order_acq_rel);
       if (!playing) return;
       for (int k = 0; k < Instrument::KNOBS; ++k) turned[k] = playing->knobWritten(k);
-      leaving = false, fade = 1, head = count = 0, pedal = false, debt = 0;
+      leaving = false, fade = 1, head = count = 0, pedal = false;
       for (Held& h : keys) h = Held{};
       countHeld();
     }
@@ -198,8 +217,8 @@ private:
 
   // The events in line, while the account allows, then one knob
   void work() {
-    if (trim && static_cast<int32_t>(frames - trimAt) >= 0) playing->choke(static_cast<size_t>(limit()), STOLEN_FADE), trim = false;
-    while (count && (!clock || debt < static_cast<float>(credit.load(std::memory_order_relaxed)))) {
+    if (trim && static_cast<int32_t>(frames - trimAt) >= 0) chokeTails(limit()), trim = false;
+    while (count && (!clock || group->debt < static_cast<float>(credit.load(std::memory_order_relaxed)))) {
       const Waiting w = line[head];
       head = (head + 1) % QUEUE, --count;
       raise(waited, frames - w.at);
@@ -208,7 +227,7 @@ private:
       apply(w.msg);
       if (!clock) continue;
       const uint32_t us = static_cast<uint32_t>(clock() - t0);
-      debt += static_cast<float>(us);
+      group->debt += static_cast<float>(us);
       if (on) pressUs.fetch_add(us, std::memory_order_relaxed), raise(pressWorst, us);
       else raise(releaseWorst, us);
     }
@@ -224,7 +243,7 @@ private:
     turned[far] = wanted[far].load(std::memory_order_relaxed);
     playing->turn(far, turned[far]);
     turnedAt = frames;
-    if (clock) debt += static_cast<float>(clock() - t0);
+    if (clock) group->debt += static_cast<float>(clock() - t0);
   }
 
   void apply(const MidiMsg& m) {
@@ -253,29 +272,45 @@ private:
   void press(uint8_t note, float velocity) {
     const int limit = this->limit();
     int n = 0;
-    for (Held& h : keys) {
+    for (Held& h : keys)
       if (h.on && h.note == note) letGo(h);  // (struck again)
-      n += h.on;
-    }
+    for (int i = 0; i < group->count; ++i)
+      for (const Held& h : group->parts[i]->keys) n += h.on;
     for (; n >= limit; --n) {
       Held* oldest = nullptr;
-      for (Held& h : keys)
-        if (h.on && (!oldest || static_cast<int32_t>(h.age - oldest->age) < 0)) oldest = &h;
-      letGo(*oldest);
+      Engine* its = nullptr;
+      for (int i = 0; i < group->count; ++i)
+        for (Held& h : group->parts[i]->keys)
+          if (h.on && (!oldest || static_cast<int32_t>(h.age - oldest->age) < 0)) oldest = &h, its = group->parts[i];
+      its->letGo(*oldest);
+      its->countHeld();
       if (!trim) trim = true, trimAt = frames + static_cast<uint32_t>(SHORTEST * rate);
       stolen.fetch_add(1, std::memory_order_relaxed);
     }
-    playing->choke(static_cast<size_t>(limit - 1), STOLEN_FADE);
+    chokeTails(limit - 1);
     for (Held& h : keys) {
       if (h.on) continue;
       if (playing->press(note, velocity, &h.key)) {
-        h.on = h.down = true, h.note = note, h.age = ++ages;
+        h.on = h.down = true, h.note = note, h.age = ++group->ages;
         presses.fetch_add(1, std::memory_order_relaxed);
       }
       break;
     }
     countHeld();
   }
+  // At most `most` notes a voice over the whole group: tails past them faded, the other parts' first
+  void chokeTails(int most) {
+    int over = -most;
+    for (int i = 0; i < group->count; ++i) over += group->parts[i]->deepest();
+    for (int i = 0; i <= group->count && over > 0; ++i) {
+      Engine* const e = i < group->count ? group->parts[i] : this;
+      if (!e->playing || (i < group->count && e == this)) continue;
+      const int notes = e->deepest(), tails = notes - e->heldNow.load(std::memory_order_relaxed);
+      const int cut = tails < over ? tails : over;
+      if (cut > 0) e->playing->choke(static_cast<size_t>(notes - cut), STOLEN_FADE), over -= cut;
+    }
+  }
+  int deepest() const { return playing ? playing->deepest() : 0; }
   void letGo(Held& h) {
     playing->release(h.key);
     h.on = h.down = false;
