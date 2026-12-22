@@ -45,6 +45,7 @@ constexpr int MOST_PARAMS = 3;  // a cue's moving parameters, each an envelope (
 constexpr int MOST_SENDS = 4;   // the MIDI cards' entries a cue is sent to
 constexpr uint16_t NO_VOICE = 0xffff;  // a cue sent to MIDI alone
 constexpr uint16_t BEND_CENTRE = 8192;
+constexpr int MARKS = 10;  // a cue's marks (a note's bends, points or levels): in the bytes of its parameters
 
 // What a note is as MIDI (cells' midi.ts midiNote), on one entry of a MIDI card: its key (a kit member's drum note),
 // how hard it is struck, and the bend for the cents its frequency is off that key on a synth bending 2 semitones.
@@ -98,21 +99,32 @@ struct Cue {
     uint8_t key;  // its place in Score::keys()
     double from, peak;
     Adsr env;
-  } param[MOST_PARAMS];
+  };
+  // A mark of a note's that moves under it (a bend, a point, a level): its time and its value.
+  struct Mark {
+    double at, value;
+  };
+  // (a note's parameters, or a cue of marks' marks: one or the other, in the same bytes)
+  union Body {
+    Param param[MOST_PARAMS];
+    Mark mark[MARKS];
+    Body() : param() {}
+  } body;
   uint8_t sends = 0;  // its MIDI, an entry each
   Send send[MOST_SENDS];
-  // A note's bends (a pitch sum's held terms moving under it) travel as cues of their own just before it, each its
-  // time in `at`, its cents in `freq` and whether it ramps there in `held`: a note keeps its size however often it bends.
+  // A note's bends (a pitch sum's held terms moving under it) travel as cues of their own just before it, up to MARKS
+  // a cue, each its time and its cents, `ramps` saying which it ramps to: a note keeps its size however often it bends.
   bool isBend = false;
-  uint16_t bends = 0;  // a note's: the bend cues before it
-  // Its parameters moved by lines travel the same way, a cue a point: its key's place in Score::keys() in `voice`, its
-  // time in `at`, its value in `freq`, whether it ramps to it in `held`.
+  uint8_t marks = 0;    // a cue of marks': how many
+  uint16_t ramps = 0;   // a cue of marks': a bit a mark, set where it ramps there
+  uint16_t bends = 0;   // a note's: the bends before it
+  // Its parameters moved by lines travel the same way, a key's points in cues of their own: its key's place in
+  // Score::keys() in `voice`.
   bool isPoint = false;
-  uint16_t points = 0;  // a note's: the point cues before it
-  // Its level after its start (a level line stepping under it) the same way: its time in `at`, its level in `level`,
-  // whether it ramps there in `held`.
+  uint16_t points = 0;  // a note's: the points before it
+  // Its level after its start (a level line stepping under it) the same way.
   bool isLevel = false;
-  uint16_t levels = 0;  // a note's: the level cues before it
+  uint16_t levels = 0;  // a note's: the levels before it
 };
 
 // One writer, one reader, no lock: `N` slots, a power of two. The writer's index moves only on its core, the reader's
@@ -201,32 +213,28 @@ class Score {
         if (n.off) continue;  // (a line switched off: laid, not played, as cells' player mutes it)
         Cue c;
         if (!cue(n, &c)) continue;
-        for (const plan::Note::Bend& b : n.bends) {
-          Cue bend;
-          bend.isBend = true;
-          bend.at = b.at;
-          bend.freq = b.cents;
-          bend.held = b.ramp;
-          pending_.push_back(bend);
+        // (its marks, MARKS a cue: a held note's ramp is a mark every few ms)
+        auto mark = [&](Cue& m, double at, double value, bool ramp) {
+          if (m.marks == MARKS) pending_.push_back(m), m.marks = 0, m.ramps = 0;
+          m.body.mark[m.marks] = {at, value};
+          if (ramp) m.ramps = static_cast<uint16_t>(m.ramps | (1u << m.marks));
+          m.marks++;
+        };
+        Cue bend;
+        bend.isBend = true;
+        for (const plan::Note::Bend& b : n.bends) mark(bend, b.at, b.cents, b.ramp);
+        if (bend.marks) pending_.push_back(bend);
+        for (const plan::PointParam& m : n.moves) {
+          Cue point;
+          point.isPoint = true;
+          point.voice = static_cast<uint16_t>(std::find(keys_.begin(), keys_.end(), m.key) - keys_.begin());
+          for (const plan::PointParam::Point& x : m.points) mark(point, x.at, x.value, x.ramp);
+          if (point.marks) pending_.push_back(point);
         }
-        for (const plan::PointParam& m : n.moves)
-          for (const plan::PointParam::Point& x : m.points) {
-            Cue point;
-            point.isPoint = true;
-            point.voice = static_cast<uint16_t>(std::find(keys_.begin(), keys_.end(), m.key) - keys_.begin());
-            point.at = x.at;
-            point.freq = x.value;
-            point.held = x.ramp;
-            pending_.push_back(point);
-          }
-        for (const plan::Note::Level& x : n.levels) {
-          Cue level;
-          level.isLevel = true;
-          level.at = x.at;
-          level.level = x.level;
-          level.held = x.ramp;
-          pending_.push_back(level);
-        }
+        Cue level;
+        level.isLevel = true;
+        for (const plan::Note::Level& x : n.levels) mark(level, x.at, x.level, x.ramp);
+        if (level.marks) pending_.push_back(level);
         pending_.push_back(c);
       }
       laid_ += notes.size();
@@ -295,7 +303,7 @@ class Score {
     for (const plan::EnvParam& p : n.params) {
       auto k = std::find(keys_.begin(), keys_.end(), p.key);
       if (k == keys_.end()) return ++dropped_, false;
-      c->param[c->params++] = {static_cast<uint8_t>(k - keys_.begin()), p.from, p.peak, {p.env.attack, p.env.decay, p.env.sustain, p.env.release}};
+      c->body.param[c->params++] = {static_cast<uint8_t>(k - keys_.begin()), p.from, p.peak, {p.env.attack, p.env.decay, p.env.sustain, p.env.release}};
     }
     return true;
   }
@@ -345,10 +353,14 @@ class Stage {
 
   // A cue as the queue brings it: a bend kept for the note it comes before, a note pressed.
   void take(const Cue& c) {
-    if (c.isBend) bent_.push_back({c.at, c.freq, c.held});
-    else if (c.isPoint) pointed_.push_back({c.voice, {c.at, c.freq, c.held}});
-    else if (c.isLevel) leveled_.push_back({c.at, c.level, c.held});
-    else press(c);
+    for (uint8_t k = 0; k < c.marks; k++) {
+      const Cue::Mark& m = c.body.mark[k];
+      const bool ramp = (c.ramps >> k) & 1;
+      if (c.isBend) bent_.push_back({m.at, m.value, ramp});
+      else if (c.isPoint) pointed_.push_back({c.voice, {m.at, m.value, ramp}});
+      else leveled_.push_back({m.at, m.value, ramp});
+    }
+    if (!c.isBend && !c.isPoint && !c.isLevel) press(c);
   }
 
   // A cue pressed on its voice's synth now, and its MIDI laid for its frames (its bends taken before it).
@@ -376,10 +388,10 @@ class Stage {
     for (uint8_t k = 0; k < c.params; k++) {
       Track t;
       t.kind = Track::Env;
-      t.from = c.param[k].from;
-      t.peak = c.param[k].peak;
-      t.env = c.param[k].env;
-      p.params.emplace_back((*keys_)[c.param[k].key], std::move(t));
+      t.from = c.body.param[k].from;
+      t.peak = c.body.param[k].peak;
+      t.env = c.body.param[k].env;
+      p.params.emplace_back((*keys_)[c.body.param[k].key], std::move(t));
     }
     // (its parameters moved by lines, their points arrived before it, a key's together)
     const size_t first = pointed_.size() >= c.points ? pointed_.size() - c.points : 0;

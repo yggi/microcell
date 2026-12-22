@@ -190,6 +190,7 @@ class Press {
     // its moving parameters (where a planner lays them, its own)
     for (const auto& [key, pc] : c->paramCells) {
       if (planned_) break;
+      if (sentParam(key)) continue;
       Track t;
       if (!track(pc, at, at + note->dur, &t, false)) return false;
       if (turnable(*c, key, pc) && zeroKnob(pc)) {
@@ -385,7 +386,7 @@ class Press {
       t->kind = Track::Env;
       t->from = pc.lo;
       t->peak = scaled(product(from));
-      return adsrOf(Ref{env->name, "", 0, {}}, from, &t->env);
+      return adsrOf(Ref{env->name, "", 0, {}, ""}, from, &t->env);
     }
     std::vector<double> times;
     for (const auto& s : series)
@@ -525,6 +526,7 @@ class Press {
       spec->numbers.emplace_back(k, std::strtod(toFixed(1 / (perStep * clock.ratio), 6).c_str(), nullptr));
     }
     for (const auto& [k, pc] : c.paramCells) {
+      if (sentParam(k)) continue;
       if (k != "s") spec->moving.emplace_back(k, pc.hasRange ? pc.lo : NAN);
       if (!turnable(c, k, pc)) continue;
       VoiceSpec::Knobbed kb{k, pc.lo, {}, zeroKnob(pc)};
