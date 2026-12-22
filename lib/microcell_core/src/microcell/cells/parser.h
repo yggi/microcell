@@ -1996,6 +1996,12 @@ class Parser {
       e->kind = Expr::Num;
       return true;
     }
+    // (a gain left to the performer, `&i * free(.4, 0..1)`: its default a number here, its slider the piece's)
+    if (isWord(a, "free") && isMark(peek(1), "(")) {
+      if (!freeNumber("gain", "", false, true, &e->value)) { if (ok()) fail("free(…) in a mix: a gain, free(.4, 0..1)"); return false; }
+      e->kind = Expr::Num;
+      return true;
+    }
     if (isMark(a, "(")) {
       // a group: a pitch sum, `(&tune + &bass - 12)`, 32 deep at most (mix.md)
       if (++groups_ > 32) { fail("groups nest 32 deep at most"); return false; }
