@@ -320,7 +320,7 @@ class Planner {
     for (const Cell& c : cells) {
       for (const char* k : UNREAD) {
         // (a voice's own pan= as a number is read: its balance, program.ts balance)
-        if (std::string(k) == "pan" && isVoice(c) && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber) continue;
+        if (std::string(k) == "pan" && isVoice(c) && ((!c.paramCell(k) && c.param(k) && c.param(k)->isNumber) || c.paramCell(k))) continue;
         // (a selector's restart=, read where it switches: a section's plan, a band's selector)
         if (std::string(k) == "restart" && c.hasOver && !c.paramCell(k)) continue;
         // (a meter's swing, and a cell of swing= alone that a meter's names: read where its taps are laid, swungTap)
@@ -3057,8 +3057,29 @@ class Planner {
             n.hasEnv = true;
             n.env = {v[0], v[1], v[2], v[3]};
           }
-        for (const auto& [key, pc] : voice->paramCells)
+        for (const auto& [key, pc] : voice->paramCells) {
+          if (key == "pan") {
+            // (a moving pan=: where it stands at the note's start, read there and held, as its balance, realize.ts
+            // movingPan)
+            double x = 1;
+            for (const Ref& r : pc.factors) {
+              const Cell* f = find(r.name);
+              std::vector<Pt> pts;
+              // (a rest in such a line sets nothing, its note in the middle, decision 143: not read yet)
+              const bool rests = f && std::any_of(f->braid.begin(), f->braid.end(), [](const Atom& a) { return a.kind == Atom::Rest; });
+              if (!f || rests || f->map == "adsr" || !factorSeries(*f, r.slot, n.at, n.at + std::max(n.dur, 1e-6), &pts) || pts.empty()) {
+                unlaid("&" + voice->name + ": pan= moved by &" + r.name + " is not read yet");
+                return;
+              }
+              x *= valueThen(pts, n.at);
+            }
+            const double p = std::min(1.0, std::max(0.0, pc.hasRange ? pc.lo + (pc.hi - pc.lo) * x : x));
+            n.gains[0] *= std::min(1.0, 2 * (1 - p));
+            n.gains[1] *= std::min(1.0, 2 * p);
+            continue;
+          }
           if (!sentParam(key) && !moved(key, pc, n)) return;
+        }
         out.push_back(n);
       }
     }
