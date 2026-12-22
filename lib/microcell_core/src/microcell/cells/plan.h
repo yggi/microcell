@@ -102,6 +102,14 @@ struct Note {
     bool ramp = false;
   };
   std::vector<Level> levels;
+  // a glide's run (`glide=`, realize.ts Played.legato): the notes it is made of, each as it would sound alone; its
+  // slides are in its bends, its levels in its levels
+  struct RunNote {
+    double at = 0, dur = 0, freq = 0;
+    std::vector<Bend> bends;
+  };
+  double glide = 0;
+  std::vector<RunNote> run;
 };
 
 constexpr double DEFAULT_FREQ = 261.63;  // a voice of no pitch of its own (program.ts)
@@ -311,6 +319,8 @@ class Planner {
         // (a meter's swing, and a cell of swing= alone that a meter's names: read where its taps are laid, swungTap)
         if (std::string(k) == "swing" && (c.perBeat > 0 || (c.blank && !c.swing.empty()))) continue;
         if (std::string(k) == "legato" && cells_[c.name]->hasLegato && !cells_[c.name]->paramCell(k)) continue;
+        // (a voice's glide= as a number: its runs laid as one note each, laidNotes)
+        if (std::string(k) == "glide" && isVoice(c) && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber) continue;
         if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + k + "= is not laid by the planner yet");
       }
       // (a voice's parameter moved by lines: an envelope, or its points under each note; what MIDI sends of a voice isn't
@@ -2687,6 +2697,8 @@ class Planner {
     if (!ckp || !lp || lp->length <= 0) return;
     const Clock& ck = *ckp;
     const Line& l = *lp;
+    const Value* gv = t.voice && t.kit.empty() && !t.gate ? t.voice->param("glide") : nullptr;
+    if (gv && gv->isNumber && gv->number > 0) return glided(t, l, ck, gv->number, from, to, out);
     // (its draws keyed on its seed, the lap and the step: realize.ts drawnIn, drawkey.ts drawSeedOf for a cell that
     // writes seed=)
     const std::string seed = l.drawn ? "0|" + drawkey::base36(static_cast<uint64_t>(t.line->seed)) : std::string();
@@ -2736,6 +2748,94 @@ class Planner {
 
   // A step's note, or where a chord is held in its pitch sum, a note an entry of each chord held (realize.ts voicings:
   // every entry of the first crossed with every entry of the next).
+  // A line on a voice that glides (realize.ts emit, glide): a run of single notes, each starting as the one before
+  // ends, is one note, its envelope once, each later note a slide there over the glide's time; a run starts again every
+  // RUN notes along the line, and is laid whole from the window its first note falls in. A note tied to the one before
+  // lays nothing of its own.
+  void glided(const Track& t, const Line& l, const Clock& ck, double glide, double from, double to, std::vector<Note>& out) const {
+    static constexpr long RUN = 256;
+    const SwungTap* tap = swungTap(*t.line);
+    if (ck.size() != 1 || t.selects.size() || (tap && !tap->bent) || (t.line->hasLegato && t.line->legato < 1))
+      return void(unlaid("&" + t.voice->name + ": a glide on a line switched, swung or played short is not laid yet"));
+    const Seg& g = ck[0];
+    std::vector<const Step*> ev;
+    for (const Step& x : l.steps) {
+      if (x.of > 1 || x.chance >= 0 || !x.options.empty()) return void(unlaid("&" + t.voice->name + ": a glide on a line of laps or draws is not laid yet"));
+      if (!x.rest) ev.push_back(&x);
+    }
+    const long n = static_cast<long>(ev.size());
+    if (!n) return;
+    const bool rooted = g.base > 0 && g.t0 == 0 && g.s0 == 0;
+    auto time = [&](double x) { return rooted ? x / g.rel / g.base : g.t0 + (x - g.s0) / g.rate; };
+    auto place = [&](long lap, long i, double* at, double* dur) {
+      const double written = static_cast<double>(lap) * l.length + ev[static_cast<size_t>(i)]->at, len = ev[static_cast<size_t>(i)]->len;
+      if (tap) {
+        *at = bentTime(*tap, written);
+        *dur = bentTime(*tap, written + len) - *at;
+      } else *at = time(written), *dur = NAN;
+    };
+    auto single = [&](long i) {
+      return (i == 0 || std::fabs(ev[static_cast<size_t>(i - 1)]->at - ev[static_cast<size_t>(i)]->at) > TIME_SLACK) &&
+             (i == n - 1 || std::fabs(ev[static_cast<size_t>(i + 1)]->at - ev[static_cast<size_t>(i)]->at) > TIME_SLACK);
+    };
+    auto tied = [&](long i, long lap) {
+      if (!single(i) || (((lap * n + i) % RUN) + RUN) % RUN == 0) return false;
+      const long k = i > 0 ? i - 1 : n - 1, kl = i > 0 ? lap : lap - 1;
+      if (kl < 0 || !single(k)) return false;
+      const double end = static_cast<double>(kl) * l.length + ev[static_cast<size_t>(k)]->at + ev[static_cast<size_t>(k)]->len;
+      return std::fabs(end - (static_cast<double>(lap) * l.length + ev[static_cast<size_t>(i)]->at)) < TIME_SLACK;
+    };
+    auto alone = [&](long lap, long i, std::vector<Note>* got) {
+      double at, dur;
+      place(lap, i, &at, &dur);
+      note(t, *ev[static_cast<size_t>(i)], at, g.rate, *got, dur);
+    };
+    const double lo = std::max(from, g.t0), hi = std::min(to, g.t1);
+    if (hi <= lo) return;
+    const double sLo = g.s0 + (lo - g.t0) * g.rate, sEnd = g.s0 + (hi - g.t0) * g.rate;
+    for (long lap = std::max(0L, static_cast<long>(std::floor(sLo / l.length)) - 1); lap * l.length < sEnd + l.length; lap++)
+      for (long i = 0; i < n; i++) {
+        double at, dur;
+        place(lap, i, &at, &dur);
+        if (static_cast<double>(lap) * l.length + ev[static_cast<size_t>(i)]->at < g.s0 - TIME_SLACK || at < lo - TIME_SLACK || at >= hi - TIME_SLACK) continue;
+        if (tied(i, lap)) continue;
+        std::vector<Note> got;
+        alone(lap, i, &got);
+        if (got.size() != 1 || !single(i)) {
+          out.insert(out.end(), got.begin(), got.end());
+          continue;
+        }
+        Note run = got[0];
+        std::vector<Note::RunNote> notes{{run.at, run.dur, run.freq, run.bends}};
+        long j = i, jl = lap;
+        for (long guard = 0; guard < RUN; guard++) {
+          if (j < n - 1) j++;
+          else j = 0, jl++;
+          if (!tied(j, jl)) break;
+          std::vector<Note> nx;
+          alone(jl, j, &nx);
+          if (nx.size() != 1) break;
+          const Note& next = nx[0];
+          const double cents = 1200 * std::log2(next.freq / run.freq);
+          const double was = run.bends.empty() ? 0 : run.bends.back().cents, slide = std::min(glide, next.dur);
+          run.dur = next.at + next.dur - run.at;
+          run.bends.push_back({next.at, was, false});
+          run.bends.push_back({next.at + slide, cents, true});
+          for (Note::Bend b : next.bends) {
+            b.at = std::max(b.at, next.at + slide);
+            b.cents += cents;
+            run.bends.push_back(b);
+          }
+          run.levels.push_back({next.at, next.level, false});
+          for (const Note::Level& x : next.levels)
+            if (x.at >= next.at) run.levels.push_back(x);
+          notes.push_back({next.at, next.dur, next.freq, next.bends});
+        }
+        if (notes.size() > 1) run.glide = glide, run.run = notes;
+        out.push_back(run);
+      }
+  }
+
   void note(const Track& t, const Step& s, double at, double rate, std::vector<Note>& out, double dur = NAN) const {
     std::vector<std::vector<int>> picks{{}};
     bool chords = false;

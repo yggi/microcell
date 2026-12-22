@@ -461,6 +461,15 @@ std::string event(const mc::cells::plan::Note& n) {
   o += "]";
   if (n.hasEnv) o += ",\"env\":{" + adsr(n.env) + "}";
   if (!n.instrument.empty()) o += ",\"instrument\":" + quote(n.instrument);
+  if (!n.run.empty()) {
+    std::string r;
+    for (const auto& x : n.run) {
+      std::string b;
+      for (const auto& y : x.bends) b += std::string(b.empty() ? "" : ",") + "{\"at\":" + num(y.at) + ",\"cents\":" + num(y.cents) + (y.ramp ? ",\"ramp\":true" : "") + "}";
+      r += std::string(r.empty() ? "" : ",") + "{\"at\":" + num(x.at) + ",\"dur\":" + num(x.dur) + ",\"freq\":" + num(x.freq) + ",\"bends\":[" + b + "]}";
+    }
+    o += ",\"legato\":{\"glide\":" + num(n.glide) + ",\"notes\":[" + r + "]}";
+  }
   if (!n.params.empty() || !n.moves.empty()) {
     std::string p;
     for (const auto& e : n.params)
