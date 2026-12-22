@@ -1122,6 +1122,17 @@ class Synth {
 #endif
   }
 
+  // Key `key`'s notes at `gain` times their level from the next block, glided to over some 10 ms: a host's pressure on
+  // a key held. MC_CELLS_FAST alone; elsewhere nothing (cells has no word for it).
+  void swell(int key, float gain) {
+#if MC_CELLS_FAST
+    for (auto& n : notes_)
+      if (n.key == key) n.swellTo = gain;
+#else
+    (void)key, (void)gain;
+#endif
+  }
+
   // The notes sounding now (held, or ringing out)
   size_t sounding() const { return notes_.size(); }
 
@@ -1207,6 +1218,7 @@ class Synth {
     bool envDecays = false;
     std::vector<Line> semisLines, levelLines;
     size_t semisAt = 0, levelAt = 0;
+    float swell = 1, swellStep = 0, swellTo = 1;  // (swell: its gain at a block's first frame, a frame's step, and where it goes)
   };
   // A filter of the voice: its cutoff and Q, and its stages for each channel (two biquads under 24db, a ladder for a
   // ladder low-pass); the right channel's only where a compressor reads both.
@@ -1634,17 +1646,26 @@ class Synth {
   MC_CELLS_HOT_CODE void fastNote(Note& n, long a, long b, long blockStart, real* dry, real* dryR) {
     if (a >= b) return;
     if (a == n.start) n.phase32 = 0, n.phaseLow = 0;
+    const float next = std::fabs(n.swellTo - n.swell) < 0.002f ? n.swellTo : n.swell + SWELL * (n.swellTo - n.swell);
+    n.swellStep = next == n.swell ? 0.0f : (next - n.swell) / static_cast<float>(b - a);
+    swellFrom_ = a;
     long from = a;
     for (long c : n.corners) {
       if (c >= b) break;
       if (c > from) fastSpan(n, from, c, blockStart, dry, dryR), from = c;
     }
     fastSpan(n, from, b, blockStart, dry, dryR);
+    n.swell = next;
   }
+  static constexpr float SWELL = 0.065f;  // of the way to a key's pressure in a block of 32 frames: 10 ms at 48 kHz
+  long swellFrom_ = 0;
   // Frames [a, b) of a note: its pitch and level read at its first frame and its last (never past it, where a turn
   // may lay events yet), drawn straight between, in float.
   MC_CELLS_HOT_CODE void fastSpan(Note& n, long a, long b, long blockStart, real* dry, real* dryR) {
-    auto level = [&](long f) { return fastEnvelopeAt(n, f) * (n.levelLines.empty() ? 1.0f : lineAt(n.levelLines, &n.levelAt, f)); };
+    const float swell = n.swell + n.swellStep * static_cast<float>(a - swellFrom_);
+    auto level = [&](long f) {
+      return fastEnvelopeAt(n, f) * (n.levelLines.empty() ? 1.0f : lineAt(n.levelLines, &n.levelAt, f)) * (swell + n.swellStep * static_cast<float>(f - a));
+    };
     const bool one = b - a <= 1;
     const float frames = one ? 1.0f : static_cast<float>(b - 1 - a);
     float amp = level(a);
@@ -1660,12 +1681,12 @@ class Synth {
     // block is a percent off, which a crush= turns into steps cells' doesn't take)
     float m = 1.0f, dA = dAmp * gain;
     // (a level that holds over the span, as a line of its own: its factor; else straight)
-    float held = 1.0f;
-    bool still = true;
+    float held = swell;
+    bool still = n.swellStep == 0.0f;
     if (!n.levelLines.empty()) {
       size_t at = n.levelAt;
       const float la = lineAt(n.levelLines, &at, a), lb = lineAt(n.levelLines, &at, b - 1);
-      still = la == lb && n.levelLines[at].slope == 0.0f, held = la;
+      still = still && la == lb && n.levelLines[at].slope == 0.0f, held *= la;
     }
     if (!one && still) {
       const float since = static_cast<float>(a - n.start);

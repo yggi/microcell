@@ -211,7 +211,7 @@ void test_memory_verdicts() {
 
 namespace {
 struct Finger {
-  mc::sig::TouchSignal signal;
+  mc::sig::SelfTouch signal;
   protocell::pins::Player player;
   protocell::pins::Setup set;
   std::vector<mc::MidiMsg> sent;
@@ -236,7 +236,7 @@ void test_every_touch_of_the_boards_runs_is_a_note() {
       {14432, 8, 94464},  {14556, 8, 69812},  {14161, 11, 87503},  {15209, 14, 113356}, {15943, 16, 106863}, {16495, 9, 27148},   {16315, 12, 18279}};
   for (const auto& r : RUNS) {
     Finger f;
-    f.signal.cfg = mc::sig::sense(mc::sig::sensingOf(mc::sig::Way::Touch));
+    f.signal.begin({});
     f.set.plays = PLAYS_NOTE, f.set.number = 64;
     f.hold(r.rest, 5000, r.wander);
     TEST_ASSERT_EQUAL_INT(0, static_cast<int>(f.sent.size()));
@@ -256,7 +256,7 @@ void test_every_touch_of_the_boards_runs_is_a_note() {
 
 void test_a_pin_as_a_controller_and_changed_while_held() {
   Finger f;
-  f.signal.cfg = mc::sig::sense(mc::sig::sensingOf(mc::sig::Way::Touch));
+  f.signal.begin({});
   f.set.plays = PLAYS_CC, f.set.number = CC_KNOB;
   f.hold(16000, 1000, 16);
   TEST_ASSERT_EQUAL_INT(0, static_cast<int>(f.sent.size()));
@@ -272,6 +272,61 @@ void test_a_pin_as_a_controller_and_changed_while_held() {
   TEST_ASSERT_TRUE(f.sent.back().isNoteOff() && f.sent.back().data1 == 60);
 }
 
+// To a computer: on its channel, the pressure as asked for, and no note left hanging by a setting changed under a finger
+void test_the_pins_as_a_computers_controller() {
+  protocell::pins::Controller c;
+  std::vector<mc::MidiMsg> out;
+  const auto send = [&](const mc::MidiMsg& m) { out.push_back(m); };
+  const mc::MidiMsg press{0, 0xA0, 60, 80}, firmer{0, 0xA0, 64, 100}, lighter{0, 0xA0, 64, 20};
+  c.take(0, mc::MidiMsg::noteOn(1, 60, 90), true, 3, PRESSURE_KEY, send);
+  c.take(0, press, true, 3, PRESSURE_KEY, send);
+  TEST_ASSERT_EQUAL_INT(2, static_cast<int>(out.size()));
+  TEST_ASSERT_EQUAL_HEX8(0x92, out[0].status);
+  TEST_ASSERT_TRUE(out[1].status == 0xA2 && out[1].data1 == 60 && out[1].data2 == 80);
+  c.take(0, press, true, 3, PRESSURE_OFF, send);
+  TEST_ASSERT_EQUAL_INT(2, static_cast<int>(out.size()));
+  // one pressure for the channel, the firmest key's
+  c.take(1, mc::MidiMsg::noteOn(1, 64, 90), true, 3, PRESSURE_CHANNEL, send);
+  c.take(0, press, true, 3, PRESSURE_CHANNEL, send);
+  c.take(1, firmer, true, 3, PRESSURE_CHANNEL, send);
+  TEST_ASSERT_TRUE(out.back().status == 0xD2 && out.back().data1 == 100);
+  c.take(1, lighter, true, 3, PRESSURE_CHANNEL, send);
+  TEST_ASSERT_EQUAL_UINT8(80, out.back().data1);
+  // the channel changed, then the computer left out: both notes end where they began, and none starts
+  c.take(0, mc::MidiMsg::noteOff(1, 60), true, 5, PRESSURE_KEY, send);
+  TEST_ASSERT_TRUE(out.back().isNoteOff() && out.back().channel() == 3 && out.back().data1 == 60);
+  c.take(1, mc::MidiMsg::noteOff(1, 64), false, 5, PRESSURE_KEY, send);
+  TEST_ASSERT_TRUE(out.back().isNoteOff() && out.back().channel() == 3 && out.back().data1 == 64);
+  const size_t sent = out.size();
+  c.take(1, mc::MidiMsg::noteOn(1, 64, 90), false, 5, PRESSURE_KEY, send);
+  c.take(1, mc::MidiMsg::noteOff(1, 64), true, 5, PRESSURE_KEY, send);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(sent), static_cast<int>(out.size()));
+}
+
+// On each kit it carries, every pin as it comes sounds a drum, and together they reach them all
+void test_every_pin_plays_a_drum_of_a_kit() {
+  int kits = 0;
+  for (int k = 0; k < instruments::COUNT; ++k) {
+    mc::cells::Instrument in;
+    TEST_ASSERT_TRUE(in.begin(instruments::BYTECODE[k].data, instruments::BYTECODE[k].size, 48000));
+    if (!in.kit()) continue;
+    ++kits;
+    uint8_t notes[mc::cells::Instrument::VOICES];
+    for (int v = 0; v < in.voices(); ++v) notes[v] = static_cast<uint8_t>(in.kitNote(v));
+    int reached = 0;
+    for (int i = 0; i < board::PAD_COUNT; ++i) {
+      const int at = table.indexOfNrpn(static_cast<uint16_t>(N_DRUM + i));
+      const int note = protocell::pins::drumNote(static_cast<int>(table.at(static_cast<uint16_t>(at)).def), notes, in.voices());
+      mc::cells::Instrument::Key key;
+      TEST_ASSERT_TRUE(note >= 0 && in.press(note, 1, &key));
+      reached += i < in.voices() && note == notes[i];
+    }
+    TEST_ASSERT_EQUAL_INT(in.voices(), reached);
+  }
+  TEST_ASSERT_EQUAL_INT(2, kits);
+  TEST_ASSERT_EQUAL_INT(-1, protocell::pins::drumNote(1, nullptr, 0));
+}
+
 void test_the_pins_controls_come_three_a_pin() {
   for (uint8_t i = 0; i < board::PAD_COUNT; ++i) {
     const std::string pin = "pin" + std::to_string(board::PADS[i]);
@@ -282,7 +337,13 @@ void test_the_pins_controls_come_three_a_pin() {
       TEST_ASSERT_EQUAL_STRING((pin + IDS[k]).c_str(), table.at(static_cast<uint16_t>(at)).id);
     }
   }
-  TEST_ASSERT_EQUAL_INT(mc::sig::WAYS, static_cast<int>(sizeof(PIN_WAYS) / sizeof(PIN_WAYS[0])));
+  for (uint8_t i = 0; i < board::PAD_COUNT; ++i) {
+    const int at = table.indexOfNrpn(static_cast<uint16_t>(N_DRUM + i));
+    TEST_ASSERT_TRUE(at >= 0);
+    TEST_ASSERT_EQUAL_STRING(("pin" + std::to_string(board::PADS[i]) + ".drum").c_str(), table.at(static_cast<uint16_t>(at)).id);
+  }
+  TEST_ASSERT_EQUAL_INT(mc::sig::WAYS, WAY_AUTO);  // (after the three)
+  TEST_ASSERT_EQUAL_INT(WAY_AUTO + 1, static_cast<int>(sizeof(PIN_WAYS) / sizeof(PIN_WAYS[0])));
 }
 
 int main() {
@@ -304,6 +365,8 @@ int main() {
   RUN_TEST(test_memory_verdicts);
   RUN_TEST(test_every_touch_of_the_boards_runs_is_a_note);
   RUN_TEST(test_a_pin_as_a_controller_and_changed_while_held);
+  RUN_TEST(test_the_pins_as_a_computers_controller);
+  RUN_TEST(test_every_pin_plays_a_drum_of_a_kit);
   RUN_TEST(test_the_pins_controls_come_three_a_pin);
   return UNITY_END();
 }

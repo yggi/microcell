@@ -5,7 +5,7 @@ The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX
 
 It has no Wi-Fi: the radio's tasks and interrupts would be in every measurement.
 
-The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)); switching instruments failed there, and its fix has yet to run. So has the playing of the pins, whose touch counts were measured there; reading them by charge time and resistance has only been calculated.
+The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Learning a pin has kept touch for a copper mesh and a bowl, and resistance for a wet sponge; charge time has felt a touch but never been the one kept, and playing by touch has been confirmed. What a pin plays on a kit, the range a pin finds for itself, pressure and the pins over USB have yet to run.
 
 ## Wiring
 
@@ -75,21 +75,31 @@ An instrument too big for the memory left is refused and named; the built waves 
 Pins 7 to 13 play what is wired to them, nothing added: at first the notes C4, D4, E4, G4, A4, C5 and D5, by touch.
 Put about 1 kΩ in series with any wire that people touch, against static.
 
-A pin is read one of three ways:
+Nothing has to be set or learned first. What a pin reads at the start is its rest, "off"; then it waits for a sudden change:
+
+- **Its threshold** is a tenth of its range, between 3 and 10 % above its rest, and always six times what it wanders by itself.
+- **Its range** comes from how it is played: velocity is the strike against the strikes before it, pressure the hold against the holds before. The first touch sets it, a harder one widens it by half the difference, softer ones narrow it slowly.
+- **Something clipped to it while it runs** sounds at most one note. After 10 s in which it stands stiller than a hand can, it is the new rest.
+- **How it is read** follows what is wired to it, by touch at first. A thing to GND that conducts at rest is read by its resistance, and so is one whose touch drives the chip's count to its end, as a wet sponge's did: from the second touch on, once every pin is let go.
+
+What it has found is kept over a restart, saved once nothing has sounded for two seconds. `pin 9 auto` makes pin 9 forget it and start over.
 
 | Read by | Good for | How |
 | --- | --- | --- |
-| Touch | foil, fruit, wires, a bare pin, a hand coming near | the chip's touch counts; a finger on a bare pin raised them by 12 to 1012 % |
+| Touch | foil, fruit, wires, a bare pin, a hand coming near | the chip's touch counts; on the board a touch raised them by 12 to 1012 %, one on a copper mesh at the end of 20 cm of wire by 258 % |
 | Charge | large metal things, long cables | the time the chip's own pull-up (about 45 kΩ) takes to fill the pin, up to 1 ms, about 20 nF |
 | Resistance | pressure and light sensors, conductive rubber, two bare contacts | from the pin to GND, the pull-up as half of a divider: about 1 to 300 kΩ |
 
-`learn N` finds the one that fits: hands off while the LED is violet, then touch and hold while it is white.
-It prints what each way felt, keeps the clearest, and takes that touch as a full one. A pin that felt nothing in 10 s stays as it was.
-A new thing wired to a pin wants a new `learn`. Without one, touch counts from a tenth above their rest.
+A pin doesn't come to charge time by itself: it is only needed where metal is so large that the touch count hardly moves. `learn N` compares all three: hands off while the LED is violet, then touch and hold while it is white.
+It prints what each way felt and keeps the clearest. A pin that felt nothing in 10 s stays as it was. `pin 9 resistance` sets a way by hand.
 
-What a pin plays is a note, its strike the velocity and its pressure aftertouch (to the computer: no engine here reads it), or a controller, which follows how near and how firm. CC 70 to 77 are the instrument's knobs, 7 the volume.
-`pin 9 cc 70 resistance` sets all three on the console, `pin` alone lists every pin with its reading; the same are controls for a host (`pin9.plays`, `.number`, `.way`, and `pins.learn`).
-`pins.to` sends them to the engine, over USB, or both. All of it is kept over a restart.
+What a pin plays is a note, or a controller, which follows how near and how firm. CC 70 to 77 are the instrument's knobs, 7 the volume.
+A note's velocity is its strike, and pressing on is aftertouch: the held note swells by up to 6 dB. A keyboard's aftertouch over USB does the same, a key's or the channel's.
+While a kit is loaded, a pin's note is one of its drums instead: pin 7 the first, pin 8 the second and so on, round again past the last (`pin 9 drum 1` changes one). The computer is still sent the pin's own note.
+`pin 9 cc 70 resistance` sets all three on the console, `pin` alone lists every pin with its reading and its range; the same are controls for a host (`pin9.plays`, `.number`, `.drum`, `.way`, and `pins.learn`).
+
+**As a controller:** `pins both channel 3 pressure channel` sends what the pins play to the computer too, on channel 3, pressure as channel aftertouch (`pins.to`, `pins.channel`, `pins.pressure`).
+`usb` instead of `both` leaves the engine silent; `pressure key` is polyphonic aftertouch, `pressure off` none. All of it is kept over a restart.
 
 While a probe or the hardware test runs, the pins play nothing.
 
@@ -133,8 +143,8 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/audio.h` | the audio task: the library's engine stage (the cells engine in the first slot, the sine in the second), the output stage, I2S |
 | `src/loader.h` | an instrument built on core 0 by a task made once, its memory placed, handed to the cells engine |
 | `src/slots.h` | the slots: their files, and what a host asks of them (the library's `cells/library.h`) |
-| `src/sensing.h` | the free pins read and learned, on a task of its own |
-| `src/pins.h` | what a pin's touch plays; pure |
+| `src/sensing.h` | the free pins read, their way and range found, on a task of its own |
+| `src/pins.h` | what a pin's touch plays, here and on a computer; pure |
 | `src/instruments.h` | the built-in instruments' bytecode, generated |
 | `src/checks.h`, `src/hardware_test.h` | the checks' verdicts (pure), and the measuring |
 | `src/main.cpp` | the tasks, MIDI, the console, the LED, the button |

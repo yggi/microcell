@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include <microcell/sig/self_touch.h>
 #include <microcell/sig/sense.h>
 #include <microcell/sig/sig.h>
 
@@ -301,6 +302,110 @@ void test_a_learnt_pin_feels_light_and_firm_touches_alike() {
   TEST_ASSERT_EQUAL_HEX8(TOUCH_OFF, play(16315, 60));
 }
 
+// ---------------------------------------------------------------- a pin that calibrates itself (self_touch.h)
+
+struct SelfRig {
+  SelfTouch p;
+  Lcg n;
+  uint32_t t = 0;
+  int ons = 0, offs = 0;
+  // Readings around `raw`, each off by up to `wander` as a share
+  uint8_t play(float raw, uint32_t ms, float wander = 0.001f) {
+    uint8_t all = 0;
+    for (uint32_t i = 0; i < ms; i += 4, t += 4) {
+      const uint8_t e = p.update(logOf(raw * (1 + wander * n.next())), t);
+      ons += (e & TOUCH_ON) != 0, offs += (e & TOUCH_OFF) != 0;
+      all |= e;
+    }
+    return all;
+  }
+};
+
+// The things clipped to protocell's pin 9 in its runs, by the way that fits each: nobody told it which
+void test_a_pin_finds_the_range_of_what_hangs_on_it() {
+  static constexpr struct { Way way; float rest, touched; } THINGS[] = {
+      {Way::Touch, 52190, 186700}, {Way::Touch, 69340, 177600}, {Way::Touch, 103200, 605800}, {Way::Charge, 0.83f, 2.56f}, {Way::Resistance, MOST_OHMS, 216000}};
+  for (const auto& x : THINGS) {
+    SelfRig r;
+    r.p.begin({x.way, false, 0, 0, 0});
+    TEST_ASSERT_EQUAL_HEX8(0, r.play(x.rest, 3000));
+    const float all = std::log(x.touched / x.rest);
+    for (int k = 0; k < 3; ++k) r.play(x.touched, 100), r.play(x.rest, 100);
+    TEST_ASSERT_EQUAL_INT(3, r.ons);
+    TEST_ASSERT_EQUAL_INT(3, r.offs);
+    TEST_ASSERT_FLOAT_WITHIN(0.02f, std::fabs(all), r.p.found().full);
+    r.play(x.touched, 100);
+    TEST_ASSERT_TRUE(r.p.velocity() > 0.95f && r.p.pressure() > 0.95f);
+    r.play(x.rest, 100);
+    r.play(x.rest * std::exp(all * 0.4f), 100);  // softer: less of both
+    TEST_ASSERT_FLOAT_WITHIN(0.06f, 0.4f, r.p.velocity());
+    TEST_ASSERT_FLOAT_WITHIN(0.06f, 0.4f, r.p.pressure());
+  }
+}
+
+void test_the_range_follows_the_player() {
+  SelfRig r;
+  r.p.begin({});
+  r.play(16000, 500);
+  const auto hit = [&](float ratio) { r.play(16000 * ratio, 60), r.play(16000, 60); };
+  for (int k = 0; k < 20; ++k) hit(3);
+  TEST_ASSERT_TRUE(r.p.velocity() > 0.9f);
+  hit(11);  // one blow: the usual touch still plays well
+  hit(3);
+  TEST_ASSERT_TRUE(r.p.velocity() > 0.5f);
+  for (int k = 0; k < 80; ++k) hit(1.5f);  // a lighter player has the range after a while
+  TEST_ASSERT_TRUE(r.p.velocity() > 0.7f);
+  for (int k = 0; k < 3; ++k) hit(11);
+  TEST_ASSERT_TRUE(r.p.velocity() > 0.8f);
+  const int before = r.ons;
+  hit(1.12f);  // and the lightest of the runs is still a note
+  TEST_ASSERT_EQUAL_INT(before + 1, r.ons);
+  TEST_ASSERT_TRUE(r.p.velocity() < 0.15f);
+}
+
+// A bowl clipped to the wire while it plays: a note at most, and then the bowl is what rests there. A hand held as long
+// isn't: it is never that still.
+void test_what_is_clipped_to_a_pin_becomes_its_rest() {
+  SelfRig r;
+  r.p.begin({});
+  r.play(16000, 500);
+  r.play(69340, 9000);
+  TEST_ASSERT_TRUE(r.p.open());
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_OFF, r.play(69340, 2000));
+  TEST_ASSERT_EQUAL_HEX8(0, r.play(69340, 5000));
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, r.play(177600, 20000, 0.02f));
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_OFF, r.play(69340, 100));
+  // taken off again: followed down, nothing played, and the bare pin feels the next touch
+  TEST_ASSERT_EQUAL_HEX8(0, r.play(16000, 3000));
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, r.play(80000, 100));
+}
+
+// The wet sponge of the run: the count at its end while touched says so, and its range isn't learned from that
+void test_a_thing_that_conducts_is_noticed() {
+  SelfRig r;
+  r.p.begin({});
+  r.play(58720, 500);
+  TEST_ASSERT_FALSE(r.p.conducts());
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, r.play(4194000, 12000, 0));
+  TEST_ASSERT_TRUE(r.p.conducts());
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_OFF, r.play(58720, 100));
+  TEST_ASSERT_EQUAL_UINT8(0, r.p.found().touches);
+}
+
+// A light sensor: shaded it rises, and a pressure sensor falls. The first touch says which.
+void test_a_resistance_goes_either_way() {
+  SelfRig light, press;
+  light.p.begin({Way::Resistance, false, 0, 0, 0});
+  press.p.begin({Way::Resistance, false, 0, 0, 0});
+  light.play(5000, 500), press.play(MOST_OHMS, 500, 0);
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, light.play(40000, 100));
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, press.play(8000, 100));
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_OFF, light.play(5000, 100));
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_OFF, press.play(MOST_OHMS, 100, 0));
+  TEST_ASSERT_TRUE(!light.p.found().falls && press.p.found().falls);
+  TEST_ASSERT_EQUAL_HEX8(0, light.play(3000, 1000));  // brighter still is no touch
+}
+
 void test_readings_of_a_pin() {
   TEST_ASSERT_FLOAT_WITHIN(1, 45000, ohms(1650));
   TEST_ASSERT_FLOAT_WITHIN(0.1f, MOST_OHMS, ohms(3100));  // an open pin, as far as the ADC reads
@@ -484,6 +589,11 @@ int main(int, char**) {
   RUN_TEST(test_touch_falling_counts);
   RUN_TEST(test_learning_keeps_the_way_that_fits);
   RUN_TEST(test_a_learnt_pin_feels_light_and_firm_touches_alike);
+  RUN_TEST(test_a_pin_finds_the_range_of_what_hangs_on_it);
+  RUN_TEST(test_the_range_follows_the_player);
+  RUN_TEST(test_what_is_clipped_to_a_pin_becomes_its_rest);
+  RUN_TEST(test_a_thing_that_conducts_is_noticed);
+  RUN_TEST(test_a_resistance_goes_either_way);
   RUN_TEST(test_readings_of_a_pin);
   RUN_TEST(test_proximity_follows_a_hand);
   RUN_TEST(test_quadrature_decoding);

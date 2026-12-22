@@ -8,7 +8,8 @@
 #include "instrument.h"
 
 // The cells engine: a cells Instrument (instrument.h) in an engine slot (engine/stage.h), played by MIDI: notes with
-// velocity, the sustain pedal (CC 64), pitch bend (2 semitones either way), CC 120 and 123.
+// velocity, the sustain pedal (CC 64), pitch bend (2 semitones either way), CC 120 and 123. Pressure, a key's
+// (polyphonic aftertouch) or the channel's, swells a held key by up to 6 dB: none leaves it as it was struck.
 //
 // Instruments are built elsewhere, never on the audio task (waves, noises and delay lines are far more than a block's work): a loader takes
 // the one playing back (retire(): it fades and is handed over), builds the next and offers it (offer()). In between
@@ -29,6 +30,7 @@ public:
   static constexpr float FADE = 0.01f, STOLEN_FADE = 0.03f;  // seconds
   static constexpr float SHORTEST = 0.022f;  // seconds: a note sounds 20 ms at least, and is a tail only after them
   static constexpr float BEND = 2;           // semitones
+  static constexpr float SWELL = 1;          // a key at full pressure: its level and as much again
 
   const char* id() const override { return "cells"; }
   void begin(uint32_t r) override { rate = static_cast<float>(r); }
@@ -85,6 +87,13 @@ public:
       head = count = 0;
       letAllGo();
       playing->choke(0, FADE);
+      return;
+    }
+    // (at once, not in line: the next one makes up for one that comes before its key, and a stream of them can't fill it)
+    if (const uint8_t kind = m.status & 0xF0; kind == 0xA0 || kind == 0xD0) {
+      for (Held& h : keys)
+        if (h.on && h.down && (kind == 0xD0 || h.note == m.data1))
+          playing->swell(h.key, 1 + SWELL * static_cast<float>(kind == 0xD0 ? m.data1 : m.data2) / 127.0f);
       return;
     }
     const bool on = m.isNoteOn();
