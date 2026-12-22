@@ -36,7 +36,7 @@ The first flash: hold BOOT while plugging it in, then upload. Once protocell run
 
 ## Playing it
 
-The USB-C carries two MIDI ports and a serial port. **protocell** plays: notes with velocity, the sustain pedal and pitch bend (2 semitones); a program change picks a channel's instrument, CC 70 to 77 turn its knobs, CC 7 is the volume. **protocell Config** is the control protocol's configuration port ([control-protocol.md](../../docs/control-protocol.md)): identity model 7, the manifest, NRPNs, updates.
+The USB-C carries two MIDI ports and a serial port. **protocell** plays: notes with velocity, the sustain pedal and pitch bend (2 semitones); a program change picks a channel's instrument, CC 70 to 77 turn its knobs, CC 7 is the volume. **protocell Config** is the control protocol's configuration port ([control-protocol.md](../../docs/control-protocol.md)): identity model 7, the manifest, NRPNs, updates. The manifest says what is inside too, as a `stage`: a part a channel, by its program and its level, into the volume and the limiter.
 
 A tap on BOOT plays a short phrase, two take the next instrument (the slots' after the built-in ones), holding it silences everything. While a note is held the LED has its colour, of several the first one's still down: the family's pitch colour, C rose-red, D orange, E yellow-green, F green, G light blue, A blue-violet, B magenta, the same in every octave. Between notes it is the sound's health: green, amber under strain (over 80 % of a block). Red, at any time, is late. It is blue while an instrument is being built.
 
@@ -78,7 +78,8 @@ A program change on a channel gives that channel an instrument of its own; its k
 - **A channel nobody gave a program** plays channel 1's instrument.
 - **Four play at once**, channel 1's among them. A fifth is refused, and its channel goes on playing channel 1's; `channel 3 off` frees channel 3's place.
 - **The keys are shared:** `keys` counts them over all four, and the oldest goes first, wherever it is.
-- **CC 7** on channel 1 is the device's volume, on a channel with its own instrument that instrument's.
+- **CC 7** on channel 1 is the device's volume, on a channel with its own instrument that instrument's level.
+- **Each channel has a level** (`ch3.level`), which CC 7 moves too; channel 1's own instrument has one beside the volume. It is kept over a restart, and while the channel has no instrument of its own.
 - An instrument is built while the others play on.
 
 `channel` lists them, `channel 3 synthpad` sets one; for a host they are controls (`ch3.program`, 128 for channel 1's). They are kept over a restart.
@@ -164,7 +165,7 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | File | What it is |
 | --- | --- |
 | `src/board.h` | the pins |
-| `src/channels.h` | which instrument each MIDI channel plays; pure |
+| `src/channels.h` | which instrument each MIDI channel plays, and how loud; pure |
 | `src/controls.h` | the controls and the identity |
 | `src/output.h` | the output stage: mono, volume, limiter; pure |
 | `src/audio.h` | the audio task: the library's engine stage (the cells engine in the first slot, the sine in the second), the output stage, I2S |
