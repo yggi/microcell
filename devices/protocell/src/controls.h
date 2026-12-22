@@ -26,6 +26,7 @@ enum Nrpn : uint16_t {
   N_DRUM = 0x058,  // one a pin: which of a kit's drums it plays
   N_PIN_CHANNEL = 0x060,  // one a pin
   N_PROGRAM = 0x070,  // one a channel, 2 to 16 at 0x071 to 0x07F: channel 1's is N_INSTRUMENT
+  N_LEVEL = 0x080,  // one a channel, 1 to 16 at 0x080 to 0x08F
   N_INSTRUMENT = 0x100, N_KEYS = 0x101,
   N_KNOB = 0x110,  // the first of KNOBS
 };
@@ -121,6 +122,22 @@ static const mc::Control CONTROLS[] = {
   {"ch14.program", "Channel 14 (128: as channel 1)", "Channels", DEVICE, CtlType::Int, 0, AS_CHANNEL_1, AS_CHANNEL_1, N_PROGRAM + 13, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"ch15.program", "Channel 15 (128: as channel 1)", "Channels", DEVICE, CtlType::Int, 0, AS_CHANNEL_1, AS_CHANNEL_1, N_PROGRAM + 14, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"ch16.program", "Channel 16 (128: as channel 1)", "Channels", DEVICE, CtlType::Int, 0, AS_CHANNEL_1, AS_CHANNEL_1, N_PROGRAM + 15, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch1.level", "Channel 1", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 0, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch2.level", "Channel 2", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 1, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch3.level", "Channel 3", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 2, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch4.level", "Channel 4", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 3, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch5.level", "Channel 5", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 4, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch6.level", "Channel 6", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 5, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch7.level", "Channel 7", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 6, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch8.level", "Channel 8", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 7, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch9.level", "Channel 9", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 8, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch10.level", "Channel 10", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 9, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch11.level", "Channel 11", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 10, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch12.level", "Channel 12", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 11, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch13.level", "Channel 13", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 12, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch14.level", "Channel 14", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 13, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch15.level", "Channel 15", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 14, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"ch16.level", "Channel 16", "Levels", DEVICE, CtlType::Float, 0, 1, 1, N_LEVEL + 15, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.instrument", "Instrument", "Instrument", CELLS, CtlType::Int, 0, PROGRAM_LAST, 0, N_INSTRUMENT, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.keys", "Keys at once", "Instrument", CELLS, CtlType::Int, 1, 32, 8, N_KEYS, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.knob1", "Knob 1", "Knobs", CELLS, CtlType::Float, 0, 1, 0, N_KNOB + 0, CC_KNOB + 0, 0, nullptr, 0, ""},
@@ -156,9 +173,39 @@ static const mc::route::InputDecl INPUTS[] = {
 };
 static constexpr uint8_t INPUT_COUNT = sizeof(INPUTS) / sizeof(INPUTS[0]);
 
+// Its inside as a stage: every channel a part, up to PARTS of them on an instrument of their own at once (channels.h), each
+// at its own level into one mix, then the volume and the limiter (output.h), to the one speaker
+static const mc::StageSourceDecl SOURCES[] = {
+  {"usb", "USB MIDI", "its music port", "usb.midi.in"},
+  {"pins", "Pins 7 to 13", "each on its channel", nullptr},
+};
+static constexpr uint8_t FROM_ALL = 0b11;
+static const mc::StagePartDecl STAGE_PARTS[] = {
+  {"ch1", "Channel 1", "and the rest", 1, FROM_ALL, CELLS, "cells.instrument", -1, "ch1.level", nullptr},
+  {"ch2", "Channel 2", nullptr, 2, FROM_ALL, CELLS, "ch2.program", AS_CHANNEL_1, "ch2.level", nullptr},
+  {"ch3", "Channel 3", nullptr, 3, FROM_ALL, CELLS, "ch3.program", AS_CHANNEL_1, "ch3.level", nullptr},
+  {"ch4", "Channel 4", nullptr, 4, FROM_ALL, CELLS, "ch4.program", AS_CHANNEL_1, "ch4.level", nullptr},
+  {"ch5", "Channel 5", nullptr, 5, FROM_ALL, CELLS, "ch5.program", AS_CHANNEL_1, "ch5.level", nullptr},
+  {"ch6", "Channel 6", nullptr, 6, FROM_ALL, CELLS, "ch6.program", AS_CHANNEL_1, "ch6.level", nullptr},
+  {"ch7", "Channel 7", nullptr, 7, FROM_ALL, CELLS, "ch7.program", AS_CHANNEL_1, "ch7.level", nullptr},
+  {"ch8", "Channel 8", nullptr, 8, FROM_ALL, CELLS, "ch8.program", AS_CHANNEL_1, "ch8.level", nullptr},
+  {"ch9", "Channel 9", nullptr, 9, FROM_ALL, CELLS, "ch9.program", AS_CHANNEL_1, "ch9.level", nullptr},
+  {"ch10", "Channel 10", nullptr, 10, FROM_ALL, CELLS, "ch10.program", AS_CHANNEL_1, "ch10.level", nullptr},
+  {"ch11", "Channel 11", nullptr, 11, FROM_ALL, CELLS, "ch11.program", AS_CHANNEL_1, "ch11.level", nullptr},
+  {"ch12", "Channel 12", nullptr, 12, FROM_ALL, CELLS, "ch12.program", AS_CHANNEL_1, "ch12.level", nullptr},
+  {"ch13", "Channel 13", nullptr, 13, FROM_ALL, CELLS, "ch13.program", AS_CHANNEL_1, "ch13.level", nullptr},
+  {"ch14", "Channel 14", nullptr, 14, FROM_ALL, CELLS, "ch14.program", AS_CHANNEL_1, "ch14.level", nullptr},
+  {"ch15", "Channel 15", nullptr, 15, FROM_ALL, CELLS, "ch15.program", AS_CHANNEL_1, "ch15.level", nullptr},
+  {"ch16", "Channel 16", nullptr, 16, FROM_ALL, CELLS, "ch16.program", AS_CHANNEL_1, "ch16.level", nullptr},
+};
+static const char* const OUTPUT_CONTROLS[] = {"out.volume", "out.gain"};
+static const mc::StageEffectDecl STAGE_MAIN[] = {{"output", "Output", "volume, limiter", OUTPUT_CONTROLS, 2}};
+static const char* const STAGE_TO[] = {"speaker.audio.out"};
+static const mc::StageDecl STAGE = {SOURCES, 2, STAGE_PARTS, 16, PARTS, STAGE_MAIN, 1, STAGE_TO, 1};
+
 static const mc::DeviceDecl PROTOCELL = {
   "protocell", "protocell", PROTOCELL_VERSION, 0x07, CONTROLS, CONTROL_COUNT, ENGINE_DECLS, 1, {0, 0, false},
-  INPUTS, INPUT_COUNT, nullptr, 0, nullptr, &CELLS_DECL,
+  INPUTS, INPUT_COUNT, nullptr, 0, nullptr, &CELLS_DECL, &STAGE,
 };
 
 }  // namespace protocell

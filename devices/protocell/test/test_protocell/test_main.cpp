@@ -45,6 +45,38 @@ void test_the_manifest_says_what_it_takes() {
   TEST_ASSERT_EQUAL_INT(SLOT_FIRST, instruments::COUNT);
 }
 
+// Its stage: a part a channel, each by its program and its level, on pinned numbers in a row
+void test_the_stage_is_a_part_a_channel() {
+  TEST_ASSERT_NULL_MESSAGE(table.stageProblem(), table.stageProblem());
+  const mc::StageDecl& s = *PROTOCELL.stage;
+  TEST_ASSERT_EQUAL_UINT8(16, s.partCount);
+  TEST_ASSERT_EQUAL_UINT8(PARTS, s.atOnce);
+  for (int ch = 1; ch <= 16; ++ch) {
+    const mc::StagePartDecl& p = s.parts[ch - 1];
+    TEST_ASSERT_EQUAL_UINT8(ch, p.channel);
+    TEST_ASSERT_EQUAL_INT(ch == 1 ? N_INSTRUMENT : N_PROGRAM + ch - 1, table.at(static_cast<uint16_t>(table.indexOf(p.program))).nrpn);
+    TEST_ASSERT_EQUAL_INT(N_LEVEL + ch - 1, table.at(static_cast<uint16_t>(table.indexOf(p.level))).nrpn);
+    TEST_ASSERT_EQUAL_INT(ch == 1 ? -1 : AS_CHANNEL_1, p.none);
+  }
+}
+
+// A channel's level is its own: heard on whichever engine it has, kept while it has none
+void test_a_level_goes_with_its_channel() {
+  Channels c;
+  TEST_ASSERT_EQUAL_FLOAT(1, c.gainOf(0));
+  c.setLevel(3, 0.5f);
+  for (int part = 0; part < PARTS; ++part) TEST_ASSERT_EQUAL_FLOAT(1, c.gainOf(part));  // (channel 3 plays channel 1's)
+  TEST_ASSERT_TRUE(c.set(3, 2));
+  TEST_ASSERT_EQUAL_FLOAT(0.25f, c.gainOf(c.partOf(3)));
+  TEST_ASSERT_TRUE(c.set(3, AS_CHANNEL_1));
+  TEST_ASSERT_TRUE(c.set(5, 1));  // (its engine is another's now, at that one's level)
+  TEST_ASSERT_EQUAL_FLOAT(1, c.gainOf(c.partOf(5)));
+  TEST_ASSERT_TRUE(c.set(3, 4));
+  TEST_ASSERT_EQUAL_FLOAT(0.25f, c.gainOf(c.partOf(3)));
+  c.setLevel(1, 0);
+  TEST_ASSERT_EQUAL_FLOAT(0, c.gainOf(0));
+}
+
 // Every instrument it carries is played by the cells library as it is, is a program of the cells engine's bank, and has
 // no more knobs than the controls reach
 void test_the_instruments_are_the_engines_programs() {
@@ -498,6 +530,8 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_table_is_sound);
   RUN_TEST(test_the_manifest_says_what_it_takes);
+  RUN_TEST(test_the_stage_is_a_part_a_channel);
+  RUN_TEST(test_a_level_goes_with_its_channel);
   RUN_TEST(test_the_instruments_are_the_engines_programs);
   RUN_TEST(test_the_knobs_are_eight_controls_in_a_row);
   RUN_TEST(test_identity_is_model_7);

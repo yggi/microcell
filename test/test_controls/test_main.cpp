@@ -227,6 +227,47 @@ void test_manifest_carries_the_layout_face() {
   TEST_ASSERT_TRUE(plain.manifestHash() != faced.manifestHash());
 }
 
+// A device with a stage: its sources, its parts by the controls that set them, its main chain and where it is heard, last in
+// the manifest; a control, a source or an engine it hasn't is found
+void test_manifest_carries_the_stage() {
+  static const mc::StageSourceDecl SOURCES[] = {{"usb", "USB", nullptr, "usb.midi.in"}, {"pads", "Pads", "its own", nullptr}};
+  const char* const id = CONTROLS[0].id;
+  const mc::StagePartDecl parts[] = {{"a", "A", "and the rest", 1, 0b11, 1, id, -1, id, nullptr}, {"b", "B", nullptr, 2, 0b10, 1, id, 128, nullptr, id}};
+  const char* const controls[] = {id};
+  const mc::StageEffectDecl chain[] = {{"out", "Output", nullptr, controls, 1}};
+  static const char* const TO[] = {"speaker.audio.out"};
+  const auto device = [](const mc::StageDecl& s) {
+    return mc::DeviceDecl{"testdev", "Test Device", "0.1.0", 7, CONTROLS, 5, ENGINES, 1, {0, 4, true}, nullptr, 0, nullptr, 0, nullptr, nullptr, &s};
+  };
+  const mc::StageDecl stage = {SOURCES, 2, parts, 2, 2, chain, 1, TO, 1};
+  const mc::DeviceDecl d = device(stage);
+  mc::ControlTable plain(DEVICE), staged(d);
+  TEST_ASSERT_NULL(plain.stageProblem());
+  TEST_ASSERT_NULL(staged.stageProblem());
+  std::string a, b;
+  plain.appendManifest(a);
+  staged.appendManifest(b);
+  const std::string c = std::string("\"") + id + "\"", engine = std::string("\"") + ENGINES[0].id + "\"";
+  const std::string tail = ",\"stage\":{\"sources\":[{\"id\":\"usb\",\"label\":\"USB\",\"stream\":\"usb.midi.in\"},{\"id\":\"pads\",\"label\":\"Pads\",\"sub\":\"its own\"}],"
+                           "\"parts\":[{\"id\":\"a\",\"label\":\"A\",\"note\":\"and the rest\",\"channel\":1,\"from\":[\"usb\",\"pads\"],\"engine\":" + engine + ",\"program\":" + c + ",\"level\":" + c + "},"
+                           "{\"id\":\"b\",\"label\":\"B\",\"channel\":2,\"from\":[\"pads\"],\"engine\":" + engine + ",\"program\":" + c + ",\"none\":128,\"pan\":" + c + "}],"
+                           "\"at_once\":2,\"main\":[{\"id\":\"out\",\"label\":\"Output\",\"controls\":[" + c + "]}],\"to\":[\"speaker.audio.out\"]}}";
+  TEST_ASSERT_EQUAL_STRING((a.substr(0, a.size() - 1) + tail).c_str(), b.c_str());
+  TEST_ASSERT_EQUAL_UINT32(b.size(), staged.manifestLength());
+  const auto wrong = [&](mc::StagePartDecl p) {
+    const mc::StageDecl s = {SOURCES, 2, &p, 1, 1, chain, 1, TO, 1};
+    const mc::DeviceDecl x = device(s);
+    return mc::ControlTable(x).stageProblem();
+  };
+  mc::StagePartDecl p = parts[0];
+  p.level = "nothing";
+  TEST_ASSERT_NOT_NULL(wrong(p));
+  p = parts[0], p.from = 0b100;
+  TEST_ASSERT_NOT_NULL(wrong(p));
+  p = parts[0], p.engine = 2;
+  TEST_ASSERT_NOT_NULL(wrong(p));
+}
+
 // How the inputs stand, for a page that shows them: asked for, on the configuration port alone
 void test_inputs_as_they_stand() {
   struct Source : mc::InputSource {
@@ -264,6 +305,7 @@ int main(int, char**) {
   RUN_TEST(test_sysex_get_values_names_dump_store);
   RUN_TEST(test_sysex_assembler_from_a_stream);
   RUN_TEST(test_manifest_carries_the_layout_face);
+  RUN_TEST(test_manifest_carries_the_stage);
   RUN_TEST(test_inputs_as_they_stand);
   return UNITY_END();
 }

@@ -1,7 +1,8 @@
 #pragma once
 // Which instrument a MIDI channel plays. Channel 1's is the device's own (cells.instrument); another channel given a
 // program has an instrument of its own, on one of PARTS engines, and one without plays channel 1's. A program for which
-// no engine is left is refused: no channel loses its own to it. Set by any task, read by any. Pure.
+// no engine is left is refused: no channel loses its own to it. And how loud each channel's own is, whether it has one
+// now or not. Set by any task, read by any. Pure.
 #include <atomic>
 #include <cstdint>
 
@@ -14,6 +15,7 @@ public:
   Channels() {
     for (auto& p : programs) p = AS_CHANNEL_1;
     for (auto& p : parts) p = 0;
+    for (auto& l : levels) l = 1;
     programs[0] = 0;
   }
   // Channel `ch` (1 to 16) given a program, or AS_CHANNEL_1; false where every engine is taken
@@ -50,8 +52,20 @@ public:
     return p < AS_CHANNEL_1 ? p : -1;
   }
 
+  // Channel `ch`'s level, 0 to 1 as a fader stands
+  void setLevel(int ch, float v) {
+    if (ch >= 1 && ch <= 16) levels[ch - 1] = v;
+  }
+  float level(int ch) const { return ch < 1 || ch > 16 ? 1 : levels[ch - 1].load(); }
+  // What engine `part` is mixed at: its channel's level, squared as the volume is heard
+  float gainOf(int part) const {
+    const float v = level(channelOf(part));
+    return v * v;
+  }
+
 private:
   std::atomic<uint8_t> programs[16], parts[16];
+  std::atomic<float> levels[16];
 };
 
 }  // namespace protocell

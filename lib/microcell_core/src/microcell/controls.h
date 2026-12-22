@@ -72,6 +72,45 @@ struct CellsDecl {
   uint16_t          first, last;   // the slots
 };
 
+// A device's inside as a stage (cell-universe's decision 196): where notes come from, its parts and what sets each, what
+// the whole mix passes, and the jacks it leaves by. Controls by id; streams by cell-universe's key (`usb.midi.in`).
+struct StageSourceDecl {
+  const char*       id;
+  const char*       label;
+  const char*       sub;      // a word on it, or nullptr
+  const char*       stream;   // the jack's stream it comes by; nullptr for one of the device's own (its pins)
+};
+struct StagePartDecl {
+  const char*       id;       // e.g. "ch3"
+  const char*       label;
+  const char*       note;     // a word on it beside its name, or nullptr
+  uint8_t           channel;  // 1 to 16
+  uint8_t           from;     // the sources that reach it, a bit each
+  uint8_t           engine;   // what plays it: an engine's scope (1 the first)
+  const char*       program;  // the control that chooses its program
+  int16_t           none;     // the program that means the part has no instrument of its own; -1: it always has one
+  const char*       level;    // the control that sets its level, or nullptr
+  const char*       pan;      // and its pan
+};
+struct StageEffectDecl {
+  const char*       id;
+  const char*       label;
+  const char*       sub;
+  const char* const* controls;
+  uint8_t           controlCount;
+};
+struct StageDecl {
+  const StageSourceDecl* sources;
+  uint8_t           sourceCount;
+  const StagePartDecl* parts;
+  uint8_t           partCount;
+  uint8_t           atOnce;   // how many parts may have an instrument of their own at once
+  const StageEffectDecl* main;  // what the whole mix passes, in turn
+  uint8_t           mainCount;
+  const char* const* to;      // the streams it is heard on
+  uint8_t           toCount;
+};
+
 struct DeviceDecl {
   const char*       id;            // e.g. "chromafield"
   const char*       label;
@@ -93,6 +132,8 @@ struct DeviceDecl {
   const char*       layoutFace = nullptr;
   // Optional (cells/library.h): the cells pieces it takes, the manifest's "cells".
   const CellsDecl*  cells = nullptr;
+  // Optional: its inside as a stage, the manifest's "stage".
+  const StageDecl*  stage = nullptr;
 };
 
 static constexpr uint16_t WIRE_MAX = 16383;
@@ -184,6 +225,28 @@ public:
       }
     }
     return -1;
+  }
+
+  // What is wrong with the stage, for tests: a control, an engine or a source it names that the device hasn't, a part
+  // twice. Its first problem in words, or nullptr.
+  const char* stageProblem() const {
+    if (!dev.stage) return nullptr;
+    const StageDecl& s = *dev.stage;
+    const auto known = [&](const char* id) { return !id || indexOf(id) >= 0; };
+    for (uint8_t i = 0; i < s.partCount; ++i) {
+      const StagePartDecl& p = s.parts[i];
+      if (p.channel < 1 || p.channel > 16) return "a part's channel is not 1 to 16";
+      if (!p.program || !known(p.program)) return "a part's program is no control";
+      if (!known(p.level) || !known(p.pan)) return "a part's level or pan is no control";
+      if (p.engine < 1 || p.engine > dev.engineCount) return "a part's engine is not the device's";
+      if (!p.from || p.from >> s.sourceCount) return "a part's source is not the stage's";
+      for (uint8_t j = 0; j < i; ++j)
+        if (std::strcmp(s.parts[j].id, p.id) == 0) return "two parts share an id";
+    }
+    for (uint8_t i = 0; i < s.mainCount; ++i)
+      for (uint8_t k = 0; k < s.main[i].controlCount; ++k)
+        if (!known(s.main[i].controls[k])) return "the main chain names no control";
+    return nullptr;
   }
 
   // The manifest: what a host reads to know every control, engine and program bank.
@@ -278,7 +341,70 @@ public:
       out += ",\"last\":"; num(out, c.last);
       out += '}';
     }
+    if (dev.stage) appendStage(out, *dev.stage);
     out += '}';
+  }
+
+  template <typename Str>
+  void appendStage(Str& out, const StageDecl& s) const {
+    const auto text = [&](const char* key, const char* v) {
+      if (!v) return;
+      out += ",\""; out += key; out += "\":\""; esc(out, v); out += '"';
+    };
+    out += ",\"stage\":{\"sources\":[";
+    for (uint8_t i = 0; i < s.sourceCount; ++i) {
+      if (i) out += ',';
+      out += "{\"id\":\""; esc(out, s.sources[i].id); out += '"';
+      text("label", s.sources[i].label);
+      text("sub", s.sources[i].sub);
+      text("stream", s.sources[i].stream);
+      out += '}';
+    }
+    out += "],\"parts\":[";
+    for (uint8_t i = 0; i < s.partCount; ++i) {
+      const StagePartDecl& p = s.parts[i];
+      if (i) out += ',';
+      out += "{\"id\":\""; esc(out, p.id); out += '"';
+      text("label", p.label);
+      text("note", p.note);
+      out += ",\"channel\":"; num(out, p.channel);
+      out += ",\"from\":[";
+      bool first = true;
+      for (uint8_t k = 0; k < s.sourceCount; ++k) {
+        if (!(p.from >> k & 1)) continue;
+        if (!first) out += ',';
+        first = false;
+        out += '"'; esc(out, s.sources[k].id); out += '"';
+      }
+      out += ']';
+      text("engine", scopeId(p.engine));
+      text("program", p.program);
+      if (p.none >= 0) { out += ",\"none\":"; num(out, static_cast<uint16_t>(p.none)); }
+      text("level", p.level);
+      text("pan", p.pan);
+      out += '}';
+    }
+    out += "],\"at_once\":"; num(out, s.atOnce);
+    out += ",\"main\":[";
+    for (uint8_t i = 0; i < s.mainCount; ++i) {
+      const StageEffectDecl& e = s.main[i];
+      if (i) out += ',';
+      out += "{\"id\":\""; esc(out, e.id); out += '"';
+      text("label", e.label);
+      text("sub", e.sub);
+      out += ",\"controls\":[";
+      for (uint8_t k = 0; k < e.controlCount; ++k) {
+        if (k) out += ',';
+        out += '"'; esc(out, e.controls[k]); out += '"';
+      }
+      out += "]}";
+    }
+    out += "],\"to\":[";
+    for (uint8_t i = 0; i < s.toCount; ++i) {
+      if (i) out += ',';
+      out += '"'; esc(out, s.to[i]); out += '"';
+    }
+    out += "]}";
   }
 
   // JSON as it is, without the whitespace between its tokens (strings kept whole).

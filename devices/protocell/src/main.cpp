@@ -105,6 +105,10 @@ static void silence() { inject(mc::MidiMsg::cc(1, 120, 0, EVERYWHERE)); }
 static std::atomic<float> volume{0.7f};
 static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, keysAtOnce{8}, pinsTo{TO_ENGINE}, pinsChannel{1}, pinsPressure{PRESSURE_KEY}, pinChannel[board::PAD_COUNT] = {};
 static Channels channels;
+// Each engine at the level of the channel it is now: on any change of either
+static void mixParts() {
+  for (int p = 0; p < PARTS; ++p) audio::stage.setLevel(static_cast<size_t>(p), channels.gainOf(p));
+}
 static std::atomic<uint32_t> dirtyAtMs{0};  // something kept in NVS changed: saved 2 s after the last change
 
 class Host : public mc::ControlHost {
@@ -129,6 +133,7 @@ public:
         if (const int d = drumOf(controlTable.at(i)); d >= 0) return sensing::pins[d].drum;
         if (const int k = pinChannelOf(controlTable.at(i)); k >= 0) return pinChannel[k];
         if (const int ch = channelOf(controlTable.at(i)); ch > 0) return channels.program(ch);
+        if (const int ch = levelOf(controlTable.at(i)); ch > 0) return channels.level(ch);
         return isKnob(controlTable.at(i)) ? audio::parts[0].knob(controlTable.at(i).nrpn - N_KNOB) : 0;
     }
   }
@@ -177,9 +182,14 @@ public:
         if (const int ch = channelOf(c); ch > 0) {
           const uint8_t program = static_cast<uint8_t>(v);
           if (program < AS_CHANNEL_1 && !slots::holds(program)) return;
-          if (program == AS_CHANNEL_1 && channels.partOf(ch)) audio::stage.setLevel(static_cast<size_t>(channels.partOf(ch)), 1);
           if (!channels.set(ch, program))
             return void(mc::logPrintf("channel %d: %u instruments play already, so it keeps channel 1's (set another channel's to 128 first)", ch, PARTS));
+          mixParts();
+          break;
+        }
+        if (const int ch = levelOf(c); ch > 0) {
+          channels.setLevel(ch, v);
+          mixParts();
           break;
         }
         return;
@@ -211,6 +221,7 @@ private:
   static int drumOf(const mc::Control& c) { return c.nrpn >= N_DRUM && c.nrpn < N_DRUM + board::PAD_COUNT ? c.nrpn - N_DRUM : -1; }
   static int pinChannelOf(const mc::Control& c) { return c.nrpn >= N_PIN_CHANNEL && c.nrpn < N_PIN_CHANNEL + board::PAD_COUNT ? c.nrpn - N_PIN_CHANNEL : -1; }
   static int channelOf(const mc::Control& c) { return c.nrpn > N_PROGRAM && c.nrpn < N_PROGRAM + 16 ? c.nrpn - N_PROGRAM + 1 : 0; }
+  static int levelOf(const mc::Control& c) { return c.nrpn >= N_LEVEL && c.nrpn < N_LEVEL + 16 ? c.nrpn - N_LEVEL + 1 : 0; }
   static uint8_t management();
   static void setManagement(uint8_t ch);
 };
@@ -317,7 +328,7 @@ static void perform(const mc::MidiMsg& m) {
   if (m.isProgramChange()) return setControl(ch == 1 ? N_INSTRUMENT : static_cast<uint16_t>(N_PROGRAM + ch - 1), m.data1);
   if (m.isCc() && m.data1 == CC_VOLUME) {  // (the device's, or that of a channel's own instrument beside the others)
     const float v = m.data2 / 127.0f;
-    return part ? audio::stage.setLevel(static_cast<size_t>(part), v * v) : setControl(N_VOLUME, v);
+    return setControl(part ? static_cast<uint16_t>(N_LEVEL + ch - 1) : static_cast<uint16_t>(N_VOLUME), v);
   }
   if (m.isCc() && m.data1 >= CC_KNOB && m.data1 < CC_KNOB + KNOBS) return audio::parts[part].turn(m.data1 - CC_KNOB, m.data2 / 127.0f);
   play(m);
@@ -821,6 +832,7 @@ void setup() {
         mc::logPrintf("cells: %d %s was playing on channel %d when the device crashed: not taken up again (choose it to try)", b, slots::nameOf(b).c_str(), ch);
         channels.set(ch, ch == 1 ? 0 : AS_CHANNEL_1);
       }
+  mixParts();
   audio::output.setVolume(volume);
   audio::setGain(static_cast<Gain>(gain.load()));
   const bool sounding = audio::start();
