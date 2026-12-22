@@ -221,7 +221,7 @@ std::string ref(const mc::cells::Ref& r) {
 
 std::string freeJson(const mc::cells::Free& f) {
   return "{\"key\":" + quote(f.key) + ",\"value\":" + num(f.value) + ",\"unit\":" + quote(f.unit) + ",\"lo\":" + num(f.lo) + ",\"hi\":" + num(f.hi) +
-         (f.param.empty() ? "" : ",\"param\":" + quote(f.param)) + (f.played ? ",\"played\":true" : "") + "}";
+         (f.braid.empty() && f.key != "braid" ? "" : ",\"braid\":" + quote(f.braid)) + (f.param.empty() ? "" : ",\"param\":" + quote(f.param)) + (f.played ? ",\"played\":true" : "") + "}";
 }
 
 std::string clock(const mc::cells::Step& st) {

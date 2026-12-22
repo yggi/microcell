@@ -90,6 +90,7 @@ struct Free {
   std::string unit;
   bool played = true;
   std::string param;  // key "param": the parameter it is written on (`accents=free(0, 0..1)`)
+  std::string braid;  // key "braid": the steps left free, as written (`free(0 2 4 ~)`)
 };
 
 struct Step {
@@ -949,6 +950,55 @@ class Parser {
   }
 
   // A step of the braid (braid.ts parseToken): its atom, then its `!n` and `@n`; a `_` lengthens the step before it.
+  // A braid left free (free.ts parseFree): `free(n, lo..hi)`, a value its slider plays; `free(0 2 4 ~)`, steps a
+  // performer may rewrite, played as written. Its steps, and a slider of the cell's (Cell.frees).
+  void freeBraid(Cell& c) {
+    const size_t open = i_ + 1;
+    size_t close = 0;
+    int depth = 0;
+    for (size_t k = open; k < end_; k++) {
+      const At& t = line_->tokens[k];
+      if (t.t->kind == Token::Mark && t.spelled == "(") depth++;
+      else if (t.t->kind == Token::Mark && t.spelled == ")" && --depth == 0) { close = k; break; }
+    }
+    if (!close) { fail("')' to close free(…)"); return; }
+    if (!c.blank || !c.frees.empty()) { fail("free(…) is a whole braid: more beside it is not read yet"); return; }
+    i_ = open + 1;
+    // a value: free(default, lo..hi)
+    if (isNumber(peek()) && isMark(peek(1), ",")) {
+      Free f;
+      f.key = "param", f.param = "value";
+      number(&f.value);
+      i_++;
+      if (!number(&f.lo) || !isMark(peek(), "..")) { fail("free(…): a range lo..hi"); return; }
+      i_++;
+      if (!number(&f.hi)) { fail("free(…): a range lo..hi"); return; }
+      if (i_ != close) { fail("free(default, lo..hi): a unit or names are not read yet"); return; }
+      i_ = close + 1;
+      Atom at;
+      at.value = f.value;
+      c.braid.push_back(at);
+      c.blank = false;
+      c.frees.push_back(f);
+      return;
+    }
+    // steps, as written
+    const size_t saveEnd = end_;
+    end_ = close;
+    while (ok() && i_ < end_) step(c);
+    end_ = saveEnd;
+    if (!ok()) return;
+    i_ = close + 1;
+    Free f;
+    f.key = "braid", f.played = false;
+    for (const Atom& x : c.braid) f.hi += x.repeat * x.elongate;
+    const int from = line_->tokens[open].col + 1, to = line_->tokens[close].col;
+    std::string body = line_->text.substr(from, to - from);
+    const size_t a = body.find_first_not_of(' '), z = body.find_last_not_of(' ');
+    f.braid = a == std::string::npos ? "" : body.substr(a, z - a + 1);
+    c.frees.push_back(f);
+  }
+
   void step(Cell& c) {
     const At* a = peek();
     if (c.scan) { fail("more in a braid after its scale(…) or even(…) is not read yet"); return; }
@@ -966,6 +1016,7 @@ class Parser {
         c.blank = false;
         return;
       }
+      if (a->spelled == "free") return freeBraid(c);
       if (a->spelled == "inverse" || a->spelled == "degree") {
         Atom at;
         if (!operation(&at)) return;
