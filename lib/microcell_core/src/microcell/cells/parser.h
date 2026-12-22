@@ -937,7 +937,9 @@ class Parser {
     }
     if (key == "stride") {
       double v;
-      if (!number(&v)) { if (ok()) fail("stride= takes a number (a cell or free(…) isn't read yet)"); return; }
+      // (a stride left to the performer, free(0, 0..7): a whole number of steps)
+      if (!freeNumber("stride", "", true, false, &v) && !number(&v)) { if (ok()) fail("stride= takes a number or free(…) (a cell isn't read yet)"); return; }
+      if (!ok()) return;
       c.hasStride = true, c.stride = v;
       return;
     }
@@ -987,7 +989,9 @@ class Parser {
         c.hasChance = true, c.chance = 0;
         return;
       }
-      if (!number(&v)) { fail("chance= a number written there; one left free or moved is not read yet"); return; }
+      // (a chance left to the performer, free(.82, .4..1): its default drawn on)
+      if (!freeNumber("chance", "", false, false, &v) && !number(&v)) { if (ok()) fail("chance= a number written there or free(…); one moved is not read yet"); return; }
+      if (!ok()) return;
       c.hasChance = true;
       c.chance = v;
       return;
