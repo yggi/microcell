@@ -287,6 +287,7 @@ class Press {
     const Cell* c = find(r.name);
     if (!c) return fail("&" + r.name + " is no cell of this piece");
     // (a cell of style=&x: its slots are that style's, held, styles.ts)
+    if (c->hasStyleRange) return fail("&" + r.name + ": a range of styles is laid by the planner, not pressed");
     if (c->hasStyle)
       if (const Cell* s = find(c->style.name); s && s->map == "style") c = s;
     if (c->map == "adsr" && r.slot.empty()) {

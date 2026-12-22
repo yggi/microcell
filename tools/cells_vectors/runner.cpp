@@ -295,7 +295,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.playTranspose || c.playDegree)
       o += ",\"playMove\":{" + (c.playDegree ? "\"degree\":" + std::to_string(c.playDegree) : "") + (c.playDegree && c.playTranspose ? "," : "") +
            (c.playTranspose ? "\"transpose\":" + std::to_string(c.playTranspose) : "") + "}";
-    if (c.hasStyle) o += ",\"style\":{\"from\":{\"kind\":\"cell\",\"ref\":" + ref(c.style) + "}}";
+    if (c.hasStyle) o += ",\"style\":{\"from\":{\"kind\":\"cell\",\"ref\":" + ref(c.style) + "}" + (c.hasStyleRange ? ",\"to\":{\"kind\":\"cell\",\"ref\":" + ref(c.styleTo) + "},\"curve\":" + ref(c.styleCurve) : std::string()) + "}";
     if (!c.map.empty())
       o += ",\"map\":{\"kind\":" + quote(c.map) + (c.midiPort ? ",\"port\":" + std::to_string(c.midiPort) : "") +
            (c.midiChannel ? ",\"channel\":" + std::to_string(c.midiChannel) : "") + "}";

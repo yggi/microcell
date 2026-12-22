@@ -241,6 +241,8 @@ struct Cell {
   int playTranspose = 0, playDegree = 0;  // play=&tune^$n, ^n: a gate's part moved (decision 058)
   bool hasStyle = false;  // style=&x: a style cell (map=style) its slots read, held (styles.ts readStyles)
   Ref style;
+  bool hasStyleRange = false;  // style=&a..&b * &curve: between two styles, where the curve is (styles.ts range)
+  Ref styleTo, styleCurve;
   std::string map;  // "" none, "adsr", "style", "lin", "amp", "sample", …
   bool hasSeed = false;
   long seed = 0;
@@ -852,7 +854,16 @@ class Parser {
       // (one style cell; a range of them, a mix by weight or a set is not read yet)
       if (!ref(&c.style)) { if (ok()) fail("style= takes a cell"); return; }
       const At* n = peek();
-      if (n && (n->spelled == "*" || n->spelled == "+" || n->spelled == "..")) { fail("style= a range or a mix of styles is not read yet"); return; }
+      if (n && n->spelled == ".." && touching(&line_->tokens[i_ - 1], n)) {
+        // (a range of two styles, moved by a curve: `&a..&b * &g`)
+        i_++;
+        if (!ref(&c.styleTo) || !isMark(peek(), "*")) { if (ok()) fail("style=&a..&b * &curve"); return; }
+        i_++;
+        if (!ref(&c.styleCurve)) { if (ok()) fail("style=&a..&b * &curve"); return; }
+        c.hasStyleRange = true;
+        n = peek();
+      }
+      if (n && (n->spelled == "*" || n->spelled == "+" || n->spelled == "..")) { fail("style= a mix of styles is not read yet"); return; }
       c.hasStyle = true;
       return;
     }

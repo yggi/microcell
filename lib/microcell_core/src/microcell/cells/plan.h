@@ -691,6 +691,14 @@ class Planner {
     return true;
   }
 
+  // A cell that is one number and nothing else (valuesum.ts numberCellOf): no clock, table, map, move or sound, its braid
+  // one plain number.
+  static bool numberCell(const Cell& c) {
+    if (c.blank || c.hasStep || c.hasOver || !c.map.empty() || c.hasEnv || c.hasPitch || c.hasTonic || c.hasShift || c.hasStride) return false;
+    if (!c.params.empty() || !c.paramCells.empty() || c.braid.size() != 1 || c.hold || c.helix != 0) return false;
+    const Atom& a = c.braid[0];
+    return a.kind == Atom::Note && !a.pitched && a.alter == 0 && a.repeat == 1 && a.elongate == 1 && a.subdivide == 1 && !a.chancy && !a.hasLevel;
+  }
   static bool isVoice(const Cell& c) {
     // (a ramp with an envelope, `ramp 0 1 loop=C4 env=&e`, a waveform of its own: sorts.ts 'wave')
     if (c.map == "lin" && (!c.blank || c.helix != 0) && c.hasEnv && !c.param("s") && !c.hold) return true;
@@ -980,6 +988,12 @@ class Planner {
         if (f->kind != Expr::Cellref) return void(fail("a group in a mix is not read yet"));
         const Cell* c = find(f->ref);
         if (!c) return void(fail("&" + f->ref.name + (f->ref.moved() ? " turned or picked: a line's is read, " : "") + " is no cell of this piece"));
+        // (a cell that is one number, `&vol .4`: that number, a gain in a product, decision 088, valuesum.ts numberCellOf)
+        if (!f->ref.moved() && f->ref.slot.empty() && !f->hasLevel && numberCell(*c)) {
+          p.gain *= c->braid[0].value;
+          next.push_back(p);
+          continue;
+        }
         if (c->param("play") && !c->blank) {
           // a gate (declare.ts gates): its receivers played with each note of its part, at its level
           if (!gate(*c, p, next)) return;
@@ -3107,6 +3121,7 @@ class Planner {
       for (const Ref& r : pc.factors) {
         const Cell* f = styled(find(r.name));
         double y;
+        if (f && f->hasStyleRange) return unlaid("&" + e.name + ": " + key + "= moved by a range of styles is not read yet");
         if (f && f->map == "style" && !r.moved()) {
           if (!axisOf(*f, r.slot, &y)) return unlaid("&" + r.name + "[" + r.slot + "] is no axis of a style");
         } else if (!f || r.moved() || !r.slot.empty() || !valueAt(*f, at, &y)) return unlaid("&" + e.name + ": " + key + "= moved by &" + r.name + " is not read yet");
@@ -3298,6 +3313,17 @@ class Planner {
   // axis, a cell of one value, a ramp (rampedSeries) or a stepped line on one steady clock.
   bool factorSeries(const Cell& written, const std::string& slot, double from, double to, std::vector<Pt>* out) const {
     out->clear();
+    if (written.hasStyleRange) {
+      // (between two styles where its curve is: each axis from the first's value to the second's, styles.ts range)
+      const Cell* a = find(written.style.name);
+      const Cell* b = find(written.styleTo.name);
+      const Cell* k = find(written.styleCurve.name);
+      double va, vb;
+      if (!a || !b || !k || a->map != "style" || b->map != "style" || !axisOf(*a, slot, &va) || !axisOf(*b, slot, &vb)) return false;
+      if (written.styleCurve.moved() || !written.styleCurve.slot.empty() || !factorSeries(*k, "", from, to, out)) return false;
+      for (Pt& p : *out) p.v = std::max(0.0, va + (vb - va) * p.v);
+      return true;
+    }
     const Cell& c = *styled(&written);
     if (c.map == "style") {
       double v;
