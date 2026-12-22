@@ -192,6 +192,17 @@ class Planner {
       if (!c.hasStep || c.step.kind != mc::cells::Step::Tap || !c.step.hasMeter) continue;
       const Cell* m = find(c.step.meter.name);
       if (!m || !m->hasStep) return fail("&" + c.name + ": step=&" + c.step.meter.name + ":" + c.step.name + " taps no meter of this piece");
+      // (a meter stepping at the tap of a main one with a signature, `meter("2/2", 2)`, tapped in turn: what its note
+      // value counts there is not read yet)
+      if (m != meter() && m->step.kind == mc::cells::Step::Tap && meter() && meter()->hasSignature)
+        return fail("&" + c.name + ": step=&" + m->name + ":" + c.step.name + ", a tap of a meter stepping at the tap of one with a signature, is not read yet");
+      if (m == meter()) {
+        // (the main meter named: its tap, as step=pulse or step=beat)
+        auto d = std::make_unique<Cell>(*cells_[c.name]);
+        d->step.hasMeter = false;
+        cells_[c.name] = derived_.emplace("tap:" + c.name, std::move(d)).first->second.get();
+        continue;
+      }
       if (c.step.name != "pulse" || c.step.restartBars) return fail("&" + c.name + ": a tap of another meter's " + c.step.name + (c.step.restartBars ? " restarted by its bars" : "") + " is not laid yet");
       auto d = std::make_unique<Cell>(*cells_[c.name]);
       d->step.kind = mc::cells::Step::Driven;
@@ -1666,10 +1677,15 @@ class Planner {
       if (c->hasStep && ((c->step.kind == mc::cells::Step::Driven && c->step.driver.name == name) || (c->step.hasMeter && c->step.meter.name == name))) return true;
     return false;
   }
+  // The piece's main meter, its root (decision 095): the meter with a tempo of its own, not one that taps another.
   const Cell* meter() const {
-    for (const auto& [n, c] : cells_)
-      if (c->perBeat > 0) return c;
-    return nullptr;
+    const Cell* any = nullptr;
+    for (const auto& [n, c] : cells_) {
+      if (c->perBeat <= 0) continue;
+      if (!any) any = c;
+      if (!c->hasStep || c->step.kind != mc::cells::Step::Tap) return c;
+    }
+    return any;
   }
 
   double flatLength(const Cell& c) const {
