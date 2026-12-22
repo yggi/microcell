@@ -2143,13 +2143,33 @@ class Parser {
   // pulse or a note value. Counted "in n" or left free is not read yet.
   void meter(Cell& c) {
     i_ += 2;
-    const At* t = peek();
-    if (!t || t->t->kind != Token::Text) { fail("meter(…): a signature or levels written there; one left free is not read yet"); return; }
-    std::string sig = t->spelled;
-    if (sig.size() >= 2 && sig.front() == '"') sig = sig.substr(1, sig.size() - 2);
-    i_++;
+    // (one left to the performer, free(2, 0..7, "2/4 3/4 4/4"): a choice, its default the name it picks)
+    auto chosen = [&](std::string* out) {
+      const size_t at = frees_ ? frees_->size() : 0;
+      double v = 0;
+      if (!freeNumber("choice", "", false, false, &v)) return false;
+      const std::vector<std::string>* names = nullptr;
+      if (frees_ && frees_->size() > at) names = &frees_->back().labels;
+      const long k = std::lround(v);
+      if (!names || k < 0 || k >= static_cast<long>(names->size())) { if (ok()) fail("meter(free(…)): a choice of names, free(2, 0..7, \"2/4 3/4 4/4\")"); return false; }
+      *out = (*names)[static_cast<size_t>(k)];
+      return true;
+    };
+    std::string sig;
+    if (isWord(peek(), "free")) {
+      if (!chosen(&sig)) { if (ok()) fail("meter(free(…)): a choice of names"); return; }
+    } else {
+      const At* t = peek();
+      if (!t || t->t->kind != Token::Text) { fail("meter(…): a signature or levels written there"); return; }
+      sig = t->spelled;
+      if (sig.size() >= 2 && sig.front() == '"') sig = sig.substr(1, sig.size() - 2);
+      i_++;
+    }
     std::string stepText;
-    if (isMark(peek(), ",")) {
+    if (isMark(peek(), ",") && isWord(peek(1), "free")) {
+      i_++;
+      if (!chosen(&stepText)) { if (ok()) fail("meter(…, free(…)): a choice of names"); return; }
+    } else if (isMark(peek(), ",")) {
       i_++;
       const size_t from = i_;
       while (i_ < end_ && !isMark(peek(), ")")) i_++;
