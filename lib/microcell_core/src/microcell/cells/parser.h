@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -287,6 +289,10 @@ struct Cell {
   Ref over;
   int laps = 0;
   double perBeat = 0;
+  bool hasSignature = false;  // meter("7/8"), or levels with their step's note value: its pulses, their note value, its beats
+  int sigPulses = 0;
+  double sigUnit = 4;
+  std::vector<int> sigBeats;
   bool scan = false;
   std::vector<double> scanSteps;
   bool hasScanMode = false;  // scale(&mode, …): the steps the mode the cell holds, the planner's (declare.ts modes)
@@ -2005,33 +2011,169 @@ class Parser {
 
   // meter("levels"): a bar as levels written out, one a step (generators.ts meterBraid; a signature or sizes, and a
   // step, aren't read yet): its numbers, and how many steps a beat (every mark but . and , starts one).
+  // A signature's or sizes' grouping by rule (generators.ts groupingOf, contracts/meter v2): its pulses, their note
+  // value and its groups in pulses; false where the text is neither.
+  static bool groupingOf(const std::string& sig, int* pulses, int* unit, std::vector<int>* groups) {
+    groups->clear();
+    auto whole = [](const std::string& t, int* v) {
+      if (t.empty() || t.size() > 3) return false;
+      for (char ch : t)
+        if (ch < '0' || ch > '9') return false;
+      if (t[0] == '0') return false;
+      return *v = std::atoi(t.c_str()), true;
+    };
+    auto unitOk = [](int u) { return u == 2 || u == 4 || u == 8 || u == 16 || u == 32; };
+    const size_t slash = sig.find('/');
+    const std::string head = sig.substr(0, slash);
+    const std::string tail = slash == std::string::npos ? "" : sig.substr(slash + 1);
+    if (head.find('+') != std::string::npos) {
+      // sizes, `2+2+3`, of eighths, or of the denominator after a slash: each 2, 3, 4 or 6
+      size_t a = 0;
+      int sum = 0;
+      for (;;) {
+        const size_t b = head.find('+', a);
+        int g;
+        if (!whole(head.substr(a, b == std::string::npos ? std::string::npos : b - a), &g) || !(g == 2 || g == 3 || g == 4 || g == 6)) return false;
+        groups->push_back(g);
+        sum += g;
+        if (b == std::string::npos) break;
+        a = b + 1;
+      }
+      int u = 8;
+      if (slash != std::string::npos && (!whole(tail, &u) || !unitOk(u))) return false;
+      return *pulses = sum, *unit = u, true;
+    }
+    int x, u;
+    if (slash == std::string::npos || !whole(head, &x) || !whole(tail, &u) || !unitOk(u) || x < 2 || x > 32) return false;
+    *pulses = x, *unit = u;
+    if (u >= 8) {
+      const int k = (x + 2) / 3;
+      std::vector<int> at;
+      for (int j = 0; j < k; j++) at.push_back((j * x + k - 1) / k);
+      for (int j = 0; j < k; j++) groups->push_back((j + 1 < k ? at[j + 1] : x) - at[j]);
+    } else if (x % 3 == 0 && x >= 6) groups->assign(static_cast<size_t>(x / 3), 3);
+    else groups->assign(static_cast<size_t>(x), 1);
+    return true;
+  }
+  // The tier each group's start is on (generators.ts groupTiers): 0 the bar's, two or three groups flat under it, four or
+  // more halved by even(2, count), each half again.
+  static void groupTiers(int from, int to, int depth, std::vector<int>* tier) {
+    (*tier)[static_cast<size_t>(from)] = std::min((*tier)[static_cast<size_t>(from)], depth);
+    if (to - from <= 3) {
+      for (int i = from + 1; i < to; i++) (*tier)[static_cast<size_t>(i)] = std::min((*tier)[static_cast<size_t>(i)], depth + 1);
+      return;
+    }
+    const int cut = from + (to - from + 1) / 2;
+    groupTiers(from, cut, depth + 1, tier);
+    groupTiers(cut, to, depth + 1, tier);
+  }
+  // A meter's numbers, one a step (generators.ts meterTiers, numberOf): its tiers from the ends into five.
+  static void meterNumbers(int pulses, int unit, const std::vector<int>& groups, int sub, std::vector<int>* out) {
+    const double scale = unit >= 8 ? 1 : 8.0 / unit;
+    std::vector<double> eighths;
+    for (int g : groups) eighths.push_back(g * scale);
+    std::vector<int> tree(eighths.size(), 1 << 20);
+    groupTiers(0, static_cast<int>(eighths.size()), 0, &tree);
+    int deepest = 0;
+    for (int t : tree) deepest = std::max(deepest, t);
+    bool pairs = false;
+    for (double e : eighths) pairs = pairs || e >= 4;
+    const int inner = pairs ? deepest + 1 : -1;
+    const int eighth = (pairs ? inner : deepest) + 1, step = eighth + 1;
+    std::map<long, int> starts;
+    double at = 0;
+    for (size_t i = 0; i < eighths.size(); i++) {
+      starts[std::lround(at)] = tree[i];
+      if (inner >= 0 && eighths[i] >= 4)
+        for (double q = 2; q < eighths[i]; q += 2) starts[std::lround(at + q)] = inner;
+      at += eighths[i];
+    }
+    const double perEighth = unit >= 8 ? sub : static_cast<double>(sub) * unit / 8;
+    const int total = pulses * sub;
+    auto near = [](double x) { return std::fabs(x - std::round(x)) < 1e-9; };
+    for (int k = 0; k < total; k++) {
+      const double p = k / perEighth;
+      int t;
+      if (near(p)) {
+        auto it = starts.find(std::lround(p));
+        t = it == starts.end() ? eighth : it->second;
+      } else if (near(2 * p)) t = step;
+      else t = unit <= 4 && sub == 3 ? eighth : step;
+      out->push_back(t == 0 ? 0 : t == step ? 4 : t == eighth ? 3 : std::min(t, 2));
+    }
+  }
+  // A note value's length in wholes (meter.ts noteValue): 16n, 8n., 8t; 0 where it is none.
+  static double noteWhole(const std::string& v) {
+    size_t k = 0;
+    while (k < v.size() && v[k] >= '0' && v[k] <= '9') k++;
+    if (k == 0 || v[0] == '0') return 0;
+    const double n = std::atof(v.substr(0, k).c_str());
+    const std::string rest = v.substr(k);
+    return rest == "n." ? 3 / (2 * n) : rest == "t" ? 2 / (3 * n) : rest == "n" ? 1 / n : 0;
+  }
+
+  // meter(signature or levels[, step]) (generators.ts parseMeter, meterBraid): a bar as levels, one a step, its numbers
+  // its tiers from the ends: 0 the bar, 1 a beat, 2 a half's beat, 3 the eighth, 4 finer; the step a number of steps a
+  // pulse or a note value. Counted "in n" or left free is not read yet.
   void meter(Cell& c) {
     i_ += 2;
     const At* t = peek();
-    if (!t || t->t->kind != Token::Text || !isMark(peek(1), ")")) { fail("meter(…) with levels written out, \"*.+.\", is read; another is not yet"); return; }
+    if (!t || t->t->kind != Token::Text) { fail("meter(…): a signature or levels written there; one left free is not read yet"); return; }
     std::string sig = t->spelled;
     if (sig.size() >= 2 && sig.front() == '"') sig = sig.substr(1, sig.size() - 2);
-    i_ += 2;
+    i_++;
+    std::string stepText;
+    if (isMark(peek(), ",")) {
+      i_++;
+      const size_t from = i_;
+      while (i_ < end_ && !isMark(peek(), ")")) i_++;
+      if (i_ == from || i_ >= end_) { fail("meter(…, step): the steps a pulse, or its note value"); return; }
+      const int a = line_->tokens[from].col, z = line_->tokens[i_ - 1].col + static_cast<int>(line_->tokens[i_ - 1].spelled.size());
+      stepText = line_->text.substr(static_cast<size_t>(a), static_cast<size_t>(z - a));
+    }
+    if (!isMark(peek(), ")")) { fail("')' to close meter(…)"); return; }
+    i_++;
+    if (sig.find(" in ") != std::string::npos) { fail("meter(\"" + sig + "\"): a meter counted in n beats is not read yet"); return; }
+    bool written = !sig.empty();
+    for (char ch : sig) written = written && std::strchr("*+-:;.,", ch);
+    int pulses = 0, unit = 4;
+    std::vector<int> groups;
+    const bool grouped = !written && groupingOf(sig, &pulses, &unit, &groups);
+    if (!written && !grouped) { fail("meter(\"" + sig + "\"): a time signature, sizes or levels"); return; }
+    int sub = 1;
+    double stepWhole = 0;
+    if (!stepText.empty()) {
+      const double w = noteWhole(stepText);
+      if (w > 0) {
+        if (grouped) {
+          const double per = 1.0 / unit / w;
+          if (!(std::fabs(per - std::round(per)) < 1e-9 && std::round(per) >= 1 && std::round(per) <= 8)) { fail("meter(\"" + sig + "\", " + stepText + "): the step divides the pulse into 1 to 8 steps"); return; }
+          sub = static_cast<int>(std::round(per));
+        } else stepWhole = w;
+      } else sub = std::max(1, std::min(8, std::atoi(stepText.c_str()) > 0 ? std::atoi(stepText.c_str()) : 1));
+    }
+    std::vector<int> numbers;
+    if (written) {
+      for (char ch : sig) numbers.push_back(ch == '*' ? 0 : ch == '+' ? 1 : (ch == '-' || ch == ':' || ch == ';') ? 2 : ch == '.' ? 3 : 4);
+    } else meterNumbers(pulses, unit, groups, sub, &numbers);
     int beats = 0;
-    for (size_t k = 0; k < sig.size(); k++) {
-      const char ch = sig[k];
-      int n;
-      switch (ch) {
-        case '*': n = 0; break;
-        case '+': n = 1; break;
-        case '-': case ':': case ';': n = 2; break;
-        case '.': n = 3; break;
-        case ',': n = 4; break;
-        default: fail("meter(\"" + sig + "\"): a signature or sizes are not read yet, only levels (* + - : ; . ,)"); return;
-      }
-      if (k == 0 || (ch != '.' && ch != ',')) beats++;
+    std::vector<int> writtenBeats;
+    for (size_t k = 0; k < sig.size() && written; k++)
+      if (k == 0 || (sig[k] != '.' && sig[k] != ',')) writtenBeats.push_back(static_cast<int>(k));
+    for (size_t k = 0; k < writtenBeats.size(); k++) writtenBeats[k] = (k + 1 < writtenBeats.size() ? writtenBeats[k + 1] : static_cast<int>(sig.size())) - writtenBeats[k];
+    if (grouped) {
+      c.hasSignature = true, c.sigPulses = pulses, c.sigUnit = unit, c.sigBeats = groups;
+    } else if (stepWhole > 0) {
+      c.hasSignature = true, c.sigPulses = static_cast<int>(sig.size()), c.sigUnit = 1 / stepWhole, c.sigBeats = writtenBeats;
+    }
+    beats = static_cast<int>(c.hasSignature ? c.sigBeats.size() : writtenBeats.size());
+    for (int n : numbers) {
       Atom at;
       at.value = n;
       c.braid.push_back(at);
     }
-    if (sig.empty()) { fail("meter(\"\"): its levels, one a step"); return; }
     c.blank = false;
-    c.perBeat = static_cast<double>(sig.size()) / std::max(1, beats);
+    c.perBeat = static_cast<double>(numbers.size()) / std::max(1, beats);
   }
 
   // spell(text, &table, names) (generators.ts parseSpell): spelled here where its text and names are written, else
