@@ -249,6 +249,7 @@ class Score {
     }
     if (!next->planner.lay(next->cells)) return error_ = next->planner.error(), false;
     waiting_ = std::move(next);
+    into_ = into;
     swapAt_ = std::max(next_, static_cast<long>(std::ceil(at * rate_ / WINDOW - 1e-9)));
     return true;
   }
@@ -311,6 +312,8 @@ class Score {
   // Notes laid so far; notes dropped (a voice not played, more moving parameters than a cue holds).
   size_t laid() const { return laid_; }
   size_t dropped() const { return dropped_; }
+  // The first form a window met that the planner doesn't lay (its notes there left out); empty where none.
+  const std::string& unlaid() const { return piece_ ? piece_->planner.unlaid() : error_; }
   // The first frame no window covers yet.
   long ahead() const { return next_ * WINDOW; }
   const std::string& error() const { return error_; }
@@ -407,6 +410,8 @@ class Score {
       go.at = T;
       pending_.push_back(go);
     }
+    // (the keys' harmony struck anew there: a figure over it starts again, #1222)
+    waiting_->planner.strike(into_, T);
     piece_ = std::move(waiting_);
   }
 
@@ -417,6 +422,7 @@ class Score {
   std::vector<Cell> base_;                  // the piece as begun: what a hold writes the keys into
   std::unique_ptr<Piece> piece_, waiting_;  // (each its cells beside the planner that points into them)
   long swapAt_ = 0;
+  std::string into_;  // the cell the waiting piece holds its keys into
   double rate_ = 48000;
   long next_ = 0;  // the next window to lay
   std::vector<Cue> pending_;

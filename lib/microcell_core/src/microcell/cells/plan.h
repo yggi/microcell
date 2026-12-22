@@ -113,9 +113,13 @@ class Planner {
   // Lays `cells` (a parsed core). False and `error()` where it holds a form this planner doesn't read.
   // What a laid window met that the planner doesn't lay yet (its notes left out), or empty.
   const std::string& unlaid() const { return unlaid_; }
+  // A harmony struck anew at `at` (seconds), where a host's load holds new keys into it (Plan.struck, #1222): a figure
+  // over it counts its steps from there.
+  void strike(const std::string& table, double at) { struckAt_[table] = at; }
 
   bool lay(const std::vector<Cell>& cells) {
     cells_.clear();
+    struckAt_.clear();
     unlaid_.clear();
     derived_.clear();
     clocks_.clear();
@@ -1733,6 +1737,18 @@ class Planner {
     const Line* lp = lineOf(t);
     if (!ck || !lp || lp->length <= 0) return *why = "&" + t.name + " as a table: its clock is not read yet", false;
     const Line& l = *lp;
+    const auto since = struckAt_.find(t.name);
+    // (a stepless harmony of one step, the keys held: in force throughout, struck where it was loaded, #1222)
+    if (!t.hasStep && !held_.count(t.name) && l.steps.size() >= 1) {
+      bool one = true;
+      for (const Step& x : l.steps) one = one && std::fabs(x.at - l.steps[0].at) < TIME_SLACK;
+      if (one) {
+        for (const Step& x : l.steps)
+          if (!x.rest) out->push_back(x);
+        *struck = since == struckAt_.end() ? 0 : since->second;
+        return true;
+      }
+    }
     double s;
     if (!stepAt(*ck, at, &s)) return true;
     const double lap = std::floor(s / l.length + TIME_SLACK), local = s - lap * l.length;
@@ -1751,6 +1767,8 @@ class Planner {
     // (when it was struck, where its clock is one stretch: what a figure counts from; NaN elsewhere)
     *struck = NAN;
     if (ck->size() == 1) *struck = (*ck)[0].t0 + (std::max(0.0, best) - (*ck)[0].s0) / (*ck)[0].rate;
+    // (a harmony struck anew at a load: none of its steps before then counts, series.ts figureIndex, #1222)
+    if (since != struckAt_.end() && !std::isnan(*struck)) *struck = std::max(*struck, since->second);
     return true;
   }
   // Does a braid of stacks rest at `at` (helix.ts restsAt)?
@@ -1852,7 +1870,7 @@ class Planner {
       double sum = 0;
       for (double x : t.scanSteps) units.push_back(sum), sum += x;
       period = sum;
-    } else if (!t.blank && (!t.hasStep || !stacks(t))) {
+    } else if (!t.blank && !stacks(t)) {
       for (const Atom& a : t.braid) {
         if (a.kind != Atom::Note || a.repeat != 1 || a.elongate != 1) return *why = "&" + t.name + " as a table: only numbers are read yet", false;
         units.push_back(a.value + a.alter);
@@ -2144,7 +2162,7 @@ class Planner {
         } else {
           double semis;
           std::string why;
-          if (!semitones(*t.line, s, at, &semis, &why)) return;
+          if (!semitones(*t.line, s, at, &semis, &why)) return void(why.empty() || unlaid(why));
           n.value = s.value;
           // (a pitch sum: its numbers, and its held terms where the note starts; where they move under it, bends)
           // (summed as realize.ts sums them: the line's pitch and the numbers, then the held terms from 0)
@@ -2534,7 +2552,8 @@ class Planner {
   std::map<std::string, const Cell*> cells_;
   mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
-  std::set<std::string> held_;  // the stepless lines another steps by: the keys held (clocks.ts, #1234)
+  std::set<std::string> held_;
+  std::map<std::string, double> struckAt_;  // (strike)  // the stepless lines another steps by: the keys held (clocks.ts, #1234)
   mutable std::string unlaid_;  // the first form a window met that the planner doesn't lay: unlaid()
   mutable std::map<const Cell*, std::pair<bool, Line>> lines_;
   std::vector<Track> tracks_;

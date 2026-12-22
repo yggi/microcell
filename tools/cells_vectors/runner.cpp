@@ -867,6 +867,7 @@ bool held(const std::string& id, const std::string& json, const std::vector<mc::
     uint16_t voice;
     double freq, level;
     bool open;
+    double over = INFINITY;  // where a load let it go
   };
   std::vector<Onset> got;
   const std::vector<std::string> changes = elements(value(h, "timeline"));
@@ -890,22 +891,26 @@ bool held(const std::string& id, const std::string& json, const std::vector<mc::
       if (c.isRelease) {
         for (Onset& o : got)
           if (o.open && o.voice == c.voice && std::fabs(1200 * std::log2(o.freq / c.freq)) < 1) {
-            o.end = std::min(o.end, c.at), o.open = false;
+            o.over = c.at, o.open = false;
             break;
           }
         continue;
       }
-      got.push_back({c.at, c.at + c.dur, c.voice, c.freq, c.level, c.lasting});
+      // (its end as the renderer gates it: render.ts, a note's length articulated, a drone's held)
+      const double gate = c.held ? c.dur : std::max(0.02, c.dur * mc::cells::render::ARTICULATION);
+      got.push_back({c.at, c.at + gate, c.voice, c.freq, c.level, c.lasting});
     }
   }
   // (the vector's own notes, its last field: a chord's notes in its tree come before them)
   const size_t at = json.rfind("\"notes\":");
   std::vector<std::string> want = elements(at == std::string::npos ? "" : value(json.substr(at), "notes")), mine;
+  if (!score.unlaid().empty()) return refuse(score.unlaid());
   for (const Onset& o : got) {
     if (o.at * rate >= total - 1e-6) continue;  // (struck after the vector's last frame)
     const std::string voice = o.voice < score.voices().size() ? score.voices()[o.voice] : "";
+    const double end = o.end > seconds ? std::min(o.end, o.over) : o.end;
     // (a note's end as the vector has it: past its seconds, where a load let it go, else where it ends)
-    mine.push_back("{\"at\":" + num(o.at) + ",\"end\":" + num(o.end) + ",\"voice\":" + quote(voice) + ",\"freq\":" + num(o.freq) + ",\"level\":" + num(o.level) + "}");
+    mine.push_back("{\"at\":" + num(o.at) + ",\"end\":" + num(end) + ",\"voice\":" + quote(voice) + ",\"freq\":" + num(o.freq) + ",\"level\":" + num(o.level) + "}");
   }
   for (auto& w : want) w = canon(w);
   for (auto& m : mine) m = canon(m);
