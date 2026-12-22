@@ -766,7 +766,23 @@ class Parser {
         }
         if (among(key, {"sync", "harm", "bite", "mood"})) {
           double v;
-          if (!number(&v)) { fail(key + "= a moving axis is profile 2"); return; }
+          // (an axis left to the performer, free(.3, 0..1); moved round it by cells, `± free(.35, 0..0.5) * &walk`: the
+          // range its reach either side, read where it is used, styles.ts)
+          const size_t had = c.frees.size();
+          if (!freeNumber("param", key, false, true, &v) && !number(&v)) { if (ok()) fail(key + "= a number or free(…)"); return; }
+          if (!ok()) return;
+          if (isMark(peek(), "±")) {
+            if (c.frees.size() > had) c.frees.back().played = false;
+            i_++;
+            double r;
+            if (!freeNumber("param", key + " reach", false, false, &r) && !number(&r)) { if (ok()) fail(key + "=… ± a reach"); return; }
+            ParamCell pc;
+            pc.hasRange = true, pc.lo = v - r, pc.hi = v + r;
+            factors(pc);
+            if (!ok() || pc.factors.empty()) { if (ok()) fail(key + "=… ± reach * &cell: moved by cells"); return; }
+            c.paramCells.emplace_back(key, pc);
+            v = pc.lo;
+          }
           axes.emplace_back(key, v);
           continue;
         }
@@ -1020,6 +1036,16 @@ class Parser {
     }
     if (key == "seed") {
       double v;
+      if (peek() && peek()->t->kind == Token::Name) {
+        // (a seed read from a cell, decision 105: its constant where the piece is built, 0 as it is written)
+        Cell::Hole h;
+        h.from = peek()->col, h.to = peek()->col + static_cast<int>(peek()->spelled.size());
+        if (!ref(&h.ref) || !h.ref.slot.empty() || h.ref.moved()) { if (ok()) fail("seed=&n: a cell's name alone"); return; }
+        h.form = "seed=n", h.placeholder = 0;
+        c.holes.push_back(h);
+        c.hasSeed = true, c.seed = 0;
+        return;
+      }
       if (!freeNumber("param", "seed", true, false, &v) && !number(&v)) { if (ok()) fail("seed= takes a whole number"); return; }
       c.hasSeed = true;
       c.seed = static_cast<long>(v);

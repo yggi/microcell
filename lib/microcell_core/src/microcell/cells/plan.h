@@ -173,6 +173,14 @@ class Planner {
       if (c.holes.empty() && !lg) continue;
       for (const Cell::Hole& h : c.holes) {
         double v;
+        if (h.form == "seed=n") {
+          // (a seed: the constant the cell is where the piece is built, valuesum.ts constantOf; a whole number)
+          if (!constantOf(h.ref.name, &v, 0) || v != std::floor(v)) return fail("&" + c.name + ": seed=&" + h.ref.name + ", a cell that is no constant whole number");
+          auto d = std::make_unique<Cell>(*cells_[c.name]);
+          d->seed = static_cast<long>(v);
+          cells_[c.name] = derived_.emplace("seed:" + c.name, std::move(d)).first->second.get();
+          continue;
+        }
         if (!constantLine(h.ref.name, &v) || v != h.placeholder)
           return fail("&" + c.name + ": " + h.form.substr(0, h.form.find(' ')) + " read from &" + h.ref.name + ", which moves, is not laid yet");
       }
@@ -1330,6 +1338,28 @@ class Planner {
   }
 
   // A cell that holds one value throughout (valuesum.ts constantOf, or a line of one value, rests none): that value.
+  // A cell's value where the piece is built (valuesum.ts constantOf, decision 105): the one number it is, or a sum of
+  // numbers and such cells, `[&o * 8 + 1]`.
+  bool constantOf(const std::string& name, double* v, int depth) const {
+    const Cell* c = find(name);
+    if (!c || depth > 8 || c->hasStep) return false;
+    if (numberCell(*c)) return *v = c->braid[0].value, true;
+    if (!isMix(*c) || c->braid[0].terms.size() != 1) return false;
+    return constantExpr(c->braid[0].terms[0], v, depth + 1);
+  }
+  bool constantExpr(const Expr& e, double* v, int depth) const {
+    if (e.kind == Expr::Num) return *v = e.value, true;
+    if (e.kind == Expr::Cellref) return !e.ref.moved() && e.ref.slot.empty() && !e.hasLevel && constantOf(e.ref.name, v, depth);
+    if (e.kind != Expr::Prod && e.kind != Expr::Sum) return false;
+    double total = e.kind == Expr::Prod ? 1 : 0;
+    for (size_t i = 0; i < e.items.size(); i++) {
+      double x;
+      if (!constantExpr(e.items[i], &x, depth)) return false;
+      if (e.kind == Expr::Prod) total *= x;
+      else total += (i < e.signs.size() ? e.signs[i] : 1) * x;
+    }
+    return *v = total, true;
+  }
   bool constantLine(const std::string& name, double* v) const {
     const Cell* c = find(name);
     if (!c || c->blank) return false;
@@ -3100,7 +3130,11 @@ class Planner {
             n.gains[1] *= std::min(1.0, 2 * p);
             continue;
           }
-          if (!sentParam(key) && !moved(key, pc, n)) return;
+          if (!sentParam(key) && !moved(key, pc, n)) {
+            // (never dropped unsaid: a note whose parameter can't be read refuses the piece)
+            unlaid("&" + voice->name + ": " + key + "= moved this way is not read yet");
+            return;
+          }
         }
         out.push_back(n);
       }
@@ -3121,9 +3155,12 @@ class Planner {
       for (const Ref& r : pc.factors) {
         const Cell* f = styled(find(r.name));
         double y;
-        if (f && f->hasStyleRange) return unlaid("&" + e.name + ": " + key + "= moved by a range of styles is not read yet");
-        if (f && f->map == "style" && !r.moved()) {
-          if (!axisOf(*f, r.slot, &y)) return unlaid("&" + r.name + "[" + r.slot + "] is no axis of a style");
+        const Cell* w = find(r.name);
+        if (w && (w->hasStyleRange || (f && f->map == "style")) && !r.moved()) {
+          // (a style's axis where the note begins: as written, moved round it, or between two styles)
+          std::vector<Pt> pts;
+          if (!factorSeries(*w, r.slot, at, at + 1e-6, &pts) || pts.empty()) return unlaid("&" + r.name + "[" + r.slot + "]: an axis of a style not read here yet");
+          y = valueThen(pts, at);
         } else if (!f || r.moved() || !r.slot.empty() || !valueAt(*f, at, &y)) return unlaid("&" + e.name + ": " + key + "= moved by &" + r.name + " is not read yet");
         x *= y;
       }
@@ -3324,7 +3361,60 @@ class Planner {
       for (Pt& p : *out) p.v = std::max(0.0, va + (vb - va) * p.v);
       return true;
     }
+    if (slot.empty() && isMix(written) && written.braid[0].terms.size() == 1 && written.braid[0].terms[0].kind == Expr::Sum) {
+      // (a sum of values, decision 079: its terms' levels by their weights and its constant, at each change of any
+      // term, held to 0…1, series.ts levelSeries; a term a line times a number, or a number)
+      const Expr& sum = written.braid[0].terms[0];
+      double constant = 0;
+      std::vector<std::pair<double, std::vector<Pt>>> parts;
+      for (size_t i = 0; i < sum.items.size(); i++) {
+        const Expr& x = sum.items[i];
+        const double sign = i < sum.signs.size() ? sum.signs[i] : 1;
+        if (x.kind == Expr::Num) { constant += sign * x.value; continue; }
+        const Expr* ref = x.kind == Expr::Cellref ? &x : nullptr;
+        double w = sign;
+        if (x.kind == Expr::Prod) {
+          for (const Expr& f : x.items) {
+            if (f.kind == Expr::Num) w *= f.value;
+            else if (f.kind == Expr::Cellref && !ref) ref = &f;
+            else return false;
+          }
+        }
+        if (!ref || ref->ref.moved() || !ref->ref.slot.empty() || ref->hasLevel) return false;
+        const Cell* t = find(ref->ref.name);
+        if (!t || isMix(*t)) return false;
+        parts.emplace_back(w, std::vector<Pt>{});
+        if (!factorSeries(*t, "", from, to, &parts.back().second) || parts.back().second.empty()) return false;
+        // (a term read signed: one below 0 isn't laid yet)
+        for (const Pt& q : parts.back().second)
+          if (q.v < 0) return false;
+      }
+      std::vector<double> times;
+      for (const auto& [w, ps] : parts)
+        for (const Pt& q : ps) times.push_back(q.at);
+      std::sort(times.begin(), times.end());
+      times.erase(std::unique(times.begin(), times.end(), [](double a, double b) { return std::fabs(a - b) < SERIES_EPS; }), times.end());
+      if (times.empty()) times.push_back(from);
+      for (double at : times) {
+        double level = constant;
+        bool ramp = false;
+        for (const auto& [w, ps] : parts) {
+          level += w * valueThen(ps, at);
+          for (const Pt& q : ps) ramp = ramp || (q.ramp && std::fabs(q.at - at) < SERIES_EPS);
+        }
+        out->push_back({at, std::min(1.0, std::max(0.0, level)), ramp});
+      }
+      return true;
+    }
     const Cell& c = *styled(&written);
+    if (c.map == "style" && c.paramCell(slot)) {
+      // (an axis moved round its value by cells, `bite=.55 ± .35 * &walk`: its range across the cell's levels)
+      const ParamCell& pc = *c.paramCell(slot);
+      const Cell* k = pc.factors.size() == 1 ? find(pc.factors[0].name) : nullptr;
+      if (!k || !pc.hasRange || !pc.to.empty() || pc.factors[0].moved() || !pc.factors[0].slot.empty() || !factorSeries(*k, "", from, to, out)) return false;
+      for (Pt& p : *out) p.v = std::max(0.0, pc.lo + (pc.hi - pc.lo) * p.v);
+      return true;
+    }
     if (c.map == "style") {
       double v;
       if (!axisOf(c, slot, &v)) return false;
