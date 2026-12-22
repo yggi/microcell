@@ -158,6 +158,82 @@ class Planner {
       spelled(sp, &d->braid);
       cells_[c.name] = derived_.emplace("spelled:" + c.name, std::move(d)).first->second.get();
     }
+    // (an amount a line reads from a cell at each step, a ratchet's `x*&r`, `chance=&p` (decision 143), its legato=&d:
+    // read where the cell holds one value throughout, the place's placeholder for a hole; one that moves, not yet)
+    for (const Cell& c : cells) {
+      const ParamCell* lg = c.paramCell("legato");
+      if (c.holes.empty() && !lg) continue;
+      for (const Cell::Hole& h : c.holes) {
+        double v;
+        if (!constantLine(h.ref.name, &v) || v != h.placeholder)
+          return fail("&" + c.name + ": " + h.form.substr(0, h.form.find(' ')) + " read from &" + h.ref.name + ", which moves, is not laid yet");
+      }
+      if (!lg) continue;
+      double v;
+      if (lg->hasRange || !lg->to.empty() || lg->factors.size() != 1 || !constantLine(lg->factors[0].name, &v))
+        return fail("&" + c.name + ": legato= moved by a line is not laid yet");
+      auto d = std::make_unique<Cell>(*cells_[c.name]);
+      for (size_t k = 0; k < d->paramCells.size(); k++)
+        if (d->paramCells[k].first == "legato") { d->paramCells.erase(d->paramCells.begin() + static_cast<long>(k)); break; }
+      d->hasLegato = true, d->legato = v;
+      cells_[c.name] = derived_.emplace("legato:" + c.name, std::move(d)).first->second.get();
+    }
+    // (a generator whose numbers are read from cells, filled as the piece is built, declare.ts meters: a cell of one
+    // number, or one stepped each time the line comes round, the call filled with its entry each lap and the line the
+    // alternation of the laps, <[lap 0] [lap 1] …>@n, over the least common multiple of the moving cells' lengths)
+    for (const Cell& c : cells) {
+      if (!c.hasDeferred) continue;
+      const Cell::Deferred& d = c.deferredCall;
+      std::vector<std::vector<int>> values(d.reads.size());
+      long laps = 1;
+      for (size_t k = 0; k < d.reads.size(); k++) {
+        const Cell* r = find(d.reads[k].ref.name);
+        if (!r) return fail("&" + d.reads[k].ref.name + " is no cell of this piece");
+        double v;
+        if (!r->hasStep) {
+          if (!constantLine(r->name, &v)) return fail("&" + r->name + " is read as euclid(…)'s number: a cell that is one number");
+          values[k].push_back(static_cast<int>(std::floor(v + .5)));
+          continue;
+        }
+        const mc::cells::Step& st = r->step;
+        if (st.kind != mc::cells::Step::Driven || !st.cycle || st.driver.name != c.name || st.ratio != 1 || st.restart)
+          return fail("&" + r->name + " moves euclid(…)'s argument: it moves at the line's lap (step=cycle(&" + c.name + "))");
+        for (const Atom& a : r->braid) {
+          if (a.kind != Atom::Note || a.pitched || a.alter || a.subdivide != 1 || a.chancy) return fail("&" + r->name + " moves euclid(…)'s argument at its lap: each entry one number");
+          for (int i = 0; i < std::max(1, a.repeat) * a.elongate; i++) values[k].push_back(static_cast<int>(std::floor(a.value + .5)));
+        }
+        if (values[k].empty()) return fail("&" + r->name + " moves euclid(…)'s argument and holds no value");
+        if (values[k].size() > 1) laps = laps / swing::gcd(laps, static_cast<long>(values[k].size())) * static_cast<long>(values[k].size());
+      }
+      auto arg = [&](size_t i, long lap) { const int a = d.args[i]; return a >= 0 ? a : values[static_cast<size_t>(-1 - a)][static_cast<size_t>(lap) % values[static_cast<size_t>(-1 - a)].size()]; };
+      std::vector<std::vector<Atom>> braids;
+      for (long lap = 0; lap < laps; lap++) {
+        const int k = arg(0, lap), n = arg(1, lap), r = d.args.size() > 2 ? arg(2, lap) : 0;
+        if (!(n >= 1 && k >= 0 && k <= n)) return fail("&" + c.name + ": " + d.call + ", filled: 0 ≤ k ≤ n");
+        if (!braids.empty() && static_cast<int>(braids[0].size()) != n) return fail("&" + c.name + ": euclid(…)'s n can't move at its lap: a lap is its length");
+        braids.emplace_back();
+        Parser::euclid(k, n, r, &braids.back());
+      }
+      auto e = std::make_unique<Cell>(*cells_[c.name]);
+      e->hasDeferred = false;
+      e->braid.clear();
+      if (laps == 1) e->braid = braids[0];
+      else {
+        Atom alt;
+        alt.kind = Atom::Seq;
+        alt.alt = true;
+        alt.elongate = static_cast<int>(braids[0].size());
+        alt.layers.emplace_back();
+        for (auto& b : braids) {
+          Atom lap;
+          lap.kind = Atom::Seq;
+          lap.layers.push_back(b);
+          alt.layers[0].push_back(lap);
+        }
+        e->braid.push_back(alt);
+      }
+      cells_[c.name] = derived_.emplace("filled:" + c.name, std::move(e)).first->second.get();
+    }
     // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
     static const char* UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "glide", "velocity", "chance", "spread", "body", "restart"};
     for (const Cell& c : cells) {
@@ -168,6 +244,7 @@ class Planner {
         if (std::string(k) == "restart" && c.hasOver && !c.paramCell(k)) continue;
         // (a meter's swing, and a cell of swing= alone that a meter's names: read where its taps are laid, swungTap)
         if (std::string(k) == "swing" && (c.perBeat > 0 || (c.blank && !c.swing.empty()))) continue;
+        if (std::string(k) == "legato" && cells_[c.name]->hasLegato && !cells_[c.name]->paramCell(k)) continue;
         if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + k + "= is not laid by the planner yet");
       }
       // (a voice's parameter moved by lines: an envelope, or its points under each note; what MIDI sends of a voice isn't
@@ -205,7 +282,10 @@ class Planner {
       if (!flatten(*t.line, l, 1, 0, true)) return fail("&" + t.line->name + ": a step it holds is not read yet");
       for (const Step& x : l.steps)
         if (x.sum) return fail("&" + t.line->name + ": a line of value sums played as notes is not read yet");
-      if (l.drawn && !t.line->hasSeed)
+      // (a step that drops by chance 0 draws nothing: it always sounds, whatever its key)
+      bool draws = false;
+      for (const Step& x : l.steps) draws = draws || x.chance > 0 || !x.options.empty();
+      if (l.drawn && draws && !t.line->hasSeed)
         return fail("&" + t.line->name + ": steps left to chance in a cell of no seed= (drawn on its draw key) are not laid yet");
       for (const Cell* lc : t.levels) {
         double v;
@@ -439,6 +519,32 @@ class Planner {
         if (digit == "beat") c->braid.push_back(note(static_cast<double>(b)));
         else
           for (int k = 0; k < widths[b]; k++) c->braid.push_back(note(k));
+    } else if (digit == "hit") {
+      // (which hit of its lap, held until the next: digits.ts countedTokens; a generator moving at its lap counts each)
+      if (!base.hasStep || base.blank) return nullptr;
+      c->step = base.step;
+      std::function<bool(const std::vector<Atom>&, std::vector<Atom>*)> count = [&](const std::vector<Atom>& in, std::vector<Atom>* out) {
+        int hits = 0;
+        for (const Atom& a : in) {
+          if (a.kind != Atom::Note && a.kind != Atom::Rest) return false;
+          for (int r = 0; r < std::max(1, a.repeat); r++) {
+            Atom n = note(a.kind == Atom::Note ? hits++ : std::max(0, hits - 1), a.elongate, a.subdivide);
+            out->push_back(n);
+          }
+        }
+        return true;
+      };
+      const std::vector<Atom>& b = base.braid;
+      if (b.size() == 1 && b[0].kind == Atom::Seq && b[0].alt && b[0].layers.size() == 1) {
+        Atom alt = b[0];
+        for (Atom& lap : alt.layers[0]) {
+          if (lap.kind != Atom::Seq || lap.alt || lap.layers.size() != 1) return nullptr;
+          std::vector<Atom> got;
+          if (!count(lap.layers[0], &got)) return nullptr;
+          lap.layers[0] = got;
+        }
+        c->braid.push_back(alt);
+      } else if (!count(b, &c->braid)) return nullptr;
     } else if (digit == "step") {
       if (!base.hasStep || base.blank) return nullptr;
       c->step = base.step;
@@ -1120,6 +1226,18 @@ class Planner {
     return it->second.first;
   }
 
+  // A cell that holds one value throughout (valuesum.ts constantOf, or a line of one value, rests none): that value.
+  bool constantLine(const std::string& name, double* v) const {
+    const Cell* c = find(name);
+    if (!c || c->blank) return false;
+    Line l;
+    if (!flatten(*c, l, 1, 0) || l.steps.empty()) return false;
+    for (const Step& x : l.steps)
+      if (x.rest || x.voice || x.sum || x.value + x.alter != l.steps[0].value + l.steps[0].alter) return false;
+    *v = l.steps[0].value + l.steps[0].alter;
+    return true;
+  }
+
   // ---- swing (meter.ts, clocking.ts: cells #18, decisions 040, 071)
 
   // The meter's swing as its bar reads it: its pulses, beats and the levels that lean (signatureOfLevels' note value of a
@@ -1355,7 +1473,7 @@ class Planner {
           const double lap = d->blank ? 1 : flatLength(*d);
           if (!(lap > 0)) return false;
           under = times(under, 1 / lap);
-        } else if (!d->blank && d->perBeat == 0 && !held_.count(d->name)) return false;  // driven by a line's steps: not read yet
+        } else if (!d->blank && d->perBeat == 0 && !held_.count(d->name) && !d->hasStep) return false;  // (driven by a line: its clock's steps, clocks.ts timeOf)
       }
       *out = times(under, s.ratio);
       // (its rate to the root as clocks.ts works it out: the driver's, times its chain and its laps, over the driver's lap)
@@ -1725,7 +1843,8 @@ class Planner {
       for (int r = 0; r < a->repeat; r++) {
         const size_t before = l.steps.size();
         if (a->kind == Atom::Cellref) {
-          const Cell* c = find(a->ref.name);
+          // (a digit spliced, `&e.hit`: the cell that counts it, its steps the line's)
+          const Cell* c = a->ref.digit.empty() ? find(a->ref.name) : find(a->ref);
           if (!c) return false;
           const double lv = level * (a->hasLevel ? a->level : 1);
           if (isVoice(*c)) {
@@ -1868,15 +1987,17 @@ class Planner {
     const SwungTap* bent = swungTap(c);
     if (bent && !bent->bent) bent = nullptr;
     const Clock* ck = bent ? nullptr : clockOf(c);
-    const Line* lp = lineOf(c);
-    if ((!bent && !ck) || !lp || lp->length <= 0) return false;
+    const Line* lp = lineOf(c, true);
+    if ((!bent && !ck) || !lp || lp->length <= 0 || lp->drawn) return false;
     const Line& l = *lp;
     double s;
     if (bent) s = bentStepAt(*bent, std::max(0.0, t));
     else if (!stepAt(*ck, t, &s)) return true;
-    s -= std::floor(s / l.length + TIME_SLACK) * l.length;
+    // (a step of one lap in so many, `<a b>`: the lap's own)
+    const long lap = static_cast<long>(std::floor(s / l.length + TIME_SLACK));
+    s -= static_cast<double>(lap) * l.length;
     for (const Step& x : l.steps)
-      if (!x.rest && x.at <= s + TIME_SLACK && s < x.at + x.len - TIME_SLACK) out->push_back(x);
+      if (!x.rest && (x.of <= 1 || ((lap % x.of) + x.of) % x.of == x.is) && x.at <= s + TIME_SLACK && s < x.at + x.len - TIME_SLACK) out->push_back(x);
     return true;
   }
 
@@ -2213,6 +2334,21 @@ class Planner {
     if (!stepsAt(c, t, &st)) return false;
     if (!st.empty() && st[0].sum) return exprAt(*st[0].sum, t, v, depth + 1);
     *v = st.empty() ? 0 : st[0].value + st[0].alter;
+    // (a level over a table of levels, `map=amp over=&accents`: the entry its number picks, held at the table's edges,
+    // not turned: series.ts throughTable)
+    if (c.map == "amp" && c.hasOver && !st.empty()) {
+      const Cell* table = find(c.over.name);
+      Line l;
+      if (!table || table->hasOver || table->hasStep || !flatten(*table, l, 1, 0)) return false;
+      std::vector<double> entries;
+      for (const Step& x : l.steps) {
+        if (x.rest || x.voice || x.sum) return false;
+        entries.push_back(x.value + x.alter);
+      }
+      if (entries.empty()) return false;
+      const long n = static_cast<long>(entries.size()), i = static_cast<long>(std::floor(*v + .5));
+      *v = entries[static_cast<size_t>(std::min(n - 1, std::max(0L, i)))];
+    }
     return true;
   }
 

@@ -237,6 +237,37 @@ struct Cell {
   std::string map;  // "" none, "adsr", "style", "lin", "amp", "sample", …
   bool hasSeed = false;
   long seed = 0;
+  // A cell read where a number stands, as the piece is built (decisions 105, 107, 143): where its name is in the line,
+  // the cell, and the form of the place; the place holds its placeholder (a ratchet's 1, a chance's 0) meanwhile.
+  struct Hole {
+    int from = 0, to = 0;
+    Ref ref;
+    std::string form;
+    double placeholder = 0;
+  };
+  std::vector<Hole> holes;
+  // A noise's n values from the seed (generators.ts parseNoise, decision 109): white(n), pink(n), brown(n, step), each
+  // with a range and brown with its start; its values laid into the braid once the cell is read (noiseValues)
+  std::string noise;
+  int noiseN = 0;
+  bool noiseHasStep = false, noiseHasRange = false, noiseHasFrom = false;
+  double noiseStep = .06, noiseLo = -1, noiseHi = 1, noiseFrom = 0;
+  // A generator whose numbers are read from cells as the piece is built (declare.ts meters, decision 143): its call as
+  // written, where it stands, and each cell read in it; euclid(k, n, r)'s arguments, a cell's or a number
+  struct Read {
+    Ref ref;
+    int from = 0, to = 0;
+  };
+  struct Deferred {
+    std::string generator, call;
+    int col = 0, len = 0;
+    std::vector<Read> reads;
+    std::vector<int> args;  // (a number, or -1 - i for the i-th read)
+  };
+  bool hasDeferred = false;
+  Deferred deferredCall;
+  int builtLine = 0;  // where it has holes: its line's number and text, as written (cells' `built`)
+  std::string builtText;
   bool hasChance = false;  // chance=: what a bare `x?` drops by (cells: else .5)
   double chance = 0.5;
   std::vector<std::pair<std::string, Value>> params;
@@ -308,6 +339,8 @@ inline void spelled(const Spell& s, std::vector<Atom>* out) {
 
 class Parser {
  public:
+  // euclid(k, n, r)'s steps, for a call the planner fills (declare.ts meters)
+  static void euclid(int k, int n, int r, std::vector<Atom>* out) { euclidSteps(k, n, r, out); }
   // Parses every line of `b` into `cells` (each line's cell, then its unnamed cells). False and `error()` where a line
   // holds a form this parser doesn't read.
   bool parse(const bytecode::Bytecode& b) {
@@ -656,6 +689,7 @@ class Parser {
     i_++;
     bodyOf(c);
     if (!ok()) return;
+    if (!c.holes.empty() || c.hasDeferred) c.builtLine = l.number, c.builtText = l.text;
     cells.push_back(c);
     for (const Cell& x : lambdas_) cells.push_back(x);
   }
@@ -683,6 +717,12 @@ class Parser {
       ~Frees() { f = was; }
     } frees{frees_, frees_};
     frees_ = &c.frees;
+    struct Current {
+      Cell*& c;
+      Cell* was;
+      ~Current() { c = was; }
+    } current{cell_, cell_};
+    cell_ = &c;
     while (ok() && !done()) {
       const At* a = peek();
       std::string key;
@@ -746,6 +786,13 @@ class Parser {
       else if (k == "note" && v.isNumber) { c.drumNote = static_cast<int>(v.number); c.params.erase(c.params.begin() + p); }
       else p++;
     }
+    // (a noise's values, on the cell's seed: generators.ts noiseValues)
+    if (!c.noise.empty())
+      for (double v : noiseValues(c.noise, c.noiseN, c.hasSeed ? c.seed : 0, c.noiseStep, c.noiseHasRange, c.noiseLo, c.noiseHi, c.noiseHasFrom, c.noiseFrom)) {
+        Atom at;
+        at.value = v;
+        c.braid.push_back(at);
+      }
     if (ramp) {
       if (!c.map.empty() && c.map != "amp") { fail("ramp with map=" + c.map); return; }
       c.map = "lin";
@@ -859,6 +906,8 @@ class Parser {
     }
     if (key == "legato") {
       double v;
+      // (a line's legato moved by a cell, legato=&d: a parameter cell, read by the planner where it holds one value)
+      if (peek() && peek()->t->kind == Token::Name) return param(c, key);
       if (!freeNumber("param", "legato", false, true, &v) && !number(&v)) { if (ok()) fail("legato= takes a number (a cell or a range isn't read yet)"); return; }
       c.hasLegato = true, c.legato = v;
       return;
@@ -911,6 +960,16 @@ class Parser {
     }
     if (key == "chance") {
       double v;
+      if (peek() && peek()->t->kind == Token::Name) {
+        // (a line's chance read from a cell at each step, decision 143: 0 as the piece is built)
+        Cell::Hole h;
+        h.from = peek()->col, h.to = peek()->col + static_cast<int>(peek()->spelled.size());
+        if (!ref(&h.ref) || !h.ref.slot.empty() || h.ref.moved()) { if (ok()) fail("chance=&p: a cell's name alone"); return; }
+        h.form = "chance=p", h.placeholder = 0;
+        c.holes.push_back(h);
+        c.hasChance = true, c.chance = 0;
+        return;
+      }
       if (!number(&v)) { fail("chance= a number written there; one left free or moved is not read yet"); return; }
       c.hasChance = true;
       c.chance = v;
@@ -918,7 +977,7 @@ class Parser {
     }
     if (key == "seed") {
       double v;
-      if (!number(&v)) { fail("seed= takes a whole number"); return; }
+      if (!freeNumber("param", "seed", true, false, &v) && !number(&v)) { if (ok()) fail("seed= takes a whole number"); return; }
       c.hasSeed = true;
       c.seed = static_cast<long>(v);
       return;
@@ -1217,6 +1276,98 @@ class Parser {
   }
 
   // A step of the braid (braid.ts parseToken): its atom, then its `!n` and `@n`; a `_` lengthens the step before it.
+  // white(n), pink(n), brown(n, step), with a range lo..hi and brown its start after it (generators.ts parseNoise): its
+  // values are laid in when the cell is read whole, on its seed= (bodyOf).
+  void noise(Cell& c) {
+    if (!c.blank) { fail("a noise is a whole braid: more beside it is not read yet"); return; }
+    c.noise = peek()->spelled;
+    i_ += 2;
+    double v;
+    if (!number(&v) || v != std::floor(v) || v < 2 || v > 100000) { fail(c.noise + "(n, …): n values, 2 or more"); return; }
+    c.noiseN = static_cast<int>(v);
+    if (c.noise == "brown") {
+      if (!isMark(peek(), ",")) { fail("brown(n, step): a walk's step after its values"); return; }
+      i_++;
+      if (!freeNumber("param", "step", false, false, &c.noiseStep) && !number(&c.noiseStep)) { if (ok()) fail("brown(n, step): a walk's step, a share of its range"); return; }
+      c.noiseHasStep = true;
+    }
+    if (isMark(peek(), ",")) {
+      i_++;
+      if (!number(&c.noiseLo) || !isMark(peek(), "..")) { fail(c.noise + "(…): a range lo..hi"); return; }
+      i_++;
+      if (!number(&c.noiseHi)) { fail(c.noise + "(…): a range lo..hi"); return; }
+      c.noiseHasRange = true;
+      if (c.noise == "brown" && isMark(peek(), ",")) {
+        i_++;
+        if (!number(&c.noiseFrom)) { fail("brown(n, step, lo..hi, start): where the walk starts"); return; }
+        c.noiseHasFrom = true;
+      }
+    }
+    if (!isMark(peek(), ")")) { fail("')' to close " + c.noise + "(…)"); return; }
+    i_++;
+    c.blank = false;
+  }
+
+  // euclid(k, n, r) (generators.ts parseEuclid): k hits spread over n steps, turned right by r; a number of it read
+  // from a cell is filled as the piece is built (declare.ts meters), its call kept as written. Its numbers written, or
+  // free(…) beside a cell read.
+  void euclidOf(Cell& c) {
+    if (!c.blank) { fail("euclid(…) is a whole braid: more beside it is not read yet"); return; }
+    const At* head = peek();
+    const int col = head->col;
+    i_ += 2;
+    Cell::Deferred d;
+    d.generator = "euclid";
+    std::vector<Free>* kept = frees_;
+    std::vector<Free> dropped;
+    frees_ = &dropped;  // (a deferred call's sliders are compile's to place: none on the cell as it is read)
+    bool freed = false;
+    for (;;) {
+      double v;
+      if (peek() && peek()->t->kind == Token::Name) {
+        Cell::Read r;
+        r.from = peek()->col - col;
+        r.to = r.from + static_cast<int>(peek()->spelled.size());
+        if (!ref(&r.ref) || !r.ref.slot.empty() || r.ref.moved()) { frees_ = kept; if (ok()) fail("euclid(…): a cell's name alone"); return; }
+        d.args.push_back(-1 - static_cast<int>(d.reads.size()));
+        d.reads.push_back(r);
+      } else if (freeNumber("param", "args", true, false, &v)) {
+        freed = true;
+        d.args.push_back(static_cast<int>(std::round(v)));
+      } else if (number(&v) && v == std::floor(v)) d.args.push_back(static_cast<int>(v));
+      else { frees_ = kept; if (ok()) fail("a number in euclid(…)"); return; }
+      if (!isMark(peek(), ",")) break;
+      i_++;
+    }
+    frees_ = kept;
+    if (!isMark(peek(), ")")) { fail("')' to close euclid(…)"); return; }
+    const At* close = peek();
+    i_++;
+    if (d.args.size() < 2 || d.args.size() > 3) { fail("euclid(k, n): k hits spread evenly over n steps, euclid(k, n, shift) turned"); return; }
+    d.col = col;
+    d.len = close->col + 1 - col;
+    d.call = line_->text.substr(static_cast<size_t>(col), static_cast<size_t>(d.len));
+    if (d.reads.empty()) {
+      if (freed) { fail("euclid(free(…), …) with no cell read is not read yet"); return; }
+      const int k = d.args[0], n = d.args[1], r = d.args.size() > 2 ? d.args[2] : 0;
+      if (!(n >= 1 && k >= 0 && k <= n)) { fail("euclid(k, n): 0 ≤ k ≤ n"); return; }
+      euclidSteps(k, n, r, &c.braid);
+    } else {
+      c.hasDeferred = true;
+      c.deferredCall = d;
+    }
+    c.blank = false;
+  }
+  // euclid(k, n, r)'s n steps: a hit (0) or a rest each, turned right by r (generators.ts parseEuclid).
+  static void euclidSteps(int k, int n, int r, std::vector<Atom>* out) {
+    const std::vector<bool> p = bjorklund(k, n);
+    for (int j = 0; j < n; j++) {
+      Atom a;
+      a.kind = p[static_cast<size_t>((((j - r) % n) + n) % n)] ? Atom::Note : Atom::Rest;
+      out->push_back(a);
+    }
+  }
+
   // A braid left free (free.ts parseFree): `free(n, lo..hi)`, a value its slider plays; `free(0 2 4 ~)`, steps a
   // performer may rewrite, played as written. Its steps, and a slider of the cell's (Cell.frees).
   void freeBraid(Cell& c) {
@@ -1232,7 +1383,7 @@ class Parser {
     if (!c.blank) { fail("free(…) is a whole braid: more beside it is not read yet"); return; }
     i_ = open + 1;
     // a value: free(default, lo..hi)
-    if (isNumber(peek()) && isMark(peek(1), ",")) {
+    if ((isNumber(peek()) && isMark(peek(1), ",")) || (isMark(peek(), "-") && isNumber(peek(1)) && touching(peek(), peek(1)) && isMark(peek(2), ","))) {
       Free f;
       f.key = "param", f.param = "value";
       number(&f.value);
@@ -1284,6 +1435,8 @@ class Parser {
         return;
       }
       if (a->spelled == "free") return freeBraid(c);
+      if (among(a->spelled, {"white", "pink", "brown"})) return noise(c);
+      if (a->spelled == "euclid") return euclidOf(c);
       if (among(a->spelled, {"up", "down", "updown", "played", "pick", "figure"})) return figure(c);
       if (a->spelled == "spell") return spell(c);
       if (a->spelled == "inverse" || a->spelled == "degree") {
@@ -1373,6 +1526,49 @@ class Parser {
     }
   }
 
+  // A noise's n values from a seed (generators.ts noiseValues, seeded.ts mulberry32 over a 32-bit FNV-1a of
+  // `colour|seed`), each to six places, laid on −1 … 1 or the range.
+  static std::vector<double> noiseValues(const std::string& color, int n, long seed, double step, bool hasRange, double lo, double hi, bool hasFrom, double from) {
+    uint32_t h = 0x811c9dc5u;
+    for (char ch : color + "|" + std::to_string(seed)) h = (h ^ static_cast<uint8_t>(ch)) * 0x01000193u;
+    uint32_t a = h;
+    auto draw = [&]() {
+      a = a + 0x6d2b79f5u;
+      uint32_t t = (a ^ (a >> 15)) * (1u | a);
+      t = (t + ((t ^ (t >> 7)) * (61u | t))) ^ t;
+      return static_cast<double>(t ^ (t >> 14)) / 4294967296.0;
+    };
+    std::vector<double> unit;
+    if (color == "white")
+      for (int i = 0; i < n; i++) unit.push_back(draw());
+    else if (color == "pink") {
+      const int rows = std::max(1, static_cast<int>(std::ceil(std::log2(n))));
+      std::vector<double> held;
+      for (int j = 0; j < rows; j++) held.push_back(draw());
+      for (int i = 0; i < n; i++) {
+        for (int j = 0; j < rows; j++)
+          if (i > 0 && i % (1 << j) == 0) held[static_cast<size_t>(j)] = draw();
+        double sum = 0;
+        for (double x : held) sum += x;
+        unit.push_back(sum / rows);
+      }
+    } else {
+      const double l = hasRange ? lo : -1, hh = hasRange ? hi : 1;
+      std::vector<double> walk{!hasFrom || hh == l ? .5 : (from - l) / (hh - l)};
+      for (int i = 1; i <= n; i++) walk.push_back(walk[static_cast<size_t>(i - 1)] + (2 * draw() - 1) * step);
+      const double drift = walk[static_cast<size_t>(n)] - walk[0];
+      auto fold = [](double x) {
+        const double m = std::fmod(std::fmod(x, 2) + 2, 2);
+        return m <= 1 ? m : 2 - m;
+      };
+      for (int i = 0; i < n; i++) unit.push_back(fold(walk[static_cast<size_t>(i)] - (drift * i) / n));
+    }
+    const double L = hasRange ? lo : -1, H = hasRange ? hi : 1;
+    std::vector<double> out;
+    for (double x : unit) out.push_back(std::stod(toFixed(L + (H - L) * x, 6)) + 0.0);
+    return out;
+  }
+
   // generators.ts bjorklund: k hits and n − k rests, the leftovers paired again and again until one group is left.
   static std::vector<bool> bjorklund(int k, int n) {
     if (k <= 0) return std::vector<bool>(static_cast<size_t>(n), false);
@@ -1417,6 +1613,16 @@ class Parser {
       if (seen[which]) { fail("'" + m + "' can only appear once per step"); return false; }
       seen[which] = true;
       i_++;
+      if (which == 2 && peek() && peek()->t->kind == Token::Name && touching(&line_->tokens[i_ - 1], peek()) && cell_) {
+        // (a ratchet read from a cell at each step, decision 143: its place holds 1 as the piece is built)
+        Cell::Hole h;
+        h.from = peek()->col, h.to = peek()->col + static_cast<int>(peek()->spelled.size());
+        if (!ref(&h.ref) || !h.ref.slot.empty() || h.ref.moved()) { if (ok()) fail("x*&r: a cell's name alone"); return false; }
+        h.form = "x!n \u00b7 x@n \u00b7 x*n \u00b7 x/n", h.placeholder = 1;
+        cell_->holes.push_back(h);
+        at->subdivide = 1;
+        continue;
+      }
       if (which == 2 && (isMark(peek(), "&") || (peek() && peek()->t->kind == Token::Name))) { fail("x*&r, a ratchet read from a cell, is not read yet"); return false; }
       double n;
       if (!number(&n) || n != std::floor(n) || n < 1 || n > 1024) { fail("a count after " + m); return false; }
@@ -1968,7 +2174,8 @@ class Parser {
   const Line* line_ = nullptr;
   size_t i_ = 0, end_ = 0;
   int groups_ = 0;  // (groups open in the term being read)
-  bool fractions_ = false;  // (the braid being read is a grid of ratios: `9/8` a fraction there)
+  bool fractions_ = false;
+  Cell* cell_ = nullptr;  // (the cell whose body is being read: its holes)  // (the braid being read is a grid of ratios: `9/8` a fraction there)
   std::vector<Cell> lambdas_;
   std::vector<Free>* frees_ = nullptr;  // (the cell being read's sliders, where a free(…) number goes)
   std::string error_;
