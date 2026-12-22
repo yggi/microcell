@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -59,6 +60,7 @@ struct PointParam {
 // A note sent to a MIDI card: the card, its channel, its port and its gain.
 struct Midi {
   std::string card;
+  std::string mix;  // a mix (or a gate) named as the entry, `&synth map=midi &lead`; empty: written on the card
   int channel = 1, port = 1;
   double gain = 1;
 };
@@ -118,29 +120,28 @@ class Planner {
     tracks_.clear();
     drones_.clear();
     for (const Cell& c : cells) cells_[c.name] = &c;
-    performers_ = false;
-    for (const Cell& c : cells)
-      if (c.param("part") || c.param("role") || c.map == "role") performers_ = true;
     // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
     static const char* UNREAD[] = {"motor", "mass", "friction", "wind", "belt", "damping", "slip", "pan", "swing", "legato", "bend", "velocity", "chance", "spread", "body", "restart"};
     for (const Cell& c : cells) {
       for (const char* k : UNREAD) {
         // (a voice's own pan= as a number is read: its balance, program.ts balance)
         if (std::string(k) == "pan" && isVoice(c) && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber) continue;
+        // (a selector's restart=, read where it switches: a section's plan, a band's selector)
+        if (std::string(k) == "restart" && c.hasOver && !c.paramCell(k)) continue;
         if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + k + "= is not laid by the planner yet");
       }
       // (a voice's parameter moved by lines: an envelope, or its points under each note; what MIDI sends of a voice, and
       // a blend of two waves, not laid yet)
       if (isVoice(c))
         for (const auto& [key, pc] : c.paramCells) {
-          if (key.rfind("cc", 0) == 0 || key == "program" || key == "bank" || !pc.to.empty())
+          if (key.rfind("cc", 0) == 0 || key == "program" || key == "bank" || (!pc.to.empty() && key != "s"))
             return fail("&" + c.name + ": " + key + "= moved by a line is not laid by the planner yet");
           int envs = 0;
           for (const Ref& r : pc.factors)
             if (const Cell* e = find(r.name); e && e->map == "adsr" && r.slot.empty()) envs++;
           if (envs > 1 || (envs && !pc.hasRange)) return fail("&" + c.name + ": " + key + "= of two envelopes, or one with no range");
         }
-      if (c.isLambda || c.map == "adsr" || c.map == "amp" || c.map == "sample" || c.map == "midi" || c.map == "ratios" || c.map == "lin" || c.map.empty()) continue;
+      if (c.isLambda || c.map == "adsr" || c.map == "amp" || c.map == "sample" || c.map == "midi" || c.map == "ratios" || c.map == "lin" || c.map == "style" || c.map == "role" || c.map.empty()) continue;
       return fail("&" + c.name + ": map=" + c.map + " is not laid by the planner yet");
     }
     // (the piece's grooves read through one kit of all their voices, in the order first written: declare.ts voiceGrooves)
@@ -156,6 +157,8 @@ class Planner {
       Line l;
       if (!clock(*t.line, &ck)) return fail("&" + t.line->name + "'s clock (step=) is not read yet");
       if (!flatten(*t.line, l, 1, 0, true)) return fail("&" + t.line->name + ": a step it holds is not read yet");
+      for (const Step& x : l.steps)
+        if (x.sum) return fail("&" + t.line->name + ": a line of value sums played as notes is not read yet");
       if (l.drawn && !t.line->hasSeed)
         return fail("&" + t.line->name + ": steps left to chance in a cell of no seed= (drawn on its draw key) are not laid yet");
       for (const Cell* lc : t.levels) {
@@ -163,6 +166,7 @@ class Planner {
         if (!levelAt(*lc, 0, &v)) return fail("&" + lc->name + " as a level is not read yet");
       }
     }
+    if (!bands()) return false;
     drums(cells);
     if (tracks_.empty()) {
       // a voice and nothing playing it: it sounds, held (a drone)
@@ -233,6 +237,23 @@ class Planner {
     for (const Track& t : tracks_) {
       const size_t was = out.size();
       notes(t, from, to, out);
+      if (!t.selects.empty()) {
+        // (switched by a band: only the notes that start where its selectors all pick it, each cut where they stop)
+        size_t keep = was;
+        for (size_t k = was; k < out.size(); k++) {
+          double until = INFINITY;
+          bool on = true;
+          for (const Track::Select& sel : t.selects) {
+            double end;
+            if (!picked(sel, out[k].at, &end)) on = false;
+            else until = std::min(until, end);
+          }
+          if (!on) continue;
+          if (out[k].at + out[k].dur > until) out[k].dur = until - out[k].at;
+          out[keep++] = out[k];
+        }
+        out.resize(keep);
+      }
       if (t.off)
         for (size_t k = was; k < out.size(); k++) out[k].off = true;
     }
@@ -253,6 +274,8 @@ class Planner {
     double chance = -1;           // x?p: what drops it on a lap (realize.ts drawnIn); -1, never
     std::vector<std::pair<double, int>> options;  // [a|b|c]: one drawn a lap, value and accidental
     int of = 1, is = 0;           // <a b>, x/n: it sounds on the laps whose number mod `of` is `is` (subseq.ts Laps)
+    const Expr* sum = nullptr;    // a value sum (decision 079, `[&u + &e * -.45]`): its value read where it is read
+    const Cell* table = nullptr;  // the table it reads (flatten.ts: its cell's over=, else its splicer's); null, its line's
   };
   // A line flattened: its steps over one lap, and how many steps a lap lasts.
   struct Line {
@@ -274,6 +297,7 @@ class Planner {
     double offset = 0;
     bool ampLed = false;  // its line a volume (map=amp) that steps, its notes at the voice's own pitch
     bool led = false;  // its line chosen from its pitch terms (`lead`), the rest held under it: once, in a mix's own mix
+    const Cell* gate = nullptr;  // the gate it plays through, where a band's selector switches it (band.ts)
   };
   // A held term of a pitch sum under the line that starts the notes: its sign.
   using Mod = std::pair<const Cell*, int>;
@@ -293,6 +317,13 @@ class Planner {
     std::map<std::string, int> kit;  // a line of voices: each voice's number in the piece's grooves
     bool ampLed = false;  // (Term::ampLed)
     bool off = false;  // something it plays through switched off (realize.ts outputOn): its notes laid, not heard
+    const Cell* gate = nullptr;  // (Term::gate)
+    // a band's selectors that switch its gate (band.ts banded): each the entry that picks it, of how many
+    struct Select {
+      const Cell* cell = nullptr;
+      int entry = 0, entries = 1;
+    };
+    std::vector<Select> selects;
   };
 
   bool ok() const { return error_.empty(); }
@@ -354,10 +385,28 @@ class Planner {
     if (c.blank || c.hasStep) return false;
     if (c.map == "sample" || c.map == "midi") {
       for (const Atom& a : c.braid)
-        if (a.kind != Atom::Mix && a.kind != Atom::Cellref) return false;
+        if (a.kind != Atom::Mix && a.kind != Atom::Cellref && a.kind != Atom::Rest) return false;
       return true;
     }
-    return isMix(c) && isOutput(c);
+    return isMix(c) && isOutput(c) && voiced(c, 0);
+  }
+  // Does a mix sound: a voice, a gate or a sounding mix in it (a value sum, `[&f * .35 + .65]`, is a level, no output)?
+  bool voiced(const Cell& c, int depth) const {
+    if (depth > 8) return false;
+    if (isVoice(c) || (c.param("play") && !c.blank)) return true;
+    if (!isMix(c)) return false;
+    std::function<bool(const Expr&)> in = [&](const Expr& e) {
+      if (e.kind == Expr::Cellref) {
+        const Cell* x = find(e.ref.name);
+        return x && voiced(*x, depth + 1);
+      }
+      for (const Expr& y : e.items)
+        if (in(y)) return true;
+      return false;
+    };
+    for (const Expr& e : c.braid[0].terms)
+      if (in(e)) return true;
+    return false;
   }
   // An output: a card, a MIDI card, or a bare mix no other mix plays.
   bool isOutput(const Cell& c) const {
@@ -383,6 +432,8 @@ class Planner {
   void output(const Cell& o) {
     std::vector<Term> terms;
     std::vector<int> channels;
+    std::vector<std::string> named;  // (each term's mix named as its entry)
+    int position = 1;                // (a step's channel: its place on the card, each repeat a step, `~!6`)
     // (each of its steps a channel on a MIDI card: a mix's terms, or a cell)
     for (size_t k = 0; k < o.braid.size(); k++) {
       std::vector<Expr> written = o.braid[k].terms;
@@ -395,6 +446,8 @@ class Planner {
         e.ref = o.braid[k].ref;
         written.push_back(e);
       }
+      const Cell* entry = o.braid[k].kind == Atom::Cellref ? find(o.braid[k].ref.name) : nullptr;
+      const std::string mix = entry && (isMix(*entry) || (entry->param("play") && !entry->blank)) ? entry->name : "";
       for (const Expr& w : written) {
         Term t;
         std::vector<Term> got;
@@ -402,9 +455,11 @@ class Planner {
         for (Term& x : got) {
           if (o.map.empty()) x.instrument = x.instrument.empty() ? o.name : x.instrument;
           terms.push_back(x);
-          channels.push_back(static_cast<int>(k) + 1);
+          channels.push_back(o.map == "midi" ? position : static_cast<int>(k) + 1);
+          named.push_back(mix);
         }
       }
+      position += std::max(1, o.braid[k].repeat);
     }
     if (!ok()) return;
     // (a sound card of two steps sends its first left, its second right: outs.ts)
@@ -434,7 +489,7 @@ class Planner {
       // (a line of voices: its voices numbered as the mix meets them, over the whole output)
       Track* tr = nullptr;
       for (Track& x : tracks_)
-        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset && x.ampLed == t.ampLed) tr = &x;
+        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset && x.ampLed == t.ampLed && x.gate == t.gate) tr = &x;
       if (!tr) {
         tracks_.push_back({});
         tr = &tracks_.back();
@@ -444,6 +499,7 @@ class Planner {
         tr->mods = t.pitches;
         tr->offset = t.offset;
         tr->ampLed = t.ampLed;
+        tr->gate = t.gate;
       }
       if (side) tr->sided = true, tr->sides[side - 1] += t.gain;
       if (switchedOff(o, t)) tr->off = true;
@@ -451,6 +507,7 @@ class Planner {
       if (o.map == "midi") {
         Midi m;
         m.card = o.name;
+        m.mix = named[k];
         m.channel = o.midiChannel ? o.midiChannel : channels[k];
         m.port = o.midiPort ? o.midiPort : 1;
         m.gain = t.gain;  // (the gain of its product there: what its velocity reads, midi.ts velocityOf)
@@ -569,7 +626,8 @@ class Planner {
               continue;
             }
             const Cell* c = x.kind == Expr::Cellref ? find(x.ref) : nullptr;
-            if (!c || isVoice(*c) || isMix(*c) || !(c->map.empty() || c->map == "lin") || c->blank)
+            // (a braid turning at an audio rate is a line here, its steps the sum's: sorts.ts reads it by where it is)
+            if (!c || (isVoice(*c) && !(isWave(*c) && !c->hasEnv)) || isMix(*c) || !(c->map.empty() || c->map == "lin") || c->blank)
               return void(fail("a pitch sum of lines and numbers is read; " + (c ? "&" + c->name : std::string("this term")) + " in one is not yet"));
             p.pitches.push_back({c, sign});
           }
@@ -579,7 +637,10 @@ class Planner {
         if (f->kind != Expr::Cellref) return void(fail("a group in a mix is not read yet"));
         const Cell* c = find(f->ref);
         if (!c) return void(fail("&" + f->ref.name + (f->ref.moved() ? " turned or picked: a line's is read, " : "") + " is no cell of this piece"));
-        if (isVoice(*c)) {
+        if (c->param("play") && !c->blank) {
+          // a gate (declare.ts gates): its receivers played with each note of its part, at its level
+          if (!gate(*c, p, next)) return;
+        } else if (isVoice(*c)) {
           if (p.voice) return void(fail("two voices in one product, &" + p.voice->name + " * &" + c->name));
           p.voice = c;
           next.push_back(p);
@@ -587,22 +648,6 @@ class Planner {
           // a gate (mix.md, `&out play=&tune level=&accent*.5 [&lead, &bell]`): its voices times its line and its
           // level, `[&tune * &accent * .5 * &lead, …]`; its performer plays as written where nothing declares a part
           // or a role it reads (perform.ts: none of the feel's, as cells gives it)
-          if (const Value* play = c->param("play")) {
-            const Cell* line = find(play->text);
-            if (!line) return void(fail("&" + c->name + " play=&" + play->text + ": no cell of this piece"));
-            if (performers_) return void(fail("&" + c->name + ": a gate whose performer reads a part or a role (part=, role=) is not played yet"));
-            p.pitches.push_back({line, 1});
-            if (const Value* lv = c->param("level"); lv && lv->isNumber) p.gain *= lv->number;
-            for (const auto& [k, pc] : c->paramCells) {
-              if (k != "level") continue;
-              if (pc.hasRange) return void(fail("&" + c->name + " level= over a range is not read yet"));
-              for (const Ref& r : pc.factors) {
-                const Cell* lc = find(r);
-                if (!lc || lc->map != "amp") return void(fail("&" + c->name + " level=&" + r.name + ": a level line (map=amp) is read; another is not yet"));
-                p.levels.push_back(lc);
-              }
-            }
-          }
           // a mix inside: each of its terms times what is around it, its name the notes' instrument
           for (const Expr& inner : c->braid[0].terms) {
             if (inner.kind == Expr::Sum || (inner.kind == Expr::Num && c->braid[0].terms.size() == 1)) {
@@ -637,6 +682,165 @@ class Planner {
     for (Term& p : partial)
       if (!lead(p)) return;
     out.insert(out.end(), partial.begin(), partial.end());
+  }
+
+  // A gate (declare.ts gates, decision 023; mix.md), `&out play=&tune level=&accent*.5 [&lead, &bell]`: its receivers
+  // (one voice, a chord of them, or a kit its part's own voices are struck from) times each line it plays (its part,
+  // or each line of a stack of them, `[&kick, &snare * .5]`) and its level: the products `&tune * &accent * .5 * &lead`.
+  // Moved, `play=&tune^$-12`, its part's pitches are moved after their tables.
+  bool gate(const Cell& g, const Term& p, std::vector<Term>& out) {
+    const Value* play = g.param("play");
+    const Cell* part = find(play->text);
+    if (!part) return fail("&" + g.name + " play=&" + play->text + ": no cell of this piece");
+    if (p.gate) return fail("&" + g.name + ": a gate inside a gate is not read yet");
+    if (g.playDegree) return fail("&" + g.name + ": play=&" + part->name + "^n, a part moved by degrees, is not read yet");
+    auto level = [&](const Cell* c) { return c && (c->map == "amp" || (isMix(*c) && !c->param("play") && valueSum(c->braid[0].terms[0], 0))); };
+    double gain = 1;
+    std::vector<const Cell*> levels;
+    if (const Value* lv = g.param("level"); lv && lv->isNumber) gain *= lv->number;
+    for (const auto& [k, pc] : g.paramCells) {
+      if (k != "level") continue;
+      if (pc.hasRange) return fail("&" + g.name + " level= over a range is not read yet");
+      for (const Ref& r : pc.factors) {
+        const Cell* lc = find(r);
+        if (!level(lc)) return fail("&" + g.name + " level=&" + r.name + ": a level line (map=amp) or a sum of them is read; another is not yet");
+        levels.push_back(lc);
+      }
+    }
+    // (what it plays: a stack of lines, each with its own levels, or one line)
+    struct Played {
+      const Cell* line = nullptr;
+      double gain = 1;
+      std::vector<const Cell*> levels;
+    };
+    std::vector<Played> lines;
+    if (isMix(*part) && !part->param("play")) {
+      for (const Expr& e : part->braid[0].terms) {
+        Played pl;
+        std::vector<const Expr*> fs;
+        if (e.kind == Expr::Prod)
+          for (const Expr& x : e.items) fs.push_back(&x);
+        else fs.push_back(&e);
+        for (const Expr* f : fs) {
+          const Cell* c = f->kind == Expr::Cellref ? find(f->ref) : nullptr;
+          if (f->kind == Expr::Num) pl.gain *= f->value;
+          else if (level(c)) pl.levels.push_back(c);
+          else if (c && !pl.line && !isVoice(*c) && !isMix(*c) && c->map.empty()) pl.line = c;
+          else return fail("&" + g.name + " plays &" + part->name + ": a stack's members are lines and their levels");
+        }
+        if (!pl.line) return fail("&" + g.name + " plays &" + part->name + ": a stack's members are lines and their levels");
+        lines.push_back(pl);
+      }
+    } else lines.push_back({part, 1, {}});
+    // (its receivers: a chord of voices, one voice, or a kit; several bare voices, a kit the notes pick from, not yet)
+    std::vector<const Cell*> receivers;
+    if (g.braid.size() == 1 && g.braid[0].kind == Atom::Mix) {
+      for (const Expr& e : g.braid[0].terms) {
+        const Cell* v = e.kind == Expr::Cellref ? find(e.ref) : nullptr;
+        if (!v || !isVoice(*v)) return fail("&" + g.name + ": a gate's receivers are voices");
+        receivers.push_back(v);
+      }
+    } else if (g.braid.size() == 1 && g.braid[0].kind == Atom::Cellref && !g.braid[0].moved()) {
+      const Cell* v = find(g.braid[0].ref.name);
+      if (!v) return fail("&" + g.braid[0].ref.name + " is no cell of this piece");
+      receivers.push_back(v);
+    } else return fail("&" + g.name + ": a gate on several bare voices (a kit its notes pick from) is not read yet");
+    for (const Played& pl : lines)
+      for (const Cell* rv : receivers) {
+        Term q = p;
+        q.gate = &g;
+        q.gain *= gain * pl.gain;
+        q.levels.insert(q.levels.end(), levels.begin(), levels.end());
+        q.levels.insert(q.levels.end(), pl.levels.begin(), pl.levels.end());
+        q.pitches.push_back({pl.line, 1});
+        q.offset += g.playTranspose;
+        if (isVoice(*rv)) {
+          if (q.voice) return fail("two voices in one product, &" + q.voice->name + " * &" + rv->name);
+          q.voice = rv;
+        } else {
+          // (a kit: the line's own voices struck from it, or the line read over it, its sound already, declare.ts)
+          const std::vector<const Cell*> kit = voiceTable(*rv);
+          if (kit.empty()) return fail("&" + g.name + ": a gate's receivers are voices or a kit");
+          const bool over = pl.line->hasOver && pl.line->over.name == rv->name;
+          if (!over) {
+            Line l;
+            if (!flatten(*pl.line, l, 1, 0)) return fail("&" + pl.line->name + ": a step it holds is not read yet");
+            for (const Step& x : l.steps)
+              if (!x.rest && (!x.voice || std::find(kit.begin(), kit.end(), x.voice) == kit.end()))
+                return fail("&" + pl.line->name + " on the kit &" + rv->name + ": a line of its voices is read; another is not yet");
+          }
+        }
+        if (p.instrument.empty()) q.instrument = g.name;
+        out.push_back(q);
+      }
+    return true;
+  }
+
+  // ---- bands (decision 061, band.ts): a table read by a selector whose entries are performers, gates or roles of them;
+  // a gate there sounds where the selector's step picks its entry, on its own clock (restart=free, a performer's default)
+
+  bool bands() {
+    auto performer = [&](const Cell* c) { return c && ((c->param("play") && !c->blank) || c->map == "role"); };
+    for (const auto& [name, b] : cells_) {
+      if (!b->map.empty() || b->blank || b->hasStep) continue;
+      bool all = true;
+      for (const Atom& a : b->braid) all = all && a.kind == Atom::Cellref && !a.moved() && a.repeat == 1 && a.elongate == 1 && performer(find(a.ref.name));
+      if (!all) continue;
+      std::vector<const Cell*> selectors;
+      for (const auto& [n, c] : cells_)
+        if (c->hasOver && c->over.name == name && c->hasStep) selectors.push_back(c);
+      if (selectors.empty()) continue;
+      const int entries = static_cast<int>(b->braid.size());
+      for (Track& t : tracks_) {
+        if (!t.gate) continue;
+        int entry = -1;
+        for (int k = 0; k < entries; k++) {
+          const Cell* e = find(b->braid[k].ref.name);
+          bool in = e == t.gate;
+          if (e->map == "role")
+            for (const Atom& a : e->braid) in = in || (a.kind == Atom::Cellref && a.ref.name == t.gate->name);
+          if (in) entry = k;
+        }
+        if (entry < 0) continue;
+        for (const Cell* sel : selectors) {
+          if (sel->param("restart") || t.gate->param("restart")) return fail("&" + sel->name + ": restart= on a band is not read yet");
+          const Clock* ck = clockOf(*sel);
+          const Line* l = lineOf(*sel);
+          if (!ck || ck->size() != 1 || (*ck)[0].t0 != 0 || (*ck)[0].s0 != 0 || (*ck)[0].t1 != INFINITY || !l || !(l->length > 0))
+            return fail("&" + sel->name + ": a band's selector on a clock that isn't steady is not read yet");
+          t.selects.push_back({sel, entry, entries});
+        }
+      }
+    }
+    return true;
+  }
+
+  // Does a selector pick its entry at time `at` (realize.ts windowsOf, joined: a step that names it again keeps it on),
+  // and till when.
+  bool picked(const Track::Select& sel, double at, double* until) const {
+    const Seg g = (*clockOf(*sel.cell))[0];
+    const Line& l = *lineOf(*sel.cell);
+    auto picks = [&](double s, double* end) {
+      const double lap = std::floor((s + TIME_SLACK) / l.length), local = s - lap * l.length;
+      bool got = false;
+      for (const Step& x : l.steps) {
+        if (x.rest || local < x.at - TIME_SLACK || local >= x.at + x.len - TIME_SLACK) continue;
+        const int v = static_cast<int>(std::lround(x.value + x.alter));
+        if (((v % sel.entries) + sel.entries) % sel.entries != sel.entry) continue;
+        got = true;
+        *end = std::max(*end, lap * l.length + x.at + x.len);
+      }
+      return got;
+    };
+    double end = -INFINITY;
+    if (!picks(at * g.rate, &end)) return false;
+    for (int guard = 0; guard < 4096; guard++) {
+      double next = -INFINITY;
+      if (!picks(end, &next)) break;
+      end = next;
+    }
+    *until = end / g.rate;
+    return true;
   }
 
   // Does a line strike voices by name (a line of voices, `&beat &bd ~ &sd`)?
@@ -821,6 +1025,12 @@ class Planner {
     if (!clock(*parts, &pc, depth + 1) || pc.size() != 1 || !clock(*planCell, &gc, depth + 1)) return false;
     Line l;
     if (!flatten(*planCell, l, 1, 0) || l.length <= 0) return false;
+    // (what switching it on does to its time, decision 032: from its top (restart, a section's default), from where it
+    // stopped (resume), or on the clock it never stopped on (free))
+    const Value* policy = planCell->param("restart");
+    const std::string how = policy ? policy->text : "restart";
+    if (how != "restart" && how != "resume" && how != "free") return false;
+    double held = 0;
     out->clear();
     for (const Seg& g : gc) {
       // (a plan with no end is laid over its first hour: SECTION_HORIZON)
@@ -831,7 +1041,14 @@ class Planner {
           const double a = k * l.length + st.at, b = a + st.len;
           if (b <= g.s0 || a >= sEnd) continue;
           const double t0 = g.t0 + (std::max(a, g.s0) - g.s0) / g.rate, t1 = std::min(g.t1, g.t0 + (b - g.s0) / g.rate);
-          out->push_back({t0, t1, 0, pc[0].rate});
+          const double s0 = how == "free" ? t0 * pc[0].rate : how == "resume" ? held : 0;
+          if (how == "resume") held += (t1 - t0) * pc[0].rate;
+          // (resume and free: named again by the next step, it stays on)
+          if (how != "restart" && !out->empty() && std::fabs(out->back().t1 - t0) < 1e-9) {
+            out->back().t1 = t1;
+            continue;
+          }
+          out->push_back({t0, t1, s0, pc[0].rate});
         }
     }
     return true;
@@ -1184,6 +1401,7 @@ class Planner {
           s.pitched = a->pitched;
           s.level = level;
           s.transpose = up;
+          s.table = table;
           if (s.pitched && (degree || mul != 1) && !s.rest) return false;
           l.steps.push_back(s);
         } else if (a->kind == Atom::Chord) {
@@ -1196,6 +1414,7 @@ class Planner {
             s.pitched = a->pitchedNotes[k];
             s.level = level;
             s.transpose = up;
+            s.table = table;
             if (s.pitched && (degree || mul != 1)) return false;
             l.steps.push_back(s);
           }
@@ -1207,8 +1426,18 @@ class Planner {
           s.len = a->elongate;
           s.level = level;
           s.transpose = up;
+          s.table = table;
           for (size_t k = 0; k < a->notes.size(); k++) s.options.emplace_back(a->notes[k], a->alters[k]);
           s.value = a->notes[0], s.alter = a->alters[0];
+          l.steps.push_back(s);
+        } else if (a->kind == Atom::Mix && a->terms.size() == 1 && valueSum(a->terms[0], 0)) {
+          // [&u + -.3]: a value sum, its value read where the step is read (decision 079)
+          if (degree || up || mul != 1) return false;
+          Step s;
+          s.at = l.length;
+          s.len = a->elongate;
+          s.level = level;
+          s.sum = &a->terms[0];
           l.steps.push_back(s);
         } else if (a->kind == Atom::Mix) {
           // [&bd, &sd]: voices struck together
@@ -1256,9 +1485,10 @@ class Planner {
   // ---- pitch: a step's value through the tables its line reads, in semitones over its voice's own pitch
 
   bool semitones(const Cell& line, const Step& s, double at, double* semis, std::string* why) const {
-    if (s.pitched || !line.hasOver) return *semis = s.value + s.alter + s.transpose, true;
-    const Cell* t = find(line.over.name);
-    if (!t) return *why = "&" + line.over.name + " is no cell of this piece", false;
+    // (a step reads its own cell's table, else its splicer's: flatten.ts)
+    if (!s.table && line.hasOver && !find(line.over.name)) return *why = "&" + line.over.name + " is no cell of this piece", false;
+    const Cell* t = s.table ? s.table : line.hasOver ? find(line.over.name) : nullptr;
+    if (s.pitched || !t) return *semis = s.value + s.alter + s.transpose, true;
     if (t->map == "ratios") return ratioSemitones(*t, s.value + s.alter + s.transpose, semis, why);
     double v;
     if (!through(*t, s.value, at, &v, why)) return false;
@@ -1343,7 +1573,7 @@ class Planner {
       }
       if (onTable) period = periodOf(*below);
     } else if (!t.blank) {
-      if (t.hasShift || (t.hasStride && t.stride != 1) || (t.hasStep && t.step.restart)) return *why = "&" + t.name + ": a braid of chords turned (shift=, stride=, %n) is not read yet", false;
+      if (t.hasShift || (t.hasStride && t.stride != 1) || (t.hasStep && t.step.restart && !t.step.restartBars)) return *why = "&" + t.name + ": a braid of chords turned (shift=, stride=, %n) is not read yet", false;
       // a line read as a table: the step (a chord's notes) it plays then, over its own table, an octave of that table
       // a time round (realize.ts, a table that moves)
       std::vector<Step> st;
@@ -1402,7 +1632,7 @@ class Planner {
   // A level cell's value at time t: an amp line's step, or a sum of a line's value and numbers.
   bool levelAt(const Cell& c, double t, double* v, int depth = 0) const {
     if (depth > 8) return false;
-    if (c.map == "amp") return valueAt(c, t, v);
+    if (c.map == "amp") return valueAt(c, t, v, depth);
     if (isMix(c)) {
       const Expr& e = c.braid[0].terms[0];
       return exprAt(e, t, v, depth);
@@ -1416,7 +1646,7 @@ class Planner {
       const Cell* c = find(e.ref, false);
       if (!c) return false;
       if (c->map == "amp" || isMix(*c)) return levelAt(*c, t, v, depth + 1);
-      return valueAt(*c, t, v);
+      return valueAt(*c, t, v, depth + 1);
     }
     double acc = e.kind == Expr::Prod ? 1 : 0;
     for (size_t i = 0; i < e.items.size(); i++) {
@@ -1429,12 +1659,32 @@ class Planner {
     return true;
   }
 
-  // A line's value at time t: the step sounding then (0 in a rest).
-  bool valueAt(const Cell& c, double t, double* v) const {
+  // A line's value at time t: the step sounding then (0 in a rest; a value sum's, read then).
+  bool valueAt(const Cell& c, double t, double* v, int depth = 0) const {
     std::vector<Step> st;
     if (!stepsAt(c, t, &st)) return false;
+    if (!st.empty() && st[0].sum) return exprAt(*st[0].sum, t, v, depth + 1);
     *v = st.empty() ? 0 : st[0].value + st[0].alter;
     return true;
+  }
+
+  // A mix's term that is a value (decision 079): numbers and cells of numbers, summed and multiplied, no voice in it.
+  bool valueSum(const Expr& e, int depth) const {
+    if (depth > 8) return false;
+    if (e.kind == Expr::Num) return true;
+    if (e.kind == Expr::Cellref) {
+      const Cell* c = find(e.ref.name);
+      return c && !isVoice(*c) && !c->param("play") && (c->map.empty() || c->map == "amp") && (!isMix(*c) || valueSum(c->braid[0].terms[0], depth + 1));
+    }
+    if (e.kind != Expr::Sum && e.kind != Expr::Prod) return false;
+    if (e.kind == Expr::Prod && depth == 0) {
+      bool num = false;
+      for (const Expr& x : e.items) num = num || x.kind == Expr::Num || x.kind == Expr::Sum;
+      if (!num) return false;  // (a product of cells alone is a line times a voice, read by the mix)
+    }
+    for (const Expr& x : e.items)
+      if (!valueSum(x, depth + 1)) return false;
+    return e.kind == Expr::Sum || depth > 0;
   }
 
   // ---- a pitch sum's held terms (series.ts modulation): each in semitones, held from its last step (a rest holds the
@@ -1724,14 +1974,29 @@ class Planner {
       if (k == 4) return unlaid("&" + e.name + ": " + key + "= moved on an envelope is not read yet");
       double x = 1;
       for (const Ref& r : pc.factors) {
-        const Cell* f = find(r.name);
+        const Cell* f = styled(find(r.name));
         double y;
-        if (!f || r.moved() || !valueAt(*f, at, &y)) return unlaid("&" + e.name + ": " + key + "= moved by &" + r.name + " is not read yet");
+        if (f && f->map == "style" && !r.moved()) {
+          if (!axisOf(*f, r.slot, &y)) return unlaid("&" + r.name + "[" + r.slot + "] is no axis of a style");
+        } else if (!f || r.moved() || !r.slot.empty() || !valueAt(*f, at, &y)) return unlaid("&" + e.name + ": " + key + "= moved by &" + r.name + " is not read yet");
         x *= y;
       }
       v[k] = pc.hasRange ? pc.lo + (pc.hi - pc.lo) * x : x;
     }
     return true;
+  }
+  // A cell of style= read as the style it names (styles.ts: its slots that style's values, held); else itself.
+  const Cell* styled(const Cell* c) const {
+    if (c && c->hasStyle)
+      if (const Cell* s = find(c->style.name); s && s->map == "style") return s;
+    return c;
+  }
+  // A style's value on an axis (style.ts AXES), as written.
+  static bool axisOf(const Cell& s, const std::string& slot, double* v) {
+    static const char* AXES[4] = {"sync", "harm", "bite", "mood"};
+    for (int i = 0; i < 4; i++)
+      if (slot == AXES[i] && static_cast<int>(s.braid.size()) > i && s.braid[i].kind == Atom::Note) return *v = s.braid[i].value, true;
+    return false;
   }
   bool unlaid(const std::string& why) const {
     if (unlaid_.empty()) unlaid_ = why;
@@ -1831,7 +2096,7 @@ class Planner {
     std::vector<Step> starts;
     for (const Step& x : l.steps) {
       if (x.rest) continue;
-      if (x.voice || x.pitched || x.transpose) return false;
+      if (x.voice || x.pitched || x.transpose || x.sum) return false;
       if (!starts.empty() && std::fabs(starts.back().at - x.at) < SERIES_EPS) starts.back() = x;
       else starts.push_back(x);
     }
@@ -1878,13 +2143,13 @@ class Planner {
 
   // A factor's levels over [from, to) (series.ts levelSeries for a parameter: a value below 0 held at 0): a style's
   // axis, a cell of one value, a ramp (rampedSeries) or a stepped line on one steady clock.
-  bool factorSeries(const Cell& c, const std::string& slot, double from, double to, std::vector<Pt>* out) const {
+  bool factorSeries(const Cell& written, const std::string& slot, double from, double to, std::vector<Pt>* out) const {
     out->clear();
+    const Cell& c = *styled(&written);
     if (c.map == "style") {
-      static const char* AXES[4] = {"sync", "harm", "bite", "mood"};
-      for (int i = 0; i < 4; i++)
-        if (slot == AXES[i] && static_cast<int>(c.braid.size()) > i) return out->push_back({from, std::max(0.0, c.braid[i].value), false}), true;
-      return false;
+      double v;
+      if (!axisOf(c, slot, &v)) return false;
+      return out->push_back({from, std::max(0.0, v), false}), true;
     }
     if (!slot.empty() || c.hasOver || !(c.map.empty() || c.map == "lin" || c.map == "amp")) return false;
     Line l;
@@ -1892,7 +2157,7 @@ class Planner {
     std::vector<Step> starts;  // (each step's last event where it starts, series.ts stepIndex)
     for (const Step& x : l.steps) {
       if (x.rest) continue;
-      if (x.voice || x.pitched || x.transpose) return false;
+      if (x.voice || x.pitched || x.transpose || x.sum) return false;
       if (!starts.empty() && std::fabs(starts.back().at - x.at) < SERIES_EPS) starts.back() = x;
       else starts.push_back(x);
     }
@@ -1948,7 +2213,6 @@ class Planner {
   mutable std::map<const Cell*, std::pair<bool, Line>> lines_;
   std::vector<Track> tracks_;
   std::map<std::string, int> kit_;  // the piece's voices struck by name, each its number
-  bool performers_ = false;          // a line or a role declares a part a gate's performer plays with a feel
   std::vector<const Cell*> drones_;
   std::map<std::string, int> drums_;
   std::string error_;
