@@ -90,6 +90,7 @@ After `43`, the device reboots into the new app pending verify (see [releases.md
 An instrument written in [cells](https://github.com/yggi/cells), kept in a slot of the device and played as a program of its cells engine (`cells/library.h`; protocell answers it). On the configuration port alone, as updates; packed bytes and u32 are as there.
 A piece travels as cells' bytecode (`docs/language/bytecode.md` in yggi/cells). Its header names a bytecode version and a dictionary, and a device reads only its own: the manifest's `cells` says which, so a host can refuse a piece, with the reason, before it sends a byte.
 A slot is a program of the engine's bank, from `first` to `last` in the manifest; the programs before `first` are the firmware's own and read-only.
+A device whose channels pass their notes through a processor first (a step sequencer, an arpeggiator: cells' `docs/language/processors.md`) has slots for those too, past the instruments: the manifest's `cells.processors` says from where. Slot `own` + k is the firmware's own behind option k of the channel's `processor` control, read-only; slot `channel` + n is what a host sent for channel n, which that control's last option plays. So a host shows a sequence by reading the piece at the slot in force, and changes it by sending the piece changed and choosing the last option. One sent while its channel plays is taken up on the beat; it is kept in flash once nothing has sounded for two seconds. `72` lists them from slot `own` on, and never among the instruments.
 
 | Command | Payload | Answer |
 |---|---|---|
@@ -101,7 +102,7 @@ A slot is a program of the engine's bank, from `first` to `last` in the manifest
 | `78` abort | | `7F` ack |
 | `79` read, slot (u14), chunk (u14) | | `7A` slot, chunk, chunks (u14 each), up to 98 bytes of it packed |
 | `7B` erase, slot (u14) | | `7F` ack |
-| `7C` playing | channel (1 to 16; none given: 1) | `7D` state (0 nothing, 1 being built, 2 ready, 3 refused), program (u14), a kit (0/1), name, 00, why it was refused, 00, count, count × (nrpn u14, value u14, name, 00): the instrument's own knobs, on the controls they turn (nrpn 16383: on none, but by its CC, 70 for the first, on that channel), then count, count × note: a kit's drums in its order; nak 2 for another channel |
+| `7C` playing | channel (1 to 16; none given: 1) | `7D` state (0 nothing, 1 being built, 2 ready, 3 refused), program (u14), a kit (0/1), name, 00, why it was refused, 00, count, count × (nrpn u14, value u14, name, 00): the instrument's own knobs, on the controls they turn (nrpn 16383: on none, but by its CC, 70 for the first, on that channel), then count, count × note: a kit's drums in its order; then, of a device with a clock, whether it runs (0/1) and its ticks since the start (u21, 24 a beat); nak 2 for another channel |
 
 A slot changes only at an `end` that is acknowledged: a transfer that is refused, aborted, or quiet for ten seconds leaves it as it was, and a write interrupted by power is found and dropped at the next start.
 Up to four `data` may be in flight. The instrument is chosen as any program is: Bank Select, then Program Change.
@@ -135,7 +136,7 @@ JSON, ASCII, served at `/api/manifest` and by SysEx `03`:
 A control may also carry `cc` (its default performance CC), `unit`, `options` (an enum's labels, from `lo`), `persist` (kept in flash), `reboot` (applied after a restart) and `hidden`.
 A device with input modules adds `inputs` (each `id`, `label` and `kind`: `unipolar`, `bipolar`, `gate`, `relative` or `pad`) and `routes`, its default routes (`source` and `control` by id, `target`, `channel`, `number`, `lo`, `hi`, and `curve`, `amount`, `on` where they aren't the default); a device without them has the manifest it always had.
 
-A device that takes cells pieces adds `cells`: what it `plays` (`instrument`), the `bytecode` version and `dictionary` (hex) it reads, the highest `profile`, how many `voices` an instrument may have, and its slots, programs `first` to `last` of `bank` ([Cells](#cells)).
+A device that takes cells pieces adds `cells`: what it `plays` (`instrument`), the `bytecode` version and `dictionary` (hex) it reads, the highest `profile`, how many `voices` an instrument may have, and its slots, programs `first` to `last` of `bank`, and where its processors' are, `processors` (`own`, `channel`), where it has any ([Cells](#cells)).
 Its engine's knob controls are named for their place (`Knob 1`); what each turns in the instrument playing now is `7D`'s to say, since the manifest doesn't change while the firmware doesn't.
 
 A device that says what is inside it adds `stage` (cell-universe's decision 196): its `sources` (`id`, `label`, a word in `sub`, and the jack's `stream` notes come by, none for its own pins), its `parts`, its `main` chain (each an `id`, a `label` and the `controls` that set it) and the streams it is heard on (`to`), a stream named `jack.signal.direction` (`usb.midi.in`).

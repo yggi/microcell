@@ -59,9 +59,16 @@ static constexpr uint8_t WAY_AUTO = 3;
 static constexpr uint8_t PARTS = 4, AS_CHANNEL_1 = 128;
 static constexpr uint8_t DRUM_CHANNEL = 10, DRUM_PROGRAM = 6;  // ensemble_kit
 static constexpr uint8_t DRUMS = 16;  // as many as a kit may have (INSTRUMENT_VOICES)
-// What a channel's notes pass before its instrument (processors.h): cells' own processors, as they are
-enum Processing : uint8_t { PROCESS_OFF = 0, PROCESS_SEQUENCER, PROCESSES };
-static const char* const PROCESSORS[] = {"Off", "Sequencer"};
+// What a channel's notes pass before its instrument (processors.h): cells' own
+// processors as they are, or a piece a host sent for that channel
+enum Processing : uint8_t { PROCESS_OFF = 0, PROCESS_SEQUENCER, PROCESS_SENT, PROCESSES };
+static const char* const PROCESSORS[] = {"Off", "Sequencer", "Sent"};
+// The slots they are read and written at (cells/library.h): the firmware's own after the first, by Processing, and what a
+// host sent for a channel after the second, by channel
+static constexpr uint16_t PROCESSOR_OWN = 1024, PROCESSOR_OF = 1040;
+constexpr uint16_t processorSlot(int channel, uint8_t which) {
+  return which == PROCESS_OFF ? 0 : which == PROCESS_SENT ? static_cast<uint16_t>(PROCESSOR_OF + channel) : static_cast<uint16_t>(PROCESSOR_OWN + which);
+}
 static const char* const PIN_PLAYS[] = {"Off", "Note", "CC"};
 static const char* const PIN_WAYS[] = {"Touch", "Charge", "Resistance", "Auto"};
 static const char* const PINS_TO[] = {"Engine", "USB", "Both"};
@@ -188,7 +195,7 @@ static const mc::EngineDecl ENGINE_DECLS[] = {
 // What it takes from a host: instruments, of any profile an instrument of cells' own library needs
 constexpr uint8_t INSTRUMENT_VOICES = 16;  // the cells library's (loader.h holds it to that; this file compiles without it, for the manifest)
 static const mc::CellsDecl CELLS_DECL = {
-  mc::cells::bytecode::VERSION, mc::cells::bytecode::DICTIONARY_HASH, 3, INSTRUMENT_VOICES, BANK_INSTRUMENTS, SLOT_FIRST, PROGRAM_LAST,
+  mc::cells::bytecode::VERSION, mc::cells::bytecode::DICTIONARY_HASH, 3, INSTRUMENT_VOICES, BANK_INSTRUMENTS, SLOT_FIRST, PROGRAM_LAST, PROCESSOR_OWN, PROCESSOR_OF,
 };
 
 // The free pins as inputs, whose pressure a host may route to more than their own note (32): a knob's CC on the pin's

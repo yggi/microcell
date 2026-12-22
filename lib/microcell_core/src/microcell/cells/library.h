@@ -58,6 +58,9 @@ public:
   virtual bool write(uint16_t slot, const std::string& name, const std::vector<uint8_t>& code) = 0;
   virtual bool erase(uint16_t slot) = 0;
   virtual uint32_t freeBytes() = 0;
+  // Which slots a host may write, and which can only be read: those of a second kind are numbered past last()
+  virtual bool takes(uint16_t slot) const { return slot >= first() && slot <= last(); }
+  virtual bool fixed(uint16_t slot) const { return slot < first(); }
 };
 
 // What plays them, and what it plays now
@@ -74,13 +77,16 @@ struct Playing {
   std::string name, why;
   std::vector<Knob> knobs;
   std::vector<uint8_t> drums{};  // a kit's: the note each is played by, in its order
+  // A device with a clock says where that is: 24 ticks a beat since its start, at `running`
+  bool clocked = false, running = false;
+  uint32_t ticks = 0;
 };
 class Player {
 public:
   virtual ~Player() = default;
   virtual uint8_t profile() const = 0;  // the highest it reads (cells decision 139)
   virtual uint8_t voices() const = 0;
-  virtual bool plays(const std::vector<uint8_t>& code, std::string& why) = 0;
+  virtual bool plays(uint16_t slot, const std::vector<uint8_t>& code, std::string& why) = 0;
   virtual void playing(Playing& out, int channel) = 0;  // what `channel` (1 to 16) plays
   virtual bool busy() { return false; }         // nothing written now (a flash write stops the sound)
   virtual void changed(uint16_t slot) { (void)slot; }  // written or erased
@@ -117,7 +123,6 @@ public:
   }
 
 private:
-  bool slotOk(uint16_t slot) const { return slot >= shelf.first() && slot <= shelf.last(); }
   void drop() {
     receiving = false;
     std::vector<uint8_t>().swap(code);
@@ -166,7 +171,7 @@ private:
     if (receiving || player.busy()) return nak(out, cmd::BEGIN, R_STATE);
     if (n < 2 + 3 + 5 + 2) return nak(out, cmd::BEGIN, proto::NAK_RANGE);
     slotTo = rd14(p);
-    if (!slotOk(slotTo)) return nak(out, cmd::BEGIN, slotTo < shelf.first() ? proto::NAK_READONLY : proto::NAK_RANGE);
+    if (!shelf.takes(slotTo)) return nak(out, cmd::BEGIN, shelf.fixed(slotTo) ? proto::NAK_READONLY : proto::NAK_RANGE);
     size = ota::rd21(p + 2);
     if (size == 0 || size > LARGEST) return nak(out, cmd::BEGIN, R_SIZE);
     hash = ota::rd32(p + 5);
@@ -210,7 +215,7 @@ private:
     if (code.size() != size) reason = R_SIZE;
     else if (hashOf(code.data(), code.size()) != hash) reason = R_HASH;
     else if (player.busy()) reason = R_STATE;
-    else if (!player.plays(code, why)) reason = R_UNPLAYABLE;
+    else if (!player.plays(slotTo, code, why)) reason = R_UNPLAYABLE;
     else if (!shelf.write(slotTo, name, code)) reason = R_KEPT;
     drop();
     if (reason) return nak(out, cmd::END, reason, why);
@@ -236,7 +241,7 @@ private:
   }
 
   void erase(uint16_t slot, MidiOut& out) {
-    if (!slotOk(slot)) return nak(out, cmd::ERASE, slot < shelf.first() ? proto::NAK_READONLY : proto::NAK_RANGE);
+    if (!shelf.takes(slot)) return nak(out, cmd::ERASE, shelf.fixed(slot) ? proto::NAK_READONLY : proto::NAK_RANGE);
     if (receiving || player.busy()) return nak(out, cmd::ERASE, R_STATE);
     if (shelf.find(slot)) {
       if (!shelf.erase(slot)) return nak(out, cmd::ERASE, R_KEPT);
@@ -264,6 +269,7 @@ private:
     const size_t drums = now.why.empty() ? (now.drums.size() < 16 ? now.drums.size() : 16) : 0;
     w.u7(static_cast<uint8_t>(drums));
     for (size_t k = 0; k < drums; ++k) w.u7(now.drums[k]);
+    if (now.clocked) w.u7(now.running ? 1 : 0), w.u21(now.ticks & 0x1FFFFF);
     send(out);
   }
 

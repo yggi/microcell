@@ -15,6 +15,7 @@ namespace mc::cells::library {
 class FsShelf : public Shelf {
 public:
   // Slots `first` to `last`; `room` says how many bytes are free
+  // (a folder a kind of piece, where a device keeps more than instruments)
   FsShelf(fs::FS& f, const char* folder, uint16_t first, uint16_t last, std::function<uint32_t()> room)
       : fs(f), dir(folder), lo(first), hi(last), room(std::move(room)) {}
 

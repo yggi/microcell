@@ -1,12 +1,14 @@
 #pragma once
-// What a part's notes pass before its instrument: a processor of cells' own, its step sequencer (src/instruments.h, as
-// cells writes it), played by the clock. This only holds the places, one a part, and says who does what when; what a
+// What a part's notes pass before its instrument: a processor of cells', its own step sequencer (src/instruments.h, as
+// cells writes it) or a piece a host sent (slots.h), played by the clock. This only holds the places, one a part, and says who does what when; what a
 // processor does with keys and ticks is the library's (cells/processor.h).
 //
 // Three tasks, all on core 0:
 //   the loop      begins and ends them (service()), the reading done on the loader's task between two instruments
 //   the planner   lays the notes ahead, a part at a time; above the loop, so an instrument being built doesn't hold it
 //   the midi task plays: keys in, ticks in, notes to the part's port (note(), tick(), play())
+// A piece changed for another while keys are held: the notes laid already play on while the next is built, which then goes
+// on from the beat it is at.
 // A processor is some 200 KB of small blocks, all in PSRAM (rt/memory.h toPsram): internal RAM is the sound's.
 #include <Arduino.h>
 #include <esp_heap_caps.h>
@@ -21,25 +23,21 @@
 #include <cmath>
 #include <new>
 #include <string>
+#include <vector>
 
 #include "audio.h"
 #include "controls.h"
-#include "instruments.h"
 #include "loader.h"
 
 namespace protocell::processors {
 
-struct Piece {
-  const uint8_t* code;
-  size_t size;
-};
-static constexpr Piece PIECES[PROCESSES] = {{nullptr, 0}, {instruments::SEQUENCER, sizeof(instruments::SEQUENCER)}};
-
-// Whose turn it is with a part's processor
+// Whose turn it is with a part's piece
 enum class State : uint8_t {
   Empty,     // the loop's: nothing there
   Building,  // the loader's task's
-  Playing,   // the planner's and the midi task's
+  Ready,     // the planner's
+  Renewing,  // the planner's: more laid ahead, then the piece given up for the next, while the player plays on
+  Waiting,   // the loop's: the player plays what is laid, the next piece is to be built
   Stopping,  // the midi task's: to let go what sounds
   Ending,    // the planner's: to give its memory back
 };
@@ -47,26 +45,37 @@ enum class State : uint8_t {
 struct Place {
   mc::cells::Processor* p = nullptr;  // in PSRAM, made at the start
   std::atomic<State> state{State::Empty};
-  uint8_t which = PROCESS_OFF;  // what is there, or was refused; the loop's, the loader's while Building
-  std::string error;            // why it isn't: the loader's while Building
+  std::atomic<bool> on{false};  // the midi task gives it keys and ticks
+  uint16_t slot = 0;            // what is there, or was refused (controls.h processorSlot); the loop's
+  bool renew = false;           // and it was written anew
+  std::string name, error;      // why it isn't there: the loader's while Building
   uint32_t buildMs = 0, worstUs = 0, windows = 0;
-  uint64_t us = 0;  // the planner's time since the last look
+  uint64_t us = 0;    // the planner's time since the last look
   uint32_t late = 0;  // windows laid after they were due
 };
 inline Place places[PARTS];
 inline TaskHandle_t task = nullptr;
 
-inline bool on(int part) { return places[part].state.load(std::memory_order_acquire) == State::Playing; }
+inline bool on(int part) { return places[part].on.load(std::memory_order_acquire); }
 
 namespace detail {
-inline int next = 0;  // the part the loader's task builds for
+inline int next = 0;  // the part the loader's task builds for, and the piece
+inline std::vector<uint8_t> code;
+
+// The pieces a host sent that were there, kept over a crash's restart
+struct Kept {
+  uint32_t magic;
+  uint16_t slot[PARTS];
+};
+static constexpr uint32_t MAGIC = 0x50524f43;
+RTC_NOINIT_ATTR inline Kept kept;
 
 inline void build() {
   Place& at = places[next];
   const uint32_t t0 = millis();
   mc::rt::memory::toPsram(true);
   try {
-    if (at.p->begin(PIECES[at.which].code, PIECES[at.which].size)) {
+    if (at.p->begin(code.data(), code.size())) {
       if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < loader::SPARE) at.p->end(), at.error = "it needs more memory than there is";
     } else {
       at.error = at.p->error();
@@ -76,25 +85,30 @@ inline void build() {
   }
   mc::rt::memory::toPsram(false);
   at.buildMs = millis() - t0;
-  if (!at.error.empty()) mc::logPrintf("processor: %s: %s", PROCESSORS[at.which], at.error.c_str());
-  at.state.store(at.error.empty() ? State::Playing : State::Empty, std::memory_order_release);
+  if (!at.error.empty()) mc::logPrintf("processor: %s: %s", at.name.c_str(), at.error.c_str());
+  const bool fine = at.error.empty();
+  if (fine) at.on.store(true, std::memory_order_release);
+  at.state.store(fine ? State::Ready : on(next) ? State::Stopping : State::Empty, std::memory_order_release);
 }
 
 // One piece of work, the most urgent first: a part about to run out of notes, then new keys, then the notes to come
 inline bool plan() {
   using mc::cells::live::WINDOW;
   static int turn = 0;
-  for (Place& at : places)
-    if (at.state.load(std::memory_order_acquire) == State::Ending) {
-      at.p->end();
-      at.state.store(State::Empty, std::memory_order_release);
-      return true;
-    }
+  for (Place& at : places) {
+    const State s = at.state.load(std::memory_order_acquire);
+    if (s != State::Ending && s != State::Renewing) continue;
+    // (as much as the player needs while the next is built, some 100 ms)
+    if (s == State::Renewing && at.p->ahead() < 6 * WINDOW && at.p->lay()) return true;
+    at.p->end();
+    at.state.store(s == State::Ending ? State::Empty : State::Waiting, std::memory_order_release);
+    return true;
+  }
   for (int what = 0; what < 3; ++what)
     for (int k = 0; k < PARTS; ++k) {
       const int part = (turn + k) % PARTS;
       Place& at = places[part];
-      if (!on(part)) continue;
+      if (at.state.load(std::memory_order_acquire) != State::Ready) continue;
       const long ahead = at.p->ahead();
       if (what == 0 ? ahead >= WINDOW : what == 1 ? !at.p->asked() : ahead >= 3 * WINDOW) continue;
       const uint64_t t0 = audio::nowUs();
@@ -133,25 +147,50 @@ inline bool begin() {
   return xTaskCreatePinnedToCore(detail::run, "planner", 10 * 1024, nullptr, 2, &task, 0) == pdPASS;
 }
 
-// ---- the loop's: every part given the processor `wanted(part)` says, one at a time, once no instrument is being built
+// ---- the loop's: every part given the piece at the slot `wanted(part)` says (0: none), `find(slot, code)` its name and
+// its bytecode; one at a time, once no instrument is being built
 
-template <typename Wanted>
-inline void service(Wanted&& wanted) {
+// A slot was written anew: taken up again wherever it plays
+inline void renew(uint16_t slot) {
+  for (Place& at : places) at.renew = at.renew || at.slot == slot;
+}
+
+template <typename Wanted, typename Find>
+inline void service(Wanted&& wanted, Find&& find) {
   if (!task || loader::busy()) return;
   for (int part = 0; part < PARTS; ++part) {
     Place& at = places[part];
-    const uint8_t want = wanted(part);
-    if (want == at.which) continue;
+    const uint16_t want = wanted(part);
+    if (want == at.slot && !at.renew) continue;
     const State s = at.state.load(std::memory_order_acquire);
-    if (s == State::Playing) at.which = PROCESS_OFF, at.state.store(State::Stopping, std::memory_order_release);  // (first what is there goes)
-    if (s != State::Empty) continue;
-    at.which = want, at.error.clear();
-    if (want == PROCESS_OFF) continue;
+    if (!want && (s == State::Empty || s == State::Ready || s == State::Waiting)) {
+      at.slot = 0, at.renew = false, at.error.clear();
+      detail::kept.slot[part] = 0;
+      if (s != State::Empty) at.state.store(State::Stopping, std::memory_order_release);
+      continue;
+    }
+    if (s == State::Ready) at.state.store(State::Renewing, std::memory_order_release);
+    if (s != State::Empty && s != State::Waiting) continue;
+    at.name = find(want, detail::code);
+    at.slot = want, at.renew = false, at.error.clear();
+    if (detail::code.empty()) {
+      at.error = "nothing was sent for it";
+      if (s == State::Waiting) at.state.store(State::Stopping, std::memory_order_release);
+      continue;
+    }
     detail::next = part;
+    detail::kept.slot[part] = want > PROCESSOR_OF ? want : 0;
     at.state.store(State::Building, std::memory_order_release);
-    if (!loader::lend(detail::build)) at.which = PROCESS_OFF, at.state.store(State::Empty, std::memory_order_release);  // (the next turn)
+    if (!loader::lend(detail::build)) at.renew = true, at.state.store(s, std::memory_order_release);  // (the next turn)
     return;
   }
+}
+
+// Of each part, the channel whose sent piece was there when the device last crashed, or 0. Once, at the start.
+inline void blamed(int (&channel)[PARTS]) {
+  const bool known = loader::afterCrash() && detail::kept.magic == detail::MAGIC;
+  for (int p = 0; p < PARTS; ++p) channel[p] = known && detail::kept.slot[p] ? detail::kept.slot[p] - PROCESSOR_OF : 0, detail::kept.slot[p] = 0;
+  detail::kept.magic = detail::MAGIC;
 }
 
 // ---- the midi task's
@@ -188,11 +227,11 @@ inline bool play(mc::engine::Port* ports, bool running, double until) {
   bool holding = false, set = true;
   for (int part = 0; part < PARTS; ++part) {
     Place& at = places[part];
-    const State s = at.state.load(std::memory_order_acquire);
-    if (s != State::Playing && s != State::Stopping) continue;
+    if (!on(part)) continue;
     const detail::Put put{ports[part]};
-    if (s == State::Stopping) {
+    if (at.state.load(std::memory_order_acquire) == State::Stopping) {
       at.p->letGo(), at.p->stop(put);
+      at.on.store(false, std::memory_order_release);
       at.state.store(State::Ending, std::memory_order_release);
       continue;
     }

@@ -51,7 +51,7 @@ struct TestPlayer : Player {
   std::vector<int> written;
   uint8_t profile() const override { return 3; }
   uint8_t voices() const override { return 16; }
-  bool plays(const Bytes& c, std::string& why) override {
+  bool plays(uint16_t, const Bytes& c, std::string& why) override {
     Instrument in;
     if (in.check(c.data(), c.size())) return true;
     return why = in.why(), false;
@@ -260,6 +260,42 @@ void test_a_slot_is_erased_and_the_firmwares_own_are_not() {
   same(Bytes{cmd::LIST, 1, 0}, r.ask(cmd::LIST_REQ, u14(0)));
 }
 
+// Slots of a second kind, past the instruments': those a host may write, and the firmware's own among them, only read
+void test_a_second_kind_of_slot_is_written_apart() {
+  struct Two : MemoryShelf {
+    bool takes(uint16_t s) const override { return MemoryShelf::takes(s) || (s > 1040 && s <= 1056); }
+    bool fixed(uint16_t s) const override { return s < 8 || s == 1025; }
+    const Entry* from(uint16_t s) const override {
+      const Entry* e = MemoryShelf::from(s);
+      return e && s <= last() && e->slot > last() ? nullptr : e;
+    }
+  } shelf;
+  Rig r;
+  Library lib{shelf, r.player, bytecode::VERSION, bytecode::DICTIONARY_HASH};
+  mc::ControlProtocol protocol{r.table, r.host};
+  protocol.setConfigPort(1);
+  protocol.addExtension(&lib);
+  const auto ask = [&](uint8_t c, const Bytes& body) {
+    Bytes m = Bytes{0xF0, 0x7D, 0x6D, 0x63, c} + body + Bytes{0xF7};
+    r.out.sent.clear();
+    protocol.handleSysEx(m.data(), m.size(), r.out, 1);
+    const Bytes& a = r.out.sent.at(0);
+    return Bytes(a.begin() + 4, a.end() - 1);
+  };
+  const Bytes code = seed(cells_bench::ALL[0].id);
+  const Bytes rest = u21(code.size()) + u32(hashOf(code.data(), code.size())) + text("tune");
+  same({0x7E, cmd::BEGIN, mc::proto::NAK_READONLY}, ask(cmd::BEGIN, u14(1025) + rest));
+  same({0x7E, cmd::BEGIN, mc::proto::NAK_RANGE}, ask(cmd::BEGIN, u14(1040) + rest));
+  same({0x7F, cmd::BEGIN}, ask(cmd::BEGIN, u14(1043) + rest));
+  for (size_t k = 0; k * CHUNK < code.size(); ++k) ask(cmd::DATA, u21(k) + pack(chunk(code, k)));
+  same({0x7F, cmd::END}, ask(cmd::END, {}));
+  TEST_ASSERT_EQUAL_INT(1043, r.player.written.back());
+  same({cmd::LIST, 1, 0}, ask(cmd::LIST_REQ, u14(0)));  // (no instrument among them)
+  TEST_ASSERT_EQUAL_UINT8(1, ask(cmd::LIST_REQ, u14(1024))[2]);
+  same({0x7F, cmd::ERASE}, ask(cmd::ERASE, u14(1043)));
+  same({0x7E, cmd::ERASE, mc::proto::NAK_READONLY}, ask(cmd::ERASE, u14(1025)));
+}
+
 void test_what_plays_names_its_own_knobs() {
   Rig r;
   r.player.now = {Playing::Ready, 9, false, "Warm bass", "", {{"cutoff", 0x110, 8192}, {"a_very_long_knob", 0x111, 0}}};
@@ -276,6 +312,14 @@ void test_what_plays_names_its_own_knobs() {
   TEST_ASSERT_EQUAL_UINT8(8, r.ask(cmd::PLAYING_REQ)[5 + LONGEST_NAME + 1 + 1]);
   r.player.now.why = std::string(300, 'w');
   r.ask(cmd::PLAYING_REQ);
+}
+
+// Where a device's clock is comes last, and only from one that has a clock
+void test_where_the_clock_is() {
+  Rig r;
+  const Bytes before = r.ask(cmd::PLAYING_REQ);
+  r.player.now.clocked = true, r.player.now.running = true, r.player.now.ticks = 1000;
+  same(before + Bytes{1} + u21(1000), r.ask(cmd::PLAYING_REQ));
 }
 
 void test_a_slot_as_a_file() {
@@ -333,7 +377,9 @@ int main() {
   RUN_TEST(test_a_quiet_transfer_is_dropped);
   RUN_TEST(test_what_is_refused_before_a_byte_is_sent);
   RUN_TEST(test_a_slot_is_erased_and_the_firmwares_own_are_not);
+  RUN_TEST(test_a_second_kind_of_slot_is_written_apart);
   RUN_TEST(test_what_plays_names_its_own_knobs);
+  RUN_TEST(test_where_the_clock_is);
   RUN_TEST(test_a_slot_as_a_file);
   RUN_TEST(test_the_transcript_is_what_was_said);
   return UNITY_END();

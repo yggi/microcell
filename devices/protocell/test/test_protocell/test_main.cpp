@@ -39,9 +39,9 @@ void test_table_is_sound() {
 void test_the_manifest_says_what_it_takes() {
   std::string m;
   table.appendManifest(m);
-  char want[200];
-  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":3,\"voices\":16,\"bank\":1,\"first\":8,\"last\":127}",
-                mc::cells::bytecode::VERSION, static_cast<unsigned>(mc::cells::bytecode::DICTIONARY_HASH));
+  char want[256];
+  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":3,\"voices\":16,\"bank\":1,\"first\":8,\"last\":127,\"processors\":{\"own\":%d,\"channel\":%d}}",
+                mc::cells::bytecode::VERSION, static_cast<unsigned>(mc::cells::bytecode::DICTIONARY_HASH), PROCESSOR_OWN, PROCESSOR_OF);
   TEST_ASSERT_TRUE_MESSAGE(m.find(want) != std::string::npos, want);
   TEST_ASSERT_EQUAL_INT(SLOT_FIRST, instruments::COUNT);
 }
@@ -116,13 +116,15 @@ void test_a_level_goes_with_its_channel() {
 void test_a_processor_goes_with_its_channel() {
   Channels c;
   c.setProcessor(3, PROCESS_SEQUENCER);
-  for (int part = 0; part < PARTS; ++part) TEST_ASSERT_EQUAL_UINT8(PROCESS_OFF, c.processorOf(part));  // (channel 3 plays channel 1's, as that plays)
+  for (int part = 0; part < PARTS; ++part) TEST_ASSERT_EQUAL_UINT16(0, c.processorOf(part));  // (channel 3 plays channel 1's, as that plays)
   TEST_ASSERT_TRUE(c.set(3, 2));
-  TEST_ASSERT_EQUAL_UINT8(PROCESS_SEQUENCER, c.processorOf(c.partOf(3)));
+  TEST_ASSERT_EQUAL_UINT16(PROCESSOR_OWN + PROCESS_SEQUENCER, c.processorOf(c.partOf(3)));
+  c.setProcessor(3, PROCESS_SENT);
+  TEST_ASSERT_EQUAL_UINT16(PROCESSOR_OF + 3, c.processorOf(c.partOf(3)));  // (its own piece, whichever engine it has)
   TEST_ASSERT_TRUE(c.set(3, AS_CHANNEL_1));
   TEST_ASSERT_TRUE(c.set(5, 1));
-  TEST_ASSERT_EQUAL_UINT8(PROCESS_OFF, c.processorOf(c.partOf(5)));
-  TEST_ASSERT_EQUAL_UINT8(PROCESS_SEQUENCER, c.processor(3));
+  TEST_ASSERT_EQUAL_UINT16(0, c.processorOf(c.partOf(5)));
+  TEST_ASSERT_EQUAL_UINT8(PROCESS_SENT, c.processor(3));
 }
 
 // Every instrument it carries is played by the cells library as it is, is a program of the cells engine's bank, and has

@@ -7,9 +7,12 @@
 #include <microcell/cells/shelf_fs.h>
 
 #include <functional>
+#include <map>
 
+#include "clock.h"
 #include "controls.h"
 #include "loader.h"
+#include "processors.h"
 
 namespace protocell::slots {
 
@@ -19,9 +22,70 @@ inline uint32_t freeBytes() {
 }
 inline mc::cells::library::FsShelf shelf(LittleFS, "/cells/instruments", SLOT_FIRST, PROGRAM_LAST, freeBytes);
 
+// The processors' slots beside them (controls.h processorSlot). One a host sends is heard at once and kept in the flash
+// once nothing sounds (keep()): a sequence is changed as it plays, and every flash write is heard.
+class Shelves : public mc::cells::library::Shelf {
+public:
+  using Entry = mc::cells::library::Entry;
+  bool begin() { return shelf.begin() && files.begin(); }
+  uint16_t first() const override { return shelf.first(); }
+  uint16_t last() const override { return shelf.last(); }
+  bool takes(uint16_t s) const override { return s <= last() ? s >= first() : s > PROCESSOR_OF && s <= PROCESSOR_OF + 16; }
+  bool fixed(uint16_t s) const override { return s < first() || own(s); }
+  const Entry* find(uint16_t s) const override {
+    if (s <= last()) return shelf.find(s);
+    if (own(s)) return entryOf(s);
+    const auto it = waiting.find(s);
+    return it != waiting.end() ? &it->second.entry : files.find(s);
+  }
+  const Entry* from(uint16_t s) const override {
+    if (s <= last()) return shelf.from(s);
+    for (; s <= PROCESSOR_OF + 16; ++s)
+      if (const Entry* e = s > PROCESSOR_OWN ? find(s) : nullptr) return e;
+    return nullptr;
+  }
+  bool read(uint16_t s, std::vector<uint8_t>& code) override {
+    if (s <= last()) return shelf.read(s, code);
+    if (own(s)) return code.assign(instruments::SEQUENCER, instruments::SEQUENCER + sizeof(instruments::SEQUENCER)), true;
+    const auto it = waiting.find(s);
+    return it != waiting.end() ? (code = it->second.code, true) : files.read(s, code);
+  }
+  bool write(uint16_t s, const std::string& name, const std::vector<uint8_t>& code) override {
+    if (s <= last()) return shelf.write(s, name, code);
+    Waiting& w = waiting[s];
+    w.code = code;
+    w.entry = {s, static_cast<uint32_t>(code.size()), mc::cells::library::hashOf(code.data(), code.size()), name};
+    return true;
+  }
+  bool erase(uint16_t s) override { return s <= last() ? shelf.erase(s) : (waiting.erase(s), files.erase(s)); }
+  uint32_t freeBytes() override { return shelf.freeBytes(); }
+  // One of those waiting written to the flash; nothing where none is. The log says one that can't be.
+  void keep() {
+    if (waiting.empty()) return;
+    const auto it = waiting.begin();
+    if (!files.write(it->first, it->second.entry.name, it->second.code)) mc::logPrintf("library: channel %u's processor can't be kept, it is gone at the next start", it->first - PROCESSOR_OF);
+    else waiting.erase(it);
+  }
+
+private:
+  struct Waiting {
+    Entry entry;
+    std::vector<uint8_t> code;
+  };
+  mc::cells::library::FsShelf files{LittleFS, "/cells/processors", PROCESSOR_OF + 1, PROCESSOR_OF + 16, slots::freeBytes};
+  std::map<uint16_t, Waiting> waiting;
+  static bool own(uint16_t s) { return s > PROCESSOR_OWN && s < PROCESSOR_OWN + PROCESS_SENT; }
+  static const Entry* entryOf(uint16_t s) {
+    static_assert(PROCESS_SENT == 2, "one of its own: the Sequencer");
+    static const Entry e{s, sizeof(instruments::SEQUENCER), mc::cells::library::hashOf(instruments::SEQUENCER, sizeof(instruments::SEQUENCER)), PROCESSORS[PROCESS_SEQUENCER]};
+    return &e;
+  }
+};
+inline Shelves shelves;
+
 // False where the partition can't be used (the log says so); an empty one is formatted, which takes seconds
 inline bool begin() {
-  if (LittleFS.begin(true, "/library", 4, "library") && shelf.begin()) return true;
+  if (LittleFS.begin(true, "/library", 4, "library") && shelves.begin()) return true;
   mc::logPrintf("library: its partition can't be used, no slots");
   return false;
 }
@@ -57,7 +121,8 @@ public:
 
   uint8_t profile() const override { return CELLS_DECL.profile; }
   uint8_t voices() const override { return CELLS_DECL.voices; }
-  bool plays(const std::vector<uint8_t>& code, std::string& why) override {
+  bool plays(uint16_t slot, const std::vector<uint8_t>& code, std::string& why) override {
+    if (slot > PROGRAM_LAST) return mc::cells::Processor::check(code.data(), code.size(), why);
     auto in = std::make_unique<mc::cells::Instrument>();
     if (in->check(code.data(), code.size())) return true;
     why = in->why();
@@ -66,6 +131,7 @@ public:
   void playing(mc::cells::library::Playing& out, int channel) override {
     using P = mc::cells::library::Playing;
     const int part = partOf(channel);
+    out.clocked = true, out.running = clock::position.load() >= 0, out.ticks = out.running ? static_cast<uint32_t>(clock::position.load()) : 0;
     if (loader::busy(part)) return void(out.state = P::Building);
     const loader::Loaded& l = loader::loaded[part];
     if (l.index < 0) return;
@@ -77,10 +143,19 @@ public:
   }
   bool busy() override { return measuring && measuring(); }
   void changed(uint16_t slot) override {
+    if (slot > PROGRAM_LAST) return processors::renew(slot);
     if (shelf.find(slot)) loader::renew(slot);  // (one erased plays on until another is chosen)
   }
 };
+// A processor's name and bytecode, for its place; empty where nothing was sent
+inline std::string findProcessor(uint16_t slot, std::vector<uint8_t>& code) {
+  code.clear();
+  const mc::cells::library::Entry* e = shelves.find(slot);
+  if (e && !shelves.read(slot, code)) code.clear();
+  return e ? e->name : "";
+}
+
 inline Player player;
-inline mc::cells::library::Library library(shelf, player, CELLS_DECL.bytecode, CELLS_DECL.dictionary);
+inline mc::cells::library::Library library(shelves, player, CELLS_DECL.bytecode, CELLS_DECL.dictionary);
 
 }  // namespace protocell::slots

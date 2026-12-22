@@ -151,10 +151,15 @@ inline void run(void*) {
 // Once, at the start, before an instrument can take the memory
 inline bool begin() { return xTaskCreatePinnedToCore(detail::run, "loader", 16 * 1024, nullptr, 1, &task, 0) == pdPASS; }
 
+// Whether this start follows a crash
+inline bool afterCrash() {
+  const esp_reset_reason_t why = esp_reset_reason();
+  return why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT;
+}
+
 // Of each part, the slot it was playing when the device last crashed, or -1. Once, at the start.
 inline void blamed(int (&program)[PARTS]) {
-  const esp_reset_reason_t why = esp_reset_reason();
-  const bool crashed = why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT;
+  const bool crashed = afterCrash();
   for (int p = 0; p < PARTS; ++p) {
     program[p] = crashed && detail::kept.magic == detail::MAGIC ? static_cast<int>(detail::kept.program[p]) : -1;
     detail::kept.program[p] = -1;
