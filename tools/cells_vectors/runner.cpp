@@ -271,6 +271,10 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.hasStep) o += ",\"step\":" + clock(c.step);
     if (c.hasEnv) o += ",\"env\":" + ref(c.env);
     if (c.hasPitch) o += ",\"pitch\":" + ref(c.pitch);
+    if (c.playTranspose || c.playDegree)
+      o += ",\"playMove\":{" + (c.playDegree ? "\"degree\":" + std::to_string(c.playDegree) : "") + (c.playDegree && c.playTranspose ? "," : "") +
+           (c.playTranspose ? "\"transpose\":" + std::to_string(c.playTranspose) : "") + "}";
+    if (c.hasStyle) o += ",\"style\":{\"from\":{\"kind\":\"cell\",\"ref\":" + ref(c.style) + "}}";
     if (!c.map.empty())
       o += ",\"map\":{\"kind\":" + quote(c.map) + (c.midiPort ? ",\"port\":" + std::to_string(c.midiPort) : "") +
            (c.midiChannel ? ",\"channel\":" + std::to_string(c.midiChannel) : "") + "}";
@@ -421,7 +425,7 @@ std::string event(const mc::cells::plan::Note& n) {
   if (!n.midi.empty()) {
     std::string m;
     for (const auto& x : n.midi)
-      m += std::string(m.empty() ? "" : ",") + "{\"card\":" + quote(x.card) + ",\"mix\":null,\"channel\":" + std::to_string(x.channel) + ",\"port\":" +
+      m += std::string(m.empty() ? "" : ",") + "{\"card\":" + quote(x.card) + ",\"mix\":" + (x.mix.empty() ? std::string("null") : quote(x.mix)) + ",\"channel\":" + std::to_string(x.channel) + ",\"port\":" +
            std::to_string(x.port) + ",\"gain\":" + num(x.gain) + "}";
     o += ",\"midi\":[" + m + "]";
   }
@@ -517,7 +521,7 @@ constexpr double WITHIN = -80;
 
 struct Played {
   int equal = 0, refused = 0, differ = 0, heard = 0, off = 0;
-  int midiPieces = 0, midiNotes = 0, midiOff = 0;
+  int midiPieces = 0, midiNotes = 0, midiOff = 0, midiCollided = 0;
 };
 
 // The MIDI a stage sent, as the notes it struck (each port, channel, key, velocity, its channel's bend, its frames on
@@ -554,6 +558,52 @@ std::string midiText(std::vector<std::vector<long>> notes) {
     o += "]";
   }
   return o + "]";
+}
+
+// A list of notes as midiText writes it, read back.
+std::vector<std::vector<long>> midiNotes(const std::string& t) {
+  std::vector<std::vector<long>> out;
+  for (size_t i = 1; i < t.size(); i++) {
+    if (t[i] != '[') continue;
+    std::vector<long> n;
+    size_t j = i + 1;
+    while (j < t.size() && t[j] != ']') {
+      char* e = nullptr;
+      n.push_back(std::strtol(t.c_str() + j, &e, 10));
+      j = static_cast<size_t>(e - t.c_str());
+      if (t[j] == ',') j++;
+    }
+    out.push_back(n);
+    i = j;
+  }
+  return out;
+}
+
+// Notes of one key on one channel that overlap in cells' list (two parts struck on one key at once, as a stab over a
+// pad): cells lists each note whole, which no wire can send (a key sounds once), so they are left out of both lists
+// and counted. Returns how many of cells' notes were.
+int dropCollisions(std::vector<std::vector<long>>& want, std::vector<std::vector<long>>& got) {
+  std::sort(want.begin(), want.end());
+  std::vector<bool> hit(want.size(), false);
+  for (size_t a = 0; a < want.size(); a++)
+    for (size_t b = a + 1; b < want.size(); b++) {
+      if (want[b][0] != want[a][0] || want[b][1] != want[a][1] || want[b][2] != want[a][2]) continue;
+      if (want[a][6] < 0 || want[b][5] < want[a][6]) hit[a] = hit[b] = true;
+    }
+  std::vector<std::vector<long>> keep, ons;
+  for (size_t a = 0; a < want.size(); a++)
+    if (hit[a]) ons.push_back({want[a][0], want[a][1], want[a][2], want[a][5]});
+    else keep.push_back(want[a]);
+  const int dropped = static_cast<int>(want.size() - keep.size());
+  want = keep;
+  std::vector<std::vector<long>> left;
+  for (auto& n : got) {
+    bool gone = false;
+    for (auto& o : ons) gone = gone || (n[0] == o[0] && n[1] == o[1] && n[2] == o[2] && n[5] == o[3]);
+    if (!gone) left.push_back(n);
+  }
+  got = left;
+  return dropped;
 }
 
 constexpr double LIVE_SECONDS = 10;  // pieces.ts renders as long
@@ -628,7 +678,16 @@ bool live(const std::string& id, const std::vector<mc::cells::Cell>& cells, Play
     while (!want_midi.empty() && (want_midi.back() == '\n')) want_midi.pop_back();
     for (auto& n : wire.notes)
       if (n[6] >= frames) n[6] = -1;
-    const std::string got_midi = midiText(wire.notes);
+    std::string got_midi = midiText(wire.notes);
+    if (got_midi != want_midi) {
+      // (where they differ, cells' notes on a key another holds then left out of both: no wire sends those whole)
+      std::vector<std::vector<long>> wantNotes = midiNotes(want_midi), gotNotes = wire.notes;
+      const int collided = dropCollisions(wantNotes, gotNotes);
+      tally.midiCollided += collided;
+      if (collided && verbose) std::printf("  midi %s: %d of cells' notes on a key another note holds then, not compared\n", id.c_str(), collided);
+      want_midi = midiText(wantNotes);
+      got_midi = midiText(gotNotes);
+    }
     if (!wire.notes.empty() || want_midi != "[]") tally.midiPieces++, tally.midiNotes += static_cast<int>(wire.notes.size());
     if (got_midi != want_midi) {
       size_t i = 0;
@@ -868,7 +927,7 @@ int main(int argc, char** argv) {
               beyondTrees, EVENT_SECONDS, beyond.equal, beyond.refused, beyond.differ, playedBeyond.equal, playedBeyond.refused, playedBeyond.differ, playedBeyond.heard, WITHIN, playedBeyond.off);
   std::printf("played live (#63), the planner a window ahead of the renderer, over %g s: %d sample for sample as pressed whole, %d refused, %d differ; %d within %.0f dB of cells' player, %d further off%s\n",
               LIVE_SECONDS, played.equal, played.refused, played.differ, played.heard, WITHIN, played.off, std::getenv("CELLS_PIECES") ? "" : " (not rendered: CELLS_PIECES)");
-  std::printf("their MIDI (map=midi), as cells sends it: %d pieces, %d notes; %d differ\n", played.midiPieces, played.midiNotes, played.midiOff);
+  std::printf("their MIDI (map=midi), as cells sends it, profiles 0 to 3: %d pieces, %d notes; %d differ; %d of cells' notes on a key another holds then, not compared\n", played.midiPieces + playedBeyond.midiPieces, played.midiNotes + playedBeyond.midiNotes, played.midiOff + playedBeyond.midiOff, played.midiCollided + playedBeyond.midiCollided);
   std::printf("renders within %.0f dB of cells': %d of %d instruments; %d refused (a form the renderer doesn't play yet), %d further off, %d not checked (vectors from before cells' PR #1198)\n", WITHIN, renders.within, renders.tried, renders.refused, renders.off, renders.unchecked);
   if (!headers.empty())
     std::printf("headers (version 2) as cells reads them: %d of %zu; %d parameters, %d controls\n", headersEqual, vectors.size(), parametersRead, controlsRead);

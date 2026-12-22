@@ -182,6 +182,9 @@ struct Cell {
   std::vector<Free> frees;  // its sliders, as written (cells' Cell.frees)
   bool hasEnv = false, hasPitch = false;
   Ref env, pitch;
+  int playTranspose = 0, playDegree = 0;  // play=&tune^$n, ^n: a gate's part moved (decision 058)
+  bool hasStyle = false;  // style=&x: a style cell (map=style) its slots read, held (styles.ts readStyles)
+  Ref style;
   std::string map;  // "" none, "adsr", "style", "lin", "amp", "sample", …
   bool hasSeed = false;
   long seed = 0;
@@ -571,6 +574,14 @@ class Parser {
       c.hasEnv = true;
       return;
     }
+    if (key == "style") {
+      // (one style cell; a range of them, a mix by weight or a set is not read yet)
+      if (!ref(&c.style)) { if (ok()) fail("style= takes a cell"); return; }
+      const At* n = peek();
+      if (n && (n->spelled == "*" || n->spelled == "+" || n->spelled == "..")) { fail("style= a range or a mix of styles is not read yet"); return; }
+      c.hasStyle = true;
+      return;
+    }
     if (key == "pitch") {
       // (a range first is a shape in semitones, a moving parameter; else the pitch stream's cell)
       const At* a = peek();
@@ -589,7 +600,7 @@ class Parser {
     }
     if (key == "map") {
       const At* a = peek();
-      if (!a || a->t->kind != Token::Word || !among(a->spelled, {"adsr", "style", "lin", "amp", "sample", "midi", "ratios"})) {
+      if (!a || a->t->kind != Token::Word || !among(a->spelled, {"adsr", "style", "lin", "amp", "sample", "midi", "ratios", "role"})) {
         fail("map=" + (a ? a->spelled : std::string()) + " is not profile 1");
         return;
       }
@@ -662,6 +673,14 @@ class Parser {
         return;
       }
       c.params.emplace_back("play", Value{false, 0, r.name});
+      // (play=&tune^$n, ^n: what it plays moved, n grid steps or degrees, decision 058)
+      if ((isMark(peek(), "^") || isMark(peek(), "^$")) && touching(&line_->tokens[i_ - 1], peek())) {
+        const bool grid = peek()->spelled == "^$";
+        i_++;
+        double n;
+        if (!number(&n) || n != std::floor(n)) { fail("play=&" + r.name + "^n moves it by a whole number written there"); return; }
+        (grid ? c.playTranspose : c.playDegree) = static_cast<int>(n);
+      }
       return;
     }
     if (key == "chance") {
@@ -686,7 +705,7 @@ class Parser {
       i_++;
       return;
     }
-    if (among(key, {"base", "show", "label", "helix", "chance", "size", "style", "about",
+    if (among(key, {"base", "show", "label", "helix", "chance", "size", "about",
                     "swing", "bend", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 1 yet");
       return;
