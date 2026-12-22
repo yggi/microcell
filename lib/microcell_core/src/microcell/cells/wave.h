@@ -3,7 +3,7 @@
 // holds the identity of its grid, 0 to 11: a staircase. The cycle is drawn at 256 points, then its first 64 harmonics
 // are what the renderer's tables are built from (render.h waveOf), each rounded to a float as cells keeps them.
 //
-// Read here: no braid, or a braid of plain numbers and rests, repeated (!n) and held (@n). A ramp (map=lin), a table, a helix or any other step
+// Read here: no braid, or a braid of plain numbers and rests, repeated (!n) and held (@n), held or ramped (map=lin). A table, a helix or any other step
 // returns false, naming it.
 //
 // Written from yggi/cells src/engine/wave.ts (waveform, harmonics) @ v0.38.0; cells is MIT.
@@ -23,7 +23,8 @@ constexpr int HARMONICS = 64;
 
 // One cycle of the voice's waveform, 256 points from -1 to 1 (wave.ts waveform).
 inline bool cycle(const Cell& c, std::vector<float>* out, std::string* why) {
-  if (!c.map.empty() && c.map != "amp") return *why = "map=" + c.map + " is not read yet", false;
+  if (!c.map.empty() && c.map != "amp" && c.map != "lin") return *why = "map=" + c.map + " is not read yet", false;
+  const bool ramp = c.map == "lin";
   // its steps: each as long as its @, each repeat its own step, its value or a rest
   std::vector<double> values, starts, lens;
   std::vector<bool> rest;
@@ -44,8 +45,24 @@ inline bool cycle(const Cell& c, std::vector<float>* out, std::string* why) {
   total = std::max(1.0, total);
   std::vector<double> vals(SAMPLES);
   std::vector<bool> present(SAMPLES, false);
+  // (a ramp, map=lin: from each step's value to the next, round the cycle, its rests skipped)
+  std::vector<size_t> points;
+  for (size_t k = 0; k < values.size(); k++)
+    if (!rest[k]) points.push_back(k);
   for (int n = 0; n < SAMPLES; n++) {
     const double p = (static_cast<double>(n) / SAMPLES) * total;
+    if (ramp && points.size() > 1) {
+      size_t i = points.size() - 1;
+      for (size_t k = 0; k < points.size(); k++)
+        if (starts[points[k]] <= p + 1e-9) i = k;
+      const size_t a = points[i], b = points[(i + 1) % points.size()];
+      const bool back = starts[a] > p + 1e-9;  // (before the first point: from the last, a lap back)
+      const double from = back ? starts[a] - total : starts[a];
+      const double to = starts[b] <= from + 1e-9 ? starts[b] + total : starts[b];
+      vals[n] = values[a] + ((values[b] - values[a]) * (p - from)) / std::max(1e-9, to - from);
+      present[n] = true;
+      continue;
+    }
     for (size_t k = 0; k < values.size(); k++)
       if (!rest[k] && p >= starts[k] - 1e-9 && p < starts[k] + lens[k] - 1e-9) {
         vals[n] = values[k];  // (one step sounds at a time: its mean is itself)

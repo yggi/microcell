@@ -343,9 +343,6 @@ class Planner {
             if (const Cell* e = find(r.name); e && e->map == "adsr" && r.slot.empty()) envs++;
           if (envs > 1 || (envs && !pc.hasRange)) return fail("&" + c.name + ": " + key + "= of two envelopes, or one with no range");
         }
-      // (a ramp turning at an audio rate with an envelope, `ramp 0 1 loop=C4 env=&e`: a waveform of its own, sorts.ts
-      // 'wave', which wave.h does not play yet)
-      if (c.map == "lin" && c.hasEnv) return fail("&" + c.name + ": a ramp played as a waveform is not read yet");
       if (c.isLambda || c.map == "adsr" || c.map == "amp" || c.map == "sample" || c.map == "midi" || c.map == "ratios" || c.map == "lin" || c.map == "style" || c.map == "role" || c.map.empty()) continue;
       return fail("&" + c.name + ": map=" + c.map + " is not laid by the planner yet");
     }
@@ -692,6 +689,8 @@ class Planner {
   }
 
   static bool isVoice(const Cell& c) {
+    // (a ramp with an envelope, `ramp 0 1 loop=C4 env=&e`, a waveform of its own: sorts.ts 'wave')
+    if (c.map == "lin" && !c.blank && c.hasEnv && !c.param("s") && !c.hold) return true;
     if (!c.map.empty()) return false;
     if (c.blank) return c.param("s") || (c.hasStep && c.step.whole) || c.drumNote >= 0 || c.hasEnv;
     // (a braid of no s=: its own waveform, wave.h; a voice where it has an envelope, or turns at an audio rate)

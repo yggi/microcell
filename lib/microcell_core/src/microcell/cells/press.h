@@ -241,7 +241,7 @@ class Press {
     return nullptr;
   }
   // (a cell with s=, or a cell looped at audio rate, loop=: its braid its waveform)
-  static bool isVoice(const Cell& c) { return c.param("s") || c.paramCell("s") || (c.map.empty() && c.hasStep && c.step.whole && c.step.kind == Step::Rate); }
+  static bool isVoice(const Cell& c) { return c.param("s") || c.paramCell("s") || ((c.map.empty() || (c.map == "lin" && c.hasEnv)) && c.hasStep && c.step.whole && c.step.kind == Step::Rate); }
   bool ok() const { return error_.empty(); }
   bool fail(const std::string& why) {
     if (error_.empty()) error_ = why;
