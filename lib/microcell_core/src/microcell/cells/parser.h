@@ -1543,7 +1543,7 @@ class Parser {
   void fillOf(Cell& c) {
     if (!c.blank || c.hasFill) { fail("fill(…) heads its braid"); return; }
     i_ += 2;
-    auto word = [&](std::string* out) {
+    auto written = [&](std::string* out) {  // (not `word`: Arduino's macro of that name)
       const At* a = peek();
       if (!a || !(a->t->kind == Token::Word || a->t->kind == Token::PoolWord || a->t->kind == Token::Name)) return false;
       // (a name of several tokens written together, `five_to_twelve`)
@@ -1552,9 +1552,9 @@ class Parser {
       while (peek() && touching(&line_->tokens[i_ - 1], peek()) && !isMark(peek(), ",") && !isMark(peek(), ")")) out->append(peek()->spelled), i_++;
       return true;
     };
-    if (!word(&c.fill.fragment) || !isMark(peek(), ",")) { fail("fill(fragment, name, &clock)"); return; }
+    if (!written(&c.fill.fragment) || !isMark(peek(), ",")) { fail("fill(fragment, name, &clock)"); return; }
     i_++;
-    if (!word(&c.fill.name)) { fail("fill(fragment, name, &clock)"); return; }
+    if (!written(&c.fill.name)) { fail("fill(fragment, name, &clock)"); return; }
     if (isMark(peek(), ",")) {
       i_++;
       Ref r;
