@@ -5,7 +5,7 @@ The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX
 
 It has no Wi-Fi: the radio's tasks and interrupts would be in every measurement.
 
-The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Learning a pin has kept touch for a copper mesh and a bowl, and resistance for a wet sponge; charge time has felt a touch but never been the one kept, and playing by touch has been confirmed. Every pin has been read all three ways in one round, and four instruments have played at once. The three ways joined into one contact, what a pin plays on a kit, pressure and the pins over USB have yet to run, and so has the step sequencer: only its planning has been timed there ([the run](runs/2026-12-22-plan.md)).
+The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Learning a pin has kept touch for a copper mesh and a bowl, and resistance for a wet sponge; charge time has felt a touch but never been the one kept, and playing by touch has been confirmed. Every pin has been read all three ways in one round, and four instruments have played at once. The three ways joined into one contact play every pin, over a long session with all of them touched and no loss of the USB connection (2026-12-23). What a pin plays on a kit, soft and hard strikes told apart, pressure and the pins over USB have yet to be confirmed, and so has the step sequencer: only its planning has been timed there ([the run](runs/2026-12-22-plan.md)).
 
 ## Wiring
 
@@ -120,8 +120,6 @@ It is cells' piece as cells writes it, some 670 bytes, run by the library (`cell
 
 Pins 7 to 13 play what is wired to them, nothing added: at first the notes C4, D4, E4, G4, A4, C5 and D5.
 Put about 1 kΩ in series with any wire that people touch, against static.
-A computer may drop the USB connection while bare wires are touched, and the board plays on without it (seen on 2026-12-22 as universe losing it; the cause is inferred, not measured).
-When that happens within a second of a touch and the computer doesn't take the device back by itself, protocell lets go and offers itself anew, three times at most; `usb` counts the losses and `log` has each with its time.
 
 Every pin is read three ways, one after the other, some 250 times a second:
 
