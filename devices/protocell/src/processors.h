@@ -8,7 +8,8 @@
 //   the planner   lays the notes ahead, a part at a time; above the loop, so an instrument being built doesn't hold it
 //   the midi task plays: keys in, ticks in, notes to the part's port (note(), tick(), play())
 // A piece changed for another while keys are held: the notes laid already play on while the next is built, which then goes
-// on from the beat it is at.
+// on from the beat it is at. Another piece chosen while one runs waits for that to come round, and starts there from its
+// own top.
 // A processor is some 200 KB of small blocks, all in PSRAM (rt/memory.h toPsram): internal RAM is the sound's.
 #include <Arduino.h>
 #include <esp_heap_caps.h>
@@ -51,6 +52,7 @@ struct Place {
   std::atomic<bool> on{false};  // the midi task gives it keys and ticks
   uint16_t slot = 0;            // what is there, or was refused (controls.h processorSlot); the loop's
   bool renew = false;           // and it was written anew
+  bool waits = false, goes = false;  // another is wanted, once this comes round; and that is near
   std::string name, error;      // why it isn't there: the loader's while Building
   uint32_t buildMs = 0, worstUs = 0, windows = 0;
   uint64_t us = 0;    // the planner's time since the last look
@@ -101,7 +103,8 @@ inline bool plan() {
   for (Place& at : places) {
     const State s = at.state.load(std::memory_order_acquire);
     if (s != State::Ending && s != State::Renewing) continue;
-    if (s == State::Renewing && at.p->ahead() < COVER * WINDOW && at.p->lay()) return true;
+    const long covers = at.p->covers();
+    if (s == State::Renewing && at.p->ahead() < (covers < 0 ? COVER * WINDOW : covers) && at.p->lay()) return true;
     at.p->end();
     at.state.store(s == State::Ending ? State::Empty : State::Waiting, std::memory_order_release);
     return true;
@@ -157,17 +160,28 @@ inline void renew(uint16_t slot) {
   for (Place& at : places) at.renew = at.renew || at.slot == slot;
 }
 
+// The slot a part plays while another waits for its turn; else 0
+inline uint16_t before(int part) { return places[part].waits ? places[part].slot : 0; }
+
 template <typename Wanted, typename Find>
 inline void service(Wanted&& wanted, Find&& find) {
   if (!task || loader::busy()) return;
   for (int part = 0; part < PARTS; ++part) {
     Place& at = places[part];
-    const uint16_t want = wanted(part);
+    uint16_t want = wanted(part);
     const State s = at.state.load(std::memory_order_acquire);
+    if (want && at.slot && want != at.slot && on(part) && !at.goes) {
+      if (!at.waits) at.waits = true, at.p->turnNext(true);
+      if (s == State::Ready && at.p->turnsNow()) at.goes = true, at.p->turns(true);
+      else want = at.slot;
+    } else if (at.waits && !at.goes) {  // (wanted no more, or nothing plays there now)
+      at.waits = false, at.p->turnNext(false);
+    }
     // (its piece given up for another, and then wanted again after all: built again)
     if (want == at.slot && !at.renew && s != State::Renewing && s != State::Waiting) continue;
     if (!want && (s == State::Empty || s == State::Ready || s == State::Waiting)) {
-      at.slot = 0, at.renew = false, at.error.clear();
+      at.slot = 0, at.renew = at.waits = at.goes = false, at.error.clear();
+      at.p->turnNext(false), at.p->turns(false);
       detail::kept.slot[part] = 0;
       if (s != State::Empty) at.state.store(State::Stopping, std::memory_order_release);
       continue;
@@ -185,14 +199,15 @@ inline void service(Wanted&& wanted, Find&& find) {
     detail::kept.slot[part] = want > PROCESSOR_OF ? want : 0;
     at.state.store(State::Building, std::memory_order_release);
     if (!loader::lend(detail::build)) at.renew = true, at.state.store(s, std::memory_order_release);  // (the next turn)
+    else at.waits = at.goes = false;
     return;
   }
 }
 
-// Of each part, the channel whose sent piece was there when the device last crashed, or 0. Once, at the start.
-inline void blamed(int (&channel)[PARTS]) {
+// Of each part, the slot of a sent piece that was there when the device last crashed, or 0. Once, at the start.
+inline void blamed(int (&slot)[PARTS]) {
   const bool known = loader::afterCrash() && detail::kept.magic == detail::MAGIC;
-  for (int p = 0; p < PARTS; ++p) channel[p] = known && detail::kept.slot[p] ? detail::kept.slot[p] - PROCESSOR_OF : 0, detail::kept.slot[p] = 0;
+  for (int p = 0; p < PARTS; ++p) slot[p] = known ? detail::kept.slot[p] : 0, detail::kept.slot[p] = 0;
   detail::kept.magic = detail::MAGIC;
 }
 

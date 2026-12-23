@@ -835,6 +835,58 @@ void test_a_key_struck_by_hand_is_left_to_it() {
   }
 }
 
+// Another piece in its place: as the pattern comes round, from its own first step, the one before played to its end
+void test_a_piece_that_waits_for_the_loop() {
+  cells::steps::Editor e;
+  cells::steps::Sequence s = rests(12);
+  for (int i = 0; i < 12; ++i) s.steps[i].add(i);
+  const std::vector<uint8_t> twelve = e.write(STEPS_EMPTY, s);
+  s = rests(16);
+  for (int i = 0; i < 16; ++i) s.steps[i].add(20 + i);
+  const std::vector<uint8_t> sixteen = e.write(STEPS_EMPTY, s);
+  for (const double bpm : {70.0, 120.0, 200.0})
+    for (const double asked : {.3, 4.2, 9.7, 11.6}) {
+      Rig r(twelve);
+      r.bpm = bpm;
+      const double step = BEAT / 4 * 120 / bpm;
+      r.p.follow(Processor::Run::Transport, Processor::Transpose::Off);
+      r.run(9600);
+      r.start();
+      const double top = r.next;
+      r.run(step * (12 + asked));
+      TEST_ASSERT_TRUE(r.p.heard() >= 0);
+      r.p.turnNext(true);
+      TEST_ASSERT_FALSE(r.p.turnsNow());
+      while (!r.p.turnsNow()) r.run(48);
+      r.p.turns(true);
+      while (r.p.ahead() < r.p.covers() && r.p.lay()) {}
+      r.p.end();
+      r.planner = false;
+      r.run(9600);  // (0.2 s to build it)
+      TEST_ASSERT_TRUE(r.p.begin(sixteen.data(), sixteen.size()));
+      r.planner = true;
+      r.run(step * 40);
+      // (at the end of the lap, or of the next where there was no time left)
+      const int round = r.notes.at(24).key < 80 ? 36 : 24;
+      if (asked < 4.5) TEST_ASSERT_EQUAL(24, round);
+      TEST_ASSERT_TRUE(r.notes.size() >= 48);
+      for (int k = 0; k < 48; ++k) {
+        TEST_ASSERT_EQUAL(k < round ? 60 + k % 12 : 80 + (k - round) % 16, r.notes[k].key);
+        TEST_ASSERT_FLOAT_WITHIN(2, 0, static_cast<float>(r.notes[k].at - top - k * step));
+      }
+      TEST_ASSERT_TRUE(r.ordered && !r.strays);
+      // (counted from its own top now)
+      const int32_t due = static_cast<int32_t>(std::floor((r.now - top) / step * 6)) - round * 6;
+      TEST_ASSERT_INT_WITHIN(2, due, r.p.heard());
+    }
+  // Nothing runs: nothing to wait for
+  Rig r(twelve);
+  r.run(4800);
+  r.p.turnNext(true);
+  r.run(96);
+  TEST_ASSERT_TRUE(r.p.turnsNow());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_it_plays_what_cells_does_at_any_tempo);
@@ -860,5 +912,6 @@ int main() {
   RUN_TEST(test_keys_written_as_it_plays);
   RUN_TEST(test_keys_written_while_it_stands);
   RUN_TEST(test_a_key_struck_by_hand_is_left_to_it);
+  RUN_TEST(test_a_piece_that_waits_for_the_loop);
   return UNITY_END();
 }
