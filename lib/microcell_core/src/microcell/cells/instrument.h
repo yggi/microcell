@@ -161,6 +161,11 @@ public:
     for (size_t i = 0; i < voices_.size(); ++i)
       if (key.id[i] && voices_[i]->body) voices_[i]->body->damp(static_cast<size_t>(key.id[i] - 1), (pressure - LEAN) / (1 - LEAN));
   }
+  // What a key struck damped for good: the resonator's exciter, until it is struck again
+  void damp(const Key& key) {
+    for (size_t i = 0; i < voices_.size(); ++i)
+      if (key.id[i] && voices_[i]->body) voices_[i]->body->damp(static_cast<size_t>(key.id[i] - 1), 1);
+  }
   // A hand by the key of `note`, not on it, 0 to 1 (about to touch): it bows a resonator, or blows it
   void near(int note, float proximity) {
     const float p = proximity <= EDGE ? 0 : (proximity - EDGE) / (1 - EDGE);
@@ -203,9 +208,10 @@ public:
     for (auto& p : voices_) {
       Voice& v = *p;
       if (!v.awake) continue;
-      if (v.body)
-        for (size_t i = 0; i < n; ++i) scratch_[i] = v.gain * static_cast<float>(v.body->step(static_cast<long>(v.frames + i), 0));
-      else v.synth.render(scratch_, static_cast<long>(n));
+      if (v.body) {
+        v.body->render(scratch_, n, static_cast<long>(v.frames));
+        for (size_t i = 0; i < n; ++i) scratch_[i] *= v.gain;
+      } else v.synth.render(scratch_, static_cast<long>(n));
       v.frames += n;
       float peak = 0;
       for (size_t i = 0; i < n; ++i) {

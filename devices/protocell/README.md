@@ -264,6 +264,8 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/checks.h`, `src/hardware_test.h` | the checks' verdicts (pure), and the measuring |
 | `src/main.cpp` | the tasks, MIDI, the console, the LED, the button |
 
+**When the sound runs late** (a window of 85 ms with an underrun, or over 90 % of its time), the key held longest is let go, one a window, until it fits; the room is given back after a calm while. `load` says how many. A probe and the hardware test measure without it.
+
 **Core 1 is the audio task's alone**: 64 frames at 48 kHz, 1.33 ms, with four such buffers in DMA (5.3 ms). A task made without naming a core is put on core 0 (`main.cpp` wraps the call): TinyUSB's own is one, at the highest priority there is, and would otherwise run before the audio when it landed on core 1.
 Only the midi task writes to the engines; the console, the button and the test hand it their messages.
 

@@ -93,33 +93,47 @@ class Resonator {
       return y;
     }
     void fade(real keep) { z1 *= keep, z2 *= keep; }
+    // `n` frames of `x` in place
+    template <typename T>
+    void run(T* __restrict x, size_t n) {
+      const real c0 = b0, c1 = b1, c2 = b2, d1 = a1, d2 = a2;
+      real s1 = z1, s2 = z2;
+      for (size_t i = 0; i < n; i++) {
+        const real in = x[i], y = c0 * in + s1;
+        s1 = c1 * in - d1 * y + s2;
+        s2 = c2 * in - d2 * y;
+        x[i] = static_cast<T>(y);
+      }
+      z1 = s1, z2 = s2;
+    }
   };
 
   // A mode's band-pass as a board computes it (MC_CELLS_FAST): Web Audio's band-pass, its poles turned as a complex
-  // number a frame (z = p z + u, its input u = b0 (x - x two frames ago), its output Re z + cot(theta) Im z), the same
-  // filter as the biquad's. The turn is kept as 1 - its cosine, z - (cm z + i sin z): in float a biquad's a1, or the
-  // cosine itself, lands a float's step from the pole, and a fork of Q 2000 at 440 Hz then drifts a quarter of a turn
-  // in 10 s (-36 dB of cells'); 1 - cos is small, so its float lands a hundred times nearer (-85 dB).
+  // number a frame (w = p w + c u, its input u = x less x two frames ago), the same filter as the biquad's. The turn is
+  // kept as 1 - its cosine, w - (cm w + i pi w): in float a biquad's a1, or the cosine itself, lands a float's step from
+  // the pole, and a fork of Q 2000 at 440 Hz then drifts a quarter of a turn in 10 s (-36 dB of cells'); 1 - cos is
+  // small, so its float lands a hundred times nearer (-85 dB). `c` is chosen so that w's real part is what sounds, its
+  // level in it: a mode that rings costs four products and an addition a frame, one that is driven two more.
   struct Band {
-    float cm = 0, pi = 0, cot = 0, b0 = 0, x1 = 0, x2 = 0, zr = 0, zi = 0;
-    void set(double freq, double q, double rate) {
+    float cm = 0, pi = 0, cr = 0, ci = 0, wr = 0, wi = 0;
+    float cmHeld = 0, piHeld = 0;  // the turn as a hand on it has it: `keep` of each frame's in it
+    void set(double freq, double q, double rate, double level) {
       const double w0 = 2 * PI_RAD * std::min(std::max(freq, 1.0), rate / 2 - 1) / rate;
       const double a1 = -2 * std::cos(w0);
       const double alpha = std::sin(w0) / (2 * std::max(q, 1e-4)), a0 = 1 + alpha;
       const double r = std::sqrt((1 - alpha) / a0), c = (a1 / a0) / (-2 * r);
       const double th = std::acos(std::min(1.0, std::max(-1.0, c)));
       cm = static_cast<float>(1 - r * std::cos(th)), pi = static_cast<float>(r * std::sin(th));
-      cot = static_cast<float>(std::cos(th) / std::sin(th));
-      b0 = static_cast<float>(alpha / a0);
+      cr = static_cast<float>(level * alpha / a0), ci = static_cast<float>(-level * alpha / a0 * std::cos(th) / std::sin(th));
+      cmHeld = cm, piHeld = pi;
     }
-    MC_CELLS_HOT_CODE float run(float x) {
-      const float u = b0 * (x - x2);
-      x2 = x1, x1 = x;
-      const float r = zr - (cm * zr + pi * zi) + u, i = zi - (cm * zi - pi * zr);
-      zr = r, zi = i;
-      return r + cot * i;
+    // A hand on it takes `lost` of what rings a frame
+    void hold(float lost) { cmHeld = cm + lost * (1 - cm), piHeld = (1 - lost) * pi; }
+    MC_CELLS_HOT_CODE float run(float u) {
+      const float r = wr - (cmHeld * wr + piHeld * wi) + cr * u, i = wi - (cmHeld * wi - piHeld * wr) + ci * u;
+      wr = r, wi = i;
+      return r;
     }
-    void fade(float keep) { zr *= keep, zi *= keep; }
   };
 
   // A delay line: what was written `frames` frames ago.
@@ -127,8 +141,10 @@ class Resonator {
     std::vector<real> buf;
     size_t w = 0, frames = 0;
     explicit Delay(size_t n = 0) : buf(n + 1, real(0)), frames(n) {}
-    real read() const {
-      const long i = static_cast<long>(w) - static_cast<long>(frames);
+    // (`ahead` frames on, fewer than the delay's: what is written meanwhile isn't heard yet)
+    real read(size_t ahead = 0) const {
+      const long i = static_cast<long>(w) - static_cast<long>(frames) + static_cast<long>(ahead);
+      if (i >= static_cast<long>(buf.size())) return buf[static_cast<size_t>(i) - buf.size()];
       return buf[static_cast<size_t>(i < 0 ? i + static_cast<long>(buf.size()) : i)];
     }
     void write(real x) {
@@ -139,6 +155,7 @@ class Resonator {
 
   // A resonator for `spec` at `rate`.
   Resonator(const BodySpec& spec, double rate) : rate_(rate) {
+    perFrame_ = static_cast<float>(1 / rate), hold_ = std::lround(HOLD * rate);
     f0_ = spec.freq > 0 ? spec.freq : 440;
     const double ring = spec.ring;
     const double hard = clamp01(spec.hard);
@@ -200,20 +217,7 @@ class Resonator {
 
   // One frame: `ext` what drives it from outside (a mix, a resonator coupled to it); its sound, mono.
   MC_CELLS_HOT_CODE double step(long frame, double ext) {
-    while (!waiting_.empty() && waiting_.front().frame <= frame) {
-      const Waiting w = waiting_.front();
-      waiting_.erase(waiting_.begin());
-      Body& b = parts_[w.part];
-      for (size_t k = 0; k < b.modes.size(); k++) b.modes[k].take = static_cast<real>(0.15 + 0.85 * std::fabs(std::sin(PI_RAD * w.x * static_cast<double>(k + 1))));
-      Strike s;
-      s.body = w.part;
-      s.mallet.type = Filter::Lowpass;
-      const double hard = b.hard * (SOFT + (1 - SOFT) * w.level);
-      s.mallet.set(300 + hard * hard * 12000, 1, rate_);
-      s.level = static_cast<real>(w.level);
-      b.struck = frame, hushed_ = false;
-      strikes_.push_back(s);
-    }
+    start(frame);
     const real outside = static_cast<real>(ext) * spread_;
     if (hasBoard_) {
       board_.exc = outside + k_ * toBoard_.read();
@@ -227,7 +231,7 @@ class Resonator {
     if (!strikes_.empty()) {
       for (Strike& s : strikes_) parts_[s.body].exc += s.level * s.mallet.run(s.at < burst_.size() ? burst_[s.at] : real(0));
       for (Strike& s : strikes_) s.at++;
-      strikes_.erase(std::remove_if(strikes_.begin(), strikes_.end(), [&](const Strike& s) { return s.at >= burst_.size() + MALLET_TAIL; }), strikes_.end());
+      sweep();
     }
     real out = 0, parts = 0;
     for (Body& p : parts_) {
@@ -245,6 +249,58 @@ class Resonator {
     return out;
   }
 
+  // `n` frames from `frame` on into `out`, of a resonator nothing drives from outside and none is coupled to: what step()
+  // gives, a chunk at a time. Everything it hears of itself comes back a render quantum later or more (the board's
+  // delays, a spring's loop), so a body's chunk can be computed whole before the next one's: on an S3 a mode's frame then
+  // costs its products alone, not its state read and written back each time.
+  MC_CELLS_HOT_CODE void render(float* __restrict out, size_t n, long frame) {
+#if MC_CELLS_FAST
+    float exc[CHUNK], back[CHUNK], parts[CHUNK], own[CHUNK];
+    while (n) {
+      start(frame);
+      size_t m = std::min(n, CHUNK);
+      bool handed = hasBoard_ && board_.handed;
+      for (const Body& b : parts_) handed = handed || b.handed;
+      if (handed) m = std::min(m, static_cast<size_t>(HAND_BLOCK - frame % HAND_BLOCK));
+      if (!waiting_.empty()) m = std::min(m, static_cast<size_t>(waiting_.front().frame - frame));
+      for (size_t i = 0; i < m; i++) out[i] = 0;
+      if (hasBoard_)
+        for (size_t i = 0; i < m; i++) back[i] = static_cast<float>(k_ * fromBoard_.read(i)), parts[i] = 0;
+      for (size_t p = 0; p < parts_.size(); p++) {
+        Body& b = parts_[p];
+        if (b.handed && frame % HAND_BLOCK == 0) lay(b, frame);
+        bool driven = hasBoard_;
+        for (size_t i = 0; i < m; i++) exc[i] = hasBoard_ ? back[i] : 0.0f;
+        if (b.bowing > 0) {
+          driven = true;
+          for (size_t i = 0; i < m; i++) exc[i] += rub(b);
+        }
+        for (Strike& s : strikes_) {
+          if (s.body != p) continue;
+          driven = true;
+          for (size_t i = 0; i < m; i++) own[i] = s.at + i < burst_.size() ? static_cast<float>(burst_[s.at + i]) : 0.0f;
+          s.mallet.run(own, m);
+          for (size_t i = 0; i < m; i++) exc[i] += static_cast<float>(s.level) * own[i];
+        }
+        run(b, exc, driven, out, hasBoard_ ? parts : nullptr, m);
+      }
+      if (hasBoard_) {
+        if (board_.handed && frame % HAND_BLOCK == 0) lay(board_, frame);
+        for (size_t i = 0; i < m; i++) exc[i] = static_cast<float>(k_ * toBoard_.read(i)), own[i] = 0;
+        run(board_, exc, true, out, own, m);
+        for (size_t i = 0; i < m; i++) toBoard_.write(parts[i]), fromBoard_.write(own[i]);
+      }
+      if (!strikes_.empty()) {
+        for (Strike& s : strikes_) s.at += m;
+        sweep();
+      }
+      out += m, n -= m, frame += static_cast<long>(m);
+    }
+#else
+    for (size_t i = 0; i < n; i++) out[i] = static_cast<float>(step(frame + static_cast<long>(i), 0));
+#endif
+  }
+
   // Its motion as a coupled resonator reads it, a coupling's delay ago.
   Delay coupled;
 
@@ -259,7 +315,9 @@ class Resonator {
   static constexpr double HOLD = 0.2;   // seconds after its strike a hand begins to damp
   static constexpr long HAND_BLOCK = 32;
 #if MC_CELLS_FAST
-  static constexpr float ASLEEP = 1e-6f;  // a body quieter than this, nothing exciting it, for SLEEP frames is computed no further
+  static constexpr float ASLEEP = 1e-5f;  // a body quieter than this (a hard strike's is about 4), nothing exciting it, for SLEEP frames is computed no further
+  static constexpr size_t CHUNK = 64;     // frames, within a QUANTUM
+  static constexpr size_t MODES = 12;     // of a body at most (wire's)
   static constexpr int SLEEP = 4096;
 #endif
   static float clamp01f(float x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
@@ -271,9 +329,9 @@ class Resonator {
 #else
     Filter bp;
 #endif
-    real sound = 0, motion = 0, take = 1;
-    float turn = 0, less = 0;  // for a damping hand: pi f / rate, and 1 / Q
-    real keep = 1;             // what is left a frame of what rings, under it
+    real sound = 0, motion = 0, take = 1;  // (under MC_CELLS_FAST its sound is in the filter, and `motion` a share of that)
+    float turn = 0, q = 1;                 // for a damping hand: pi f / rate, and its Q
+    real keep = 1;                         // what is left a frame of what rings, under it (under MC_CELLS_FAST in the filter)
   };
   struct Spring {
     Filter chirp[10];
@@ -292,7 +350,8 @@ class Resonator {
     float lean = 0, damping = 0, bowTo = 0, bowing = 0;
     long struck = -(1L << 30);
 #if MC_CELLS_FAST
-    int quiet = 0;
+    int quiet = SLEEP;
+    float before[2] = {};  // what excited it one frame ago, and two
 #endif
   };
   struct Strike {
@@ -333,37 +392,160 @@ class Resonator {
       Mode m;
 #if !MC_CELLS_FAST
       m.bp.type = Filter::Bandpass;
-#endif
       m.bp.set(fm, q, rate_);
       m.sound = static_cast<real>(a * q * 12), m.motion = static_cast<real>(a);
-      m.turn = static_cast<float>(PI_RAD * fm / rate_), m.less = static_cast<float>(1 / q);
+#else
+      m.bp.set(fm, q, rate_, a * q * 12);
+      m.motion = static_cast<real>(1 / (q * 12));
+#endif
+      m.turn = static_cast<float>(PI_RAD * fm / rate_), m.q = static_cast<float>(q);
       b.modes.push_back(m);
     }
     return b;
   }
 
-  // The hands on a body, a frame on: its bow into what excites it, its damping a block at a time
-  MC_CELLS_HOT_CODE void hands(Body& b, long frame) {
-    if (frame % HAND_BLOCK == 0) {
-      const float dt = static_cast<float>(HAND_BLOCK / rate_);
-      const float to = hushed_ ? 1 : static_cast<double>(frame - b.struck) >= HOLD * rate_ ? b.lean : 0;
-      b.damping += (to - b.damping) * dt / ((to > b.damping ? DAMP_ON : DAMP_OFF) + dt);
-      if (std::fabs(to - b.damping) < 1e-3f) b.damping = to;
-      b.damped = b.damping > 0;
-      b.bowing += (b.bowTo - b.bowing) * dt / (BOW_TAU + dt);
-      if (b.bowTo <= 0 && b.bowing < 1e-5f) b.bowing = 0;
-      if (b.spring) b.sp.fb = b.sp.own + static_cast<real>(b.damping) * (static_cast<real>(DAMPED_FEEDBACK) - b.sp.own);
-      for (Mode& m : b.modes) {
-        const float q = 1 / m.less, damped = q + (std::min(q, static_cast<float>(DAMPED_Q)) - q) * b.damping;
-        m.keep = static_cast<real>(std::exp(-m.turn * (1 / damped - m.less)));
-      }
-      b.handed = b.damped || b.bowing > 0 || b.bowTo > 0 || b.lean > 0 || hushed_;
-    }
-    if (b.bowing > 0) {
-      noise_ ^= noise_ << 13, noise_ ^= noise_ >> 17, noise_ ^= noise_ << 5;
-      b.exc += static_cast<real>(b.bowing * (static_cast<float>(static_cast<int32_t>(noise_)) * (1.0f / 2147483648.0f)));
+  // The strikes due by `frame`
+  void start(long frame) {
+    while (!waiting_.empty() && waiting_.front().frame <= frame) {
+      const Waiting w = waiting_.front();
+      waiting_.erase(waiting_.begin());
+      Body& b = parts_[w.part];
+      for (size_t k = 0; k < b.modes.size(); k++) b.modes[k].take = static_cast<real>(0.15 + 0.85 * std::fabs(std::sin(PI_RAD * w.x * static_cast<double>(k + 1))));
+      Strike s;
+      s.body = w.part;
+      s.mallet.type = Filter::Lowpass;
+      const double hard = b.hard * (SOFT + (1 - SOFT) * w.level);
+      s.mallet.set(300 + hard * hard * 12000, 1, rate_);
+      s.level = static_cast<real>(w.level);
+      b.struck = frame, hushed_ = false;
+      strikes_.push_back(s);
     }
   }
+  // Those whose mallet has rung out, gone
+  void sweep() {
+    strikes_.erase(std::remove_if(strikes_.begin(), strikes_.end(), [&](const Strike& s) { return s.at >= burst_.size() + MALLET_TAIL; }), strikes_.end());
+  }
+
+  // The hands on a body, a frame on: its bow into what excites it, its damping a block at a time
+  MC_CELLS_HOT_CODE void hands(Body& b, long frame) {
+    if (frame % HAND_BLOCK == 0) lay(b, frame);
+    if (b.bowing > 0) b.exc += static_cast<real>(rub(b));
+  }
+  MC_CELLS_HOT_CODE float rub(const Body& b) {
+    noise_ ^= noise_ << 13, noise_ ^= noise_ >> 17, noise_ ^= noise_ << 5;
+    return b.bowing * (static_cast<float>(static_cast<int32_t>(noise_)) * (1.0f / 2147483648.0f));
+  }
+  // Where the hands on a body are for the next HAND_BLOCK frames
+  MC_CELLS_HOT_CODE void lay(Body& b, long frame) {
+    const float dt = HAND_BLOCK * perFrame_, was = b.damping;
+    const float to = hushed_ ? 1 : frame - b.struck >= hold_ ? b.lean : 0;
+    b.damping += (to - b.damping) * dt / ((to > b.damping ? DAMP_ON : DAMP_OFF) + dt);
+    if (std::fabs(to - b.damping) < 1e-3f) b.damping = to;
+    b.damped = b.damping > 0;
+    b.bowing += (b.bowTo - b.bowing) * dt / (BOW_TAU + dt);
+    if (b.bowTo <= 0 && b.bowing < 1e-5f) b.bowing = 0;
+    if (b.damping != was) {  // (a hand that rests costs nothing)
+      if (b.spring) b.sp.fb = b.sp.own + static_cast<real>(b.damping) * (static_cast<real>(DAMPED_FEEDBACK) - b.sp.own);
+      for (Mode& m : b.modes) {
+        const float damped = m.q + (std::min(m.q, static_cast<float>(DAMPED_Q)) - m.q) * b.damping;
+        // (what is lost a frame, 1 - e^-x: x is .6 at most, at 18 kHz)
+        const float x = m.turn * (m.q - damped) / (damped * m.q), lost = x * (1 - x * (0.5f - x * (1.0f / 6 - x * (1.0f / 24))));
+#if MC_CELLS_FAST
+        m.bp.hold(lost);
+#else
+        m.keep = static_cast<real>(1 - lost);
+#endif
+      }
+    }
+    b.handed = b.damped || b.bowing > 0 || b.bowTo > 0 || b.lean > 0 || hushed_;
+  }
+
+#if MC_CELLS_FAST
+  // `n` frames of a body excited by `exc` (`driven`: by anything), added to `out`, its motion to `own` if that is asked for
+  MC_CELLS_HOT_CODE static void run(Body& b, float* __restrict exc, bool driven, float* __restrict out, float* __restrict own, size_t n) {
+    if (driven) {  // (a board's delays may have gone silent)
+      float most = 0;
+      for (size_t i = 0; i < n; i++) most = std::max(most, std::fabs(exc[i]));
+      driven = most > 1e-9f;
+    }
+    if (driven) b.quiet = 0;
+    else if (b.quiet >= SLEEP) return;
+    if (b.spring) {
+      Spring& s = b.sp;
+      float loop[CHUNK];
+      for (size_t i = 0; i < n; i++) loop[i] = static_cast<float>(s.loop.read(i));
+      s.dark.run(loop, n);
+      for (size_t i = 0; i < n; i++) exc[i] += static_cast<float>(s.fb) * loop[i];
+      for (Filter& ap : s.chirp) ap.run(exc, n);
+      float most = 0;
+      for (size_t i = 0; i < n; i++) {
+        s.loop.write(exc[i]);
+        const float y = 1.2f * exc[i];
+        out[i] += y;
+        if (own) own[i] += y;
+        most = std::max(most, std::fabs(y));
+      }
+      b.quiet = most > ASLEEP ? 0 : b.quiet + static_cast<int>(n);
+      return;
+    }
+    // what a band-pass hears: the excitement less that of two frames ago
+    if (driven || b.before[0] != 0 || b.before[1] != 0) {
+      driven = true;
+      float x1 = b.before[0], x2 = b.before[1];
+      for (size_t i = 0; i < n; i++) {
+        const float x = exc[i];
+        exc[i] = x - x2, x2 = x1, x1 = x;
+      }
+      b.before[0] = x1, b.before[1] = x2;
+    }
+    // the modes that sound, two at a time: the one's sums while the other's settle
+    Mode* on[MODES];
+    size_t count = 0;
+    for (Mode& m : b.modes)
+      if (driven || std::fabs(m.bp.wr) + std::fabs(m.bp.wi) > ASLEEP / MODES) on[count++] = &m;
+      else m.bp.wr = m.bp.wi = 0;
+    if (!count) b.quiet = SLEEP;
+    for (size_t k = 0; k < count; k += 2) {
+      Mode& m = *on[k];
+      Mode* const l = k + 1 < count ? on[k + 1] : nullptr;
+      if (l) driven ? own ? two<true, true>(m, *l, exc, out, own, n) : two<true, false>(m, *l, exc, out, own, n)
+                    : own ? two<false, true>(m, *l, exc, out, own, n) : two<false, false>(m, *l, exc, out, own, n);
+      else driven ? one<true>(m, exc, out, own, n) : one<false>(m, exc, out, own, n);
+    }
+  }
+  template <bool DRIVEN, bool OWN>
+  __attribute__((always_inline)) static inline void two(Mode& m, Mode& l, const float* __restrict u, float* __restrict out, float* __restrict own, size_t n) {
+    const float cm = m.bp.cmHeld, pi = m.bp.piHeld, dm = l.bp.cmHeld, qi = l.bp.piHeld;
+    const float cr = m.bp.cr * static_cast<float>(m.take), ci = m.bp.ci * static_cast<float>(m.take), dr = l.bp.cr * static_cast<float>(l.take), di = l.bp.ci * static_cast<float>(l.take);
+    const float share = static_cast<float>(m.motion), other = static_cast<float>(l.motion);
+    float a = m.bp.wr, b = m.bp.wi, c = l.bp.wr, d = l.bp.wi;
+    for (size_t i = 0; i < n; i++) {
+      float a1 = a - cm * a, c1 = c - dm * c, b1 = b - cm * b, d1 = d - dm * d;
+      a1 -= pi * b, c1 -= qi * d, b1 += pi * a, d1 += qi * c;
+      if (DRIVEN) {
+        const float x = u[i];
+        a1 += cr * x, c1 += dr * x, b1 += ci * x, d1 += di * x;
+      }
+      a = a1, b = b1, c = c1, d = d1;
+      out[i] += a + c;
+      if (OWN) own[i] += share * a + other * c;
+    }
+    m.bp.wr = a, m.bp.wi = b, l.bp.wr = c, l.bp.wi = d;
+  }
+  template <bool DRIVEN>
+  __attribute__((always_inline)) static inline void one(Mode& m, const float* __restrict u, float* __restrict out, float* __restrict own, size_t n) {
+    const float cm = m.bp.cmHeld, pi = m.bp.piHeld, cr = m.bp.cr * static_cast<float>(m.take), ci = m.bp.ci * static_cast<float>(m.take), share = static_cast<float>(m.motion);
+    float a = m.bp.wr, b = m.bp.wi;
+    for (size_t i = 0; i < n; i++) {
+      float a1 = a - cm * a - pi * b, b1 = b - cm * b + pi * a;
+      if (DRIVEN) a1 += cr * u[i], b1 += ci * u[i];
+      a = a1, b = b1;
+      out[i] += a;
+      if (own) own[i] += share * a;
+    }
+    m.bp.wr = a, m.bp.wi = b;
+  }
+#endif
 
   // A body's sound this frame, its motion left in `own`.
   MC_CELLS_HOT_CODE static real run(Body& b) {
@@ -384,6 +566,15 @@ class Resonator {
       return b.own;
     }
     real out = 0, own = 0;
+#if MC_CELLS_FAST
+    const float u = b.exc - b.before[1];
+    b.before[1] = b.before[0], b.before[0] = b.exc;
+    for (Mode& m : b.modes) {
+      const float y = m.bp.run(m.take * u);
+      out += y;
+      own += m.motion * y;
+    }
+#else
     if (b.damped)
       for (Mode& m : b.modes) m.bp.fade(m.keep);
     for (Mode& m : b.modes) {
@@ -391,6 +582,7 @@ class Resonator {
       out += m.sound * y;
       own += m.motion * y;
     }
+#endif
     b.own = own;
 #if MC_CELLS_FAST
     b.quiet = std::fabs(out) > ASLEEP ? 0 : b.quiet + 1;
@@ -399,6 +591,8 @@ class Resonator {
   }
 
   double rate_, f0_ = 440;
+  float perFrame_ = 0;  // seconds
+  long hold_ = 0;       // HOLD in frames
   std::vector<Body> parts_;
   Body board_;
   bool hasBoard_ = false;
