@@ -10,6 +10,8 @@
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
 
+#include <new>
+
 #include "bench.h"
 
 // microcell's cells library's wave tables and delay lines (render.h MC_CELLS_HOT_MALLOC, set in platformio.ini): in
@@ -34,21 +36,27 @@ volatile bool asked = true;  // the first run, at boot
 
 constexpr double LIVE_SECONDS = 10;  // a piece, mono and again stereo
 
-// Core 0's side of a piece played live: the windows laid each millisecond until core 1 is done.
-struct Laying {
-  Live* live;
-  volatile bool stopped;
-};
-void layTask(void* arg) {
-  auto* l = static_cast<Laying*>(arg);
+// Core 0's side of a piece played live: the windows laid each millisecond until core 1 is done. One task for the whole
+// run, made once at boot: a task made for each piece needs 16 KB of internal RAM in one piece each time, and where the
+// pieces before have left none that large it is never made, and core 1 waits for it forever (the board fell silent
+// after drumtrack, 2026-12-23).
+Live* volatile laying = nullptr;  // (the piece core 0 lays now; core 0 sets it back to null once that piece is done)
+void layTask(void*) {
   auto clock = [] { return esp_timer_get_time(); };
-  while (!l->live->done()) {
-    l->live->lay(clock);
-    vTaskDelay(1);
+  for (;;) {
+    Live* live = laying;
+    if (!live) {
+      vTaskDelay(1);
+      continue;
+    }
+    while (!live->done()) {
+      live->lay(clock);
+      vTaskDelay(1);
+    }
+    laying = nullptr;
   }
-  l->stopped = true;
-  vTaskDelete(nullptr);
 }
+TaskHandle_t layer = nullptr;
 
 // A line to the serial port, and to the UART beside it where Serial is the S3's native USB (a DevKitC has both).
 void say(const char* s) {
@@ -67,7 +75,7 @@ bool heard(Stream& s) {
 }
 
 void run() {
-  char l[256];
+  char l[384];
   const bool psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0;
   std::snprintf(l, sizeof(l), "cells bench: %s at %lu MHz, %u KB internal RAM free, %u KB PSRAM; %d instruments, %d Hz, blocks of %d, %d keys",
                 CONFIG_IDF_TARGET, static_cast<unsigned long>(getCpuFrequencyMhz()),
@@ -132,16 +140,32 @@ void run() {
     for (int st = 0; st < 2; ++st) {
       LiveResult& r = played[st][i];
       r = LiveResult{};
-      auto* live = new Live();
-      if (live->begin(PIECES[i], &r, st == 1)) {
-        Laying laying{live, false};
-        xTaskCreatePinnedToCore(layTask, "lay", 16384, &laying, configMAX_PRIORITIES - 3, nullptr, 0);
+      auto* live = new (std::nothrow) Live();
+      bool stuck = false;
+      if (!live) r.piece = &PIECES[i], r.why = "no memory for it";
+      else if (!layer) r.piece = &PIECES[i], r.why = "no task on core 0 to lay it";
+      else if (live->begin(PIECES[i], &r, st == 1)) {
+        laying = live;
         live->play(LIVE_SECONDS, clock, wait, &r);
-        while (!laying.stopped) vTaskDelay(1);
+        // (core 0 lays its window and sees it done within a few ms; a second longer is a planner that never returns)
+        const int64_t until = esp_timer_get_time() + 1000000;
+        while (laying && esp_timer_get_time() < until) vTaskDelay(1);
+        stuck = laying != nullptr;
         live->finish(&r);
       }
+      if (stuck) {
+        // (left as it is, core 0 still in it; the run goes on to say so, and stops)
+        r.ok = false, r.why = "core 0's planner never came back from its window";
+        liveLine(l, sizeof(l), r);
+        say(l);
+        say("cells bench: stopped; reset the board to run it again");
+        return;
+      }
       delete live;
-      liveLine(l, sizeof(l), r);
+      const int n = liveLine(l, sizeof(l), r);
+      if (n > 0 && static_cast<size_t>(n) < sizeof(l))
+        std::snprintf(l + n, sizeof(l) - n, "  internal free %uK, largest %uK", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
       say(l);
       ls[st].add(r);
     }
@@ -171,6 +195,7 @@ void setup() {
   Serial0.begin(115200);
 #endif
   delay(3000);  // time for a monitor to open on native USB
+  xTaskCreatePinnedToCore(layTask, "lay", 16384, nullptr, configMAX_PRIORITIES - 3, &layer, 0);
   xTaskCreatePinnedToCore(task, "bench", 16384, nullptr, configMAX_PRIORITIES - 2, nullptr, 1);
 }
 
