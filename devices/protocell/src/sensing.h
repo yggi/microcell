@@ -112,8 +112,8 @@ inline uint32_t keptAtMs = 0;
 inline auto send(int i) {
   return [i](mc::MidiMsg m) {
     m.port = static_cast<uint8_t>(i);
-    // (a note's end is waited for: lost, the note would hang)
-    if (xQueueSend(out, &m, m.isNoteOn() || m.isNoteOff() ? pdMS_TO_TICKS(50) : 0) != pdTRUE) ++lost;
+    // (what ends something is waited for: lost, it would hang)
+    if (xQueueSend(out, &m, m.isNoteOn() || m.isNoteOff() || !m.data2 ? pdMS_TO_TICKS(50) : 0) != pdTRUE) ++lost;
   };
 }
 // Where the routes go: messages, as the pins' own. Of the device's controls a pin may move those that glide.

@@ -39,7 +39,7 @@ void test_the_manifest_says_what_it_takes() {
   std::string m;
   table.appendManifest(m);
   char want[256];
-  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":3,\"voices\":16,\"bank\":1,\"first\":8,\"last\":127,\"processors\":{\"own\":%d,\"channel\":%d}}",
+  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":4,\"voices\":16,\"bank\":1,\"first\":12,\"last\":127,\"processors\":{\"own\":%d,\"channel\":%d}}",
                 mc::cells::bytecode::VERSION, static_cast<unsigned>(mc::cells::bytecode::DICTIONARY_HASH), PROCESSOR_OWN, PROCESSOR_OF);
   TEST_ASSERT_TRUE_MESSAGE(m.find(want) != std::string::npos, want);
   TEST_ASSERT_EQUAL_INT(SLOT_FIRST, instruments::COUNT);
@@ -367,6 +367,28 @@ void test_every_touch_of_the_boards_runs_is_a_note() {
   }
 }
 
+// A hand over a pin says how near it is, as a key's pressure while no note is held, and takes it back: with the note, or
+// as it leaves; one leaving its note says nothing
+void test_a_hand_near_a_pin() {
+  Finger f;
+  f.signal.begin({});
+  f.set.plays = PLAYS_NOTE, f.set.number = 64;
+  f.hold(14500, 2000, 8), f.hold(60000, 200, 8), f.hold(14500, 1000, 8);
+  TEST_ASSERT_TRUE(f.sent.back().isNoteOff());
+  f.sent.clear();
+  for (int k = 0; k < 200; ++k) f.hold(14500 + 15.0f * static_cast<float>(k), 4, 8);
+  TEST_ASSERT_TRUE(f.sent.size() > 5);
+  for (const mc::MidiMsg& m : f.sent) TEST_ASSERT_TRUE(m.type() == 0xA0 && m.data1 == 64 && m.data2 > 30);
+  TEST_ASSERT_TRUE(f.sent.back().data2 > f.sent.front().data2 + 20);
+  f.sent.clear();
+  f.hold(60000, 40, 8);
+  TEST_ASSERT_TRUE(f.sent[0].type() == 0xA0 && f.sent[0].data2 == 0 && f.sent[1].isNoteOn());
+  f.hold(14500, 1000, 8), f.sent.clear();
+  for (int k = 0; k < 200; ++k) f.hold(14500 + 15.0f * static_cast<float>(k), 4, 8);
+  f.hold(14500, 200, 8);
+  TEST_ASSERT_TRUE(f.sent.back().type() == 0xA0 && f.sent.back().data2 == 0);
+}
+
 void test_a_pin_as_a_controller_and_changed_while_held() {
   Finger f;
   f.signal.begin({});
@@ -475,7 +497,7 @@ void test_every_pin_plays_a_drum_of_a_kit() {
     }
     TEST_ASSERT_EQUAL_INT(in.voices(), reached);
   }
-  TEST_ASSERT_EQUAL_INT(2, kits);
+  TEST_ASSERT_EQUAL_INT(3, kits);
   TEST_ASSERT_EQUAL_INT(-1, protocell::pins::drumNote(1, nullptr, 0));
 }
 
@@ -609,6 +631,7 @@ int main() {
   RUN_TEST(test_ways_verdicts);
   RUN_TEST(test_memory_verdicts);
   RUN_TEST(test_every_touch_of_the_boards_runs_is_a_note);
+  RUN_TEST(test_a_hand_near_a_pin);
   RUN_TEST(test_a_pin_as_a_controller_and_changed_while_held);
   RUN_TEST(test_channels_have_programs_of_their_own);
   RUN_TEST(test_each_channel_has_its_control);

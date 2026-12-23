@@ -309,7 +309,11 @@ static void loadState() {
   for (const KeptValue& k : s) {
     if (!finds && k.nrpn >= N_PIN && k.nrpn < N_PIN + 3 * board::PAD_COUNT && (k.nrpn - N_PIN) % 3 == 2) continue;  // (a way nobody chose)
     const int i = controlTable.indexOfNrpn(static_cast<uint16_t>(k.nrpn));
-    if (i >= 0 && controlTable.at(static_cast<uint16_t>(i)).flags & mc::CTL_PERSIST) host.set(static_cast<uint16_t>(i), k.v);
+    if (i < 0 || !(controlTable.at(static_cast<uint16_t>(i)).flags & mc::CTL_PERSIST)) continue;
+    // (a slot's program, kept by a firmware with fewer of its own)
+    const bool program = k.nrpn == N_INSTRUMENT || (k.nrpn > N_PROGRAM && k.nrpn < N_PROGRAM + 16);
+    const bool moved = program && k.v >= SLOT_FIRST - slots::moved && k.v + slots::moved <= PROGRAM_LAST;
+    host.set(static_cast<uint16_t>(i), moved ? k.v + slots::moved : k.v);
   }
   static uint8_t blob[mc::route::RouteTable::BLOB_MAX];
   size_t n = 0;
@@ -318,7 +322,7 @@ static void loadState() {
     n = n && n <= sizeof(blob) ? p.getBytes("routes", blob, n) : 0;
   });
   if (n && !sensing::routes.load(blob, n)) mc::logPrintf("pins: the routes kept are for other inputs, none taken up");
-  dirtyAtMs = 0;
+  dirtyAtMs = slots::moved ? millis() | 1 : 0;
 }
 
 // ============================================================================
@@ -400,15 +404,27 @@ static uint8_t engineNote(int pin, int channel, uint8_t own) {
 static void handlePin(mc::MidiMsg m) {
   static int playing[board::PAD_COUNT] = {-1, -1, -1, -1, -1, -1, -1};  // each pin's note on the engine
   static uint8_t on[board::PAD_COUNT] = {};                               // and its channel
+  static int by[board::PAD_COUNT] = {-1, -1, -1, -1, -1, -1, -1};       // the note a hand is by, not on it, and its channel
+  static uint8_t byOn[board::PAD_COUNT] = {};
   static_assert(board::PAD_COUNT == 7, "a note for every pin");
   const int pin = m.port;
   m.port = 0;
   const uint8_t to = pinsTo, channel = pinChannel[pin] ? pinChannel[pin].load() : pinsChannel.load();
+  // (a key's pressure while the key is up: how near the hand is, to the engine alone; a key that starts ends it)
+  const auto near = [](uint8_t ch, int note, uint8_t v) { play({0, static_cast<uint8_t>(0xA0 | mc::MidiMsg::chNib(ch)), static_cast<uint8_t>(note), v}); };
+  if (m.type() == 0xA0 && playing[pin] < 0 && !(m.data2 && to == TO_USB)) {
+    const int note = m.data2 ? engineNote(pin, channel, m.data1) : -1;
+    if (by[pin] >= 0 && (note != by[pin] || channel != byOn[pin])) near(byOn[pin], by[pin], 0);
+    if (note >= 0) near(channel, note, m.data2);
+    by[pin] = note, byOn[pin] = channel;
+    return;
+  }
   if (m.isNoteOff()) {
     if (playing[pin] >= 0) perform(mc::MidiMsg::noteOff(on[pin], static_cast<uint8_t>(playing[pin])));
     playing[pin] = -1;
   } else if (to != TO_USB && m.isNoteOn()) {
     playing[pin] = engineNote(pin, channel, m.data1), on[pin] = channel;
+    if (by[pin] >= 0) near(byOn[pin], by[pin], 0), by[pin] = -1;
     perform(mc::MidiMsg::noteOn(channel, static_cast<uint8_t>(playing[pin]), m.data2));
   } else if (to != TO_USB && m.isCc()) {
     perform(mc::MidiMsg::cc(channel, m.data1, m.data2));

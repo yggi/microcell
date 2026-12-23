@@ -10,6 +10,7 @@
 // The cells engine: a cells Instrument (instrument.h) in an engine slot (engine/stage.h), played by MIDI: notes with
 // velocity, the sustain pedal (CC 64), pitch bend (2 semitones either way), CC 120 and 123. Pressure, a key's
 // (polyphonic aftertouch) or the channel's, swells a held key by up to 6 dB: none leaves it as it was struck.
+// On a resonator pressure damps instead, and a key's pressure while the key is up is a hand near it, which bows it.
 //
 // Instruments are built elsewhere, never on the audio task (waves, noises and delay lines are far more than a block's work): a loader takes
 // the one playing back (retire(): it fades and is handed over), builds the next and offers it (offer()). In between
@@ -108,11 +109,18 @@ public:
       playing->choke(0, FADE);
       return;
     }
-    // (at once, not in line: the next one makes up for one that comes before its key, and a stream of them can't fill it)
     if (const uint8_t kind = m.status & 0xF0; kind == 0xA0 || kind == 0xD0) {
-      for (Held& h : keys)
-        if (h.on && h.down && (kind == 0xD0 || h.note == m.data1))
-          playing->swell(h.key, 1 + SWELL * static_cast<float>(kind == 0xD0 ? m.data1 : m.data2) / 127.0f);
+      // (at once, not in line: the next one makes up for one that is late, and a stream of them can't fill it; but one
+      // whose key waits in line itself waits behind it, once)
+      int at = -1;
+      for (int i = 0; i < count && kind == 0xA0; ++i) {
+        const MidiMsg& w = line[(head + i) % QUEUE].msg;
+        if (w.isNoteOn() && w.data1 == m.data1) at = QUEUE;
+        else if (at >= 0 && w.status == m.status && w.data1 == m.data1) at = (head + i) % QUEUE;
+      }
+      if (at < 0) return lean(m);
+      if (at < QUEUE) line[at].msg = m;
+      else if (count < QUEUE) line[(head + count++) % QUEUE] = {m, frames};
       return;
     }
     const bool on = m.isNoteOn();
@@ -246,7 +254,17 @@ private:
     if (clock) group->debt += static_cast<float>(clock() - t0);
   }
 
+  // Pressure, a key's or the channel's; a key's that is up is a hand near it
+  void lean(const MidiMsg& m) {
+    const bool all = (m.status & 0xF0) == 0xD0;
+    const float v = static_cast<float>(all ? m.data1 : m.data2) / 127.0f;
+    bool down = false;
+    for (Held& h : keys)
+      if (h.on && h.down && (all || h.note == m.data1)) down = true, playing->swell(h.key, 1 + SWELL * v), playing->lean(h.key, v);
+    if (!down && !all) playing->near(m.data1, v);
+  }
   void apply(const MidiMsg& m) {
+    if ((m.status & 0xF0) == 0xA0) return lean(m);
     if (m.isNoteOn()) return press(m.data1, static_cast<float>(m.data2) / 127.0f);
     if (m.isNoteOff()) {
       for (Held& h : keys)

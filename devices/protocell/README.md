@@ -42,7 +42,7 @@ A tap on BOOT plays a short phrase, two take the next instrument (the slots' aft
 
 ## The instruments
 
-Eight of cells' seed instruments are built in (`tools/instruments.py` writes `src/instruments.h` from cells at microcell's pin; its list is the program numbers):
+Eight of cells' seed instruments are built in, and four resonators made for the pins (`instruments/*.cells`). `tools/instruments.sh` writes `src/instruments.h` from both with cells at microcell's pin; its list is the program numbers:
 
 | Program | Instrument | What it is there for | Knobs from CC 70 |
 | --- | --- | --- | --- |
@@ -54,6 +54,12 @@ Eight of cells' seed instruments are built in (`tools/instruments.py` writes `sr
 | 5 | clarinet | a plain pitched note | |
 | 6 | ensemble_kit | the dearest note; drums on 36, 38, 42 | snap, tone |
 | 7 | drumkit | six drums on 36 to 40 and 42 | snare, hats, space |
+| 8 | kalimba | eight tines on one board, each ringing the others | |
+| 9 | bowls | seven singing bowls, long | |
+| 10 | pipes | seven pipes, to blow | |
+| 11 | metal | a kit of struck things: box, plate, bar, spring, wire, bell, fork on 36, 38, 42, 45, 46, 49, 51 | |
+
+The last four are physical models, played with every value a pin has: **velocity** strikes, softly with a softer mallet; **pressure** damps, a tap rings on and a firm hold stops it (after the first 0.2 s); a hand **near** the wire, just before it touches, bows it or blows it. They have the notes the pins play as they come (C4 D4 E4 G4 A4 C5 D5); another key plays the nearest. Not yet on hardware: `probe seeds` says what they cost.
 
 Programs count from 0, as MIDI sends them; many hosts show them from 1. The one chosen is kept over a restart.
 An instrument is built on core 0 while nothing sounds; the first with a new wave or noise takes longest, and `instrument` says how long the last one took.
@@ -63,11 +69,12 @@ A key's start costs a block and a half (measured), so a chord's keys start one a
 
 ## Its slots
 
-Programs 8 to 127 are slots for instruments sent from a computer: cell-universe's *Send to a device* on an instrument's page, over the configuration port ([control-protocol.md](../../docs/control-protocol.md#cells)).
+Programs 12 to 127 are slots for instruments sent from a computer: cell-universe's *Send to a device* on an instrument's page, over the configuration port ([control-protocol.md](../../docs/control-protocol.md#cells)).
 One sent is read whole before it is kept: a piece this firmware can't play is refused with the reason, and the slot stays as it was.
 They live in the flash's `library` partition (LittleFS, 896 KB; an instrument is 100 to 600 bytes, and takes 4 KB there), a file a slot, and stay through an update of the firmware. A full flash of the merged image keeps them too, as long as the flash isn't erased first.
 The one chosen plays again after a restart. If the device crashed while playing a slot's instrument, it starts without it (channel 1 with program 0) and says so on the console, so a bad piece can't keep it from starting.
 An instrument too big for the memory left is refused and named; the built waves of others are let go first.
+A firmware that brings more instruments of its own moves what is in the slots up by as many, the programs chosen with them.
 `instrument list` on the console lists the slots and the room left.
 
 ## Four instruments at once
@@ -145,7 +152,8 @@ A finger that raises the count makes its reading take longer, so a round of 4 ms
 Should the chip refuse to be read so, the console says it and the pins go on by touch alone.
 
 What a pin plays is a note, or a controller, which follows how near and how firm. CC 70 to 77 are the instrument's knobs, 7 the volume.
-A note's velocity is its strike, and pressing on is aftertouch: the held note swells by up to 6 dB. A keyboard's aftertouch over USB does the same, a key's or the channel's.
+A note's velocity is its strike, and pressing on is aftertouch: the held note swells by up to 6 dB, a resonator is damped. A keyboard's aftertouch over USB does the same, a key's or the channel's.
+A hand near a pin, close to touching, is that key's aftertouch while the key is up: the resonators sound by it, others don't. It goes to the engine alone.
 Where a pin's channel plays a kit, its note is one of its drums instead: pin 7 the first, pin 8 the second and so on, round again past the last (`pin 9 drum 1` changes one). The computer is still sent the pin's own note.
 `pin 9 cc 70 resistance` sets all three on the console, `pin` alone lists every pin with its reading and its range; the same are controls for a host (`pin9.plays`, `.number`, `.drum`, `.way`, and `pins.learn`).
 

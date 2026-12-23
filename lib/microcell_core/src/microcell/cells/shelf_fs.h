@@ -19,6 +19,15 @@ public:
   FsShelf(fs::FS& f, const char* folder, uint16_t first, uint16_t last, std::function<uint32_t()> room)
       : fs(f), dir(folder), lo(first), hi(last), room(std::move(room)) {}
 
+  // Before begin(): the files of slots from `from` on moved `by` slots up, where a firmware has come to hold more of its
+  // own. One whose place is past the last stays where it was, and the log says it.
+  void move(uint16_t from, uint16_t by) {
+    for (int s = hi; s >= from; --s) {
+      const std::string at = path(static_cast<uint16_t>(s));
+      if (!fs.exists(at.c_str())) continue;
+      if (s + by > hi || !fs.rename(at.c_str(), path(static_cast<uint16_t>(s + by)).c_str())) mc::logPrintf("library: %s has no room %u slots further", at.c_str(), by);
+    }
+  }
   // The files read; false where the folder can't be made
   bool begin() {
     entries.clear();
