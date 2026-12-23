@@ -15,6 +15,7 @@
 #include "clock.h"
 #include "controls.h"
 #include "loader.h"
+#include "plays.h"
 #include "processors.h"
 
 namespace protocell::slots {
@@ -40,17 +41,18 @@ public:
     if (File f = LittleFS.open(FIRST, FILE_READ)) was = static_cast<uint8_t>(f.read()), f.close();
     moved = was < SLOT_FIRST ? SLOT_FIRST - was : 0;
     if (moved) shelf.move(was, moved);
-    if (!shelf.begin() || !files.begin()) return false;
+    if (!shelf.begin() || !files.begin() || !wholes.begin()) return false;
     if (was != SLOT_FIRST)
       if (File f = LittleFS.open(FIRST, FILE_WRITE)) f.write(SLOT_FIRST), f.close();
     return true;
   }
   uint16_t first() const override { return shelf.first(); }
   uint16_t last() const override { return shelf.last(); }
-  bool takes(uint16_t s) const override { return s <= last() ? s >= first() : s > PROCESSOR_OF && s <= LAST; }
+  bool takes(uint16_t s) const override { return s <= last() ? s >= first() : (s > PROCESSOR_OF && s <= LAST) || (whole(s) && s <= WHOLE_OF + WHOLES); }
   bool fixed(uint16_t s) const override { return s < first() || own(s); }
   const Entry* find(uint16_t s) const override {
     if (s <= last()) return shelf.find(s);
+    if (whole(s)) return wholes.find(s);
     if (own(s)) return entryOf(s);
     const uint16_t at = of(s);
     const auto it = waiting.find(at);
@@ -64,10 +66,11 @@ public:
     if (s <= last()) return shelf.from(s);
     for (; s <= LAST; ++s)
       if (const Entry* e = s > PROCESSOR_OWN ? find(s) : nullptr) return e;
-    return nullptr;
+    return wholes.from(s);
   }
   bool read(uint16_t s, std::vector<uint8_t>& code) override {
     if (s <= last()) return shelf.read(s, code);
+    if (whole(s)) return wholes.read(s, code);
     if (own(s)) return code.assign(instruments::EMPTY_SEQUENCER, instruments::EMPTY_SEQUENCER + sizeof(instruments::EMPTY_SEQUENCER)), true;
     s = of(s);
     const auto it = waiting.find(s);
@@ -75,6 +78,7 @@ public:
   }
   bool write(uint16_t s, const std::string& name, const std::vector<uint8_t>& code) override {
     if (s <= last()) return shelf.write(s, name, code);
+    if (whole(s)) return wholes.write(s, name, code);
     s = of(s);
     Waiting& w = waiting[s];
     w.code = code;
@@ -83,6 +87,7 @@ public:
   }
   bool erase(uint16_t s) override {
     if (s <= last()) return shelf.erase(s);
+    if (whole(s)) return wholes.erase(s);
     s = of(s), waiting.erase(s);
     return files.erase(s);
   }
@@ -97,11 +102,13 @@ public:
 
 private:
   static constexpr uint16_t LAST = PATTERN_OF + PATTERNS;
+  static bool whole(uint16_t s) { return s > WHOLE_OF; }
   struct Waiting {
     Entry entry;
     std::vector<uint8_t> code;
   };
   mc::cells::library::FsShelf files{LittleFS, "/cells/processors", PROCESSOR_OF + 1, LAST, slots::freeBytes};
+  mc::cells::library::FsShelf wholes{LittleFS, "/cells/plays", WHOLE_OF + 1, WHOLE_OF + WHOLES, slots::freeBytes};
   std::map<uint16_t, Waiting> waiting;
   static bool own(uint16_t s) { return s == PROCESSOR_EMPTY; }
   static const Entry* entryOf(uint16_t s) {
@@ -123,6 +130,7 @@ inline bool holds(int program) { return program >= 0 && (program < SLOT_FIRST ||
 
 inline std::string nameOf(int program) {
   if (program >= 0 && program < SLOT_FIRST) return instruments::NAMES[program];
+  if (program >= plays::PROGRAMS) return "a whole play's";
   const mc::cells::library::Entry* e = shelf.find(static_cast<uint16_t>(program));
   return e ? e->name : "an empty slot";
 }
@@ -136,6 +144,7 @@ inline int after(int program) {
 
 // A program's bytecode, for the loader
 inline void find(loader::Piece& p) {
+  if (p.program >= plays::PROGRAMS) return void(plays::find(p));
   p.name = nameOf(p.program);
   if (p.program < SLOT_FIRST) p.code.assign(instruments::BYTECODE[p.program].data, instruments::BYTECODE[p.program].data + instruments::BYTECODE[p.program].size);
   else if (!shelf.read(static_cast<uint16_t>(p.program), p.code)) p.code.clear();
@@ -151,6 +160,7 @@ public:
   uint8_t profile() const override { return CELLS_DECL.profile; }
   uint8_t voices() const override { return CELLS_DECL.voices; }
   bool plays(uint16_t slot, const std::vector<uint8_t>& code, std::string& why) override {
+    if (slot > WHOLE_OF) return plays::check(code, why);
     if (slot > PROGRAM_LAST) return mc::cells::Processor::check(code.data(), code.size(), why);
     auto in = std::make_unique<mc::cells::Instrument>();
     if (in->check(code.data(), code.size())) return true;
@@ -161,19 +171,21 @@ public:
     using P = mc::cells::library::Playing;
     const int part = partOf(channel);
     // (a channel with a processor: where that is, which starts with its keys)
+    // (a whole play: where the clock is, which it starts with)
     const int32_t at = processors::on(part) ? processors::places[part].p->heard() : clock::position.load();
     out.clocked = true, out.running = at >= 0, out.ticks = at >= 0 ? static_cast<uint32_t>(at) : 0;
     if (loader::busy(part)) return void(out.state = P::Building);
     const loader::Loaded& l = loader::loaded[part];
     if (l.index < 0) return;
     out.state = l.error.empty() ? P::Ready : P::Refused;
-    out.program = static_cast<uint16_t>(l.index), out.name = l.name, out.why = l.error, out.kit = l.kit;
+    out.program = static_cast<uint16_t>(l.index >= plays::PROGRAMS ? WHOLE_OF + plays::slot : l.index), out.name = l.name, out.why = l.error, out.kit = l.kit;
     // (channel 1's knobs are controls; the others' are turned by their CCs)
     for (int k = 0; k < l.knobCount; ++k) out.knobs.push_back({l.knobs[k], part ? P::BY_CC : static_cast<uint16_t>(N_KNOB + k), knob(part, k)});
     if (l.kit) out.drums.assign(l.notes, l.notes + l.noteCount);
   }
   bool busy() override { return measuring && measuring(); }
   void changed(uint16_t slot) override {
+    if (slot > WHOLE_OF) return plays::renew(static_cast<uint8_t>(slot - WHOLE_OF));
     if (slot > PROGRAM_LAST) return processors::renew(shelves.of(slot));
     if (shelf.find(slot)) loader::renew(slot);  // (one erased plays on until another is chosen)
   }
@@ -214,6 +226,13 @@ inline uint8_t nextPattern(uint8_t p) {
   while (fresh <= PATTERNS && has(fresh)) ++fresh;
   for (int k = p + 1; k <= PATTERNS; ++k)
     if (k == fresh || has(k)) return static_cast<uint8_t>(k);
+  return 0;
+}
+
+// The next whole play that is there, 0 past the last
+inline uint8_t wholeAfter(uint8_t w) {
+  while (++w <= WHOLES)
+    if (shelves.find(static_cast<uint16_t>(WHOLE_OF + w))) return w;
   return 0;
 }
 

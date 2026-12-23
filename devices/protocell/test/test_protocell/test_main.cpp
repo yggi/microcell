@@ -42,9 +42,11 @@ void test_table_is_sound() {
 void test_the_manifest_says_what_it_takes() {
   std::string m;
   table.appendManifest(m);
-  char want[320];
-  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":4,\"voices\":16,\"bank\":1,\"first\":12,\"last\":127,\"processors\":{\"own\":%d,\"channel\":%d,\"pattern\":%d,\"patterns\":%d}}",
-                mc::cells::bytecode::VERSION, static_cast<unsigned>(mc::cells::bytecode::DICTIONARY_HASH), PROCESSOR_OWN, PROCESSOR_OF, PATTERN_OF, PATTERNS);
+  char want[420];
+  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":4,\"voices\":16,\"bank\":1,\"first\":12,\"last\":127,\"processors\":{\"own\":%d,\"channel\":%d,\"pattern\":%d,\"patterns\":%d},"
+                "\"wholes\":{\"slot\":%d,\"count\":%d,\"parts\":%d,\"control\":\"play.whole\"}}",
+                mc::cells::bytecode::VERSION, static_cast<unsigned>(mc::cells::bytecode::DICTIONARY_HASH), PROCESSOR_OWN, PROCESSOR_OF, PATTERN_OF, PATTERNS, WHOLE_OF, WHOLES, PARTS);
+  TEST_ASSERT_TRUE(table.indexOf("play.whole") >= 0);
   TEST_ASSERT_TRUE_MESSAGE(m.find(want) != std::string::npos, want);
   TEST_ASSERT_EQUAL_INT(SLOT_FIRST, instruments::COUNT);
 }
@@ -163,6 +165,30 @@ void test_a_processor_goes_with_its_channel() {
   TEST_ASSERT_EQUAL_UINT8(RUN_GATE, c.run(3));
   TEST_ASSERT_EQUAL_UINT8(TRANSPOSE_LOOP, c.transpose(3));
   TEST_ASSERT_EQUAL_UINT8(RUN_TRIGGER, c.run(1));
+}
+
+// A whole play has the engines for as long as it is chosen, and the channels their own again after it
+void test_a_whole_play_has_the_engines() {
+  Channels c;
+  TEST_ASSERT_TRUE(c.set(3, 2));
+  c.setProcessor(3, PROCESS_SEQUENCER);
+  c.setLevel(5, 0.5f);
+  c.plays({5, 10, 0, 0}, {0.8f, 1, 0, 0}, 5000);
+  TEST_ASSERT_TRUE(c.playing());
+  TEST_ASSERT_EQUAL_INT(0, c.partOf(5));
+  TEST_ASSERT_EQUAL_INT(1, c.partOf(10));
+  TEST_ASSERT_EQUAL_INT(0, c.partOf(3));  // (a channel the play has nothing on plays its first part)
+  TEST_ASSERT_EQUAL_INT(5000, c.programOf(0));
+  TEST_ASSERT_EQUAL_INT(5001, c.programOf(1));
+  TEST_ASSERT_EQUAL_INT(-1, c.programOf(2));
+  TEST_ASSERT_EQUAL_FLOAT(0.2f, c.gainOf(0));  // (its level in the play, and its channel's)
+  for (int p = 0; p < PARTS; ++p) TEST_ASSERT_EQUAL_UINT16(0, c.processorOf(p));
+  TEST_ASSERT_TRUE(c.set(4, 1));  // (chosen meanwhile, heard once it ends)
+  c.ends();
+  TEST_ASSERT_EQUAL_INT(2, c.programOf(c.partOf(3)));
+  TEST_ASSERT_EQUAL_INT(1, c.programOf(c.partOf(4)));
+  TEST_ASSERT_EQUAL_UINT16(PROCESSOR_OF + 3, c.processorOf(c.partOf(3)));
+  TEST_ASSERT_EQUAL_FLOAT(1, c.gainOf(0));
 }
 
 // Every instrument it carries is played by the cells library as it is, is a program of the cells engine's bank, and has
@@ -752,5 +778,6 @@ int main() {
   RUN_TEST(test_a_notes_light);
   RUN_TEST(test_keys_recorded_into_a_channels_steps);
   RUN_TEST(test_a_control_change_pressed);
+  RUN_TEST(test_a_whole_play_has_the_engines);
   return UNITY_END();
 }

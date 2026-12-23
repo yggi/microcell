@@ -76,6 +76,11 @@ struct CellsDecl {
   // `patternOf` + 1 and on: a channel's slot is then the one it plays (0: none).
   uint16_t          processors = 0, processorOf = 0, patternOf = 0;
   uint8_t           patterns = 0;  // how many
+  // Slots for whole plays (cells/play.h) at `playOf` + 1 and on: how many, the parts one may have, and the control that
+  // chooses one (0: none; its number is the slot's past `playOf`)
+  uint16_t          playOf = 0;
+  uint8_t           plays = 0, playParts = 0;
+  const char*       playControl = nullptr;
 };
 
 // A device's inside as a stage (cell-universe's decision 196): where notes come from, its parts and what sets each, what
@@ -359,6 +364,13 @@ public:
           out += ",\"patterns\":"; num(out, c.patterns);
         }
         out += '}';
+      }
+      if (c.plays) {
+        out += ",\"wholes\":{\"slot\":"; num(out, c.playOf);
+        out += ",\"count\":"; num(out, c.plays);
+        out += ",\"parts\":"; num(out, c.playParts);
+        out += ",\"control\":\""; out += c.playControl;
+        out += "\"}";
       }
       out += '}';
     }

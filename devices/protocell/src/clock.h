@@ -20,6 +20,7 @@ inline std::atomic<uint8_t> source{CLOCK_OWN};
 inline std::atomic<float> bpm{120};
 inline std::atomic<bool> playing{false};  // wanted, at its own tempo; while it follows a computer, what that does
 inline std::atomic<bool> keys{false};  // wanted by keys held on a processor, for as long as they are; at its own tempo alone
+inline std::atomic<bool> held{false};  // it waits, at its own tempo, for what is to play being there: then from the top
 inline std::atomic<bool> click{false};
 inline std::atomic<int32_t> position{-1};  // the ticks since the start, for whoever shows it; -1 while it stands
 inline std::atomic<float> measured{0};  // the hardware test's: its own tempo with the click, whatever is set; 0: none
@@ -78,7 +79,7 @@ inline void service(mc::engine::Port& sine, Tick&& tick) {
   beat.follow(host);
   beat.setBpm(test > 0 ? test : bpm.load());
   if (host) playing = beat.running();
-  else if (const bool want = test > 0 || playing || keys; want != beat.running()) want ? beat.start(at + 3 * audio::BLOCK) : beat.stop();
+  else if (const bool want = test > 0 || ((playing || keys) && !held); want != beat.running()) want ? beat.start(at + 3 * audio::BLOCK) : beat.stop();
 
   const int64_t rendered = time.rendered();
   const double until = static_cast<double>(rendered + HORIZON);

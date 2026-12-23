@@ -2,7 +2,8 @@
 // Which instrument a MIDI channel plays. Channel 1's is the device's own (cells.instrument); another channel given a
 // program has an instrument of its own, on one of PARTS engines, and one without plays channel 1's. A program for which
 // no engine is left is refused: no channel loses its own to it. And how loud each channel's own is, and what its
-// notes pass first, whether it has one now or not. Set by any task, read by any. Pure.
+// notes pass first, whether it has one now or not. While a whole play is chosen (plays.h) its parts have the engines
+// instead, each on the channel the play says, and all of this waits. Set by any task, read by any. Pure.
 #include <atomic>
 #include <cstdint>
 
@@ -41,9 +42,15 @@ public:
   }
   uint8_t program(int ch) const { return programs[ch - 1]; }
   // The engine channel `ch` plays
-  int partOf(int ch) const { return ch < 1 || ch > 16 ? 0 : parts[ch - 1].load(); }
+  int partOf(int ch) const {
+    if (!whole) return ch < 1 || ch > 16 ? 0 : parts[ch - 1].load();
+    for (int part = 1; part < PARTS; ++part)
+      if (played[part] == ch) return part;
+    return 0;
+  }
   // The channel that has engine `part` for its own; 0: none
   int channelOf(int part) const {
+    if (whole) return played[part];
     if (part == 0) return 1;
     for (int ch = 2; ch <= 16; ++ch)
       if (parts[ch - 1] == part) return ch;
@@ -51,6 +58,7 @@ public:
   }
   // What engine `part` is to have loaded; -1: nothing
   int programOf(int part) const {
+    if (whole) return played[part] ? firstOf + part : -1;
     const int ch = channelOf(part);
     const uint8_t p = ch ? programs[ch - 1].load() : AS_CHANNEL_1;
     return p < AS_CHANNEL_1 ? p : -1;
@@ -64,8 +72,17 @@ public:
   // What engine `part` is mixed at: its channel's level, squared as the volume is heard
   float gainOf(int part) const {
     const float v = level(channelOf(part));
-    return v * v;
+    return whole ? v * v * gains[part] : v * v;
   }
+
+  // A whole play's parts given the engines: the channel of each (0: it has none), its gain in the play, and the number
+  // its instrument goes by, the first's (loader.h). Until ends().
+  void plays(const uint8_t (&channel)[PARTS], const float (&gain)[PARTS], int first) {
+    for (int p = 0; p < PARTS; ++p) played[p] = channel[p], gains[p] = gain[p];
+    firstOf = first, whole = true;
+  }
+  void ends() { whole = false; }
+  bool playing() const { return whole; }
 
   // What channel `ch`'s notes pass before its instrument (controls.h Processing), kept while it has none of its own
   void setProcessor(int ch, uint8_t v) {
@@ -87,11 +104,16 @@ public:
   }
   uint8_t transpose(int ch) const { return ch < 1 || ch > 16 ? 0 : transposes[ch - 1].load(); }
   // And what engine `part`'s do: its channel's, as a slot (controls.h processorSlot); 0: nothing
-  uint16_t processorOf(int part) const { return processorSlot(channelOf(part), processor(channelOf(part)), pattern(channelOf(part))); }
+  // while a whole play is chosen, whose notes are worked out already
+  uint16_t processorOf(int part) const { return whole ? 0 : processorSlot(channelOf(part), processor(channelOf(part)), pattern(channelOf(part))); }
 
 private:
   std::atomic<uint8_t> programs[16], parts[16], processors[16], patterns[16], runs[16], transposes[16];
   std::atomic<float> levels[16];
+  std::atomic<bool> whole{false};
+  std::atomic<uint8_t> played[PARTS] = {};
+  std::atomic<float> gains[PARTS] = {};
+  std::atomic<int> firstOf{0};
 };
 
 }  // namespace protocell

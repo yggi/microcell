@@ -196,7 +196,7 @@ inline bool service(Wanted&& wanted, Find&& find) {
     detail::next = Piece{};
     detail::next.program = program;
     if (program >= 0) find(detail::next);  // (one it can't find is empty, which the reader refuses, saying so)
-    detail::kept.magic = detail::MAGIC, detail::kept.program[part] = program >= SLOT_FIRST ? program : -1;
+    detail::kept.magic = detail::MAGIC, detail::kept.program[part] = program >= SLOT_FIRST ? program : -1;  // (a whole play's too)
     xTaskNotifyGive(task);
     return true;
   }

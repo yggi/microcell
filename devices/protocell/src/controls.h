@@ -32,6 +32,7 @@ enum Nrpn : uint16_t {
   N_RUN = 0x0A0, N_TRANSPOSE = 0x0B0,  // and how it is handed its keys, likewise
   N_RECORD = 0x0C0, N_STEP = 0x0C1, N_TOGGLE = 0x0C2, N_CLEAR_STEP = 0x0C3, N_CLEAR = 0x0C4,
   N_PATTERN = 0x0D0,  // one a channel, 1 to 16 at 0x0D0 to 0x0DF
+  N_WHOLE = 0x0E0,
   N_INSTRUMENT = 0x100, N_KEYS = 0x101,
   N_KNOB = 0x110,  // the first of KNOBS
 };
@@ -48,6 +49,7 @@ static constexpr uint8_t CC_VOLUME = 7, CC_KNOB = 70;  // the knobs' are 70 to 7
 static constexpr uint8_t CC_RECORD = 80, CC_CLEAR_STEP = 81, CC_CLEAR = 82, CC_PLAY = 83, CC_NEXT = 84;
 // And the pattern its channel plays, by its value: 0 the channel's own, 1 to 16
 static constexpr uint8_t CC_PATTERN = 85;
+static constexpr uint8_t CC_WHOLE = 86;  // a button to the next whole play, then none
 static constexpr uint8_t KNOBS = 8;                    // an instrument's first eight, in the order it writes them
 static constexpr uint8_t BANK_INSTRUMENTS = 1;
 // The bank's programs: the instruments the firmware carries, then the slots a host fills (cells/library.h)
@@ -85,6 +87,9 @@ static constexpr uint8_t PATTERNS = 16;
 constexpr uint16_t processorSlot(int channel, uint8_t which, uint8_t pattern = 0) {
   return which == PROCESS_OFF ? 0 : static_cast<uint16_t>(pattern ? PATTERN_OF + pattern : PROCESSOR_OF + channel);
 }
+// Whole plays a host sent (plays.h, the library's cells/play.h), past those: 1 to WHOLES
+static constexpr uint16_t WHOLE_OF = 2048;
+static constexpr uint8_t WHOLES = 16;
 static const char* const PATTERN_NAMES[] = {"Own", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"};
 static const char* const PIN_PLAYS[] = {"Off", "Note", "CC"};
 static const char* const PIN_WAYS[] = {"Touch", "Charge", "Resistance", "Auto"};
@@ -242,6 +247,7 @@ static const mc::Control CONTROLS[] = {
   {"steps.toggle", "Keys toggle notes", "Record steps", DEVICE, CtlType::Bool, 0, 1, 0, N_TOGGLE, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"steps.clear_step", "Clear step", "Record steps", DEVICE, CtlType::Trigger, 0, 1, 0, N_CLEAR_STEP, CTL_NO_CC, 0, nullptr, 0, ""},
   {"steps.clear", "Clear all steps", "Record steps", DEVICE, CtlType::Trigger, 0, 1, 0, N_CLEAR, CTL_NO_CC, 0, nullptr, 0, ""},
+  {"play.whole", "Whole play (0: none)", "Play", DEVICE, CtlType::Int, 0, WHOLES, 0, N_WHOLE, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.instrument", "Instrument", "Instrument", CELLS, CtlType::Int, 0, PROGRAM_LAST, 0, N_INSTRUMENT, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.keys", "Keys at once", "Instrument", CELLS, CtlType::Int, 1, 32, 8, N_KEYS, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.knob1", "Knob 1", "Knobs", CELLS, CtlType::Float, 0, 1, 0, N_KNOB + 0, CC_KNOB + 0, 0, nullptr, 0, ""},
@@ -266,6 +272,7 @@ static const mc::EngineDecl ENGINE_DECLS[] = {
 constexpr uint8_t INSTRUMENT_VOICES = 16;  // the cells library's (loader.h holds it to that; this file compiles without it, for the manifest)
 static const mc::CellsDecl CELLS_DECL = {
   mc::cells::bytecode::VERSION, mc::cells::bytecode::DICTIONARY_HASH, 4, INSTRUMENT_VOICES, BANK_INSTRUMENTS, SLOT_FIRST, PROGRAM_LAST, PROCESSOR_OWN, PROCESSOR_OF, PATTERN_OF, PATTERNS,
+  WHOLE_OF, WHOLES, PARTS, "play.whole",
 };
 
 // The free pins as inputs, whose pressure a host may route to more than their own note (32): a knob's CC on the pin's
