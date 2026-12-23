@@ -1,6 +1,7 @@
 // The event processor before an instrument (cells/processor.h): cells' own Sequencer and Arpeggiator over keys held,
 // played by a clock, against the same piece laid whole (live.h Score, which cells' vectors hold).
 #include <microcell/cells/processor.h>
+#include <microcell/cells/steps.h>
 #include <microcell/ui/json.h>
 #include <unity.h>
 
@@ -9,6 +10,7 @@
 #include <vector>
 
 #include "sequencer_vectors.h"
+#include "steps_vectors.h"
 
 using namespace mc;
 using cells::Processor;
@@ -672,6 +674,69 @@ void test_a_piece_of_lasting_notes_is_refused() {
   TEST_ASSERT_FALSE(r.p.error().empty());
 }
 
+// steps.h: steps written into a piece's bytecode are what cells' own encoder makes of them, and read back as they were
+static cells::steps::Sequence stepsOf(int n) {
+  cells::steps::Sequence s;
+  s.size = n;
+  for (int i = 0; i < n; ++i) {
+    cells::steps::Step& x = s.steps[i];
+    if (i % 3 == 0) x.add(i);
+    if (i % 3 != 1) x.add(i - 7);
+    if (i % 2) x.velocity = .8f;
+    if (i == 3) x.gate = 2.5f;
+    if (i == 6) x.chance = .25f;
+    if (i == 9) x.repeats = 3;
+  }
+  return s;
+}
+void test_steps_written_as_cells_encodes_them() {
+  cells::steps::Editor e;
+  std::vector<uint8_t> before = STEPS_EMPTY;
+  const std::pair<int, const std::vector<uint8_t>*> pieces[] = {{16, &STEPS_16}, {5, &STEPS_5}, {32, &STEPS_32}};
+  for (const auto& [n, want] : pieces) {
+    const cells::steps::Sequence s = stepsOf(n);
+    // (each over the one before: steps of any spelling are written over)
+    const std::vector<uint8_t> got = e.write(before, s);
+    TEST_ASSERT_EQUAL_STRING("", e.error().c_str());
+    TEST_ASSERT_EQUAL(want->size(), got.size());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(want->data(), got.data(), got.size());
+    cells::steps::Sequence back;
+    TEST_ASSERT_TRUE(e.read(got, back));
+    TEST_ASSERT_EQUAL(n, back.size);
+    TEST_ASSERT_EQUAL_DOUBLE(4, back.rate);
+    for (int i = 0; i < n; ++i) {
+      TEST_ASSERT_EQUAL(s.steps[i].count, back.steps[i].count);
+      TEST_ASSERT_EQUAL_INT8_ARRAY(s.steps[i].notes, back.steps[i].notes, cells::steps::NOTES_MOST);
+      TEST_ASSERT_EQUAL_FLOAT(s.steps[i].velocity, back.steps[i].velocity);
+      TEST_ASSERT_EQUAL_FLOAT(s.steps[i].gate, back.steps[i].gate);
+      TEST_ASSERT_EQUAL_FLOAT(s.steps[i].chance, back.steps[i].chance);
+      TEST_ASSERT_EQUAL(s.steps[i].repeats, back.steps[i].repeats);
+    }
+    before = got;
+  }
+  // (a pattern written by hand, `0!2` and all, read and written: the same steps)
+  cells::steps::Sequence seed, again;
+  TEST_ASSERT_TRUE(e.read(SEQUENCER, seed));
+  TEST_ASSERT_EQUAL(16, seed.size);
+  TEST_ASSERT_TRUE(e.read(e.write(SEQUENCER, seed), again));
+  for (int i = 0; i < 16; ++i) TEST_ASSERT_EQUAL_INT8_ARRAY(seed.steps[i].notes, again.steps[i].notes, cells::steps::NOTES_MOST);
+  cells::steps::Sequence none;
+  TEST_ASSERT_FALSE(e.read(ARPEGGIATOR, none));
+  TEST_ASSERT_FALSE(e.error().empty());
+}
+void test_a_step_takes_notes_on_and_off() {
+  cells::steps::Step s;
+  for (int n : {7, 0, 12, 4}) TEST_ASSERT_TRUE(s.add(n));
+  TEST_ASSERT_FALSE(s.add(7));
+  const int8_t want[] = {0, 4, 7, 12};
+  TEST_ASSERT_EQUAL_INT8_ARRAY(want, s.notes, 4);
+  TEST_ASSERT_TRUE(s.take(4));
+  TEST_ASSERT_FALSE(s.take(4));
+  TEST_ASSERT_TRUE(s.add(-12) && s.add(24) && s.add(5));
+  TEST_ASSERT_FALSE(s.add(9));  // (six are all it holds)
+  TEST_ASSERT_FALSE(s.add(60));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_it_plays_what_cells_does_at_any_tempo);
@@ -692,5 +757,7 @@ int main() {
   RUN_TEST(test_a_piece_changed_as_it_plays);
   RUN_TEST(test_what_is_no_processor_is_said);
   RUN_TEST(test_a_piece_of_lasting_notes_is_refused);
+  RUN_TEST(test_steps_written_as_cells_encodes_them);
+  RUN_TEST(test_a_step_takes_notes_on_and_off);
   return UNITY_END();
 }

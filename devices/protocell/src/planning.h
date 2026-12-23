@@ -1,17 +1,20 @@
 #pragma once
 // What cells' step sequencer costs before there is a place for it: the seed Sequencer (src/instruments.h) begun over the
 // keys of a chord and planned a window at a time for eight seconds as they pass, the chord changed eight times, its
-// notes counted and dropped. On the loader's task, where a part's processor would be planned, beside whatever plays.
+// notes counted and dropped. Then a step of a full pattern changed, as a hand on the device would (cells/steps.h). On the loader's task, where a part's processor would be planned, beside whatever plays.
 #include <esp_heap_caps.h>
 #include <microcell/cells/bytecode.h>
 #include <microcell/cells/live.h>
 #include <microcell/cells/parser.h>
+#include <microcell/cells/processor.h>
+#include <microcell/cells/steps.h>
 
 #include <atomic>
 
 #include "audio.h"
 #include "checks.h"
 #include "instruments.h"
+#include "processors.h"
 
 namespace protocell::planning {
 
@@ -65,6 +68,34 @@ inline void plan(checks::Plan& r) {
   if (!score.unlaid().empty()) snprintf(r.error, sizeof(r.error), "%s", score.unlaid().c_str());
   r.notes = q.notes;
 }
+
+// A step changed in a pattern as full as one gets, chords and all, and the piece begun anew with it, as processors.h does
+inline void change(checks::Plan& r) {
+  using namespace mc::cells;
+  const std::vector<uint8_t> code(instruments::SEQUENCER, instruments::SEQUENCER + sizeof(instruments::SEQUENCER));
+  steps::Editor editor;
+  steps::Sequence s;
+  if (!editor.read(code, s)) return void(snprintf(r.error, sizeof(r.error), "steps: %s", editor.error().c_str()));
+  s.size = steps::MOST;
+  for (int i = 0; i < s.size; ++i) {
+    steps::Step& x = s.steps[i];
+    x = steps::Step{};
+    for (int n : {0, 4, 7, 11}) x.add(n + i % 5);
+    x.velocity = .5f + .015f * i, x.gate = i % 4 ? .5f : 1.5f, x.chance = .01f * i, x.repeats = static_cast<uint8_t>(1 + (i % 4 ? i % 3 : 0));
+  }
+  const std::vector<uint8_t> full = editor.write(code, s);
+  uint64_t t = audio::nowUs();
+  steps::Sequence now;
+  if (full.empty() || !editor.read(full, now)) return void(snprintf(r.error, sizeof(r.error), "steps: %s", editor.error().c_str()));
+  now.steps[7].add(12);
+  const std::vector<uint8_t> next = editor.write(full, now);
+  r.writeUs = static_cast<uint32_t>(audio::nowUs() - t);
+  t = audio::nowUs();
+  auto p = std::make_unique<Processor>();
+  if (next.empty() || !p->begin(next.data(), next.size())) return void(snprintf(r.error, sizeof(r.error), "32 steps: %s", next.empty() ? editor.error().c_str() : p->error().c_str()));
+  r.anewUs = static_cast<uint32_t>(audio::nowUs() - t);
+  r.coverUs = static_cast<uint32_t>(processors::COVER * live::WINDOW * 1000000ULL / audio::RATE);
+}
 }  // namespace detail
 
 // The whole of it, for loader::lend
@@ -73,6 +104,7 @@ inline void run() {
   heap_caps_malloc_extmem_enable(0);  // (in PSRAM, some 200 KB: the instruments leave no more than 16 KB of internal RAM, which others need)
   try {
     detail::plan(result);
+    if (!result.error[0] && !stop) detail::change(result);
   } catch (const std::bad_alloc&) {
     snprintf(result.error, sizeof(result.error), "it needs more memory than there is");
   }

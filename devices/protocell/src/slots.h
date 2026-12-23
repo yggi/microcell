@@ -6,6 +6,8 @@
 #include <LittleFS.h>
 #include <microcell/cells/library.h>
 #include <microcell/cells/shelf_fs.h>
+#include <microcell/cells/steps.h>
+#include <microcell/rt/memory.h>
 
 #include <functional>
 #include <map>
@@ -168,6 +170,25 @@ inline std::string findProcessor(uint16_t slot, std::vector<uint8_t>& code) {
   const mc::cells::library::Entry* e = shelves.find(slot);
   if (e && !shelves.read(slot, code)) code.clear();
   return e ? e->name : "";
+}
+
+// A step of a channel's sequence changed here, not by a host: `change` on its steps, false where that changes nothing.
+// Heard as one a host sends is, and read back by it as such. Empty, or why not.
+template <typename Change>
+inline std::string edit(int channel, Change&& change) {
+  std::vector<uint8_t> code;
+  const uint16_t slot = static_cast<uint16_t>(PROCESSOR_OF + channel);
+  const std::string name = findProcessor(slot, code);
+  mc::rt::memory::toPsram(true);
+  mc::cells::steps::Editor editor;
+  auto s = std::make_unique<mc::cells::steps::Sequence>();
+  std::vector<uint8_t> next;
+  bool changed = false;
+  if (editor.read(code, *s) && (changed = change(*s))) next = editor.write(code, *s);
+  mc::rt::memory::toPsram(false);
+  if (!editor.error().empty()) return editor.error();
+  if (changed && next != code) shelves.write(slot, name, next), processors::renew(slot);
+  return "";
 }
 
 inline Player player;

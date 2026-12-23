@@ -42,6 +42,9 @@ enum class State : uint8_t {
   Ending,    // the planner's: to give its memory back
 };
 
+// How many windows are laid ahead before a piece is given up for the next: what plays while that is built, some 250 ms
+static constexpr int COVER = 6;
+
 struct Place {
   mc::cells::Processor* p = nullptr;  // in PSRAM, made at the start
   std::atomic<State> state{State::Empty};
@@ -98,8 +101,7 @@ inline bool plan() {
   for (Place& at : places) {
     const State s = at.state.load(std::memory_order_acquire);
     if (s != State::Ending && s != State::Renewing) continue;
-    // (as much as the player needs while the next is built, some 100 ms)
-    if (s == State::Renewing && at.p->ahead() < 6 * WINDOW && at.p->lay()) return true;
+    if (s == State::Renewing && at.p->ahead() < COVER * WINDOW && at.p->lay()) return true;
     at.p->end();
     at.state.store(s == State::Ending ? State::Empty : State::Waiting, std::memory_order_release);
     return true;

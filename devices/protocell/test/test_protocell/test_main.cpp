@@ -91,12 +91,17 @@ void test_the_plan_check_wants_room_for_every_part() {
   checks::Plan p;
   TEST_ASSERT_TRUE(checks::plan(p, 4).verdict == checks::Verdict::Fail);
   p.windowUs = 42000, p.notes = 47;
+  p.writeUs = 20000, p.anewUs = 180000, p.coverUs = 256000;
   p.window(6000, false), p.window(3000, false), p.window(24000, true);
   TEST_ASSERT_EQUAL(0, p.worstAt);
   // (three parts' windows, and one whose keys change: 3 * 6 + 24)
   const checks::Result r = checks::plan(p, 4);
   TEST_ASSERT_TRUE(r.verdict == checks::Verdict::Pass);
   TEST_ASSERT_NOT_NULL(strstr(r.detail, "a window in 11.0 ms, 6.0 at worst (window 0), new keys 24.0: 4 parts in 42.0 of 42.0 ms"));
+  TEST_ASSERT_NOT_NULL(strstr(r.detail, "a step of 32 full ones changed in 200 ms (written in 20) of 256"));
+  p.anewUs = 237000;
+  TEST_ASSERT_TRUE(checks::plan(p, 4).verdict == checks::Verdict::Fail);
+  p.anewUs = 180000;
   p.window(6001, false);
   TEST_ASSERT_EQUAL(3, p.worstAt);
   TEST_ASSERT_TRUE(checks::plan(p, 4).verdict == checks::Verdict::Fail);
