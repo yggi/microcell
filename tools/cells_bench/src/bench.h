@@ -224,7 +224,7 @@ class Live {
     if (!b_.read(p.bytecode, p.size)) return r->why = b_.error(), false;
     if (!parser_.parse(b_)) return r->why = parser_.error(), false;
     if (!score_.begin(parser_.cells, RATE)) return r->why = score_.error(), false;
-    if (!stage_.begin(parser_.cells, score_.voices(), &score_.keys(), RATE, stereo)) return r->why = stage_.error(), false;
+    if (!stage_.begin(parser_.cells, score_.voices(), &score_.keys(), RATE, stereo, &score_.tapes(), &score_.bodies())) return r->why = stage_.error(), false;
     r->voices = score_.voices().size();
     at_.store(0);
     done_.store(false);
