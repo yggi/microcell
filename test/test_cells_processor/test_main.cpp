@@ -1,15 +1,19 @@
 // The event processor before an instrument (cells/processor.h): cells' own Sequencer and Arpeggiator over keys held,
 // played by a clock, against the same piece laid whole (live.h Score, which cells' vectors hold).
 #include <microcell/cells/processor.h>
+#include <microcell/ui/json.h>
 #include <unity.h>
 
 #include <map>
 #include <string>
 #include <vector>
 
+#include "sequencer_vectors.h"
+
 using namespace mc;
 using cells::Processor;
 namespace live = mc::cells::live;
+namespace json = mc::ui::json;
 
 void setUp() {}
 void tearDown() {}
@@ -559,6 +563,70 @@ void test_by_transport() {
 }
 
 // A transposer's notes last as long as its keys: it says so instead of playing them short or for ever
+// The family's sequencer contract, version 1: which step is started at which tick, over which key, every vector's.
+void test_the_sequencer_contract_v1() {
+  json::Reader r;
+  json::Value file;
+  TEST_ASSERT_TRUE(r.parse(std::string(SEQUENCER_VECTORS), file));
+  TEST_ASSERT_EQUAL_STRING("sequencer", file["contract"].str().c_str());
+  TEST_ASSERT_EQUAL_INT(1, static_cast<int>(file["version"].num()));
+  const auto run = [](const std::string& s) { return s == "transport" ? Processor::Run::Transport : s == "gate" ? Processor::Run::Gated : Processor::Run::Triggered; };
+  const auto over = [](const std::string& s) {
+    return s == "off" ? Processor::Transpose::Off : s == "beat" ? Processor::Transpose::Beat : s == "bar" ? Processor::Transpose::Bar : Processor::Transpose::Loop;
+  };
+  constexpr double EVERY = 1000;  // frames a tick
+  int missed = 0;
+  for (const auto& v : file["vectors"].items) {
+    const std::vector<uint8_t>& code = v["loop"].num() == 144 ? BAR_AND_A_HALF : BAR;
+    Processor p;
+    TEST_ASSERT_TRUE_MESSAGE(p.begin(code.data(), code.size()), p.error().c_str());
+    std::string runs = v["run"].str(), overs = v["transpose"].str();
+    p.follow(run(runs), over(overs));
+    std::vector<std::vector<int>> got;
+    const auto put = [&](const MidiMsg& m, double frame) {
+      if (m.isNoteOn()) got.push_back({static_cast<int>(std::lround(frame / EVERY)), m.data1, m.data2});
+    };
+    const auto turn = [&](double until) {
+      p.play(until, put);
+      while (p.asked()) p.take();
+      for (int k = 0; k < 4 && p.ahead() < 3 * live::WINDOW; ++k) p.lay();
+      p.play(until, put);
+    };
+    const auto after = [&](int tick) {
+      for (const auto& e : v["events"].items) {
+        if (static_cast<int>(e["after"].num()) != tick) continue;
+        if (e["run"].isString()) runs = e["run"].str(), p.follow(run(runs), over(overs));
+        if (e["transpose"].isString()) overs = e["transpose"].str(), p.follow(run(runs), over(overs));
+        if (e["on"].isNumber()) p.noteOn(static_cast<uint8_t>(e["on"].num()), static_cast<uint8_t>(e["velocity"].num()));
+        if (e["off"].isNumber()) p.noteOff(static_cast<uint8_t>(e["off"].num()));
+      }
+    };
+    after(-1);
+    turn(0);
+    for (int n = 0; n < static_cast<int>(v["ticks"].num()); ++n) {
+      p.tick(static_cast<uint32_t>(n), n * EVERY, EVERY);
+      turn((n + .5) * EVERY);
+      after(n);
+      for (const double part : {.6, .8, .99}) turn((n + part) * EVERY);
+    }
+    // (each step is as many semitones up as it is steps from the top: a note says both)
+    std::vector<std::vector<int>> want;
+    for (const auto& h : v["heard"].items) {
+      const auto n = [&](size_t i) { return static_cast<int>(h.items[i].num()); };
+      want.push_back({n(0), n(1) + n(2), n(3)});
+    }
+    if (got == want) continue;
+    ++missed;
+    size_t k = 0;
+    while (k < got.size() && k < want.size() && got[k] == want[k]) ++k;
+    const auto say = [&](const std::vector<std::vector<int>>& x) {
+      return k < x.size() ? std::to_string(x[k][1]) + " at tick " + std::to_string(x[k][0]) + ", velocity " + std::to_string(x[k][2]) : std::string("nothing");
+    };
+    std::printf("%s, %s, %s: played %s, wanted %s\n", v["name"].str().c_str(), v["run"].str().c_str(), v["transpose"].str().c_str(), say(got).c_str(), say(want).c_str());
+  }
+  TEST_ASSERT_EQUAL_INT(0, missed);
+}
+
 void test_a_piece_of_lasting_notes_is_refused() {
   Rig r(TRANSPOSE);
   r.p.noteOn(60, 100);
@@ -581,6 +649,7 @@ int main() {
   RUN_TEST(test_a_chord_starts_it_once);
   RUN_TEST(test_gated);
   RUN_TEST(test_by_transport);
+  RUN_TEST(test_the_sequencer_contract_v1);
   RUN_TEST(test_a_change_waits_for_the_bar_or_the_loop);
   RUN_TEST(test_by_key_from_a_clock_that_stands);
   RUN_TEST(test_one_piece_after_another);
