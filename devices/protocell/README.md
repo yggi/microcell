@@ -1,11 +1,11 @@
 # protocell
 
 microcell's reference device: a Waveshare **ESP32-S3-Zero** and a **MAX98357A** amplifier with a speaker, for writing sound engines, running cells' microcode, measuring both, and trying cell-universe against something small.
-The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX8C) (approved 2026-12-21). It is at step 5: the sound path and its proof, cells instruments played over USB MIDI, slots a host sends instruments to, the free pins as keys and controllers, and cells' step sequencer before an instrument. Scores and plays come next.
+The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX8C) (approved 2026-12-21). It is at step 5: the sound path and its proof, cells instruments played over USB MIDI, slots a host sends instruments to, the free pins as keys and controllers, cells' step sequencer before an instrument, and whole plays kept and played without a computer. Chains of effects come next.
 
 It has no Wi-Fi: the radio's tasks and interrupts would be in every measurement.
 
-The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Learning a pin has kept touch for a copper mesh and a bowl, and resistance for a wet sponge; charge time has felt a touch but never been the one kept, and playing by touch has been confirmed. Every pin has been read all three ways in one round, and four instruments have played at once. The three ways joined into one contact play every pin, over a long session with all of them touched and no loss of the USB connection (2026-12-23). The pins have played drums, different touches told apart, and been a MIDI controller (2026-12-23). `learn all` finds every pin at rest, and the resonators play from the pins without the sound breaking up (2026-12-23). That no note hangs or is missed, pressure and proximity have yet to be confirmed, and so has the step sequencer: only its planning has been timed there ([the run](runs/2026-12-22-plan.md)).
+The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Learning a pin has kept touch for a copper mesh and a bowl, and resistance for a wet sponge; charge time has felt a touch but never been the one kept, and playing by touch has been confirmed. Every pin has been read all three ways in one round, and four instruments have played at once. The three ways joined into one contact play every pin, over a long session with all of them touched and no loss of the USB connection (2026-12-23). The pins have played drums, different touches told apart, and been a MIDI controller (2026-12-23). `learn all` finds every pin at rest, and the resonators play from the pins without the sound breaking up (2026-12-23). That no note hangs or is missed, pressure and proximity have yet to be confirmed, and so has the step sequencer: only its planning has been timed there ([the run](runs/2026-12-22-plan.md)). Whole plays have not run on hardware yet.
 
 ## Wiring
 
@@ -40,7 +40,7 @@ The USB-C carries two MIDI ports and a serial port. **protocell** plays: notes w
 
 A lost connection is a warning on the console once it is back, and a line in `log`; `usb` counts them, and those with the pins touched. A sleeping computer and a pulled cable count too: the board can't tell them from a fault.
 
-A tap on BOOT plays a short phrase, two take the next instrument (the slots' after the built-in ones), holding it silences everything. While a note is held the LED has its colour, of several the first one's still down: the family's pitch colour, C rose-red, D orange, E yellow-green, F green, G light blue, A blue-violet, B magenta, the same in every octave. Between notes it is the sound's health: green, amber under strain (over 80 % of a block). Red, at any time, is late. It is blue while an instrument is being built.
+A tap on BOOT plays a short phrase, two take the next instrument (the slots' after the built-in ones, then the [whole plays](#whole-plays)), holding it silences everything. With a whole play chosen, a tap starts it or stops it. While a note is held the LED has its colour, of several the first one's still down: the family's pitch colour, C rose-red, D orange, E yellow-green, F green, G light blue, A blue-violet, B magenta, the same in every octave. Between notes it is the sound's health: green, amber under strain (over 80 % of a block). Red, at any time, is late. It is blue while an instrument is being built.
 
 ## The instruments
 
@@ -161,6 +161,20 @@ So two pins make it an instrument to record on alone: `pin 12 cc 83` and `pin 13
 
 `processor` alone says how long planning its notes takes and whether any came late.
 It is cells' piece, some 550 bytes with nothing on its steps, run by the library (`cells/processor.h`), which plays any processor of cells that makes notes with an end of their own; this firmware carries the one. Its cutoff, resonance and send steps (CC 74, 71, 91) aren't sent.
+
+## Whole plays
+
+A play is a whole piece: up to four instruments, their notes, levels and knobs, and a tempo. A computer sends it once (cell-universe's *Send to a device* on a play's page), into one of sixteen slots of its own beside the instruments'; from then on protocell plays it alone.
+
+- `play 1` chooses the first, `play start` and `play stop` run it, `play 0` gives the channels their own instruments back; `play` alone lists what is there and what the chosen one is made of, `play clear` erases it. For a host it is the control `play.whole`, for a pin or a pad CC 86, a button to the next one, then none; CC 83 starts and stops the clock.
+- **It is kept over a restart**, so with a play chosen a powered board needs one tap on BOOT.
+- **It plays by [the clock](#the-clock):** choosing it sets the clock's tempo to its own, to be turned from there, and `clock usb` makes it follow a computer's. The clock waits while its instruments are built, then it starts from the top. One that doesn't come round stops the clock at its end.
+- **Each part is an instrument on a channel**, as those of the channels are: keys on its channel play along, CC 70 to 77 turn its knobs, CC 7 its level over the one it was sent with. A channel without a part plays the first.
+- While it is chosen, the channels' own instruments and sequencers wait, and no keys are recorded. An instrument chosen by a program change ends it.
+- **`keys` counts its notes too:** past 8 at once the oldest is let go, and a play of many held notes may want `keys 12`, if the core has the time (`load` says).
+- If the device crashed with one chosen, it starts without it and says so.
+
+Its notes are worked out before they are sent, a line of a score at a time through whatever processors it had, and kept as a list (`cells/play.h`), 4 to 5 bytes a note, 16 KB a play. As pieces of cells, planned here, four parts would not fit the memory: one of 240 notes held 480 KB on a computer. So what a score does to its instrument while it plays (a knob swept, a bend) isn't in it.
 
 ## The free pins
 

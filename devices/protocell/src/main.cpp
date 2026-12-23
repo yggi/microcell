@@ -37,6 +37,7 @@
 #include "hardware_test.h"
 #include "held.h"
 #include "loader.h"
+#include "plays.h"
 #include "processors.h"
 #include "recording.h"
 #include "sensing.h"
@@ -109,6 +110,13 @@ static std::atomic<float> volume{0.7f};
 static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, keysAtOnce{8}, pinsTo{TO_ENGINE}, pinsChannel{1}, pinsPressure{PRESSURE_KEY}, pinChannel[board::PAD_COUNT] = {};
 static Channels channels;
 static Recorder recorder;
+static std::atomic<uint8_t> whole{0};  // the whole play chosen (plays.h), 0: none
+static std::atomic<bool> nextWhole{false};  // a button asked for the next one: the loop's to do, which knows them
+static bool restoring = false;  // what NVS kept is being set
+// An instrument chosen by hand is what is to be heard: a whole play gives its place back
+static void leaveWhole() {
+  if (!restoring) whole = 0;
+}
 static std::atomic<uint8_t> nextOn{0};  // the channel a button takes to its next pattern: the loop's to do, which knows them
 // Each engine at the level of the channel it is now: on any change of either
 static void mixParts() {
@@ -134,6 +142,7 @@ public:
       case N_PINS_CHANNEL: return pinsChannel;
       case N_PINS_PRESSURE: return pinsPressure;
       case N_RECORD: return recorder.channel;
+      case N_WHOLE: return whole;
       case N_STEP: return recorder.step;
       case N_TOGGLE: return recorder.toggles;
       case N_PINS_LEARN: return static_cast<float>(sensing::learning + 1);
@@ -173,7 +182,9 @@ public:
       case N_INSTRUMENT:
         if (!slots::holds(static_cast<int>(v))) return;  // (an empty slot: what plays stays)
         channels.set(1, static_cast<uint8_t>(v));
+        leaveWhole();
         break;
+      case N_WHOLE: whole = static_cast<uint8_t>(v); break;
       case N_KEYS: keysAtOnce = static_cast<uint8_t>(v); break;
       case N_MGMT_CHANNEL: setManagement(static_cast<uint8_t>(v)); break;
       case N_PANIC:
@@ -214,6 +225,7 @@ public:
           if (program < AS_CHANNEL_1 && !slots::holds(program)) return;
           if (!channels.set(ch, program))
             return void(mc::logPrintf("channel %d: %u instruments play already, so it keeps channel 1's (set another channel's to 128 first)", ch, PARTS));
+          leaveWhole();
           mixParts();
           break;
         }
@@ -305,6 +317,7 @@ static void saveState() {
 }
 
 static void loadState() {
+  restoring = true;
   for (uint16_t i = 0; i < CONTROL_COUNT; ++i)
     if (controlTable.at(i).flags & mc::CTL_PERSIST) host.set(i, controlTable.at(i).def);
   std::vector<KeptValue> s;
@@ -339,6 +352,7 @@ static void loadState() {
   });
   if (n && !sensing::routes.load(blob, n)) mc::logPrintf("pins: the routes kept are for other inputs, none taken up");
   dirtyAtMs = slots::moved ? millis() | 1 : 0;
+  restoring = false;
 }
 
 // ============================================================================
@@ -408,6 +422,11 @@ static void perform(const mc::MidiMsg& m) {
     return setControl(part ? static_cast<uint16_t>(N_LEVEL + ch - 1) : static_cast<uint16_t>(N_VOLUME), v);
   }
   if (m.isCc() && m.data1 >= CC_KNOB && m.data1 < CC_KNOB + KNOBS) return audio::parts[part].turn(m.data1 - CC_KNOB, m.data2 / 127.0f);
+  if (m.isCc() && m.data1 == CC_WHOLE) {
+    static Press press;
+    if (press(m.data2)) nextWhole = true;
+    return;
+  }
   if (m.isCc() && m.data1 >= CC_RECORD && m.data1 <= CC_NEXT) {
     static Press press[CC_NEXT - CC_RECORD + 1];
     if (!press[m.data1 - CC_RECORD](m.data2)) return;
@@ -506,8 +525,13 @@ static void midiTask(void*) {
       if (p == recorded) processors::follow(p, RUN_TRANSPORT, TRANSPOSE_OFF);
       else processors::follow(p, channels.run(ch), channels.transpose(ch));
     }
-    clock::service(ports[audio::STAGE_OWN], processors::tick);
+    clock::service(ports[audio::STAGE_OWN], [](uint32_t n, double frame, double every) { processors::tick(n, frame, every), plays::tick(n, frame, every); });
     clock::keys = processors::play(ports, clock::running(), clock::told());
+    // (the LED follows its first part)
+    const bool over = plays::run(ports, clock::running(), measuring || engineNow() != SLOT_CELLS, clock::told(), [](int part, const mc::MidiMsg& m) {
+      if (part == 0) playedNote = m.data1, playedAtMs = millis() | 1;
+    });
+    if (over && clock::source == CLOCK_OWN) clock::playing = false;
   }
 }
 
@@ -597,9 +621,15 @@ static void serviceButton(uint32_t nowMs, uint8_t gestures) {
     if (note >= 0) inject(mc::MidiMsg::noteOff(1, static_cast<uint8_t>(note)));
     note = -1;
   };
+  // (a whole play chosen: a tap starts it or stops it)
+  if (whole && gestures & mc::sig::G_TAP) return setControl(N_PLAY, !clock::playing);
+  if (gestures & mc::sig::G_HOLD && clock::source == CLOCK_OWN && whole) clock::playing = false;
   if (gestures & mc::sig::G_DOUBLE) {
     let(), at = -1;
-    setControl(N_INSTRUMENT, static_cast<float>(slots::after(channels.program(1))));
+    // (the instruments, then the whole plays, then round)
+    const int next = whole ? 0 : slots::after(channels.program(1));
+    if (const uint8_t w = next ? 0 : slots::wholeAfter(whole)) setControl(N_WHOLE, w);
+    else setControl(N_INSTRUMENT, static_cast<float>(next));
   }
   if (gestures & mc::sig::G_TAP) let(), at = 0, nextMs = nowMs;
   if (gestures & mc::sig::G_HOLD) at = -1, note = -1, silence();
@@ -666,13 +696,33 @@ static void serviceProcessors() {
   processors::service([](int part) { return channels.processorOf(part); }, slots::findProcessor);
 }
 
+// The whole play chosen taken up, or given up. Its tempo is the clock's from there, to be turned as any is.
+static void serviceWhole() {
+  if (nextWhole.exchange(false)) setControl(N_WHOLE, slots::wholeAfter(whole));
+  plays::service(
+      whole,
+      [](uint8_t w, std::string& name, std::vector<uint8_t>& code) {
+        const mc::cells::library::Entry* e = slots::shelves.find(static_cast<uint16_t>(WHOLE_OF + w));
+        return e && (name = e->name, slots::shelves.read(e->slot, code));
+      },
+      [](const mc::cells::play::Play* p, int first) {
+        if (!p) return channels.ends(), mixParts();
+        uint8_t channel[PARTS] = {};
+        float level[PARTS] = {};
+        for (size_t k = 0; k < p->parts.size() && k < PARTS; ++k) channel[k] = p->parts[k].channel, level[k] = p->parts[k].level / 255.0f;
+        channels.plays(channel, level, first);
+        mixParts();
+        setControl(N_BPM, p->bpm);
+      });
+}
+
 // The keys recorded written into their steps. A channel without an instrument of its own plays channel 1's, and is
 // recorded as that; one whose notes pass nothing yet is given the sequencer.
 static void serviceRecorder() {
   if (int ch = nextOn.exchange(0)) ch = channelPlaying(ch), setControl(static_cast<uint16_t>(N_PATTERN + ch - 1), slots::nextPattern(channels.pattern(ch)));
   if (const int ch = recorder.channel; ch > 1 && !channels.partOf(ch)) recorder.channel = 1;
-  if (const int ch = recorder.channel; ch && !measuring && !channels.processor(ch)) setControl(static_cast<uint16_t>(N_PROCESSOR + ch - 1), PROCESS_SEQUENCER);
-  const std::string why = recorder.service([](int ch) { return measuring ? -1 : channels.partOf(ch); }, [](int ch, auto&& change) { return slots::edit(ch, change); });
+  if (const int ch = recorder.channel; ch && !measuring && !channels.playing() && !channels.processor(ch)) setControl(static_cast<uint16_t>(N_PROCESSOR + ch - 1), PROCESS_SEQUENCER);
+  const std::string why = recorder.service([](int ch) { return measuring || channels.playing() ? -1 : channels.partOf(ch); }, [](int ch, auto&& change) { return slots::edit(ch, change); });
   if (!why.empty()) console.printf("nothing is recorded: %s", why.c_str());
 }
 
@@ -924,6 +974,29 @@ static void addCommands() {
         console.printf("channel %d plays %s%s%s", c, channels.pattern(c) ? "pattern " : "its ", channels.pattern(c) ? PATTERN_NAMES[channels.pattern(c)] : "own",
                        processors::before(channels.partOf(c)) ? ", once the one it is on comes round" : "");
   });
+  console.add("play", "[0-16|start|stop|clear]", "a whole play a computer sent, and starts or stops it; 0: none", [](const mc::rt::Console::Args& a) {
+    long n = -1;
+    if (a.is(1, "start") || a.is(1, "stop")) setControl(N_PLAY, a.is(1, "start"));
+    else if (a.is(1, "clear") && whole) slots::shelves.erase(static_cast<uint16_t>(WHOLE_OF + whole)), setControl(N_WHOLE, 0);
+    else if (a.count > 1 && (!a.num(1, n) || n < 0 || n > WHOLES)) return console.printf("play takes a number from 0 to %u, start, stop or clear", WHOLES);
+    if (n > 0 && !slots::shelves.find(static_cast<uint16_t>(WHOLE_OF + n))) return console.printf("nothing was sent for play %ld", n);
+    if (n >= 0) setControl(N_WHOLE, static_cast<float>(n));
+    const uint32_t t0 = millis();
+    for (serviceWhole(); (plays::slot != whole || !plays::built) && millis() - t0 < 30000; delay(2)) loader::service(programOf, slots::find), serviceWhole();
+    for (int k = 1; k <= WHOLES; ++k)
+      if (const mc::cells::library::Entry* e = slots::shelves.find(static_cast<uint16_t>(WHOLE_OF + k)))
+        console.printf("play %d: %s, %lu bytes%s", k, e->name.c_str(), static_cast<unsigned long>(e->size), k == whole ? ", chosen" : "");
+    if (!whole) return console.printf("none is chosen: the channels play their own instruments");
+    if (!plays::error.empty()) return console.printf("play %u can't be played: %s", whole.load(), plays::error.c_str());
+    if (!plays::play) return console.printf("it is being built");
+    for (size_t k = 0; k < plays::play->parts.size(); ++k) {
+      const mc::cells::play::Part& p = plays::play->parts[k];
+      const std::string& why = loader::loaded[k].error;
+      console.printf("  channel %u: %s, %lu notes%s%s", p.channel, p.name.c_str(), static_cast<unsigned long>(p.count), why.empty() ? "" : "; silent: ", why.c_str());
+    }
+    console.printf("%.0f beats at %.0f a minute, %s; the clock %s", static_cast<double>(plays::play->length) / plays::play->ticks, static_cast<double>(plays::play->bpm),
+                   plays::play->loops ? "round and round" : "once", clock::playing ? "runs" : "stands (play start)");
+  });
   console.add("record", "[1-16|off] [step 1-32] [toggle on|off] [clear [step]]", "keys written into a channel's steps", [](const mc::rt::Console::Args& a) {
     for (int k = 1; k < a.count; ++k) {
       long n = 0;
@@ -1142,6 +1215,10 @@ void setup() {
   loadState();
   int blamed[PARTS];
   loader::blamed(blamed);
+  if (*std::max_element(blamed, blamed + PARTS) >= plays::PROGRAMS && whole) {
+    mc::logPrintf("play %u was chosen when the device crashed: not taken up again (choose it to try)", whole.load());
+    whole = 0;
+  }
   for (const int b : blamed)
     for (int ch = 1; ch <= 16 && b >= 0; ++ch)
       if (channels.program(ch) == b) {
@@ -1232,8 +1309,10 @@ void loop() {
     silence();  // (a key held on a processor would play on)
     audio::health.automatic = !m;  // (what is measured isn't thinned out meanwhile)
     if (m) audio::health.ask(-2);
+    else plays::built = false;  // (a play's instruments made way for the probe's: its knobs are set again once they are back)
   }
   serviceRecorder();
+  if (!measuring) serviceWhole();
   if (!loader::service(programOf, slots::find) && !measuring) serviceProcessors();
   if (!hardwareTest.running()) {  // (which sets both itself, and puts them back)
     static Gain applied = static_cast<Gain>(gain.load());
