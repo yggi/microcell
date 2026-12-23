@@ -142,7 +142,7 @@ public:
         if (const int ch = levelOf(controlTable.at(i)); ch > 0) return channels.level(ch);
         if (const int ch = processorOf(controlTable.at(i)); ch > 0) return channels.processor(ch);
         if (const int ch = oneOf(controlTable.at(i), N_RUN); ch > 0) return channels.run(ch);
-        if (const int ch = oneOf(controlTable.at(i), N_CHANGE); ch > 0) return channels.change(ch);
+        if (const int ch = oneOf(controlTable.at(i), N_TRANSPOSE); ch > 0) return channels.transpose(ch);
         return isKnob(controlTable.at(i)) ? audio::parts[0].knob(controlTable.at(i).nrpn - N_KNOB) : 0;
     }
   }
@@ -218,8 +218,8 @@ public:
           channels.setRun(ch, static_cast<uint8_t>(v));
           break;
         }
-        if (const int ch = oneOf(c, N_CHANGE); ch > 0) {
-          channels.setChange(ch, static_cast<uint8_t>(v));
+        if (const int ch = oneOf(c, N_TRANSPOSE); ch > 0) {
+          channels.setTranspose(ch, static_cast<uint8_t>(v));
           break;
         }
         return;
@@ -456,7 +456,7 @@ static void midiTask(void*) {
       else m.port = 0, handleRouted(m);
     }
     usbMidi.drain([](const mc::MidiMsg& in) { handleUsb(in); });
-    for (int p = 0; p < PARTS; ++p) processors::follow(p, channels.run(channels.channelOf(p)), channels.change(channels.channelOf(p)));
+    for (int p = 0; p < PARTS; ++p) processors::follow(p, channels.run(channels.channelOf(p)), channels.transpose(channels.channelOf(p)));
     clock::service(ports[audio::STAGE_OWN], processors::tick);
     clock::keys = processors::play(ports, clock::running(), clock::told());
   }
@@ -741,13 +741,13 @@ static void addCommands() {
       if (k == 1 || partOf(k)) console.printf("channel %d: %d %s", k, channels.program(k), slots::nameOf(channels.program(k)).c_str());
     console.printf("every other channel plays channel 1's");
   });
-  console.add("processor", "[1-16 off|sequencer|sent]", "what a channel's keys play instead of single notes, in time with the clock", [](const mc::rt::Console::Args& a) {
+  console.add("processor", "[1-16 off|sequencer]", "what a channel's keys play instead of single notes, in time with the clock", [](const mc::rt::Console::Args& a) {
     long ch = 0;
     if (a.count > 1) {
       int which = -1;
       for (int k = 0; k < PROCESSES; ++k)
         if (strcasecmp(a[2], PROCESSORS[k]) == 0) which = k;
-      if (!a.num(1, ch) || ch < 1 || ch > 16 || which < 0) return console.printf("processor takes a channel from 1 to 16, then off, sequencer or sent (what a computer sent for it)");
+      if (!a.num(1, ch) || ch < 1 || ch > 16 || which < 0) return console.printf("processor takes a channel from 1 to 16, then off or sequencer (its steps drawn on a computer)");
       setControl(static_cast<uint16_t>(N_PROCESSOR + ch - 1), static_cast<float>(which));
       if (ch > 1 && !partOf(static_cast<int>(ch))) return console.printf("channel %ld plays channel 1's instrument, and what that has before it, until it is given one of its own", ch);
       const int part = partOf(static_cast<int>(ch));
@@ -773,22 +773,20 @@ static void addCommands() {
     }
     if (std::none_of(processors::places, processors::places + PARTS, [](const processors::Place& p) { return p.slot != 0; })) console.printf("every channel plays its keys as they are");
   });
-  console.add("run", "[1-16 all|latest|clock [note|bar|loop]]", "whether a channel's processor plays over all keys held, runs by the latest or with the clock, and when a new one is taken up", [](const mc::rt::Console::Args& a) {
+  console.add("run", "[1-16 transport|gate|trigger [off|beat|bar|loop|chord]]", "how a channel's processor is run, and when it is transposed to the key held", [](const mc::rt::Console::Args& a) {
     long ch = 0;
     if (a.count > 1) {
-      static const char* const BY[RUNS] = {"all", "latest", "clock"};
-      static const char* const AT[] = {"note", "bar", "loop"};
-      int by = -1, at = a.count > 3 ? -1 : 0;
+      int by = -1, over = a.count > 3 ? -1 : 0;
       for (int k = 0; k < RUNS; ++k)
-        if (strcasecmp(a[2], BY[k]) == 0) by = k;
-      for (int k = 0; a.count > 3 && k < CHANGES; ++k)
-        if (strcasecmp(a[3], AT[k]) == 0) at = k;
-      if (!a.num(1, ch) || ch < 1 || ch > 16 || by < 0 || at < 0) return console.printf("run takes a channel from 1 to 16, all, latest or clock, then note, bar or loop");
+        if (strcasecmp(a[2], RUN_BY[k]) == 0) by = k;
+      for (int k = 0; a.count > 3 && k < TRANSPOSES; ++k)
+        if (strcasecmp(a[3], TRANSPOSE[k]) == 0) over = k;
+      if (!a.num(1, ch) || ch < 1 || ch > 16 || by < 0 || over < 0) return console.printf("run takes a channel from 1 to 16, transport, gate or trigger, then off, beat, bar, loop or chord");
       setControl(static_cast<uint16_t>(N_RUN + ch - 1), static_cast<float>(by));
-      if (a.count > 3) setControl(static_cast<uint16_t>(N_CHANGE + ch - 1), static_cast<float>(at));
+      if (a.count > 3) setControl(static_cast<uint16_t>(N_TRANSPOSE + ch - 1), static_cast<float>(over));
     }
     for (int k = 1; k <= 16; ++k)
-      if (k == ch || channels.processor(k)) console.printf("channel %d: %s, a new key at the %s", k, RUN_BY[channels.run(k)], CHANGE_AT[channels.change(k)]);
+      if (k == ch || channels.processor(k)) console.printf("channel %d: run by %s, transposed: %s", k, RUN_BY[channels.run(k)], TRANSPOSE[channels.transpose(k)]);
   });
   console.add("parts", "1-4 KEYS", "that many instruments at once, KEYS held on each (a probe's step)", [](const mc::rt::Console::Args& a) {
     long count = 0, keys = 0;
@@ -995,8 +993,8 @@ void setup() {
       }
   processors::blamed(blamed);
   for (const int ch : blamed)
-    if (ch > 0 && channels.processor(ch) == PROCESS_SENT) {
-      mc::logPrintf("processor: channel %d's, sent from a computer, was there when the device crashed: off now", ch);
+    if (ch > 0 && channels.processor(ch)) {
+      mc::logPrintf("processor: channel %d's was there when the device crashed: off now", ch);
       channels.setProcessor(ch, PROCESS_OFF);
     }
   mixParts();

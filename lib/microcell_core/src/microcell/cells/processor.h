@@ -12,13 +12,15 @@
 // after the windows laid already: each change of them is a take of its own, laid from the window being played, and the
 // notes of the take before are dropped when the new one's are there.
 //
-// How it is handed the keys (follow()), whatever the piece is:
-//   which   all of them held; or the latest alone: the piece then runs by key. The first key starts it from its first step,
-//           on the clock's next sixteenth where that runs already, the last let go stops it, and the latest held is what it
-//           is played from: a sequence transposed, as a mono keyboard would. Or none need be held: it runs with the clock, from
-//           its top, over C4 (as it is written), and a key struck transposes it until the next, or until the clock stops.
-//   when    a change of keys is taken up: at the next note, at the next bar (four beats), or once the piece's line of notes
-//           comes round (a bar, where it has no length of its own). Until then the keys before play on.
+// How it is run and what it is played over are two switches (follow()), whatever the piece is:
+//   run        Transport: with the clock, from its top, keys held or not. Gated: the same, heard only while a key is held.
+//              Triggered: the first key starts it from its first step, on the clock's next sixteenth where that runs already
+//              (a clock that stands is started by it), each further key starts it again, the last let go stops it
+//   transpose  Off: over C4, as it is written, whatever is struck. Beat, Bar, Loop: over the key struck last of those still
+//              held, C4 where none is, taken up at the next beat, bar (four beats) or once the piece's line of notes comes
+//              round (a bar, where it has none of its own); until then the one before plays on. Chord: over all the keys
+//              held, at the next note, as an arpeggiator wants them
+//   A key that starts it, or opens its gate, is what it is over at once: there is nothing before it to play on.
 //
 // The piece is laid at the 120 beats a minute it is written for and its time read as beats: a quarter note is 24 ticks,
 // whatever the clock's tempo. A piece whose notes last until its keys change (a transposer) isn't played yet: refused.
@@ -41,11 +43,11 @@ namespace mc::cells {
 class Processor {
 public:
   static constexpr uint32_t RATE = 48000, TICK = RATE / 2 / 24;  // the piece's own frames: a second, and a tick
-  static constexpr uint32_t SIXTEENTH = 6, BAR = 96;             // in ticks
+  static constexpr uint32_t SIXTEENTH = 6, BEAT = 24, BAR = 96;             // in ticks
   static constexpr int MOST = 16;                                // keys held, and notes sounding, at once
 
-  enum class Keys : uint8_t { Held, Latest, Clock };
-  enum class Take : uint8_t { NextNote, NextBar, NextLoop };
+  enum class Run : uint8_t { Transport, Gated, Triggered };
+  enum class Transpose : uint8_t { Off, Beat, Bar, Loop, Chord };
 
   // ---- the builder's
 
@@ -114,31 +116,32 @@ public:
   // ---- the player's
 
   // How keys are handed on, from now on
-  void follow(Keys which, Take when) {
-    if (which != keysBy) keysBy = which, alone = which != Keys::Held, changed = true, fresh = false;
-    take_ = when;
+  void follow(Run run, Transpose over) {
+    if (run != run_) run_ = run, changed = true, fresh = false;
+    if (over != over_) over_ = over, changed = true;
   }
   void noteOn(uint8_t key, uint8_t velocity) {
-    if (byClock()) root = key, rootVelocity = velocity;
-    else if (!count) fresh = true;
+    // (keys struck as one chord start it once)
+    if (run_ != Run::Transport && !count) fresh = true;
+    else if (run_ == Run::Triggered && !(running && static_cast<int32_t>(last - origin) < TOGETHER)) fresh = true;
     drop(key);
     if (count == MOST) drop(keys[0]);
     keys[count] = key, velocities[count++] = velocity;
-    changed = true;
+    changed = changed || fresh || over_ != Transpose::Off;
   }
   // False for a key it doesn't hold
   bool noteOff(uint8_t key) {
     const bool newest = count && keys[count - 1] == key;
     if (!drop(key)) return false;
-    // (run by the latest key, another let go changes nothing; run by the clock, none does)
-    if (!byClock() && (newest || !alone)) changed = true;
+    // (transposed by the latest key, another let go changes nothing; and what isn't heard any more needs no other)
+    if (over_ == Transpose::Chord || (newest && over_ != Transpose::Off && played())) changed = true;
     return true;
   }
   void letGo() {
-    if (count) count = 0, changed = changed || !byClock();
+    if (count) count = 0, changed = changed || over_ != Transpose::Off;
   }
-  // Keys are held that it runs for, whatever the clock does
-  bool holding() const { return count > 0 && !byClock(); }
+  // Keys are held that start it, whatever the clock does
+  bool holding() const { return count > 0 && run_ == Run::Triggered; }
   // Its first notes are there: a clock that starts with the keys may start
   bool set() const { return holding() && !changed && piece == pieces_.load(std::memory_order_acquire) && laid_.load(std::memory_order_acquire) == asked_; }
 
@@ -163,7 +166,6 @@ public:
     sounding = waiting = 0;
     if (running) running = false, changed = urgent = true;
     gated = false, origin = 0;
-    root = MIDDLE_C, rootVelocity = STRUCK;
     position_.store(0, std::memory_order_release);
     sent = 0;
   }
@@ -273,12 +275,12 @@ private:
   static constexpr int ROOM = 64;
   uint8_t keys[MOST] = {}, velocities[MOST] = {};
   int count = 0;
-  static constexpr uint8_t MIDDLE_C = 60, STRUCK = 100;
-  Keys keysBy = Keys::Held;
-  uint8_t root = MIDDLE_C, rootVelocity = STRUCK;  // run by the clock: the last key struck since it started
-  bool alone = false, changed = false, running = false;
-  Take take_ = Take::NextNote;
-  bool fresh = false, urgent = false;  // the first key since none was held; a change that waits for no bar
+  static constexpr uint8_t MIDDLE_C = 60, STRUCK = 100;  // what it is over where no key says
+  static constexpr int32_t TOGETHER = 3;                 // ticks: keys struck this close to the start are one chord
+  Run run_ = Run::Triggered;
+  Transpose over_ = Transpose::Chord;
+  bool changed = false, running = false;
+  bool fresh = false, urgent = false;  // a key that starts it, or opens its gate; a change that waits for no bar
   uint32_t origin = 0;                 // the clock's tick the piece's top is at
   // A take that starts at a place of its own, `gate`: the one before it plays up to there
   static constexpr uint32_t NONE = UINT32_MAX;
@@ -296,8 +298,7 @@ private:
   } sounds[MOST] = {};
   int sounding = 0;
 
-  bool byClock() const { return keysBy == Keys::Clock; }
-  bool played() const { return count > 0 || byClock(); }  // there is a key to play it from
+  bool played() const { return count > 0 || run_ == Run::Transport; }  // it is heard
   bool drop(uint8_t key) {
     for (int k = 0; k < count; ++k) {
       if (keys[k] != key) continue;
@@ -319,7 +320,7 @@ private:
     double from = -1;
     uint32_t until = before;
     if (running && played()) {
-      if (fresh && alone) {
+      if (fresh && run_ == Run::Triggered) {
         // (two ticks at least for its first notes to be laid)
         const uint32_t top = (last + 2 + SIXTEENTH - 1) / SIXTEENTH * SIXTEENTH;
         const double by = static_cast<double>(static_cast<int32_t>(top - origin)) * TICK;
@@ -330,8 +331,9 @@ private:
         fresh = false;
       }
       if (gated && sent < gate) from = gate;
-      else if (!urgent && !fresh && take_ != Take::NextNote) {
-        const double unit = static_cast<double>(take_ == Take::NextBar ? BAR : loop_.load(std::memory_order_acquire)) * TICK;
+      else if (!urgent && !fresh && over_ != Transpose::Off && over_ != Transpose::Chord) {
+        const uint32_t ticks = over_ == Transpose::Beat ? BEAT : over_ == Transpose::Bar ? BAR : loop_.load(std::memory_order_acquire);
+        const double unit = static_cast<double>(ticks) * TICK;
         from = std::ceil(sent / unit - 1e-9) * unit;
         if (from - sent > LEAD) return;
         until = taken;
@@ -345,11 +347,11 @@ private:
   bool ask(double from) {
     Ask a;
     a.take = asked_ + 1, a.from = static_cast<long>(from);
-    if (byClock()) {
-      a.count = 1, a.keys[0] = root, a.velocities[0] = rootVelocity;
+    if (over_ == Transpose::Off || (!count && over_ != Transpose::Chord)) {
+      a.count = 1, a.keys[0] = MIDDLE_C, a.velocities[0] = STRUCK;
       return asks_.push(a) && (++asked_, true);
     }
-    const int first = alone && count ? count - 1 : 0;
+    const int first = over_ != Transpose::Chord && count ? count - 1 : 0;
     a.count = static_cast<uint8_t>(count - first);
     std::copy(keys + first, keys + count, a.keys), std::copy(velocities + first, velocities + count, a.velocities);
     return asks_.push(a) && (++asked_, true);

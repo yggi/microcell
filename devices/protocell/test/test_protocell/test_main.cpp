@@ -3,10 +3,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include <microcell/cells/instrument.h>
+#include <microcell/cells/processor.h>
 #include <microcell/controls.h>
 
 #include "../../src/board.h"
@@ -14,6 +16,7 @@
 #include "../../src/checks.h"
 #include "../../src/controls.h"
 #include "../../src/held.h"
+#include "../../src/instruments.h"
 #include "../../src/output.h"
 #include "../../src/pins.h"
 
@@ -61,11 +64,11 @@ void test_the_stage_is_a_part_a_channel() {
     TEST_ASSERT_EQUAL_UINT8(PROCESSES, before.optionCount);
     TEST_ASSERT_EQUAL_FLOAT(PROCESS_OFF, before.def);
     TEST_ASSERT_EQUAL_UINT8(2, p.processingCount);
-    const mc::Control &run = table.at(static_cast<uint16_t>(table.indexOf(p.processing[0]))), &change = table.at(static_cast<uint16_t>(table.indexOf(p.processing[1])));
+    const mc::Control &run = table.at(static_cast<uint16_t>(table.indexOf(p.processing[0]))), &transpose = table.at(static_cast<uint16_t>(table.indexOf(p.processing[1])));
     TEST_ASSERT_EQUAL_INT(N_RUN + ch - 1, run.nrpn);
-    TEST_ASSERT_EQUAL_INT(N_CHANGE + ch - 1, change.nrpn);
-    TEST_ASSERT_EQUAL_FLOAT(RUN_HELD, run.def);
-    TEST_ASSERT_EQUAL_FLOAT(CHANGE_NOTE, change.def);
+    TEST_ASSERT_EQUAL_INT(N_TRANSPOSE + ch - 1, transpose.nrpn);
+    TEST_ASSERT_EQUAL_FLOAT(RUN_TRIGGER, run.def);
+    TEST_ASSERT_EQUAL_FLOAT(TRANSPOSE_BEAT, transpose.def);
     TEST_ASSERT_EQUAL_INT(ch == 1 ? -1 : AS_CHANNEL_1, p.none);
   }
 }
@@ -117,23 +120,38 @@ void test_a_level_goes_with_its_channel() {
   TEST_ASSERT_EQUAL_FLOAT(0, c.gainOf(0));
 }
 
+// What a channel's sequencer starts from can be played, and has nothing on its steps
+void test_the_empty_sequencer() {
+  auto p = std::make_unique<mc::cells::Processor>();
+  TEST_ASSERT_TRUE_MESSAGE(p->begin(protocell::instruments::EMPTY_SEQUENCER, sizeof(protocell::instruments::EMPTY_SEQUENCER)), p->error().c_str());
+  p->follow(mc::cells::Processor::Run::Transport, mc::cells::Processor::Transpose::Off);
+  int notes = 0;
+  const auto put = [&](const mc::MidiMsg&, double) { ++notes; };
+  for (uint32_t n = 0; n < 192; ++n) {
+    p->tick(n, n * 1000.0, 1000);
+    p->play((n + 1) * 1000.0, put);
+    while (p->asked()) p->take();
+    while (p->ahead() < 3 * mc::cells::live::WINDOW) p->lay();
+  }
+  TEST_ASSERT_EQUAL_INT(0, notes);
+  TEST_ASSERT_TRUE(p->error().empty());
+}
+
 // And so does what its notes pass first
 void test_a_processor_goes_with_its_channel() {
   Channels c;
   c.setProcessor(3, PROCESS_SEQUENCER);
   for (int part = 0; part < PARTS; ++part) TEST_ASSERT_EQUAL_UINT16(0, c.processorOf(part));  // (channel 3 plays channel 1's, as that plays)
   TEST_ASSERT_TRUE(c.set(3, 2));
-  TEST_ASSERT_EQUAL_UINT16(PROCESSOR_OWN + PROCESS_SEQUENCER, c.processorOf(c.partOf(3)));
-  c.setProcessor(3, PROCESS_SENT);
   TEST_ASSERT_EQUAL_UINT16(PROCESSOR_OF + 3, c.processorOf(c.partOf(3)));  // (its own piece, whichever engine it has)
   TEST_ASSERT_TRUE(c.set(3, AS_CHANNEL_1));
   TEST_ASSERT_TRUE(c.set(5, 1));
   TEST_ASSERT_EQUAL_UINT16(0, c.processorOf(c.partOf(5)));
-  TEST_ASSERT_EQUAL_UINT8(PROCESS_SENT, c.processor(3));
-  c.setRun(3, RUN_LATEST), c.setChange(3, CHANGE_LOOP);
-  TEST_ASSERT_EQUAL_UINT8(RUN_LATEST, c.run(3));
-  TEST_ASSERT_EQUAL_UINT8(CHANGE_LOOP, c.change(3));
-  TEST_ASSERT_EQUAL_UINT8(RUN_HELD, c.run(1));
+  TEST_ASSERT_EQUAL_UINT8(PROCESS_SEQUENCER, c.processor(3));
+  c.setRun(3, RUN_GATE), c.setTranspose(3, TRANSPOSE_LOOP);
+  TEST_ASSERT_EQUAL_UINT8(RUN_GATE, c.run(3));
+  TEST_ASSERT_EQUAL_UINT8(TRANSPOSE_LOOP, c.transpose(3));
+  TEST_ASSERT_EQUAL_UINT8(RUN_TRIGGER, c.run(1));
 }
 
 // Every instrument it carries is played by the cells library as it is, is a program of the cells engine's bank, and has
@@ -616,6 +634,7 @@ int main() {
   RUN_TEST(test_the_plan_check_wants_room_for_every_part);
   RUN_TEST(test_a_level_goes_with_its_channel);
   RUN_TEST(test_a_processor_goes_with_its_channel);
+  RUN_TEST(test_the_empty_sequencer);
   RUN_TEST(test_the_instruments_are_the_engines_programs);
   RUN_TEST(test_the_knobs_are_eight_controls_in_a_row);
   RUN_TEST(test_identity_is_model_7);

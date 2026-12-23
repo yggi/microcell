@@ -108,23 +108,30 @@ For a host they are controls (`clock.bpm`, `.play`, `.source`, `.click`); the te
 
 ## The step sequencer
 
-`processor 1 sequencer` puts cells' own [Sequencer](https://github.com/yggi/cells/blob/main/docs/language/processors.md#sequencer) before channel 1's instrument: hold a key, or touch a pin, and its sixteen steps play over it, in time with the clock. `processor 1 off` takes it away.
+`processor 1 sequencer` puts cells' own [Sequencer](https://github.com/yggi/cells/blob/main/docs/language/processors.md#sequencer) before channel 1's instrument, sixteen steps in time with the clock, with nothing on them until a computer sends some (cell-universe's Flow draws them, or takes them from a score). `processor 1 off` takes it away.
 
-- **The key struck first is the root**, two octaves lower: middle C plays the pattern from C2, which a small speaker barely gives, so play it high. Another key is heard at the next step, the pattern going on where it is.
-- **With its own clock stopped**, the first key starts it from the top and the last one let go stops it. With the clock running, a key joins in where the beat is. With the clock from USB it plays only while the computer's runs.
-- **Run by the latest key** (`run 1 latest`, the control `ch1.run`): the first key starts the sequence from its first step, at the next sixteenth where the clock runs already; the latest key held transposes it; the last one let go stops it. As it ships (`run 1 all`, a host's "Chord") it plays over the chord held, as cells' own does.
-- **Run by the clock** (`run 1 clock`): it plays while the clock runs, no key held, as it is written (over middle C); a key struck transposes it until the next one, or until the clock stops. So `clock start` and `clock stop`, a host's play button or a computer's transport start and stop it.
-- **When a new key is taken up** (`run 1 latest bar`, the control `ch1.change`): at the next note, at the next bar of four beats, or when the sequence comes round, both counted from where it started. Until then it plays on as it was. A key struck a few milliseconds before the bar is still in time for it, its first note a little late.
+**How it is run** (`run 1 transport`, the control `ch1.run`), always in step with the clock:
+
+- `transport`: it plays while the clock runs, keys held or not. `clock start` and `clock stop`, a host's play button or a computer's transport start and stop it.
+- `gate`: the same, heard only while a key is held. Muted it steps on, so a key opens it where the beat is.
+- `trigger`, as it ships: the first key starts it from its first step, at the next sixteenth where the clock runs already; each further key starts it again, the keys of one chord once; the last one let go stops it. With the device's own clock stopped, the key starts that too.
+
+**What it is transposed by** (`run 1 trigger bar`, the control `ch1.transpose`) is a switch of its own, the same for all three:
+
+- `off`: keys change nothing, it plays as it is written.
+- `beat`, as it ships, `bar` and `loop`: by the key struck last of those still held, counted from middle C, taken up at the next beat, at the next bar of four beats, or when the sequence comes round. With none held, not at all. A key struck a few milliseconds before the bar is still in time for it, its first note a little late. A key that starts it or opens its gate is what it is over at once.
+- `chord`: all the keys held are handed to it at its next note, for a piece that plays a chord (an arpeggiator); cells' Sequencer plays over the first of them.
+
 - **A kit** plays only the notes it has a drum for, so the pattern suits a pitched instrument.
 - **The pedal, bend, knobs and CC** go to the instrument itself; a key's own aftertouch is dropped.
 - **Each channel with an instrument of its own** has its own choice (`ch3.processor`, kept over a restart); a channel without one plays through channel 1's. Four may run at once.
 - While a probe or the hardware test runs, keys play as they are.
 
-**Another sequence** is the same piece with other steps, sent from a computer over the configuration port ([control-protocol.md](../../docs/control-protocol.md#cells)), each channel its own; `processor 1 sent` plays it, `processor 1 sequencer` goes back to cells' pattern. One sent while the keys are held is taken up on the beat: the notes laid already play on for the tenth of a second it takes to build.
+**Its steps** come from a computer over the configuration port ([control-protocol.md](../../docs/control-protocol.md#cells)), as the piece of cells they are written in, each channel its own; any other processor of cells may be sent in its place. One sent while it plays is taken up on the beat: the notes laid already play on for the tenth of a second it takes to build.
 It is kept in the flash's `library` partition once nothing has sounded for two seconds, since a write is heard. If the device crashed with one in place, it starts with that channel's off and says so.
 
 `processor` alone says how long planning its notes takes and whether any came late.
-It is cells' piece as cells writes it, some 670 bytes, run by the library (`cells/processor.h`), which plays any processor of cells that makes notes with an end of their own; this firmware carries the one. Its cutoff, resonance and send steps (CC 74, 71, 91) aren't sent.
+It is cells' piece, some 550 bytes with nothing on its steps, run by the library (`cells/processor.h`), which plays any processor of cells that makes notes with an end of their own; this firmware carries the one. Its cutoff, resonance and send steps (CC 74, 71, 91) aren't sent.
 
 ## The free pins
 

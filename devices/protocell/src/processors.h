@@ -1,6 +1,6 @@
 #pragma once
-// What a part's notes pass before its instrument: a processor of cells', its own step sequencer (src/instruments.h, as
-// cells writes it) or a piece a host sent (slots.h), played by the clock. This only holds the places, one a part, and says who does what when; what a
+// What a part's notes pass before its instrument: a processor of cells', the piece a host sent for its channel, or
+// until then its step sequencer with nothing on its steps (slots.h), played by the clock. This only holds the places, one a part, and says who does what when; what a
 // processor does with keys and ticks is the library's (cells/processor.h).
 //
 // Three tasks, all on core 0:
@@ -215,9 +215,9 @@ inline bool note(int part, const mc::MidiMsg& m) {
   if (m.isNoteOff()) return p.noteOff(m.data1);  // (one struck before it was there: the instrument's)
   return m.type() == 0xA0;  // (a key's pressure: that key doesn't sound)
 }
-// How a part's processor is handed its keys from now on (controls.h RunBy, ChangeAt)
-inline void follow(int part, uint8_t run, uint8_t change) {
-  if (on(part)) places[part].p->follow(static_cast<mc::cells::Processor::Keys>(run), static_cast<mc::cells::Processor::Take>(change));
+// How a part's processor is handed its keys from now on (controls.h RunBy, Transposes)
+inline void follow(int part, uint8_t run, uint8_t transpose) {
+  if (on(part)) places[part].p->follow(static_cast<mc::cells::Processor::Run>(run), static_cast<mc::cells::Processor::Transpose>(transpose));
 }
 inline void letGo(int part) {
   if (on(part)) places[part].p->letGo();

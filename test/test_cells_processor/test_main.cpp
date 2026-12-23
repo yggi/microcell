@@ -98,7 +98,10 @@ struct Rig {
   uint32_t tick = 0;
   bool planner = true, ordered = true, strays = false;
 
-  explicit Rig(const std::vector<uint8_t>& code) { TEST_ASSERT_TRUE_MESSAGE(p.begin(code.data(), code.size()), p.error().c_str()); }
+  explicit Rig(const std::vector<uint8_t>& code) {
+    TEST_ASSERT_TRUE_MESSAGE(p.begin(code.data(), code.size()), p.error().c_str());
+    p.follow(Processor::Run::Gated, Processor::Transpose::Chord);
+  }
   void put(const MidiMsg& m, double frame) {
     if (frame < 0) frame = std::max(now, lastPut);  // (at once: after what is queued already)
     if (frame < lastPut - 1e-6) ordered = false;
@@ -170,6 +173,7 @@ void test_it_plays_what_cells_does_at_any_tempo() {
     for (double bpm : {120.0, 93.0, 240.0, 40.0}) {
       Rig r(*code);
       r.bpm = bpm;
+      r.p.follow(Processor::Run::Triggered, Processor::Transpose::Chord);
       for (int k : {60, 64, 67}) r.p.noteOn(static_cast<uint8_t>(k), 100);
       TEST_ASSERT_FALSE(r.p.set());
       r.run(480);
@@ -285,7 +289,7 @@ void test_keys_at_random_leave_nothing_hanging() {
       else r.p.noteOff(key);
       if (draw(40) == 0) r.stop(), r.start();
       if (draw(40) == 0) r.p.letGo();
-      if (draw(40) == 0) r.p.follow(static_cast<Processor::Keys>(draw(3)), static_cast<Processor::Take>(draw(3)));
+      if (draw(40) == 0) r.p.follow(static_cast<Processor::Run>(draw(3)), static_cast<Processor::Transpose>(draw(5)));
       r.planner = draw(10) > 0;
       r.bpm = 40 + draw(200);
       r.run(48 * (1 + draw(100)));
@@ -294,14 +298,14 @@ void test_keys_at_random_leave_nothing_hanging() {
     TEST_ASSERT_TRUE(r.ordered);
     TEST_ASSERT_FALSE(r.strays);
     TEST_ASSERT_TRUE(r.notes.size() > 100);
-    r.p.follow(Processor::Keys::Held, Processor::Take::NextNote);
+    r.p.follow(Processor::Run::Gated, Processor::Transpose::Chord);
     r.p.letGo();
     r.run(48000 * 3);
     TEST_ASSERT_TRUE(r.down.empty());
   }
 }
 
-// ---- run by key (follow)
+// ---- how it is run, and what it is played over (follow)
 
 namespace {
 // What was played from `at` on, as whole() says a piece over `key` is: from its top there
@@ -323,17 +327,17 @@ void runs(const std::vector<Played>& got, int key, double top, double from, doub
 constexpr double BEAT = 24000, SIXTEENTH = BEAT / 4;
 }  // namespace
 
-// The first key starts it from its first step, on the next sixteenth of a clock that runs; the latest transposes it; the
-// last let go stops it, and the next starts it from the top again
-void test_run_by_key() {
+// Triggered: the first key starts it from its first step, on the next sixteenth of a clock that runs; another starts it
+// again, over itself; one let go hands it back to the one before at the next beat; the last let go stops it
+void test_triggered() {
   Rig r(SEQUENCER);
-  r.p.follow(Processor::Keys::Latest, Processor::Take::NextNote);
+  r.p.follow(Processor::Run::Triggered, Processor::Transpose::Beat);
   r.start();
   const double from = r.next;
   r.run(BEAT * 2.6);
   r.p.noteOn(60, 100);
   const double pressed = r.now;
-  r.run(BEAT * 3);
+  r.run(BEAT * 2.9);
   TEST_ASSERT_TRUE(r.notes.size() > 4);
   const double top = r.notes[0].at;
   TEST_ASSERT_TRUE(top > pressed && top - pressed < SIXTEENTH * 1.5);
@@ -341,16 +345,21 @@ void test_run_by_key() {
   // (where it is counts from its own start, not the clock's)
   TEST_ASSERT_INT_WITHIN(1, static_cast<int>((r.now + 208 - top) / 1000), r.p.heard());
   const double second = r.now;
+  size_t n = r.notes.size();
   r.p.noteOn(67, 100);  // (the first still held)
-  r.run(BEAT * 2);
+  r.run(BEAT * 2.3);
+  const double again = r.notes[n].at;
   runs(r.notes, 60, top, top, second);
-  runs(r.notes, 67, top, second + SIXTEENTH, r.now);
-  const double back = r.now;
+  TEST_ASSERT_TRUE(again > second && again - second < SIXTEENTH * 1.5);
+  TEST_ASSERT_FLOAT_WITHIN(1, 0, std::remainder(again - from, SIXTEENTH));
+  runs(r.notes, 67, again, again, r.now);
+  const double beat = again + std::ceil((r.now - again) / BEAT) * BEAT;
   r.p.noteOff(67);
   r.run(BEAT * 2);
-  runs(r.notes, 60, top, back + SIXTEENTH, r.now);
+  runs(r.notes, 67, again, again, beat - 1);
+  runs(r.notes, 60, again, beat, r.now);
   r.p.noteOff(60);
-  const size_t n = r.notes.size();
+  n = r.notes.size();
   r.run(BEAT * 1.3);
   TEST_ASSERT_EQUAL(-1, r.p.heard());
   TEST_ASSERT_EQUAL(n, r.notes.size());
@@ -361,18 +370,60 @@ void test_run_by_key() {
   TEST_ASSERT_FALSE(r.strays);
 }
 
+// Three keys struck as one chord, a few milliseconds apart: one start, over the last of them
+void test_a_chord_starts_it_once() {
+  Rig r(SEQUENCER);
+  r.p.follow(Processor::Run::Triggered, Processor::Transpose::Beat);
+  r.p.noteOn(60, 100);
+  r.run(480);
+  r.start();
+  const double top = r.next;
+  r.run(960);
+  r.p.noteOn(64, 100);
+  r.run(480);
+  r.p.noteOn(67, 100);
+  r.run(BEAT * 3);
+  runs(r.notes, 67, top, top + BEAT, r.now);
+  TEST_ASSERT_FALSE(r.strays);
+}
+
+// Gated: it steps with the clock whether heard or not, and is heard while a key is held, over it or over C4
+void test_gated() {
+  for (const auto over : {Processor::Transpose::Off, Processor::Transpose::Bar}) {
+    Rig r(SEQUENCER);
+    r.p.follow(Processor::Run::Gated, over);
+    r.p.noteOn(67, 100);
+    TEST_ASSERT_FALSE(r.p.holding());  // (it starts no clock)
+    r.p.noteOff(67);
+    r.start();
+    const double top = r.next;
+    r.run(BEAT * 1.6);
+    TEST_ASSERT_EQUAL(0, r.notes.size());
+    const double on = r.now;
+    r.p.noteOn(67, 100);
+    r.run(BEAT * 3);
+    const double off = r.now;
+    r.p.noteOff(67);
+    runs(r.notes, over == Processor::Transpose::Off ? 60 : 67, top, on + SIXTEENTH, off);
+    const size_t n = r.notes.size();
+    r.run(BEAT * 2);
+    TEST_ASSERT_EQUAL(n, r.notes.size());
+    TEST_ASSERT_TRUE(r.down.empty());
+    TEST_ASSERT_TRUE(r.ordered);
+  }
+}
+
 // A new key waits for the bar, or for the sequence to come round, counted from where it was started; nothing is missed
 // or doubled at the change
 void test_a_change_waits_for_the_bar_or_the_loop() {
-  for (const auto when : {Processor::Take::NextBar, Processor::Take::NextLoop})
+  for (const auto when : {Processor::Transpose::Bar, Processor::Transpose::Loop})
     for (const double at : {.4, 3.2, 3.98}) {
       Rig r(SEQUENCER);
-      r.p.follow(Processor::Keys::Latest, when);
+      r.p.follow(Processor::Run::Transport, when);
+      r.run(480);
       r.start();
-      r.run(BEAT * 1.3);
-      r.p.noteOn(60, 100);
-      r.run(BEAT);
-      const double top = r.notes[0].at;
+      const double top = r.next;
+      r.run(BEAT * .2);
       r.run(top + BEAT * at - r.now);
       r.p.noteOn(72, 100);
       r.run(BEAT * 6);
@@ -398,7 +449,7 @@ void test_a_change_waits_for_the_bar_or_the_loop() {
 // A clock that stands is started by the first key, the sequence with it
 void test_by_key_from_a_clock_that_stands() {
   Rig r(SEQUENCER);
-  r.p.follow(Processor::Keys::Latest, Processor::Take::NextLoop);
+  r.p.follow(Processor::Run::Triggered, Processor::Transpose::Loop);
   r.p.noteOn(65, 100);
   r.run(480);
   TEST_ASSERT_TRUE(r.p.set());
@@ -420,6 +471,7 @@ void test_one_piece_after_another() {
   TEST_ASSERT_FALSE(r.p.ready());
   TEST_ASSERT_TRUE(r.p.begin(ARPEGGIATOR.data(), ARPEGGIATOR.size()));
   r.notes.clear();
+  r.p.follow(Processor::Run::Triggered, Processor::Transpose::Chord);
   for (int k : {60, 64, 67}) r.p.noteOn(static_cast<uint8_t>(k), 100);
   TEST_ASSERT_FALSE(r.p.set());
   r.run(480);
@@ -473,33 +525,36 @@ void test_what_is_no_processor_is_said() {
   TEST_ASSERT_FALSE(why.empty());
 }
 
-// Run by the clock: it plays while that runs, no key held, as it is written; a key transposes it and may be let go; the
-// clock stopped ends it, and the next start is as written again. A key starts no clock.
-void test_run_by_the_clock() {
+// By transport: it plays while the clock runs, no key held, as it is written; a key held transposes it, let go hands it
+// back, and with the switch off does nothing; the clock stopped ends it. A key starts no clock.
+void test_by_transport() {
   Rig r(SEQUENCER);
-  r.p.follow(Processor::Keys::Clock, Processor::Take::NextNote);
+  r.p.follow(Processor::Run::Transport, Processor::Transpose::Beat);
   r.run(4800);
   TEST_ASSERT_FALSE(r.p.holding());
   r.start();
   const double top = r.next;
-  r.run(BEAT * 4);
-  const double struck = r.now;
-  runs(r.notes, 60, top, top, struck);
+  r.run(BEAT * 3.5);
   r.p.noteOn(67, 100);
   TEST_ASSERT_FALSE(r.p.holding());
-  r.run(480);
+  r.run(BEAT * 4);
   TEST_ASSERT_TRUE(r.p.noteOff(67));
   r.run(BEAT * 4);
-  runs(r.notes, 67, top, struck + SIXTEENTH, r.now);
+  runs(r.notes, 60, top, top, top + BEAT * 4 - 1);
+  runs(r.notes, 67, top, top + BEAT * 4, top + BEAT * 8 - 1);
+  runs(r.notes, 60, top, top + BEAT * 8, r.now);
   r.stop();
   const size_t played = r.notes.size();
   TEST_ASSERT_TRUE(r.down.empty());
   r.run(BEAT * 4);
   TEST_ASSERT_EQUAL(played, r.notes.size());
   TEST_ASSERT_EQUAL(-1, r.p.heard());
+  r.p.follow(Processor::Run::Transport, Processor::Transpose::Off);
   r.start();
   const double again = r.next;
-  r.run(BEAT * 3);
+  r.run(BEAT);
+  r.p.noteOn(72, 100);
+  r.run(BEAT * 2);
   runs(r.notes, 60, again, again, r.now);
 }
 
@@ -522,8 +577,10 @@ int main() {
   RUN_TEST(test_stopped_it_starts_again_from_the_top);
   RUN_TEST(test_a_late_planner_misses_notes_and_catches_up);
   RUN_TEST(test_keys_at_random_leave_nothing_hanging);
-  RUN_TEST(test_run_by_key);
-  RUN_TEST(test_run_by_the_clock);
+  RUN_TEST(test_triggered);
+  RUN_TEST(test_a_chord_starts_it_once);
+  RUN_TEST(test_gated);
+  RUN_TEST(test_by_transport);
   RUN_TEST(test_a_change_waits_for_the_bar_or_the_loop);
   RUN_TEST(test_by_key_from_a_clock_that_stands);
   RUN_TEST(test_one_piece_after_another);

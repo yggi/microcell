@@ -58,7 +58,7 @@ public:
   }
   bool read(uint16_t s, std::vector<uint8_t>& code) override {
     if (s <= last()) return shelf.read(s, code);
-    if (own(s)) return code.assign(instruments::SEQUENCER, instruments::SEQUENCER + sizeof(instruments::SEQUENCER)), true;
+    if (own(s)) return code.assign(instruments::EMPTY_SEQUENCER, instruments::EMPTY_SEQUENCER + sizeof(instruments::EMPTY_SEQUENCER)), true;
     const auto it = waiting.find(s);
     return it != waiting.end() ? (code = it->second.code, true) : files.read(s, code);
   }
@@ -86,10 +86,9 @@ private:
   };
   mc::cells::library::FsShelf files{LittleFS, "/cells/processors", PROCESSOR_OF + 1, PROCESSOR_OF + 16, slots::freeBytes};
   std::map<uint16_t, Waiting> waiting;
-  static bool own(uint16_t s) { return s > PROCESSOR_OWN && s < PROCESSOR_OWN + PROCESS_SENT; }
+  static bool own(uint16_t s) { return s == PROCESSOR_EMPTY; }
   static const Entry* entryOf(uint16_t s) {
-    static_assert(PROCESS_SENT == 2, "one of its own: the Sequencer");
-    static const Entry e{s, sizeof(instruments::SEQUENCER), mc::cells::library::hashOf(instruments::SEQUENCER, sizeof(instruments::SEQUENCER)), PROCESSORS[PROCESS_SEQUENCER]};
+    static const Entry e{s, sizeof(instruments::EMPTY_SEQUENCER), mc::cells::library::hashOf(instruments::EMPTY_SEQUENCER, sizeof(instruments::EMPTY_SEQUENCER)), PROCESSORS[PROCESS_SEQUENCER]};
     return &e;
   }
 };
@@ -162,9 +161,10 @@ public:
     if (shelf.find(slot)) loader::renew(slot);  // (one erased plays on until another is chosen)
   }
 };
-// A processor's name and bytecode, for its place; empty where nothing was sent
+// A processor's name and bytecode, for its place: the empty sequencer where nothing was sent
 inline std::string findProcessor(uint16_t slot, std::vector<uint8_t>& code) {
   code.clear();
+  if (!shelves.find(slot)) slot = PROCESSOR_EMPTY;
   const mc::cells::library::Entry* e = shelves.find(slot);
   if (e && !shelves.read(slot, code)) code.clear();
   return e ? e->name : "";
