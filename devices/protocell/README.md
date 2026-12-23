@@ -140,7 +140,7 @@ It is kept in the flash's `library` partition once nothing has sounded for two s
 - Keys only write meanwhile: they neither start nor transpose the sequence, which runs with the clock over middle C, and they are heard as they are struck. A note is heard from the pattern the next time it comes round.
 - A channel whose notes passed nothing before is given the sequencer. A piece without such steps, an arpeggiator say, can't be recorded, and the console says so.
 
-For a host they are the controls `steps.record`, `.step`, `.toggle`, `.clear_step` and `.clear`. Without one, four control changes do, each a button that acts when it is pressed past 63:
+For a host they are the controls `steps.record`, `.step`, `.toggle`, `.clear_step` and `.clear`. Without one, control changes do, each a button that acts when it is pressed past 63:
 
 | CC | Does |
 | --- | --- |
@@ -148,8 +148,16 @@ For a host they are the controls `steps.record`, `.step`, `.toggle`, `.clear_ste
 | 81 | clears the step chosen |
 | 82 | clears every step |
 | 83 | starts or stops the device's own clock |
+| 84 | takes its channel to the next pattern of the bank |
 
 So two pins make it an instrument to record on alone: `pin 12 cc 83` and `pin 13 cc 80`.
+
+**The pattern bank** holds sixteen sequences, each whole: its steps, how many, its rate. A channel plays its own until it is given one of them, `pattern 1 5` or the control `ch1.pattern`; `pattern 1 0` goes back to its own.
+
+- While the sequence runs, the other starts when the one playing comes round, on its own first step; one too short to leave the 0.4 s it takes to build plays another lap or more. Standing, it changes at once.
+- What is recorded, drawn on a computer or set by `step` goes into the pattern the channel plays. Two channels on the same one play the same.
+- `pattern 1 store 5` copies what channel 1 plays into pattern 5, `pattern 1 clear` empties what it plays, `pattern` lists what the bank holds.
+- By MIDI, CC 85 chooses on its channel by its value, 0 to 16, and CC 84 is a button to the next one that has something, then the first with nothing on it, then the channel's own.
 
 `processor` alone says how long planning its notes takes and whether any came late.
 It is cells' piece, some 550 bytes with nothing on its steps, run by the library (`cells/processor.h`), which plays any processor of cells that makes notes with an end of their own; this firmware carries the one. Its cutoff, resonance and send steps (CC 74, 71, 91) aren't sent.

@@ -74,6 +74,18 @@ public:
     ready_.store(false, std::memory_order_release);
     score_.reset();
   }
+  // Another piece in this one's place once the line of notes comes round, from its own top: asked for with turnNext(), the
+  // one here given up once turnsNow(), and the piece begun after turns(true) starts there. This one plays on till then.
+  void turnNext(bool wanted) {
+    if (wanted) begins_.store(ASKED, std::memory_order_relaxed);
+    turning_.store(wanted, std::memory_order_release);
+  }
+  // It is near, or nothing runs that it would wait for
+  bool turnsNow() const {
+    const int32_t b = begins_.load(std::memory_order_acquire);
+    return b == STANDS || b == 0;
+  }
+  void turns(bool next) { turned_.store(next, std::memory_order_release); }
   // Where it is, in ticks since it started, for whoever shows it; -1 while it plays nothing
   int32_t heard() const { return heard_.load(std::memory_order_relaxed); }
   // Whether it can be read, and is a processor; false and why. Cheap beside begin(), which finds the rest.
@@ -95,6 +107,11 @@ public:
   // How many of the piece's frames are laid past the one being played; negative: it is late
   long ahead() const { return score_->ahead() - static_cast<long>(position_.load(std::memory_order_acquire)); }
   bool asked() const { return asks_.size() > 0; }
+  // How many frames are to be laid before the piece is given up for one that starts as this comes round; -1: for none such
+  long covers() const {
+    const int32_t left = left_.load(std::memory_order_acquire);
+    return turned_.load(std::memory_order_acquire) && left >= 0 ? static_cast<long>(left) * TICK + live::WINDOW : -1;
+  }
 
   // The newest keys taken up, and the window being played laid over them
   bool take() {
@@ -176,6 +193,7 @@ public:
       gated = false, origin = 0, sent = static_cast<double>(n) * TICK;
       for (int k = 0; k < sounding; ++k) sounds[k].until = std::min(sounds[k].until, sent);
       std::fill(left, left + 128, 0.0);
+      turnSet = turnedOver = false;
     }
     running = true, last = n, at = frame, per = every;
     tell();
@@ -188,7 +206,7 @@ public:
     for (int k = 0; k < sounding; ++k) put(MidiMsg::noteOff(1, sounds[k].key), -1);
     sounding = waiting = 0;
     if (running) running = false, changed = urgent = true;
-    gated = false, origin = 0;
+    gated = false, origin = 0, turnSet = turnedOver = false;
     position_.store(0, std::memory_order_release);
     sent = 0;
   }
@@ -196,9 +214,18 @@ public:
   // Every note due before frame `until`: `put(message, frame)`, in order
   template <typename Put>
   void play(double until, Put&& put) {
-    if (const uint32_t p = pieces_.load(std::memory_order_acquire); p != piece) piece = p, changed = urgent = true;
+    if (const uint32_t p = pieces_.load(std::memory_order_acquire); p != piece) {
+      piece = p, changed = urgent = true;
+      if (turned_.exchange(false, std::memory_order_acq_rel)) {
+        if (turnSet) turnOver();
+        turning_.store(false, std::memory_order_release), turnSet = false;
+      }
+    }
+    findTurn();
     if (changed) takeUp();
-    heard_.store(running && played() ? std::max<int32_t>(0, static_cast<int32_t>(last - origin)) : -1, std::memory_order_relaxed);
+    // (until the piece that starts next does, where the one before it is)
+    turnedOver = turnedOver && static_cast<int32_t>(last - origin) < 0;
+    heard_.store(running && played() ? std::max<int32_t>(0, static_cast<int32_t>(last - (turnedOver ? before_ : origin))) : -1, std::memory_order_relaxed);
     // (no key held: nothing more starts, whatever is laid already)
     if (!played()) waiting = 0;
     const uint32_t laid = laid_.load(std::memory_order_acquire);
@@ -287,6 +314,9 @@ private:
   std::atomic<uint32_t> loop_{BAR};    // the builder's: how many ticks its line of notes takes to come round
   std::atomic<int32_t> heard_{-1};     // the player's: the ticks since the piece's top
   std::atomic<uint32_t> laid_{0};      // the planner's: the newest take whose first window is there
+  static constexpr int32_t STANDS = -1, ASKED = -2;
+  std::atomic<bool> turning_{false}, turned_{false};  // the builder's: another piece is to start as this comes round; the next begun is that
+  std::atomic<int32_t> begins_{STANDS}, left_{-1};    // the player's: the ticks until that is to be built, and until it starts
   engine::Queue<Ask, 8> asks_;
   engine::Queue<Note, 64> notes_;
 
@@ -321,6 +351,9 @@ private:
     uint8_t key;
   } sounds[MOST] = {};
   int sounding = 0;
+  static constexpr double BUILDS = .4;        // seconds before it starts another piece is begun: laying, building, its first notes
+  bool turnSet = false, turnedOver = false;   // the tick the next piece starts at is known; it is here, that tick to come
+  uint32_t turnAt = 0, before_ = 0;           // that tick, and where the top of the piece before it is
   double left[128] = {};  // of each key, the piece's frame it is left to the hand until
 
   bool played() const { return count > 0 || run_ == Run::Transport; }  // it is heard
@@ -331,6 +364,37 @@ private:
       return true;
     }
     return false;
+  }
+  // Where the next piece is to start: the first time this one comes round that leaves time to build it
+  void findTurn() {
+    if (!turning_.load(std::memory_order_acquire)) return void(turnSet = false);
+    if (!running || (run_ == Run::Triggered && !count)) return turnSet = false, left_.store(-1), begins_.store(STANDS, std::memory_order_release);
+    const int32_t early = static_cast<int32_t>(std::ceil(BUILDS * RATE / per));
+    if (!turnSet) {
+      const int32_t lap = static_cast<int32_t>(loop_.load(std::memory_order_acquire)), from = static_cast<int32_t>(last - origin) + early;
+      turnAt = origin + static_cast<uint32_t>((std::max<int32_t>(from, 1) + lap - 1) / lap * lap), turnSet = true;
+    }
+    const int32_t to = static_cast<int32_t>(turnAt - last);
+    left_.store(std::max<int32_t>(0, to), std::memory_order_release);
+    begins_.store(std::max<int32_t>(0, to - early), std::memory_order_release);
+  }
+  // The next piece is here: everything still to play counted from its top, the notes of the one before it up to there
+  void turnOver() {
+    const uint32_t laid = laid_.load(std::memory_order_acquire);
+    const double by = static_cast<double>(static_cast<int32_t>(turnAt - origin)) * TICK;
+    int kept = 0;
+    const auto keep = [&](Note n) {
+      if (!plays(n, laid) || n.at < sent || kept == ROOM) return;
+      n.at -= by, n.take = laid, wait[kept++] = n;
+    };
+    for (int k = 0; k < waiting; ++k) keep(wait[k]);
+    for (Note n; notes_.pop(&n);) keep(n);
+    waiting = kept;
+    for (int k = 0; k < sounding; ++k) sounds[k].until -= by;
+    for (double& x : left) x -= by;
+    sent -= by, before_ = origin, origin = turnAt, turnedOver = true;
+    gated = true, gate = 0, gateTake = asked_ + 1, before = laid;
+    tell();
   }
   // A tick's place in the piece, in its frames; before its top, less than none
   double place(uint32_t n) const { return static_cast<double>(static_cast<int32_t>(n - origin)) * TICK; }

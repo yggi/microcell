@@ -109,6 +109,7 @@ static std::atomic<float> volume{0.7f};
 static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, keysAtOnce{8}, pinsTo{TO_ENGINE}, pinsChannel{1}, pinsPressure{PRESSURE_KEY}, pinChannel[board::PAD_COUNT] = {};
 static Channels channels;
 static Recorder recorder;
+static std::atomic<uint8_t> nextOn{0};  // the channel a button takes to its next pattern: the loop's to do, which knows them
 // Each engine at the level of the channel it is now: on any change of either
 static void mixParts() {
   for (int p = 0; p < PARTS; ++p) audio::stage.setLevel(static_cast<size_t>(p), channels.gainOf(p));
@@ -146,6 +147,7 @@ public:
         if (const int ch = channelOf(controlTable.at(i)); ch > 0) return channels.program(ch);
         if (const int ch = levelOf(controlTable.at(i)); ch > 0) return channels.level(ch);
         if (const int ch = processorOf(controlTable.at(i)); ch > 0) return channels.processor(ch);
+        if (const int ch = oneOf(controlTable.at(i), N_PATTERN); ch > 0) return channels.pattern(ch);
         if (const int ch = oneOf(controlTable.at(i), N_RUN); ch > 0) return channels.run(ch);
         if (const int ch = oneOf(controlTable.at(i), N_TRANSPOSE); ch > 0) return channels.transpose(ch);
         return isKnob(controlTable.at(i)) ? audio::parts[0].knob(controlTable.at(i).nrpn - N_KNOB) : 0;
@@ -222,6 +224,10 @@ public:
         }
         if (const int ch = processorOf(c); ch > 0) {
           channels.setProcessor(ch, static_cast<uint8_t>(v));
+          break;
+        }
+        if (const int ch = oneOf(c, N_PATTERN); ch > 0) {
+          channels.setPattern(ch, static_cast<uint8_t>(v));
           break;
         }
         if (const int ch = oneOf(c, N_RUN); ch > 0) {
@@ -390,6 +396,9 @@ static void play(const mc::MidiMsg& m) {
   if (m.isNoteOn()) playedNote = m.data1, playedAtMs = millis() | 1;
 }
 
+// The channel whose settings a channel's notes play by: its own, or 1 where it has no instrument of its own
+static int channelPlaying(int ch) { return ch > 1 && !channels.partOf(ch) ? 1 : ch; }
+
 // A message as a player means it: from a host, or a pin
 static void perform(const mc::MidiMsg& m) {
   const int ch = m.channel(), part = partOf(ch);
@@ -399,12 +408,17 @@ static void perform(const mc::MidiMsg& m) {
     return setControl(part ? static_cast<uint16_t>(N_LEVEL + ch - 1) : static_cast<uint16_t>(N_VOLUME), v);
   }
   if (m.isCc() && m.data1 >= CC_KNOB && m.data1 < CC_KNOB + KNOBS) return audio::parts[part].turn(m.data1 - CC_KNOB, m.data2 / 127.0f);
-  if (m.isCc() && m.data1 >= CC_RECORD && m.data1 <= CC_PLAY) {
-    static Press press[CC_PLAY - CC_RECORD + 1];
+  if (m.isCc() && m.data1 >= CC_RECORD && m.data1 <= CC_NEXT) {
+    static Press press[CC_NEXT - CC_RECORD + 1];
     if (!press[m.data1 - CC_RECORD](m.data2)) return;
     if (m.data1 == CC_RECORD) return setControl(N_RECORD, recorder.channel == ch ? 0 : static_cast<float>(ch));
+    if (m.data1 == CC_NEXT) return void(nextOn = static_cast<uint8_t>(ch));
     if (m.data1 == CC_PLAY) return setControl(N_PLAY, !clock::playing);
     return setControl(m.data1 == CC_CLEAR ? N_CLEAR : N_CLEAR_STEP, 1);
+  }
+  if (m.isCc() && m.data1 == CC_PATTERN) {
+    if (m.data2 <= PATTERNS) setControl(static_cast<uint16_t>(N_PATTERN + channelPlaying(ch) - 1), m.data2);
+    return;
   }
   play(m);
 }
@@ -655,6 +669,7 @@ static void serviceProcessors() {
 // The keys recorded written into their steps. A channel without an instrument of its own plays channel 1's, and is
 // recorded as that; one whose notes pass nothing yet is given the sequencer.
 static void serviceRecorder() {
+  if (int ch = nextOn.exchange(0)) ch = channelPlaying(ch), setControl(static_cast<uint16_t>(N_PATTERN + ch - 1), slots::nextPattern(channels.pattern(ch)));
   if (const int ch = recorder.channel; ch > 1 && !channels.partOf(ch)) recorder.channel = 1;
   if (const int ch = recorder.channel; ch && !measuring && !channels.processor(ch)) setControl(static_cast<uint16_t>(N_PROCESSOR + ch - 1), PROCESS_SEQUENCER);
   const std::string why = recorder.service([](int ch) { return measuring ? -1 : channels.partOf(ch); }, [](int ch, auto&& change) { return slots::edit(ch, change); });
@@ -874,6 +889,40 @@ static void addCommands() {
     }
     if (n) console.printf("written in %lu ms; `processor` says how long it took to build", static_cast<unsigned long>(us / 1000));
     if (!channels.processor(static_cast<int>(ch))) console.printf("nothing plays it yet: processor %ld sequencer", ch);
+  });
+  console.add("pattern", "[1-16 0-16|next|store 1-16|clear]", "which pattern a channel plays (0: its own), a copy of it put in the bank, or it emptied", [](const mc::rt::Console::Args& a) {
+    static const char* const TAKES = "pattern takes a channel from 1 to 16, then a pattern from 0 to 16, next, store and one from 1 to 16, or clear";
+    long ch = 0, n = -1;
+    if (a.count > 1) {
+      if (!a.num(1, ch) || ch < 1 || ch > 16) return console.printf(TAKES);
+      const uint16_t control = static_cast<uint16_t>(N_PATTERN + ch - 1), slot = static_cast<uint16_t>(PROCESSOR_OF + ch);
+      if (a.is(2, "next")) {
+        setControl(control, slots::nextPattern(channels.pattern(static_cast<int>(ch))));
+      } else if (a.is(2, "clear")) {
+        const uint16_t played = slots::shelves.of(slot);
+        if (!slots::shelves.erase(played)) return console.printf("it can't be emptied");
+        processors::renew(played);
+      } else if (a.is(2, "store") && a.num(3, n) && n >= 1 && n <= PATTERNS) {
+        std::vector<uint8_t> code;
+        const std::string name = slots::findProcessor(slot, code);
+        const uint16_t to = static_cast<uint16_t>(PATTERN_OF + n);
+        if (code.empty() || !slots::shelves.write(to, name, code)) return console.printf("it can't be stored");
+        processors::renew(to);
+      } else if (a.num(2, n) && n >= 0 && n <= PATTERNS) {
+        setControl(control, static_cast<float>(n));
+      } else {
+        return console.printf(TAKES);
+      }
+      if (!channels.processor(static_cast<int>(ch))) console.printf("nothing plays it yet: processor %ld sequencer", ch);
+      serviceProcessors();
+    }
+    for (int k = 1; k <= PATTERNS; ++k)
+      if (const mc::cells::library::Entry* e = slots::shelves.find(static_cast<uint16_t>(PATTERN_OF + k)))
+        console.printf("pattern %d: %s, %lu bytes", k, e->name.c_str(), static_cast<unsigned long>(e->size));
+    for (int c = 1; c <= 16; ++c)
+      if (c == ch || channels.processor(c))
+        console.printf("channel %d plays %s%s%s", c, channels.pattern(c) ? "pattern " : "its ", channels.pattern(c) ? PATTERN_NAMES[channels.pattern(c)] : "own",
+                       processors::before(channels.partOf(c)) ? ", once the one it is on comes round" : "");
   });
   console.add("record", "[1-16|off] [step 1-32] [toggle on|off] [clear [step]]", "keys written into a channel's steps", [](const mc::rt::Console::Args& a) {
     for (int k = 1; k < a.count; ++k) {
@@ -1100,8 +1149,9 @@ void setup() {
         channels.set(ch, ch == 1 ? 0 : AS_CHANNEL_1);
       }
   processors::blamed(blamed);
-  for (const int ch : blamed)
-    if (ch > 0 && channels.processor(ch)) {
+  for (const int slot : blamed)
+    for (int ch = 1; ch <= 16; ++ch) {
+      if (!slot || !channels.processor(ch) || processorSlot(ch, PROCESS_SEQUENCER, channels.pattern(ch)) != slot) continue;
       mc::logPrintf("processor: channel %d's was there when the device crashed: off now", ch);
       channels.setProcessor(ch, PROCESS_OFF);
     }
@@ -1123,6 +1173,11 @@ void setup() {
   slots::player.knob = [](int part, int k) {
     const mc::Control& c = controlTable.at(static_cast<uint16_t>(controlTable.indexOfNrpn(static_cast<uint16_t>(N_KNOB + k))));
     return mc::toWire(c, audio::parts[part].knob(k));
+  };
+  // (the one played on until another's turn comes, while one waits)
+  slots::shelves.playedBy = [](int ch) {
+    const uint16_t before = channels.partOf(ch) || ch == 1 ? processors::before(channels.partOf(ch)) : 0;
+    return before ? before : processorSlot(ch, PROCESS_SEQUENCER, channels.pattern(ch));
   };
   protocol.setRoutes(&sensing::routes);
   protocol.setInputs(&sensing::inputs);
