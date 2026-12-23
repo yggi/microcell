@@ -36,7 +36,7 @@ inline mc::engine::Sine sine;
 inline Output output;
 inline mc::out::AudioI2s i2s;
 inline mc::rt::Meter<4> sound{"sound", BLOCK_US, nowUs};
-inline mc::rt::Governor health;  // no steps to shed yet: its health is the LED's colour
+inline mc::rt::Governor health;  // its health is the LED's colour; what it sheds is keys, the oldest first
 inline TaskHandle_t task = nullptr;
 
 // What the audio task allocates (a cells key's note, 45 to 60 pieces of it) comes from here, not from the heap core 0
@@ -86,6 +86,11 @@ inline bool start() {
   detail::out = sound.add("output");
   sound.setStall(BLOCK_US);
   sound.setCounter("allocations", mc::rt::memory::core1Events);
+  sound.setWindow(64);  // 85 ms: how soon it sheds
+  health.add("a key", [](bool shed) {
+    if (!shed) return mc::cells::Engine::giveBack(together);
+    return health.load() > 0.6f && mc::cells::Engine::shed(together);  // (late for another reason, a flash write say: no key's fault)
+  });
   stage.clock().lead = BLOCK;
   for (mc::cells::Engine& e : parts) e.clock = nowUs, e.join(together);
   if (xTaskCreatePinnedToCore(detail::run, "audio", 12 * 1024, nullptr, PRIORITY, &task, 1) != pdPASS) return false;

@@ -1175,6 +1175,8 @@ void loop() {
   if (const bool m = probe.running() || testing; m != measuring) {
     measuring = m;
     silence();  // (a key held on a processor would play on)
+    audio::health.automatic = !m;  // (what is measured isn't thinned out meanwhile)
+    if (m) audio::health.ask(-2);
   }
   serviceRecorder();
   if (!loader::service(programOf, slots::find) && !measuring) serviceProcessors();
