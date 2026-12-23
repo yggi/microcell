@@ -419,6 +419,41 @@ void test_gated() {
 
 // A new key waits for the bar, or for the sequence to come round, counted from where it was started; nothing is missed
 // or doubled at the change
+// Several notes on a step and a note held over steps, as cell-universe's step view writes them: a chord in the braid,
+// a gate over 1. Each ends in its time, one held over the loop's end too.
+void test_chords_and_notes_held_over_steps() {
+  constexpr double EVERY = 1000;
+  Processor p;
+  TEST_ASSERT_TRUE_MESSAGE(p.begin(CHORDS.data(), CHORDS.size()), p.error().c_str());
+  p.follow(Processor::Run::Transport, Processor::Transpose::Off);
+  std::map<int, double> on;
+  std::vector<std::vector<double>> got;  // key, from, for how long, in ticks
+  const auto put = [&](const MidiMsg& m, double frame) {
+    if (m.isNoteOn()) on[m.data1] = frame / EVERY;
+    else if (on.count(m.data1)) got.push_back({double(m.data1), on[m.data1], frame / EVERY - on[m.data1]}), on.erase(m.data1);
+  };
+  const auto turn = [&](double until) {
+    p.play(until, put);
+    while (p.asked()) p.take();
+    for (int k = 0; k < 4 && p.ahead() < 3 * live::WINDOW; ++k) p.lay();
+    p.play(until, put);
+  };
+  turn(0);
+  for (int n = 0; n < 96 + 24; ++n) {
+    p.tick(static_cast<uint32_t>(n), n * EVERY, EVERY);
+    for (const double part : {.5, .6, .8, .99}) turn((n + part) * EVERY);
+  }
+  std::sort(got.begin(), got.end(), [](const auto& a, const auto& b) { return std::lround(a[1]) != std::lround(b[1]) ? a[1] < b[1] : a[0] < b[0]; });
+  // key, tick, ticks: a step is six
+  const std::vector<std::vector<int>> want = {{60, 0, 18}, {64, 0, 18}, {67, 0, 18}, {62, 24, 15}, {65, 30, 3}, {60, 48, 3}, {63, 48, 3}, {67, 48, 3},
+                                              {70, 48, 3}, {74, 48, 3}, {77, 48, 3}, {72, 90, 24}, {76, 90, 24}, {60, 96, 18}, {64, 96, 18}, {67, 96, 18}};
+  std::string said;
+  for (const auto& g : got) said += std::to_string(int(g[0])) + "@" + std::to_string(g[1]) + "+" + std::to_string(g[2]) + " ";
+  TEST_ASSERT_EQUAL_INT_MESSAGE(want.size(), got.size(), said.c_str());
+  for (size_t i = 0; i < want.size(); ++i)
+    for (int k = 0; k < 3; ++k) TEST_ASSERT_INT_WITHIN_MESSAGE(k ? 1 : 0, want[i][k], std::lround(got[i][k]), said.c_str());
+}
+
 void test_a_change_waits_for_the_bar_or_the_loop() {
   for (const auto when : {Processor::Transpose::Bar, Processor::Transpose::Loop})
     for (const double at : {.4, 3.2, 3.98}) {
@@ -650,6 +685,7 @@ int main() {
   RUN_TEST(test_gated);
   RUN_TEST(test_by_transport);
   RUN_TEST(test_the_sequencer_contract_v1);
+  RUN_TEST(test_chords_and_notes_held_over_steps);
   RUN_TEST(test_a_change_waits_for_the_bar_or_the_loop);
   RUN_TEST(test_by_key_from_a_clock_that_stands);
   RUN_TEST(test_one_piece_after_another);
