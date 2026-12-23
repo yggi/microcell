@@ -67,16 +67,18 @@ public:
     for (Slot& s : slots) {
       if (!s.engine) continue;
       size_t done = 0;
+      bool heard = false;
       Event e;
       while (s.queue.peek(&e) && before(e.frame, end)) {
         size_t at = 0;
         if (before(e.frame, start)) ++stats_.late;
         else at = e.frame - start;
-        if (at > done) s.engine->render(tmpL + done, tmpR + done, at - done), done = at;
+        if (at > done) s.engine->render(tmpL + done, tmpR + done, at - done), heard = heard || !s.engine->silent(), done = at;
         s.queue.pop(&e);
         s.engine->midi(e.msg);
       }
-      if (done < n) s.engine->render(tmpL + done, tmpR + done, n - done);
+      if (done < n) s.engine->render(tmpL + done, tmpR + done, n - done), heard = heard || !s.engine->silent();
+      if (!heard) continue;
       const float level = s.level.load(std::memory_order_relaxed), pan = s.pan.load(std::memory_order_relaxed);
       const float gl = level * std::cos(pan * QUARTER_TURN), gr = level * std::sin(pan * QUARTER_TURN);
       for (size_t k = 0; k < n; ++k) mixL[k] += tmpL[k] * gl, mixR[k] += tmpR[k] * gr;

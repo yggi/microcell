@@ -25,6 +25,8 @@ public:
   virtual void midi(const MidiMsg& m) = 0;
   // `frames` frames into `left` and `right`, written (not added), full scale -1..1.
   virtual void render(float* left, float* right, size_t frames) = 0;
+  // Whether what it rendered last was silence and nothing else: the stage mixes nothing of it then.
+  virtual bool silent() const { return false; }
 };
 
 }  // namespace mc::engine

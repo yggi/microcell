@@ -275,6 +275,58 @@ void test_a_kit_of_resonators_answers_on_its_drum_notes() {
   TEST_ASSERT_FALSE(in->press(60, 1, &key));
 }
 
+// A resonator in blocks of any length gives what it gives a frame at a time: struck, damped, bowed and hushed, with a
+// board and without, a body of modes and a spring
+void test_a_resonator_in_blocks_is_the_one_in_frames() {
+  static constexpr long FRAMES = 96000;
+  static std::vector<float> a(FRAMES), b(FRAMES);
+  for (const char* body : {"bell", "tine", "spring"})
+    for (const char* board : {"none", "box"}) {
+      mc::cells::BodySpec spec;
+      spec.body = body, spec.board = board, spec.freq = 262, spec.ring = 2, spec.coupling = 0.06;
+      for (int shift : {0, 4, 7}) spec.exciters.push_back({}), spec.exciters.back().shift = shift;
+      mc::cells::render::Resonator blocks(spec, 48000), frames(spec, 48000);
+      double off = 0, sum = 0;
+      long n = 0;
+      for (long f = 0, k = 0; f < FRAMES; f += n, ++k) {
+        for (auto* r : {&blocks, &frames}) {
+          if (k == 0) r->strike(0, 0, 0.5), r->strike(700, 1, 0.3, 0.5);
+          if (k == 300) r->damp(0, 0.4f), r->bow(2, 0.1f);
+          if (k == 600) r->damp(0, 0), r->bow(2, 0), r->strike(f + 9, 0, 0.5);
+          if (k == 1000) r->hush();
+        }
+        n = std::min<long>(k % 3 == 2 ? 37 : 64, FRAMES - f);
+        blocks.render(&a[static_cast<size_t>(f)], static_cast<size_t>(n), f);
+        for (long i = f; i < f + n; ++i) b[static_cast<size_t>(i)] = static_cast<float>(frames.step(i, 0));
+      }
+      for (size_t i = 0; i < a.size(); ++i) off += (a[i] - b[i]) * (a[i] - b[i]), sum += b[i] * b[i];
+      TEST_ASSERT_TRUE_MESSAGE(sum > 1 && off < 1e-8 * sum, body);  // (-80 dB)
+    }
+}
+
+// The sound late: one key goes at a time, the oldest, a resonator's sound with it, and no more than are left may be
+// pressed until it is given back
+void test_late_it_sheds_the_oldest_key() {
+  Rig rig("bowls");
+  mc::cells::EngineGroup group;
+  rig.engine.join(group);
+  TEST_ASSERT_FALSE(Engine::shed(group));
+  for (uint8_t n : {60, 62, 64, 67}) rig.engine.midi(MidiMsg::noteOn(1, n, 100));
+  rig.run(1);
+  TEST_ASSERT_TRUE(Engine::shed(group));
+  TEST_ASSERT_TRUE(Engine::shed(group));
+  TEST_ASSERT_EQUAL_INT(2, rig.engine.held());
+  rig.engine.midi(MidiMsg::noteOn(1, 69, 100));
+  rig.run(1);
+  TEST_ASSERT_EQUAL_INT(2, rig.engine.held());
+  TEST_ASSERT_TRUE(Engine::shed(group));
+  TEST_ASSERT_FALSE(Engine::shed(group));  // (the last one plays on)
+  for (int k = 0; k < 3; ++k) Engine::giveBack(group);
+  for (uint8_t n = 60; n < 70; ++n) rig.engine.midi(MidiMsg::noteOn(1, n, 100));
+  rig.run(1);
+  TEST_ASSERT_EQUAL_INT(10, rig.engine.held());
+}
+
 void test_past_the_most_keys_the_oldest_goes() {
   Rig rig("sine_bass");
   rig.engine.most = 4;
@@ -449,6 +501,8 @@ int main() {
   RUN_TEST(test_pressure_swells_a_held_key);
   RUN_TEST(test_a_resonator_is_struck_damped_and_bowed);
   RUN_TEST(test_a_kit_of_resonators_answers_on_its_drum_notes);
+  RUN_TEST(test_a_resonator_in_blocks_is_the_one_in_frames);
+  RUN_TEST(test_late_it_sheds_the_oldest_key);
   RUN_TEST(test_past_the_most_keys_the_oldest_goes);
   RUN_TEST(test_parts_share_the_keys);
   RUN_TEST(test_one_is_built_while_another_plays);

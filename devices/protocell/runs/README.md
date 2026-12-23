@@ -12,3 +12,4 @@ A change that means to make something cheaper adds its own run beside the one it
 | [2026-12-22, night](2026-12-22-clock.md) | the clock, the step sequencer planned: too slow | `main` after #173 |
 | [2026-12-22, night, again](2026-12-22-plan.md) | the step sequencer planned: new keys too slow, then fast enough | `main` after #174, then #176 |
 | [2026-12-23, afternoon](2026-12-23-plan.md) | the step sequencer planned with 32 full steps: too slow, a changed step far too slow | `main` after #196 |
+| [2026-12-23](2026-12-23-resonators.md) | the resonators' cost, the pins overrunning the sound, `learn all` | `main` after #185 |
