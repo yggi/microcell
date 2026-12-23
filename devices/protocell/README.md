@@ -38,6 +38,8 @@ The first flash: hold BOOT while plugging it in, then upload. Once protocell run
 
 The USB-C carries two MIDI ports and a serial port. **protocell** plays: notes with velocity, the sustain pedal and pitch bend (2 semitones); a program change picks a channel's instrument, CC 70 to 77 turn its knobs, CC 7 is the volume. **protocell Config** is the control protocol's configuration port ([control-protocol.md](../../docs/control-protocol.md)): identity model 7, the manifest, NRPNs, updates. The manifest says what is inside too, as a `stage`: a part a channel, by its program and its level, into the volume and the limiter.
 
+A lost connection is a warning on the console once it is back, and a line in `log`; `usb` counts them, and those with the pins touched. A sleeping computer and a pulled cable count too: the board can't tell them from a fault.
+
 A tap on BOOT plays a short phrase, two take the next instrument (the slots' after the built-in ones), holding it silences everything. While a note is held the LED has its colour, of several the first one's still down: the family's pitch colour, C rose-red, D orange, E yellow-green, F green, G light blue, A blue-violet, B magenta, the same in every octave. Between notes it is the sound's health: green, amber under strain (over 80 % of a block). Red, at any time, is late. It is blue while an instrument is being built.
 
 ## The instruments

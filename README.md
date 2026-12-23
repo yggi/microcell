@@ -41,7 +41,7 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | Header | Provides |
 |---|---|
 | `midi.h` | `mc::MidiMsg`, `mc::MidiOut` / `MidiIn` |
-| `uart_midi.h`, `usb_midi_host.h`, `usb_device_midi.h` | MIDI transports: DIN/TRS UART, USB host, USB device (up to four named cables); SysEx handed whole to `onSysEx()` |
+| `uart_midi.h`, `usb_midi_host.h`, `usb_device_midi.h` | MIDI transports: DIN/TRS UART, USB host, USB device (up to four named cables; a lost connection counted and logged, `usb_watch.h`); SysEx handed whole to `onSysEx()` |
 | `usb_midi_link.h` | `mc::UsbMidiLink`: one USB MIDI device seen from the host, whatever stack reaches it (`UsbMidiHost` on ESP-IDF's host library; fifth's on TinyUSB); pure |
 | `clock.h` | `mc::MasterClock`, `mc::MidiClockOut`, `mc::ClockListener` |
 | `scales.h` | `mc::music`, `mc::TransposeEngine` |

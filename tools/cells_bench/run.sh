@@ -12,9 +12,7 @@ fi
 if ! python3 "$here/pieces.py" "$cells/fixtures/native" | diff -q - "$here/src/pieces.h" > /dev/null; then
   echo "tools/cells_bench/src/pieces.h is not the one cells at the pin writes: run tools/cells_bench/pieces.py"; exit 1
 fi
-if ! python3 "$root/devices/protocell/tools/instruments.py" "$cells/fixtures/native" | diff -q - "$root/devices/protocell/src/instruments.h" > /dev/null; then
-  echo "devices/protocell/src/instruments.h is not the one cells at the pin writes: run devices/protocell/tools/instruments.py"; exit 1
-fi
+"$root/devices/protocell/tools/instruments.sh" --check
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -DMC_CELLS_REAL=float -DMC_CELLS_FAST=1 -pthread -I"$root/lib/microcell_core/src" "$here/desktop.cpp" -o "$work/bench"
