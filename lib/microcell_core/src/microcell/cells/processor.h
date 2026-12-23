@@ -153,6 +153,15 @@ public:
   void letGo() {
     if (count) count = 0, changed = changed || over_ != Transpose::Off;
   }
+  // A key struck by hand on the instrument itself, its note just written into the pattern: for `ticks` the pattern leaves
+  // that key to the hand
+  void leave(uint8_t key, double ticks) {
+    if (!running || key > 127) return;
+    // (one it had sounding is the hand's now)
+    for (int k = 0; k < sounding; ++k)
+      if (sounds[k].key == key) sounds[k--] = sounds[--sounding];
+    left[key] = place(last) + ticks * TICK;
+  }
   // Keys are held that start it, whatever the clock does
   bool holding() const { return count > 0 && run_ == Run::Triggered; }
   // Its first notes are there: a clock that starts with the keys may start
@@ -166,6 +175,7 @@ public:
     if (!on) {
       gated = false, origin = 0, sent = static_cast<double>(n) * TICK;
       for (int k = 0; k < sounding; ++k) sounds[k].until = std::min(sounds[k].until, sent);
+      std::fill(left, left + 128, 0.0);
     }
     running = true, last = n, at = frame, per = every;
     tell();
@@ -226,6 +236,7 @@ public:
       wait[on] = wait[--waiting];
       // (before the keys came: over; the first of a take that starts at its place, a little late rather than not at all)
       if (x.at < sent && !(gated && x.take == gateTake && sent - x.at < LATE)) continue;
+      if (x.key < 128 && x.at < left[x.key]) continue;
       for (int k = 0; k < sounding; ++k)
         if (sounds[k].key == x.key || sounding == MOST) {
           put(MidiMsg::noteOff(1, sounds[k].key), frame(x.at));
@@ -310,6 +321,7 @@ private:
     uint8_t key;
   } sounds[MOST] = {};
   int sounding = 0;
+  double left[128] = {};  // of each key, the piece's frame it is left to the hand until
 
   bool played() const { return count > 0 || run_ == Run::Transport; }  // it is heard
   bool drop(uint8_t key) {

@@ -221,6 +221,12 @@ inline bool note(int part, const mc::MidiMsg& m) {
 inline void follow(int part, uint8_t run, uint8_t transpose) {
   if (on(part)) places[part].p->follow(static_cast<mc::cells::Processor::Run>(run), static_cast<mc::cells::Processor::Transpose>(transpose));
 }
+// Where a part's pattern is, in ticks since its top; -1 while it stands
+inline int32_t place(int part) { return on(part) ? places[part].p->heard() : -1; }
+// A key struck on the instrument itself, left to the hand for so many ticks
+inline void leave(int part, uint8_t key, double ticks) {
+  if (on(part)) places[part].p->leave(key, ticks);
+}
 inline void letGo(int part) {
   if (on(part)) places[part].p->letGo();
 }

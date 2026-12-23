@@ -30,6 +30,7 @@ enum Nrpn : uint16_t {
   N_LEVEL = 0x080,  // one a channel, 1 to 16 at 0x080 to 0x08F
   N_PROCESSOR = 0x090,  // one a channel, 1 to 16 at 0x090 to 0x09F
   N_RUN = 0x0A0, N_TRANSPOSE = 0x0B0,  // and how it is handed its keys, likewise
+  N_RECORD = 0x0C0, N_STEP = 0x0C1, N_TOGGLE = 0x0C2, N_CLEAR_STEP = 0x0C3, N_CLEAR = 0x0C4,
   N_INSTRUMENT = 0x100, N_KEYS = 0x101,
   N_KNOB = 0x110,  // the first of KNOBS
 };
@@ -41,6 +42,9 @@ enum Scope : uint8_t { DEVICE = 0, CELLS = 1 };
 enum Slot : uint8_t { SLOT_CELLS = 0, SLOT_OWN = 1, SLOTS = 2 };
 
 static constexpr uint8_t CC_VOLUME = 7, CC_KNOB = 70;  // the knobs' are 70 to 77
+// Buttons on any channel, for a pad or a pin: pressed, its channel is recorded or no more, the step chosen or all of them
+// cleared while it is, and the clock runs or stops
+static constexpr uint8_t CC_RECORD = 80, CC_CLEAR_STEP = 81, CC_CLEAR = 82, CC_PLAY = 83;
 static constexpr uint8_t KNOBS = 8;                    // an instrument's first eight, in the order it writes them
 static constexpr uint8_t BANK_INSTRUMENTS = 1;
 // The bank's programs: the instruments the firmware carries, then the slots a host fills (cells/library.h)
@@ -208,6 +212,11 @@ static const mc::Control CONTROLS[] = {
   {"ch14.transpose", "Channel 14", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 13, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
   {"ch15.transpose", "Channel 15", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 14, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
   {"ch16.transpose", "Channel 16", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 15, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"steps.record", "Channel recorded (0: none)", "Record steps", DEVICE, CtlType::Int, 0, 16, 0, N_RECORD, CTL_NO_CC, 0, nullptr, 0, ""},
+  {"steps.step", "Step chosen", "Record steps", DEVICE, CtlType::Int, 1, 32, 1, N_STEP, CTL_NO_CC, 0, nullptr, 0, ""},
+  {"steps.toggle", "Keys toggle notes", "Record steps", DEVICE, CtlType::Bool, 0, 1, 0, N_TOGGLE, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"steps.clear_step", "Clear step", "Record steps", DEVICE, CtlType::Trigger, 0, 1, 0, N_CLEAR_STEP, CTL_NO_CC, 0, nullptr, 0, ""},
+  {"steps.clear", "Clear all steps", "Record steps", DEVICE, CtlType::Trigger, 0, 1, 0, N_CLEAR, CTL_NO_CC, 0, nullptr, 0, ""},
   {"cells.instrument", "Instrument", "Instrument", CELLS, CtlType::Int, 0, PROGRAM_LAST, 0, N_INSTRUMENT, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.keys", "Keys at once", "Instrument", CELLS, CtlType::Int, 1, 32, 8, N_KEYS, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.knob1", "Knob 1", "Knobs", CELLS, CtlType::Float, 0, 1, 0, N_KNOB + 0, CC_KNOB + 0, 0, nullptr, 0, ""},

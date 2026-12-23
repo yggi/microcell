@@ -38,6 +38,7 @@
 #include "held.h"
 #include "loader.h"
 #include "processors.h"
+#include "recording.h"
 #include "sensing.h"
 #include "slots.h"
 #include "ways.h"
@@ -107,6 +108,7 @@ static void silence() { inject(mc::MidiMsg::cc(1, 120, 0, EVERYWHERE)); }
 static std::atomic<float> volume{0.7f};
 static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, keysAtOnce{8}, pinsTo{TO_ENGINE}, pinsChannel{1}, pinsPressure{PRESSURE_KEY}, pinChannel[board::PAD_COUNT] = {};
 static Channels channels;
+static Recorder recorder;
 // Each engine at the level of the channel it is now: on any change of either
 static void mixParts() {
   for (int p = 0; p < PARTS; ++p) audio::stage.setLevel(static_cast<size_t>(p), channels.gainOf(p));
@@ -130,6 +132,9 @@ public:
       case N_PINS_TO: return pinsTo;
       case N_PINS_CHANNEL: return pinsChannel;
       case N_PINS_PRESSURE: return pinsPressure;
+      case N_RECORD: return recorder.channel;
+      case N_STEP: return recorder.step;
+      case N_TOGGLE: return recorder.toggles;
       case N_PINS_LEARN: return static_cast<float>(sensing::learning + 1);
       default:
         if (const int p = pinOf(controlTable.at(i)); p >= 0) {
@@ -172,6 +177,11 @@ public:
       case N_PANIC:
         if (v >= 0.5f) silence();
         break;
+      case N_RECORD: recorder.channel = static_cast<uint8_t>(v); break;
+      case N_STEP: recorder.step = static_cast<uint8_t>(v); break;
+      case N_TOGGLE: recorder.toggles = v >= 0.5f; break;
+      case N_CLEAR_STEP: recorder.clearStep = v >= 0.5f; break;
+      case N_CLEAR: recorder.clearAll = v >= 0.5f; break;
       case N_PINS_TO: pinsTo = static_cast<uint8_t>(v); break;
       case N_PINS_CHANNEL: pinsChannel = static_cast<uint8_t>(v); break;
       case N_PINS_PRESSURE: pinsPressure = static_cast<uint8_t>(v); break;
@@ -360,14 +370,22 @@ static void play(const mc::MidiMsg& m) {
   if (m.port == EVERYWHERE) {
     notesHeld.clear();
     for (int p = 0; p < PARTS; ++p) processors::letGo(p);
+    recorder.letAllGo();
     for (mc::engine::Port& p : ports) p.send(m);
     return;
   }
   const int ch = m.channel(), part = partOf(ch);
   // (a channel given another part since: what it held on the last one ends)
   if (heard[ch - 1] != part) letGo(heard[ch - 1]), notesHeld.take(mc::MidiMsg::cc(static_cast<uint8_t>(ch), 123, 0)), heard[ch - 1] = static_cast<uint8_t>(part);
-  if (m.isCc() && m.data1 >= 120) processors::letGo(part);
-  if (to == SLOT_OWN || measuring || !processors::note(part, m)) ports[to == SLOT_OWN ? audio::STAGE_OWN : static_cast<size_t>(part)].send(m);
+  const bool written = to != SLOT_OWN && !measuring && part == recorder.part();
+  if (m.isCc() && m.data1 >= 120) {
+    processors::letGo(part);
+    if (written) recorder.letAllGo();
+  }
+  // (a key written into the steps is the instrument's own; the pattern leaves it its first turn)
+  if (written && m.isNoteOn()) processors::leave(part, m.data1, recorder.strike(m.data1, m.data2, processors::place(part)));
+  else if (written && m.isNoteOff()) recorder.letGo(m.data1, processors::place(part));
+  if (to == SLOT_OWN || measuring || written || !processors::note(part, m)) ports[to == SLOT_OWN ? audio::STAGE_OWN : static_cast<size_t>(part)].send(m);
   notesHeld.take(m);
   if (m.isNoteOn()) playedNote = m.data1, playedAtMs = millis() | 1;
 }
@@ -381,6 +399,13 @@ static void perform(const mc::MidiMsg& m) {
     return setControl(part ? static_cast<uint16_t>(N_LEVEL + ch - 1) : static_cast<uint16_t>(N_VOLUME), v);
   }
   if (m.isCc() && m.data1 >= CC_KNOB && m.data1 < CC_KNOB + KNOBS) return audio::parts[part].turn(m.data1 - CC_KNOB, m.data2 / 127.0f);
+  if (m.isCc() && m.data1 >= CC_RECORD && m.data1 <= CC_PLAY) {
+    static Press press[CC_PLAY - CC_RECORD + 1];
+    if (!press[m.data1 - CC_RECORD](m.data2)) return;
+    if (m.data1 == CC_RECORD) return setControl(N_RECORD, recorder.channel == ch ? 0 : static_cast<float>(ch));
+    if (m.data1 == CC_PLAY) return setControl(N_PLAY, !clock::playing);
+    return setControl(m.data1 == CC_CLEAR ? N_CLEAR : N_CLEAR_STEP, 1);
+  }
   play(m);
 }
 
@@ -456,7 +481,17 @@ static void midiTask(void*) {
       else m.port = 0, handleRouted(m);
     }
     usbMidi.drain([](const mc::MidiMsg& in) { handleUsb(in); });
-    for (int p = 0; p < PARTS; ++p) processors::follow(p, channels.run(channels.channelOf(p)), channels.transpose(channels.channelOf(p)));
+    static int recorded = -1;
+    if (const int p = recorder.part(); p != recorded) {
+      if (p >= 0) processors::letGo(p);  // (what its keys held: they are the instrument's now)
+      recorded = p;
+    }
+    for (int p = 0; p < PARTS; ++p) {
+      const int ch = channels.channelOf(p);
+      // (recorded, it runs with the clock over C4, as its steps are written)
+      if (p == recorded) processors::follow(p, RUN_TRANSPORT, TRANSPOSE_OFF);
+      else processors::follow(p, channels.run(ch), channels.transpose(ch));
+    }
     clock::service(ports[audio::STAGE_OWN], processors::tick);
     clock::keys = processors::play(ports, clock::running(), clock::told());
   }
@@ -499,6 +534,7 @@ static void serviceLed(uint32_t nowMs) {
     if (h != mc::rt::Health::Ok) rgb[0] = level;                             // red: late (or no sound at all)
     if (h != mc::rt::Health::Late) rgb[1] = h == mc::rt::Health::Ok ? level : level / 2;  // green: well; amber: strained
     if (note >= 0 && h != mc::rt::Health::Late) ledColour(note, 40, rgb);
+    if (recorder.part() >= 0 && note < 0 && h == mc::rt::Health::Ok) rgb[0] = 0, rgb[1] = rgb[2] = 8;  // cyan: keys are recorded
     if (sensing::phase == sensing::HANDS_OFF) rgb[0] = 12, rgb[1] = 0, rgb[2] = 12;  // violet: learning a pin, hands off
     else if (sensing::phase == sensing::TOUCH_IT) rgb[0] = rgb[1] = rgb[2] = 30;     // white: touch it now
     else if (loader::busy()) rgb[0] = rgb[1] = 0, rgb[2] = 12;                       // blue: an instrument is being built
@@ -614,6 +650,15 @@ static bool awaitInstruments() {
 
 static void serviceProcessors() {
   processors::service([](int part) { return channels.processorOf(part); }, slots::findProcessor);
+}
+
+// The keys recorded written into their steps. A channel without an instrument of its own plays channel 1's, and is
+// recorded as that; one whose notes pass nothing yet is given the sequencer.
+static void serviceRecorder() {
+  if (const int ch = recorder.channel; ch > 1 && !channels.partOf(ch)) recorder.channel = 1;
+  if (const int ch = recorder.channel; ch && !measuring && !channels.processor(ch)) setControl(static_cast<uint16_t>(N_PROCESSOR + ch - 1), PROCESS_SEQUENCER);
+  const std::string why = recorder.service([](int ch) { return measuring ? -1 : channels.partOf(ch); }, [](int ch, auto&& change) { return slots::edit(ch, change); });
+  if (!why.empty()) console.printf("nothing is recorded: %s", why.c_str());
 }
 
 static void printInstrument(int part = 0) {
@@ -829,6 +874,27 @@ static void addCommands() {
     }
     if (n) console.printf("written in %lu ms; `processor` says how long it took to build", static_cast<unsigned long>(us / 1000));
     if (!channels.processor(static_cast<int>(ch))) console.printf("nothing plays it yet: processor %ld sequencer", ch);
+  });
+  console.add("record", "[1-16|off] [step 1-32] [toggle on|off] [clear [step]]", "keys written into a channel's steps", [](const mc::rt::Console::Args& a) {
+    for (int k = 1; k < a.count; ++k) {
+      long n = 0;
+      if (a.is(k, "off")) setControl(N_RECORD, 0);
+      else if (a.num(k, n) && n >= 1 && n <= 16) setControl(N_RECORD, static_cast<float>(n));
+      else if (a.is(k, "step") && a.num(k + 1, n) && n >= 1 && n <= mc::cells::steps::MOST) setControl(N_STEP, static_cast<float>(n)), ++k;
+      else if (a.is(k, "toggle") && (a.is(k + 1, "on") || a.is(k + 1, "off"))) setControl(N_TOGGLE, a.is(++k, "on"));
+      else if (a.is(k, "clear")) {
+        const bool one = a.is(k + 1, "step");
+        serviceRecorder();  // (a channel named on the same line is taken up first)
+        if (recorder.part() < 0) return console.printf("nothing is recorded, so nothing is cleared: record 1 clear");
+        setControl(one ? N_CLEAR_STEP : N_CLEAR, 1), k += one;
+      } else {
+        return console.printf("record takes a channel from 1 to 16 or off, step and one from 1 to 32, toggle on or off, clear or clear step");
+      }
+    }
+    serviceRecorder();
+    if (recorder.part() < 0) console.printf("no keys are recorded");
+    else console.printf("channel %u is recorded: %s", recorder.channel.load(), processors::place(recorder.part()) < 0 ? "the clock stands, so keys go on the step chosen" : "keys go on the step they are struck at");
+    console.printf("step %u is chosen; a key on it %s", recorder.step.load(), recorder.toggles ? "takes its note off where it is there" : "adds its note");
   });
   console.add("parts", "1-4 KEYS", "that many instruments at once, KEYS held on each (a probe's step)", [](const mc::rt::Console::Args& a) {
     long count = 0, keys = 0;
@@ -1110,6 +1176,7 @@ void loop() {
     measuring = m;
     silence();  // (a key held on a processor would play on)
   }
+  serviceRecorder();
   if (!loader::service(programOf, slots::find) && !measuring) serviceProcessors();
   if (!hardwareTest.running()) {  // (which sets both itself, and puts them back)
     static Gain applied = static_cast<Gain>(gain.load());
