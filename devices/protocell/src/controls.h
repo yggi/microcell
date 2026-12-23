@@ -67,7 +67,7 @@ static const char* const PROCESSORS[] = {"Off", "Sequencer", "Edited"};
 // How it is handed the keys held (the library's cells/processor.h follow()): all of them, or the latest alone, which
 // starts it, transposes it and stops it, or none: the clock starts and stops it, a key struck transposes it (its Keys' order); and when a change of them is taken up, in its Take's order
 enum RunBy : uint8_t { RUN_HELD = 0, RUN_LATEST, RUN_CLOCK, RUNS };
-static const char* const RUN_BY[] = {"All keys", "Latest key", "Clock"};
+static const char* const RUN_BY[] = {"Chord", "Latest", "Clock"};
 enum ChangeAt : uint8_t { CHANGE_NOTE = 0, CHANGE_BAR, CHANGE_LOOP, CHANGES };
 static const char* const CHANGE_AT[] = {"Next note", "Next bar", "Next loop"};
 // The slots they are read and written at (cells/library.h): the firmware's own after the first, by Processing, and what a
