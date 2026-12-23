@@ -19,6 +19,7 @@
 #include "../../src/instruments.h"
 #include "../../src/output.h"
 #include "../../src/pins.h"
+#include "../../src/recording.h"
 
 using namespace protocell;
 
@@ -630,6 +631,84 @@ void test_a_notes_light() {
   TEST_ASSERT_EQUAL_UINT8_ARRAY(c[0], up, 3);
 }
 
+// Keys told by the midi task, written by the loop into the piece the channel has: the empty sequencer's bytes
+void test_keys_recorded_into_a_channels_steps() {
+  std::vector<uint8_t> code(instruments::EMPTY_SEQUENCER, instruments::EMPTY_SEQUENCER + sizeof(instruments::EMPTY_SEQUENCER));
+  mc::cells::steps::Editor editor;
+  int writes = 0, part = 2;
+  const auto turn = [&](Recorder& r) {
+    return r.service([&](int) { return part; }, [&](int ch, auto&& change) -> std::string {
+      TEST_ASSERT_EQUAL_INT(3, ch);
+      mc::cells::steps::Sequence s;
+      if (!editor.read(code, s)) return editor.error();
+      if (change(s)) code = editor.write(code, s), ++writes;
+      return editor.error();
+    });
+  };
+  const auto step = [&](int n) {
+    mc::cells::steps::Sequence s;
+    TEST_ASSERT_TRUE(editor.read(code, s));
+    return s.steps[n - 1];
+  };
+  Recorder r;
+  TEST_ASSERT_EQUAL_STRING("", turn(r).c_str());
+  TEST_ASSERT_EQUAL_INT(-1, r.part());
+  r.channel = 3;
+  turn(r);
+  TEST_ASSERT_EQUAL_INT(2, r.part());
+  TEST_ASSERT_EQUAL_INT(0, writes);
+  // Standing: a chord on the step chosen, in one write, then the next is
+  r.step = 16;
+  r.strike(60, 100, -1), r.strike(67, 100, -1), r.letGo(60, -1), r.letGo(67, -1);
+  turn(r);
+  TEST_ASSERT_EQUAL_INT(1, writes);
+  TEST_ASSERT_EQUAL_INT(2, step(16).count);
+  TEST_ASSERT_EQUAL_INT(1, r.step);
+  // Playing: at the step nearest, left to the hand till that has passed; the step chosen stays
+  TEST_ASSERT_EQUAL_FLOAT(5, static_cast<float>(r.strike(62, 50, 16 * 6 + 10)));
+  turn(r);
+  TEST_ASSERT_TRUE(step(3).has(2));
+  TEST_ASSERT_EQUAL_INT(1, r.step);
+  r.letGo(62, 16 * 6 + 10 + 13);
+  turn(r);
+  TEST_ASSERT_EQUAL_FLOAT(2, step(3).gate);
+  // One step cleared, then all
+  r.step = 16, r.clearStep = true;
+  turn(r);
+  TEST_ASSERT_TRUE(!step(16).count && step(3).count);
+  r.clearAll = true;
+  turn(r);
+  TEST_ASSERT_FALSE(step(3).count);
+  // Nothing waiting, nothing written
+  const int so = writes;
+  turn(r);
+  TEST_ASSERT_EQUAL_INT(so, writes);
+  // The channel can't be recorded for a while, a measurement say: what was struck meanwhile is dropped
+  part = -1;
+  turn(r);
+  TEST_ASSERT_EQUAL_INT(-1, r.part());
+  r.strike(60, 100, -1), r.clearAll = true;
+  turn(r);
+  part = 2;
+  turn(r);
+  turn(r);
+  TEST_ASSERT_EQUAL_INT(so, writes);
+  // A piece without steps ends it, and says so
+  r.channel = 0;
+  turn(r);
+  code = {1, 2, 3};
+  r.channel = 3;
+  TEST_ASSERT_TRUE(turn(r).size() > 0);
+  TEST_ASSERT_EQUAL_INT(0, r.channel);
+  TEST_ASSERT_EQUAL_INT(-1, r.part());
+}
+void test_a_control_change_pressed() {
+  Press p;
+  const uint8_t sent[] = {0, 40, 63, 64, 127, 50, 70, 32, 31, 64, 0, 0, 127};
+  const bool want[] = {0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1};
+  for (size_t k = 0; k < sizeof(sent); ++k) TEST_ASSERT_EQUAL(want[k], p(sent[k]));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_table_is_sound);
@@ -666,5 +745,7 @@ int main() {
   RUN_TEST(test_a_pins_range_in_percent);
   RUN_TEST(test_the_first_note_held_has_the_led);
   RUN_TEST(test_a_notes_light);
+  RUN_TEST(test_keys_recorded_into_a_channels_steps);
+  RUN_TEST(test_a_control_change_pressed);
   return UNITY_END();
 }

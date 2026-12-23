@@ -132,6 +132,25 @@ It is kept in the flash's `library` partition once nothing has sounded for two s
 
 `step 1` lists channel 1's steps, `step 1 5 0 4 7` puts a chord on its fifth, `step 1 5 off` makes that a rest, `step 1 long 8` cuts it to eight: changed on the device itself (`cells/steps.h`), heard as one sent is, and what a computer then reads back.
 
+**Recording** writes the keys of one channel into its steps, whoever plays them: a computer, a keyboard through it, or the pins. `record 1` starts it, `record off` ends it; the LED is cyan meanwhile while no key is held. The rules are cell-universe's Record's (`cells/step_writer.h`):
+
+- While the clock runs, a key goes on the step nearest to where it was struck, beside the notes there. Held for more than a step and a half, its note lasts over the steps it was held through.
+- While it stands, a key goes on the step chosen (`record step 5`); once every key is up the next is chosen, so a chord goes on one step. With `record toggle on`, a key whose note is there takes it off instead.
+- `record clear step` empties the step chosen, `record clear` all of them; how the sequence is transposed by its own control stays.
+- Keys only write meanwhile: they neither start nor transpose the sequence, which runs with the clock over middle C, and they are heard as they are struck. A note is heard from the pattern the next time it comes round.
+- A channel whose notes passed nothing before is given the sequencer. A piece without such steps, an arpeggiator say, can't be recorded, and the console says so.
+
+For a host they are the controls `steps.record`, `.step`, `.toggle`, `.clear_step` and `.clear`. Without one, four control changes do, each a button that acts when it is pressed past 63:
+
+| CC | Does |
+| --- | --- |
+| 80 | records its channel, or ends that |
+| 81 | clears the step chosen |
+| 82 | clears every step |
+| 83 | starts or stops the device's own clock |
+
+So two pins make it an instrument to record on alone: `pin 12 cc 83` and `pin 13 cc 80`.
+
 `processor` alone says how long planning its notes takes and whether any came late.
 It is cells' piece, some 550 bytes with nothing on its steps, run by the library (`cells/processor.h`), which plays any processor of cells that makes notes with an end of their own; this firmware carries the one. Its cutoff, resonance and send steps (CC 74, 71, 91) aren't sent.
 
@@ -228,6 +247,7 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/sensing.h` | the free pins read all three ways, their contacts and ranges found, on a task of its own |
 | `src/clock.h` | the clock (the library's `engine/beat.h`), its click and what it measured |
 | `src/processors.h` | what a part's notes pass before its instrument: a place each, planned by a task of its own |
+| `src/recording.h` | keys recorded into a channel's steps, from the midi task to the loop; pure |
 | `src/planning.h` | the `plan` check's sequencer |
 | `src/held.h` | the notes held, and a note's colour on the LED; pure |
 | `src/pins.h` | what a pin's touch plays, here and on a computer; pure |

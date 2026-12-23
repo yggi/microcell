@@ -1,6 +1,7 @@
 // The event processor before an instrument (cells/processor.h): cells' own Sequencer and Arpeggiator over keys held,
 // played by a clock, against the same piece laid whole (live.h Score, which cells' vectors hold).
 #include <microcell/cells/processor.h>
+#include <microcell/cells/step_writer.h>
 #include <microcell/cells/steps.h>
 #include <microcell/ui/json.h>
 #include <unity.h>
@@ -737,6 +738,103 @@ void test_a_step_takes_notes_on_and_off() {
   TEST_ASSERT_FALSE(s.add(60));
 }
 
+// step_writer.h, by the cases of yggi/cell-universe src/core/perform/step-writer.test.ts
+static cells::steps::Sequence rests(int n, double transpose = 0) {
+  cells::steps::Sequence s;
+  s.size = n, s.transpose = transpose;
+  return s;
+}
+static std::string notesOf(const cells::steps::Sequence& s) {
+  std::string t;
+  for (int i = 0; i < s.size; ++i) {
+    t += i ? " |" : "|";
+    for (int k = 0; k < s.steps[i].count; ++k) t += " " + std::to_string(s.steps[i].notes[k]);
+  }
+  return t;
+}
+static constexpr int32_t STANDS = cells::steps::Writer::STANDS;
+void test_keys_written_as_it_plays() {
+  cells::steps::Writer w;
+  cells::steps::Sequence s = rests(4);
+  TEST_ASSERT_TRUE(w.strike(63, 50, 8, s));
+  TEST_ASSERT_EQUAL_STRING("| | 3 | |", notesOf(s).c_str());
+  TEST_ASSERT_EQUAL_FLOAT(.5f, s.steps[1].velocity);
+  // (just before the step after, and just before the pattern comes round)
+  TEST_ASSERT_TRUE(w.strike(67, 127, 10, s));
+  TEST_ASSERT_TRUE(w.strike(60, 100, 4 * 6 * 3 - 1, s));
+  TEST_ASSERT_EQUAL_STRING("| 0 | 3 | 7 |", notesOf(s).c_str());
+  TEST_ASSERT_EQUAL_FLOAT(1, s.steps[2].velocity);
+  // Added to a step, the hardest counting; a note there already changes nothing as it plays, toggled or not
+  w.toggles = true, w.rest(), s = rests(2);
+  TEST_ASSERT_TRUE(w.strike(60, 80, 0, s) && w.strike(64, 40, 1, s));
+  TEST_ASSERT_EQUAL_STRING("| 0 4 |", notesOf(s).c_str());
+  TEST_ASSERT_EQUAL_FLOAT(.8f, s.steps[0].velocity);
+  TEST_ASSERT_FALSE(w.strike(60, 100, 12, s));
+  // Held over the steps its key is held through, a short one as its step has it
+  w.rest(), s = rests(8);
+  TEST_ASSERT_TRUE(w.strike(60, 100, 12, s));
+  TEST_ASSERT_FALSE(w.letGo(60, 18, s));
+  TEST_ASSERT_TRUE(w.strike(62, 100, 24, s) && w.letGo(62, 24 + 17, s));
+  TEST_ASSERT_EQUAL_FLOAT(3, s.steps[4].gate);
+  TEST_ASSERT_TRUE(w.strike(62, 100, 42, s) && w.letGo(62, 42 + 60, s));
+  TEST_ASSERT_EQUAL_FLOAT(1, s.steps[7].gate);  // (no further than the last)
+  // How long a note written ahead is still to be struck by the pattern
+  TEST_ASSERT_EQUAL_FLOAT(5, w.stillToCome(10, 6));
+  TEST_ASSERT_EQUAL_FLOAT(1, w.stillToCome(14, 6));
+  TEST_ASSERT_EQUAL_FLOAT(0, w.stillToCome(STANDS, 6));
+}
+void test_keys_written_while_it_stands() {
+  cells::steps::Writer w;
+  cells::steps::Sequence s = rests(2);
+  w.chosen = 1;
+  TEST_ASSERT_TRUE(w.strike(60, 100, STANDS, s) && w.strike(64, 100, STANDS, s));
+  w.letGo(60, STANDS, s);
+  TEST_ASSERT_EQUAL(1, w.chosen);
+  w.letGo(64, STANDS, s);
+  TEST_ASSERT_EQUAL(0, w.chosen);
+  TEST_ASSERT_EQUAL_STRING("| | 0 4", notesOf(s).c_str());
+  // Taken off by its key where keys toggle, and the step stays
+  w.chosen = 1, w.toggles = true;
+  TEST_ASSERT_TRUE(w.strike(60, 100, STANDS, s));
+  w.letGo(60, STANDS, s);
+  TEST_ASSERT_EQUAL(1, w.chosen);
+  TEST_ASSERT_EQUAL_STRING("| | 4", notesOf(s).c_str());
+  // Counted from C4 less the pattern's own transposition; too far, left out
+  s = rests(1, 5);
+  TEST_ASSERT_TRUE(w.strike(65, 100, STANDS, s));
+  TEST_ASSERT_EQUAL_STRING("| 0", notesOf(s).c_str());
+  s = rests(1);
+  TEST_ASSERT_FALSE(w.strike(127, 100, STANDS, s));
+}
+
+// A key struck by hand and written: the pattern doesn't strike it again on the step it was written on, and lets it sound
+void test_a_key_struck_by_hand_is_left_to_it() {
+  for (const bool by : {false, true}) {
+    Rig r(SEQUENCER);
+    r.p.follow(Processor::Run::Transport, Processor::Transpose::Off);
+    r.run(4800);
+    r.start();
+    const double top = r.next, step = BEAT / 4;
+    r.run(step * 1.6);
+    if (by) r.p.leave(48, 5);
+    r.run(step * 9);
+    std::vector<long> at;  // (its own transposition is -24: a 12 is heard as 48)
+    for (const Played& n : r.notes)
+      if (n.key == 48) at.push_back(std::lround((n.at - top) / step));
+    TEST_ASSERT_EQUAL(by ? 1 : 2, at.size());
+    TEST_ASSERT_EQUAL(9, at.back());
+    // (one the pattern had sounding is let go by the hand, not by the pattern)
+    r.run(step * .2);
+    const int key = r.down.empty() ? -1 : r.down.begin()->first;
+    if (key < 0) continue;
+    r.p.leave(static_cast<uint8_t>(key), 1);
+    r.down.erase(key);
+    r.strays = false;
+    r.run(step * .7);
+    TEST_ASSERT_FALSE(r.strays);
+  }
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_it_plays_what_cells_does_at_any_tempo);
@@ -759,5 +857,8 @@ int main() {
   RUN_TEST(test_a_piece_of_lasting_notes_is_refused);
   RUN_TEST(test_steps_written_as_cells_encodes_them);
   RUN_TEST(test_a_step_takes_notes_on_and_off);
+  RUN_TEST(test_keys_written_as_it_plays);
+  RUN_TEST(test_keys_written_while_it_stands);
+  RUN_TEST(test_a_key_struck_by_hand_is_left_to_it);
   return UNITY_END();
 }
