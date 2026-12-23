@@ -773,17 +773,17 @@ static void addCommands() {
     }
     if (std::none_of(processors::places, processors::places + PARTS, [](const processors::Place& p) { return p.slot != 0; })) console.printf("every channel plays its keys as they are");
   });
-  console.add("run", "[1-16 all|latest [note|bar|loop]]", "whether a channel's processor plays over all keys held or runs by the latest, and when a new one is taken up", [](const mc::rt::Console::Args& a) {
+  console.add("run", "[1-16 all|latest|clock [note|bar|loop]]", "whether a channel's processor plays over all keys held, runs by the latest or with the clock, and when a new one is taken up", [](const mc::rt::Console::Args& a) {
     long ch = 0;
     if (a.count > 1) {
-      static const char* const BY[] = {"all", "latest"};
+      static const char* const BY[RUNS] = {"all", "latest", "clock"};
       static const char* const AT[] = {"note", "bar", "loop"};
       int by = -1, at = a.count > 3 ? -1 : 0;
       for (int k = 0; k < RUNS; ++k)
         if (strcasecmp(a[2], BY[k]) == 0) by = k;
       for (int k = 0; a.count > 3 && k < CHANGES; ++k)
         if (strcasecmp(a[3], AT[k]) == 0) at = k;
-      if (!a.num(1, ch) || ch < 1 || ch > 16 || by < 0 || at < 0) return console.printf("run takes a channel from 1 to 16, all or latest, then note, bar or loop");
+      if (!a.num(1, ch) || ch < 1 || ch > 16 || by < 0 || at < 0) return console.printf("run takes a channel from 1 to 16, all, latest or clock, then note, bar or loop");
       setControl(static_cast<uint16_t>(N_RUN + ch - 1), static_cast<float>(by));
       if (a.count > 3) setControl(static_cast<uint16_t>(N_CHANGE + ch - 1), static_cast<float>(at));
     }

@@ -12,10 +12,11 @@
 // after the windows laid already: each change of them is a take of its own, laid from the window being played, and the
 // notes of the take before are dropped when the new one's are there.
 //
-// Two ways it may be handed the keys (follow()), whatever the piece is:
-//   which   all of them held, or the latest alone: the piece then runs by key. The first key starts it from its first step,
+// How it is handed the keys (follow()), whatever the piece is:
+//   which   all of them held; or the latest alone: the piece then runs by key. The first key starts it from its first step,
 //           on the clock's next sixteenth where that runs already, the last let go stops it, and the latest held is what it
-//           is played from: a sequence transposed, as a mono keyboard would.
+//           is played from: a sequence transposed, as a mono keyboard would. Or none need be held: it runs with the clock, from
+//           its top, over C4 (as it is written), and a key struck transposes it until the next, or until the clock stops.
 //   when    a change of keys is taken up: at the next note, at the next bar (four beats), or once the piece's line of notes
 //           comes round (a bar, where it has no length of its own). Until then the keys before play on.
 //
@@ -43,6 +44,7 @@ public:
   static constexpr uint32_t SIXTEENTH = 6, BAR = 96;             // in ticks
   static constexpr int MOST = 16;                                // keys held, and notes sounding, at once
 
+  enum class Keys : uint8_t { Held, Latest, Clock };
   enum class Take : uint8_t { NextNote, NextBar, NextLoop };
 
   // ---- the builder's
@@ -112,12 +114,13 @@ public:
   // ---- the player's
 
   // How keys are handed on, from now on
-  void follow(bool latest, Take when) {
-    if (latest != alone) alone = latest, changed = true;
+  void follow(Keys which, Take when) {
+    if (which != keysBy) keysBy = which, alone = which != Keys::Held, changed = true, fresh = false;
     take_ = when;
   }
   void noteOn(uint8_t key, uint8_t velocity) {
-    if (!count) fresh = true;
+    if (byClock()) root = key, rootVelocity = velocity;
+    else if (!count) fresh = true;
     drop(key);
     if (count == MOST) drop(keys[0]);
     keys[count] = key, velocities[count++] = velocity;
@@ -127,14 +130,15 @@ public:
   bool noteOff(uint8_t key) {
     const bool newest = count && keys[count - 1] == key;
     if (!drop(key)) return false;
-    // (run by the latest key, another let go changes nothing)
-    if (newest || !alone) changed = true;
+    // (run by the latest key, another let go changes nothing; run by the clock, none does)
+    if (!byClock() && (newest || !alone)) changed = true;
     return true;
   }
   void letGo() {
-    if (count) count = 0, changed = true;
+    if (count) count = 0, changed = changed || !byClock();
   }
-  bool holding() const { return count > 0; }
+  // Keys are held that it runs for, whatever the clock does
+  bool holding() const { return count > 0 && !byClock(); }
   // Its first notes are there: a clock that starts with the keys may start
   bool set() const { return holding() && !changed && piece == pieces_.load(std::memory_order_acquire) && laid_.load(std::memory_order_acquire) == asked_; }
 
@@ -159,6 +163,7 @@ public:
     sounding = waiting = 0;
     if (running) running = false, changed = urgent = true;
     gated = false, origin = 0;
+    root = MIDDLE_C, rootVelocity = STRUCK;
     position_.store(0, std::memory_order_release);
     sent = 0;
   }
@@ -168,9 +173,9 @@ public:
   void play(double until, Put&& put) {
     if (const uint32_t p = pieces_.load(std::memory_order_acquire); p != piece) piece = p, changed = urgent = true;
     if (changed) takeUp();
-    heard_.store(running && count ? std::max<int32_t>(0, static_cast<int32_t>(last - origin)) : -1, std::memory_order_relaxed);
+    heard_.store(running && played() ? std::max<int32_t>(0, static_cast<int32_t>(last - origin)) : -1, std::memory_order_relaxed);
     // (no key held: nothing more starts, whatever is laid already)
-    if (!count) waiting = 0;
+    if (!played()) waiting = 0;
     const uint32_t laid = laid_.load(std::memory_order_acquire);
     // (a take is over once the next is there, or from where that starts)
     if (gated && laid == gateTake && sent >= gate + LATE) gated = false;
@@ -180,7 +185,7 @@ public:
     waiting = kept;
     Note n;
     while (notes_.peek(&n) && static_cast<int32_t>(n.take - laid) <= 0) {
-      const bool wanted = count && plays(n, laid);
+      const bool wanted = played() && plays(n, laid);
       if (waiting == ROOM && wanted) break;
       notes_.pop(&n);
       if (wanted) wait[waiting++] = n;
@@ -268,6 +273,9 @@ private:
   static constexpr int ROOM = 64;
   uint8_t keys[MOST] = {}, velocities[MOST] = {};
   int count = 0;
+  static constexpr uint8_t MIDDLE_C = 60, STRUCK = 100;
+  Keys keysBy = Keys::Held;
+  uint8_t root = MIDDLE_C, rootVelocity = STRUCK;  // run by the clock: the last key struck since it started
   bool alone = false, changed = false, running = false;
   Take take_ = Take::NextNote;
   bool fresh = false, urgent = false;  // the first key since none was held; a change that waits for no bar
@@ -288,6 +296,8 @@ private:
   } sounds[MOST] = {};
   int sounding = 0;
 
+  bool byClock() const { return keysBy == Keys::Clock; }
+  bool played() const { return count > 0 || byClock(); }  // there is a key to play it from
   bool drop(uint8_t key) {
     for (int k = 0; k < count; ++k) {
       if (keys[k] != key) continue;
@@ -308,7 +318,7 @@ private:
   void takeUp() {
     double from = -1;
     uint32_t until = before;
-    if (running && count) {
+    if (running && played()) {
       if (fresh && alone) {
         // (two ticks at least for its first notes to be laid)
         const uint32_t top = (last + 2 + SIXTEENTH - 1) / SIXTEENTH * SIXTEENTH;
@@ -334,8 +344,13 @@ private:
   }
   bool ask(double from) {
     Ask a;
+    a.take = asked_ + 1, a.from = static_cast<long>(from);
+    if (byClock()) {
+      a.count = 1, a.keys[0] = root, a.velocities[0] = rootVelocity;
+      return asks_.push(a) && (++asked_, true);
+    }
     const int first = alone && count ? count - 1 : 0;
-    a.take = asked_ + 1, a.from = static_cast<long>(from), a.count = static_cast<uint8_t>(count - first);
+    a.count = static_cast<uint8_t>(count - first);
     std::copy(keys + first, keys + count, a.keys), std::copy(velocities + first, velocities + count, a.velocities);
     return asks_.push(a) && (++asked_, true);
   }
