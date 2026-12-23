@@ -22,6 +22,8 @@
 //              held, at the next note, as an arpeggiator wants them
 //   A key that starts it, or opens its gate, is what it is over at once: there is nothing before it to play on.
 //
+// The rules of both, but for Chord, are the family's: yggi/music-commons contracts/sequencer, version 1.
+//
 // The piece is laid at the 120 beats a minute it is written for and its time read as beats: a quarter note is 24 ticks,
 // whatever the clock's tempo. A piece whose notes last until its keys change (a transposer) isn't played yet: refused.
 #include <algorithm>
@@ -117,7 +119,18 @@ public:
 
   // How keys are handed on, from now on
   void follow(Run run, Transpose over) {
-    if (run != run_) run_ = run, changed = true, fresh = false;
+    if (run != run_) {
+      const bool was = played();
+      run_ = run, changed = true, fresh = false;
+      if (!was && played()) urgent = true;  // (nothing played on that it would wait for)
+      // (no longer started by its keys: with the clock again, from the clock's own top)
+      if (run != Run::Triggered && origin) {
+        const double by = static_cast<double>(static_cast<int32_t>(origin)) * TICK;
+        for (int k = 0; k < sounding; ++k) sounds[k].until += by;
+        origin = 0, sent += by, gated = false, urgent = true;
+        if (running) tell();
+      }
+    }
     if (over != over_) over_ = over, changed = true;
   }
   void noteOn(uint8_t key, uint8_t velocity) {

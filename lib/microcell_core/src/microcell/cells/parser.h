@@ -207,11 +207,13 @@ struct Atom {
   bool chancy = false;  // `x?`: dropped by chance, `x?p` with p (`chance`), a bare `?` the cell's chance= (NaN here)
   double chance = 0;
   double bare = 0.5;    // (what a bare `?` drops by: its cell's chance=, else .5)
+  std::string bareBy;   // (or the cell it is read from at each step, `chance=&p`: decision 143)
   std::vector<double> notes;  // Chord; Choice: `[a|b|c]`, one drawn each lap
   std::vector<int> alters;
   std::vector<bool> pitchedNotes;
   int repeat = 1, elongate = 1;
   bool mode = false;  // Note: a mode's name (`ionian`), its value its phase of the diatonic (modes.ts MODE_WORDS)
+  std::string countBy;  // `x*&r`: the cell its ratchet's count is read from where the step begins (decision 143); empty, `subdivide`
   int subdivide = 1;  // `x*n`: a ratchet, n laps of what it holds in its one step (Strudel's fast)
   // Seq (subseq.ts): `[a b]` its steps squeezed into its one, stacked with commas (`[0 2, 4]`), `<a b>` one a lap
   // (`alt`), `x/n` slowed over n laps, `x(k,n,r)` struck by a euclid; a step under /n or (k,n,r) alone held in one
@@ -299,6 +301,7 @@ struct Cell {
   std::string builtText;
   bool hasChance = false;  // chance=: what a bare `x?` drops by (cells: else .5)
   double chance = 0.5;
+  std::string chanceBy;  // (chance=&p: the cell)
   std::vector<std::pair<std::string, Value>> params;
   std::vector<std::pair<std::string, ParamCell>> paramCells;
   std::vector<std::pair<std::string, Step>> paramClocks;
@@ -873,7 +876,7 @@ class Parser {
       if (!c.map.empty() && c.map != "amp") { fail("ramp with map=" + c.map); return; }
       c.map = "lin";
     }
-    for (Atom& a : c.braid) a.bare = c.chance;
+    for (Atom& a : c.braid) a.bare = c.chance, a.bareBy = c.chanceBy;
     // mirror: the braid read out and back (cell.ts, #1030): held steps reflect at its end, each end twice; ramped values
     // reflect at the last one, each end once
     if (c.mirror) {
@@ -1077,7 +1080,7 @@ class Parser {
         if (!ref(&h.ref) || !h.ref.slot.empty() || h.ref.moved()) { if (ok()) fail("chance=&p: a cell's name alone"); return; }
         h.form = "chance=p", h.placeholder = 0;
         c.holes.push_back(h);
-        c.hasChance = true, c.chance = 0;
+        c.hasChance = true, c.chance = 0, c.chanceBy = h.ref.name;
         return;
       }
       // (a chance left to the performer, free(.82, .4..1): its default drawn on)
@@ -1813,6 +1816,7 @@ class Parser {
         if (!ref(&h.ref) || !h.ref.slot.empty() || h.ref.moved()) { if (ok()) fail("x*&r: a cell's name alone"); return false; }
         h.form = "x!n \u00b7 x@n \u00b7 x*n \u00b7 x/n", h.placeholder = 1;
         cell_->holes.push_back(h);
+        at->countBy = h.ref.name;
         at->subdivide = 1;
         continue;
       }

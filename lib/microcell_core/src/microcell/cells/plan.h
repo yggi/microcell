@@ -162,6 +162,9 @@ class Planner {
     clocks_.clear();
     taps_.clear();
     lines_.clear();
+    amounts_.clear();
+    shares_.clear();
+    drawKeys_.clear();
     error_.clear();
     tracks_.clear();
     drones_.clear();
@@ -210,7 +213,8 @@ class Planner {
       cells_[c.name] = derived_.emplace("even:" + c.name, std::move(d)).first->second.get();
     }
     // (an amount a line reads from a cell at each step, a ratchet's `x*&r`, `chance=&p` (decision 143), its legato=&d:
-    // read where the cell holds one value throughout, the place's placeholder for a hole; one that moves, not yet)
+    // where the cell holds one value throughout, the place's placeholder for a hole, nothing to read; one that moves is
+    // read as each step is laid, `laidNotes`, on a line whose steps are notes, chords and rests)
     for (const Cell& c : cells) {
       const ParamCell* lg = c.paramCell("legato");
       if (c.holes.empty() && !lg) continue;
@@ -224,13 +228,20 @@ class Planner {
           cells_[c.name] = derived_.emplace("seed:" + c.name, std::move(d)).first->second.get();
           continue;
         }
-        if (!constantLine(h.ref.name, &v) || v != h.placeholder)
-          return fail("&" + c.name + ": " + h.form.substr(0, h.form.find(' ')) + " read from &" + h.ref.name + ", which moves, is not laid yet");
+        if (constantLine(h.ref.name, &v) && v == h.placeholder) continue;
+        const std::string what = "&" + c.name + ": " + h.form.substr(0, h.form.find(' ')) + " read from &" + h.ref.name + ", which moves, ";
+        if (!find(h.ref.name)) return fail(what + "is no cell of this piece");
+        if (c.lead || c.each || c.hasOver) return fail(what + "is not laid yet on a line that leads or reads a table");
+        for (const Atom& a : c.braid)
+          if (a.kind != Atom::Note && a.kind != Atom::Rest && a.kind != Atom::Chord && (a.countBy == h.ref.name || a.chancy))
+            return fail(what + "is not laid yet over a step of several");
+        amounts_.insert(h.ref.name);
       }
       if (!lg) continue;
       double v;
-      if (lg->hasRange || !lg->to.empty() || lg->factors.size() != 1 || !constantLine(lg->factors[0].name, &v))
-        return fail("&" + c.name + ": legato= moved by a line is not laid yet");
+      if (lg->hasRange || !lg->to.empty() || lg->factors.size() != 1 || !find(lg->factors[0].name))
+        return fail("&" + c.name + ": legato= moved by more than a line is not laid yet");
+      if (!constantLine(lg->factors[0].name, &v)) v = 1, shares_[c.name] = lg->factors[0].name;
       auto d = std::make_unique<Cell>(*cells_[c.name]);
       for (size_t k = 0; k < d->paramCells.size(); k++)
         if (d->paramCells[k].first == "legato") { d->paramCells.erase(d->paramCells.begin() + static_cast<long>(k)); break; }
@@ -647,6 +658,8 @@ class Planner {
     double level = 1;             // a hit's own gain
     double transpose = 0;         // grid steps after its tables, the ^$n of each reference it was spliced through
     double chance = -1;           // x?p: what drops it on a lap (realize.ts drawnIn); -1, never
+    const std::string* chanceBy = nullptr;  // (or the cell it is read from as the step begins, `chance=&p`: decision 143)
+    const std::string* countBy = nullptr;   // `x*&r`: the cell how many times it is struck is read from there
     std::vector<std::pair<double, int>> options;  // [a|b|c]: one drawn a lap, value and accidental
     int of = 1, is = 0;           // <a b>, x/n: it sounds on the laps whose number mod `of` is `is` (subseq.ts Laps)
     const Expr* sum = nullptr;    // a value sum (decision 079, `[&u + &e * -.45]`): its value read where it is read
@@ -729,8 +742,8 @@ class Planner {
           if (x.sum) return fail("&" + t.line->name + ": a line of value sums played as notes is not read yet");
         // (a step that drops by chance 0 draws nothing: it always sounds, whatever its key)
         bool draws = false;
-        for (const Step& x : l.steps) draws = draws || x.chance > 0 || !x.options.empty();
-        if (l.drawn && draws && !t.line->hasSeed)
+        for (const Step& x : l.steps) draws = draws || x.chance > 0 || x.chanceBy || !x.options.empty();
+        if (l.drawn && draws && !t.line->hasSeed && !drawnOn(*t.line))
           return fail("&" + t.line->name + ": steps left to chance in a cell of no seed= (drawn on its draw key) are not laid yet");
       }
       for (const Cell* lc : t.levels) {
@@ -2470,7 +2483,11 @@ class Planner {
       // (x?p: each step it lays dropped by chance on a lap; a bare ? by its cell's chance=)
       const double drop = !a->chancy ? -1 : std::isnan(a->chance) ? a->bare : a->chance;
       auto chanced = [&](size_t from) {
-        for (size_t k = from; k < l.steps.size(); k++) l.steps[k].chance = drop;
+        const std::string* by = a->chancy && std::isnan(a->chance) && amounts_.count(a->bareBy) ? &a->bareBy : nullptr;
+        for (size_t k = from; k < l.steps.size(); k++) {
+          l.steps[k].chance = drop, l.steps[k].chanceBy = by;
+          if (amounts_.count(a->countBy)) l.steps[k].countBy = &a->countBy;
+        }
       };
       for (int r = 0; r < a->repeat; r++) {
         const size_t before = l.steps.size();
@@ -3499,7 +3516,12 @@ class Planner {
     if (gv && gv->isNumber && gv->number > 0) return glided(t, l, ck, gv->number, from, to, out);
     // (its draws keyed on its seed, the lap and the step: realize.ts drawnIn, drawkey.ts drawSeedOf for a cell that
     // writes seed=)
-    const std::string seed = l.drawn ? "0|" + drawkey::base36(static_cast<uint64_t>(t.line->seed)) : std::string();
+    // (or, of a cell of no seed=, on what it plays: its draw key, `drawnOn`)
+    const auto keyed = drawKeys_.find(t.line->name);
+    const std::string seed = !l.drawn ? std::string() : keyed != drawKeys_.end() ? keyed->second : "0|" + drawkey::base36(static_cast<uint64_t>(t.line->seed));
+    const auto shared = shares_.find(t.line->name);
+    const Cell* shareBy = shared == shares_.end() ? nullptr : find(shared->second);
+    const double shareOwn = t.line->hasLegato ? t.line->legato : 1;
     for (const Seg& g : ck) {
       const double lo = std::max(from, g.t0), hi = std::min(to, g.t1);
       if (hi <= lo) continue;
@@ -3507,9 +3529,11 @@ class Planner {
       const double nLo = warp ? warp->nominal(lo) : lo, nHi = warp ? warp->nominal(hi) + Motion::DT : hi;
       const double sLo = g.s0 + (nLo - g.t0) * g.rate, sEnd = g.s0 + (nHi - g.t0) * g.rate;
       for (long k = static_cast<long>(std::floor(sLo / l.length)) - 1; k * l.length < sEnd + (tap ? l.length : 0); k++)
-        for (const Step& s : l.steps) {
-          if (s.rest || k * l.length + s.at < g.s0 - TIME_SLACK) continue;
-          if (s.of > 1 && ((k % s.of) + s.of) % s.of != s.is) continue;
+        for (const Step& whole : l.steps) {
+          if (whole.rest || k * l.length + whole.at < g.s0 - TIME_SLACK) continue;
+          if (whole.of > 1 && ((k % whole.of) + whole.of) % whole.of != whole.is) continue;
+          // (one whose count or share is read: nowhere near the window, not read)
+          if ((whole.countBy || shareBy) && (k * l.length + whole.at > sEnd + 1 || k * l.length + whole.at + whole.len < sLo - 1)) continue;
           // (on a clock driven from a steady root, placed as cells places it: the step over the rate to the root, over
           // the root's steps a second)
           const bool rooted = g.base > 0 && g.t0 == 0 && g.s0 == 0;
@@ -3517,24 +3541,34 @@ class Planner {
             const double ideal = rooted ? x / g.rel / g.base : g.t0 + (x - g.s0) / g.rate;
             return warp ? warp->real(ideal) : ideal;
           };
+          // (when a step placed there begins, `len` long: where its swing plays it)
+          auto begins = [&](double x, double len) { return tap && tap->bent ? bentTime(*tap, x) : tap ? time(swungStep(*tap, x, swing::divisionOf(x, len))) : time(x); };
+          // (`x*&r`: its count read as it begins, a whole one from 1; a rest there, the step as written: realize.ts ratcheted)
+          int copies = 1;
+          if (double v; whole.countBy && sounding(*whole.countBy, begins(k * l.length + whole.at, whole.len), &v))
+            copies = static_cast<int>(std::min(1024.0, std::max(1.0, std::floor(v + .5))));
+          for (int j = 0; j < copies; j++) {
+          Step s = whole;
+          s.at = whole.at + j * whole.len / copies, s.len = whole.len / copies;
           const double written = k * l.length + s.at;
           // (on a swung meter, its onset and its end where the swing places them, a part of a step as a division of
           // its length: realize.ts make, clocking.ts swungTapMap)
           double at = time(written), dur = NAN;
+          double share = shareOwn;
+          if (shareBy)
+            if (double v; sounding(shareBy->name, begins(written, s.len), &v)) share = v;
+          if (shareBy && !warp && !tap) dur = s.len * share / g.rate;
           if (warp) {
             // (a step its clock never reaches, run down: none; a note whose clock stops beneath it rings 8 s at most)
             if (!std::isfinite(at)) continue;
-            const double share = t.line->hasLegato ? t.line->legato : 1;
             const double end = time(written + share * s.len);
             dur = std::isfinite(end) ? end - at : 8;
           }
           if (tap && tap->bent) {
-            const double share = t.line->hasLegato ? t.line->legato : 1;
             at = bentTime(*tap, written);
             dur = bentTime(*tap, share == 1 ? written + s.len : written + share * s.len) - at;
           } else if (tap) {
             const double grid = swing::divisionOf(written, s.len);
-            const double share = t.line->hasLegato ? t.line->legato : 1;
             at = time(swungStep(*tap, written, grid));
             dur = time(swungStep(*tap, share == 1 ? written + s.len : written + share * s.len, grid)) - at;
           }
@@ -3544,15 +3578,36 @@ class Planner {
             continue;
           }
           const std::string key = seed + "|" + std::to_string(k) + "|" + toFixed(s.at, 6);
-          if (s.chance >= 0 && drawkey::chanceOf(key + "|sounds") >= 1 - s.chance) continue;
+          // (`chance=&p`: read as it begins; a rest there, the half a bare `?` is)
+          double drop = s.chance;
+          if (s.chanceBy) {
+            double v;
+            drop = sounding(*s.chanceBy, begins(written, s.len), &v) ? std::min(1.0, std::max(0.0, v)) : .5;
+          }
+          if (s.chance >= 0 && drawkey::chanceOf(key + "|sounds") >= 1 - drop) continue;
           Step d = s;
           if (!s.options.empty()) {
             const auto& o = s.options[static_cast<size_t>(std::floor(drawkey::chanceOf(key + "|picks") * s.options.size()))];
             d.value = o.first, d.alter = o.second;
           }
           note(t, d, at, g.rate, out, dur);
+          }
         }
     }
+  }
+
+  // What a stepped cell sounds at time t, false in a rest: an amount read where a step begins (realize.ts amountAt).
+  bool sounding(const std::string& name, double t, double* v) const {
+    const Cell* c = find(name);
+    std::vector<Step> st;
+    return c && stepsAt(*c, t, &st) && !st.empty() && valueAt(*c, t, v);
+  }
+  // A line of no seed= that leaves steps to chance: what its draws are keyed on, read once (drawkey.ts drawSeedOf).
+  bool drawnOn(const Cell& line) {
+    std::string key;
+    if (!drawkey::Keys(*all_).key(line.name, &key)) return false;
+    drawKeys_[line.name] = "0|" + key;
+    return true;
   }
 
   // A step's note, or where a chord is held in its pitch sum, a note an entry of each chord held (realize.ts voicings:
@@ -3564,12 +3619,12 @@ class Planner {
   void glided(const Track& t, const Line& l, const Clock& ck, double glide, double from, double to, std::vector<Note>& out) const {
     static constexpr long RUN = 256;
     const SwungTap* tap = swungTap(*t.line);
-    if (ck.size() != 1 || t.selects.size() || (tap && !tap->bent) || (t.line->hasLegato && t.line->legato < 1))
+    if (ck.size() != 1 || t.selects.size() || (tap && !tap->bent) || (t.line->hasLegato && t.line->legato < 1) || shares_.count(t.line->name))
       return void(unlaid("&" + t.voice->name + ": a glide on a line switched, swung or played short is not laid yet"));
     const Seg& g = ck[0];
     std::vector<const Step*> ev;
     for (const Step& x : l.steps) {
-      if (x.of > 1 || x.chance >= 0 || !x.options.empty()) return void(unlaid("&" + t.voice->name + ": a glide on a line of laps or draws is not laid yet"));
+      if (x.of > 1 || x.chance >= 0 || x.countBy || !x.options.empty()) return void(unlaid("&" + t.voice->name + ": a glide on a line of laps or draws is not laid yet"));
       if (!x.rest) ev.push_back(&x);
     }
     const long n = static_cast<long>(ev.size());
@@ -4339,6 +4394,9 @@ class Planner {
   std::map<std::string, int> kit_;  // the piece's voices struck by name, each its number
   std::vector<const Cell*> drones_;
   std::map<std::string, int> drums_;
+  std::set<std::string> amounts_;               // the cells a step's count or chance is read from, that move (decision 143)
+  std::map<std::string, std::string> shares_;   // a line's legato= read from a cell that moves: the line, the cell
+  std::map<std::string, std::string> drawKeys_;     // a line of no seed= and what its draws are keyed on
   std::string error_;
 };
 

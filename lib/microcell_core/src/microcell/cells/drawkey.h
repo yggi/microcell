@@ -133,21 +133,45 @@ class Keys {
     if (seen.count(name)) return *out = "\xe2\x86\xba", false;  // (a cycle: '↺', two UTF-16 units apart in cells; not read)
     std::set<std::string> inner = seen;
     inner.insert(name);
-    if (!c.paramClocks.empty() || c.hasStep || c.hasOver) return false;
+    if (!c.paramClocks.empty() || c.hasOver) return false;
+    if (c.hasStep && (c.blank || c.scan)) return false;
     // its steps, flattened: a voice of no braid holds its grid, 0 to 11; a braid of plain numbers, a step each
-    std::vector<double> values;
+    // (of a line, a chord a row a note, a rest none; a chance and a count read from a cell by that cell's key, decision 143)
+    std::string steps = "[";
+    size_t length = 0;
+    const auto row = [&](double value, int len, const std::string& chance, const std::string& reads) {
+      steps += std::string(steps.size() > 1 ? "," : "") + "[" + std::to_string(length) + "," + std::to_string(len) + "," + jsNumber(nine(value)) + "," + chance + ",null,null,null" + reads + "]";
+    };
     if (c.blank)
-      for (int k = 0; k < 12; k++) values.push_back(k);
+      for (; length < 12; length++) row(static_cast<double>(length), 1, "null", "");
     else
       for (const Atom& a : c.braid) {
-        if (a.kind != Atom::Note || a.repeat != 1 || a.elongate != 1 || a.alter != 0) return false;
-        values.push_back(a.value);
+        if ((a.kind != Atom::Note && a.kind != Atom::Chord && a.kind != Atom::Rest) || a.subdivide != 1 || a.hasLevel) return false;
+        std::string chance = "null", reads;
+        if (a.chancy) {
+          const bool by = std::isnan(a.chance) && !a.bareBy.empty();
+          chance = by ? "0" : jsNumber(std::isnan(a.chance) ? a.bare : a.chance);
+          std::string k;
+          if (by && !keyOf(a.bareBy, inner, &k)) return false;
+          if (by) reads += ",[[[" + jsString(k) + "],0.5]]";
+        }
+        if (!a.countBy.empty()) {
+          std::string k;
+          if (!keyOf(a.countBy, inner, &k)) return false;
+          reads += ",[[" + jsString(k) + ",0,1]]";
+        }
+        for (int r = 0; r < a.repeat; r++) {
+          if (a.kind == Atom::Note) {
+            if (a.pitched) return false;
+            row(a.value + a.alter, a.elongate, chance, reads);
+          } else if (a.kind == Atom::Chord)
+            for (size_t j = 0; j < a.notes.size(); j++) {
+              if (a.pitchedNotes[j]) return false;
+              row(a.notes[j] + a.alters[j], a.elongate, chance, reads);
+            }
+          length += static_cast<size_t>(a.elongate);
+        }
       }
-    std::string steps = "[";
-    for (size_t k = 0; k < values.size(); k++) {
-      if (k) steps += ",";
-      steps += "[" + jsNumber(nine(static_cast<double>(k))) + ",1," + jsNumber(nine(values[k])) + ",null,null,null,null]";
-    }
     steps += "]";
     // its sound's parameters, sorted as localeCompare sorts plain keys, a cell named by one read as its key
     static const std::set<std::string> CELL_PARAMS = {"fm", "couple", "excite", "bend", "write", "play", "read"};
@@ -174,7 +198,7 @@ class Keys {
       if (!keyOf(c.env.name, inner, &e)) return false;
       env = jsString(e);
     }
-    *out = hashOf("[" + jsNumber(static_cast<double>(c.seed)) + "," + std::to_string(values.size()) + "," + steps + "," + ps + "," + env + "]");
+    *out = hashOf("[" + jsNumber(static_cast<double>(c.seed)) + "," + std::to_string(length) + "," + steps + "," + ps + "," + env + "]");
     if (seen.empty()) memo_[name] = *out;
     return true;
   }
