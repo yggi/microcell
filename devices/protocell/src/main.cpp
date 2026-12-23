@@ -281,6 +281,9 @@ static void saveState() {
   sensing::Kept k[board::PAD_COUNT];
   sensing::keep(k);
   store.putBytes("contact", k, sizeof(k));
+  sensing::KeptBase bases[board::PAD_COUNT];
+  sensing::keep(bases);
+  store.putBytes("base", bases, sizeof(bases));
   static uint8_t blob[mc::route::RouteTable::BLOB_MAX];
   store.putBytes("routes", blob, sensing::routes.save(blob, sizeof(blob)));
 }
@@ -296,6 +299,8 @@ static void loadState() {
   sensing::Kept found[board::PAD_COUNT];
   const bool kept = store.getBytes("contact", found, sizeof(found));
   if (kept) sensing::restore(found);
+  sensing::KeptBase bases[board::PAD_COUNT];
+  if (store.getBytes("base", bases, sizeof(bases))) sensing::restore(bases);
   uint8_t before[16 * board::PAD_COUNT];  // (what the firmware before found, one way a pin: its ranges say nothing here)
   const bool finds = kept || store.getBytes("found", before, sizeof(before));  // saved by a firmware whose pins find their own way
   // (the channels' programs are given out anew: the drums' default could hold the engine a kept one needs)
@@ -860,12 +865,12 @@ static void addCommands() {
     }
     console.printf("the pins play: %s; on channel %u, pressure over USB: %s", PINS_TO[pinsTo], pinsChannel.load(), PINS_PRESSURE[pinsPressure]);
   });
-  console.add("learn", "7-13", "compares the three ways of reading a pin: hands off, then a touch", [](const mc::rt::Console::Args& a) {
+  console.add("learn", "all|7-13", "all: where every pin rests, hands off; one: how it feels a touch, hands off, then a touch", [](const mc::rt::Console::Args& a) {
     long p = 0;
     if (meterBusy()) return;
-    const int i = pinArg(a, p);
+    const int i = a.is(1, "all") ? sensing::EVERY : pinArg(a, p);
     if (i < 0) return;
-    if (sensing::learning >= 0) return console.printf("pin %u is being learned", board::PADS[sensing::learning]);
+    if (sensing::learning >= 0) return console.printf("learn: one is under way");
     setControl(N_PINS_LEARN, static_cast<float>(i + 1));
   });
   console.add("ways", "", "every pin read all three ways in turn, beside how it is read today: hands off, 10 s", [](const mc::rt::Console::Args&) {

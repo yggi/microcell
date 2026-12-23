@@ -95,15 +95,15 @@ public:
 struct InputNow {
   enum Flag : uint8_t { GATE = 1 << 0, KNOWN = 1 << 1, FALLS = 1 << 2 };  // held; its range was found by playing it; a press lowers its reading
   static constexpr uint8_t NO_WAY = 0x7F;
-  uint8_t value = 0;       // 0..127
+  uint8_t value = 0;       // 0..127: held, how firm; else how near
   uint8_t flags = 0;
   uint8_t way = NO_WAY;    // how it is read: the device's ways, in the order its control lists them
   uint16_t range = 0;      // how far a firm press moves its reading, in percent of its rest
 };
 struct InputLearning {
   enum Phase : uint8_t { IDLE = 0, HANDS_OFF, TOUCH };
-  enum Result : uint8_t { NONE = 0, FOUND, NOTHING_FELT, STOPPED };  // the last learning's
-  static constexpr uint8_t NOBODY = 0x7F;
+  enum Result : uint8_t { NONE = 0, FOUND, NOTHING_FELT, STOPPED, DISTURBED };  // the last learning's
+  static constexpr uint8_t NOBODY = 0x7F, EVERY = 0x7E;  // EVERY: where all of them rest, nothing touched
   uint8_t input = NOBODY, phase = IDLE, result = NONE;
   uint8_t clear = 0;       // how clearly a touch is felt so far, 0..127
 };

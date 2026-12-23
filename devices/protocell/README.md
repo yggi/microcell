@@ -5,7 +5,7 @@ The plan it follows: [protocell](https://claude.ai/artifact/4BFxsFaUsp9WqEWcv6qX
 
 It has no Wi-Fi: the radio's tasks and interrupts would be in every measurement.
 
-The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Learning a pin has kept touch for a copper mesh and a bowl, and resistance for a wet sponge; charge time has felt a touch but never been the one kept, and playing by touch has been confirmed. Every pin has been read all three ways in one round, and four instruments have played at once. The three ways joined into one contact play every pin, over a long session with all of them touched and no loss of the USB connection (2026-12-23). What a pin plays on a kit, soft and hard strikes told apart, pressure and the pins over USB have yet to be confirmed, and so has the step sequencer: only its planning has been timed there ([the run](runs/2026-12-22-plan.md)).
+The sound, an instrument's keys, sending one from universe and every touch pin have run on hardware ([runs](runs/README.md)), and so have switching instruments and playing them by touch. Learning a pin has kept touch for a copper mesh and a bowl, and resistance for a wet sponge; charge time has felt a touch but never been the one kept, and playing by touch has been confirmed. Every pin has been read all three ways in one round, and four instruments have played at once. The three ways joined into one contact play every pin, over a long session with all of them touched and no loss of the USB connection (2026-12-23). The pins have played drums, different touches told apart, and been a MIDI controller (2026-12-23). The gate, proximity and `learn all` as they are now have run in simulation only, pressure has yet to be confirmed, and so has the step sequencer: only its planning has been timed there ([the run](runs/2026-12-22-plan.md)).
 
 ## Wiring
 
@@ -129,15 +129,17 @@ Every pin is read three ways, one after the other, some 250 times a second:
 | Charge | large metal things, long cables | the time the chip's own pull-up (about 45 kΩ) takes to fill the pin, up to 0.3 ms, about 6 nF |
 | Resistance | pressure and light sensors, conductive rubber, a wet sponge, two bare contacts | from the pin to GND, the pull-up as half of a divider: about 1 to 300 kΩ |
 
-The three are joined into one contact and its speed by a Kalman filter: a way that is moved says how far, the steadier the more it counts, and one that feels nothing has no say. Nothing has to be set or learned first. What a pin reads at the start is its rest, "off"; then it waits for a sudden change:
+The three are joined into one contact and its speed by a Kalman filter: a way that is moved says how far, the steadier the more it counts, and one that feels nothing has no say. Nothing has to be set or learned first. What a pin reads at the start is its rest, "off". Three things run at three speeds from there:
 
-- **Its threshold** is a tenth of its range, of the touch count between 3 and 10 % above its rest, and always eight times what it wanders by itself.
-- **Its range**, one for each way, comes from how it is played. The first touch sets it, a harder one widens it by half the difference, softer ones narrow it slowly.
-- **Velocity** is how fast the contact is made, against the strikes before it; **pressure** is how far, against the holds before.
+- **Slow: where it rests.** The rest follows what drifts (warmth, damp) over seconds, only while nothing touches the pin, and never far from its base. `learn all` measures that base with your hands off everything, and keeps it: then a hand on a pin at the start does no harm, and the rest can't wander off.
+- **Medium: proximity and pressure.** Untouched, a pin says how near a hand is, 1 being about to touch; touched, how firm it is, from the threshold on. Its range, one for each way, comes from how it is played: the first touch sets it, a harder one widens it by half the difference, softer ones narrow it slowly.
+- **Fast: the gate.** A sudden rise by the threshold opens it: a tenth of the range, for the touch count between 3 and 10 %, and always eight times what the pin wanders by itself. A hand that comes slowly is near until it has come a quarter of the range. It closes at the threshold again, or once two thirds of the touch are gone, so a neighbour still held or a hand still close hangs no note; what is left is where the next touch rises from.
+- **Velocity** is how steep the flank is, against the strikes before it: a slow press is soft, a tap is hard.
 - **Something clipped to it while it runs** sounds at most one note. After 10 s in which it stands stiller than a hand can, it is the new rest. Two contacts shut are as still, and stay shut.
 
 What it has found is kept over a restart, saved once nothing has sounded for two seconds. `pin 9 auto` makes pin 9 forget it and start over. `pin` shows the three readings, and which way feels the touches best.
-`learn N` finds the ranges beforehand: hands off while the LED is violet, then touch and hold while it is white. It prints what each way felt; a pin that felt nothing in 10 s stays as it was. `pin 9 resistance` has that way alone heard.
+`learn all` takes some three seconds: hands off every pin and its wires while the LED is violet. Where something moves meanwhile it tries again, three times at most, and else leaves everything as it was. Do it again when you wire something else to a pin; `pin 9 auto` forgets pin 9's base too.
+`learn N` finds one pin's ranges beforehand: hands off while the LED is violet, then touch and hold while it is white. It prints what each way felt; a pin that felt nothing in 10 s stays as it was. `pin 9 resistance` has that way alone heard.
 
 A finger that raises the count makes its reading take longer, so a round of 4 ms grows by a few with every pin held; one that conducts to GND takes 6 ms at most.
 Should the chip refuse to be read so, the console says it and the pins go on by touch alone.

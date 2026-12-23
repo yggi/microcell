@@ -2,8 +2,9 @@
 // The free pins read, on a task of its own on core 0 (below MIDI, above the loop): the only one that touches them while
 // it isn't held. Every PERIOD_MS each pin is read by touch, charge time and resistance in one round (lib
 // microcell/in/sense_round.h), which its contact joins into one (lib microcell/sig/contact.h) and turns into what it
-// plays (pins.h), as messages for the midi task. The contact finds rest, thresholds and ranges by itself. A pin set to
-// one way is heard by that alone; learn() finds the ranges beforehand. A round grows by some ms with every pin that is
+// plays (pins.h), as messages for the midi task. The contact finds rest, thresholds and ranges by itself; from the base
+// learnBase() has measured, all pins untouched, where there is one. A pin set to one way is heard by that alone; learn()
+// finds a pin's ranges beforehand. A round grows by some ms with every pin that is
 // touched, as its count does: time is taken from the clock, never from the period.
 //
 // Should the chip refuse the rounds or one never end, the pins are read by touch alone, as Arduino does it.
@@ -28,6 +29,8 @@ static constexpr uint32_t HANDS_OFF_MS = 700, TOUCH_MS = 10000;  // learning: be
 static constexpr uint32_t KEEP_MS = 60000;  // between two savings of a range that goes on moving
 static constexpr uint32_t CHARGES = 100;    // a touch reading's length (runs/2026-12-22-ways.md: a round in 3.8 ms)
 static constexpr int WARM_UP = 30;          // rounds thrown away at first: the scan's own filter settles
+static constexpr int BASE_READS = 300, BASE_TRIES = 3;  // the base: rounds measured (1.2 s), and how often it is tried where something moves
+static constexpr uint32_t BASE_HANDS_OFF_MS = 2000;
 static constexpr int REST_READS = 50, READS = 10, TOUCH_BLOCKS = 6;  // learning: rounds at rest, in a block, and blocks once a touch is felt
 
 // What a pin is asked to be, and what it has found (written by the task, but for restore())
@@ -38,6 +41,9 @@ struct Pin {
   std::atomic<bool> falls{false};
   std::atomic<bool> renew{false};        // what was found is to be forgotten
   std::atomic<bool> open{false};         // touched now
+  std::atomic<float> rest[mc::sig::WAYS] = {}, noise[mc::sig::WAYS] = {};  // its base, as logarithms
+  std::atomic<bool> based{false};
+  std::atomic<float> press{0};           // how firm while touched, else how near
   std::atomic<float> reading[mc::sig::WAYS] = {}, amount{0};  // as last read: counts, microseconds, ohms; 0 to 1
 
   // The way it is set to, or the one that has felt its touches best
@@ -49,6 +55,17 @@ struct Pin {
     f.hit = hit, f.falls = falls, f.way = static_cast<mc::sig::Way>(wayNow());
     return f;
   }
+  mc::sig::Contact::Base base() const {
+    mc::sig::Contact::Base b;
+    for (int w = 0; w < mc::sig::WAYS; ++w) b.rest[w] = rest[w], b.noise[w] = noise[w];
+    b.known = based;
+    return b;
+  }
+  void restAt(const mc::sig::Contact::Base& b) {
+    based = false;
+    for (int w = 0; w < mc::sig::WAYS; ++w) rest[w] = b.rest[w], noise[w] = b.noise[w];
+    based = b.known;
+  }
   void find(const mc::sig::Contact::Found& f) {
     for (int w = 0; w < mc::sig::WAYS; ++w) full[w] = f.full[w], touches[w] = f.touches[w];
     hit = f.hit, falls = f.falls, foundWay = static_cast<uint8_t>(f.way);
@@ -59,7 +76,8 @@ inline Pin pins[board::PAD_COUNT];
 enum Mode : uint8_t { PLAYING, QUIET, HELD };  // QUIET: read and not played (what reading costs); HELD: left alone, for another task
 inline std::atomic<uint8_t> wanted{HELD};
 inline std::atomic<bool> held{true};
-inline std::atomic<int> learning{-1};                // a pin's index; -1: none
+static constexpr int EVERY = board::PAD_COUNT;
+inline std::atomic<int> learning{-1};                // a pin's index, EVERY: the base of all; -1: none
 inline std::atomic<bool> learned{false};             // something was found: to be kept
 enum Phase : uint8_t { NONE, HANDS_OFF, TOUCH_IT };  // what the LED asks for meanwhile
 inline std::atomic<uint8_t> phase{NONE};
@@ -94,7 +112,8 @@ inline uint32_t keptAtMs = 0;
 inline auto send(int i) {
   return [i](mc::MidiMsg m) {
     m.port = static_cast<uint8_t>(i);
-    if (xQueueSend(out, &m, 0) != pdTRUE) ++lost;
+    // (a note's end is waited for: lost, the note would hang)
+    if (xQueueSend(out, &m, m.isNoteOn() || m.isNoteOff() ? pdMS_TO_TICKS(50) : 0) != pdTRUE) ++lost;
   };
 }
 // Where the routes go: messages, as the pins' own. Of the device's controls a pin may move those that glide.
@@ -131,9 +150,11 @@ inline void readPins() {
 }
 // A pin's rest is measured anew, from what it has found so far
 inline void start(int i) {
-  if (pins[i].renew.exchange(false)) pins[i].find({});
+  if (pins[i].renew.exchange(false)) pins[i].find({}), pins[i].restAt({});
   used[i] = pins[i].way;
-  signal[i].begin(pins[i].found(), alone ? 1 << static_cast<int>(mc::sig::Way::Touch) : pins[i].ways());
+  // (touch alone counts five times as many charges: no base of the rounds')
+  if (alone) signal[i].begin(pins[i].found(), 1 << static_cast<int>(mc::sig::Way::Touch));
+  else signal[i].begin(pins[i].found(), pins[i].ways(), pins[i].base());
   readAtUs[i] = micros();
 }
 inline void startAll() {
@@ -171,7 +192,7 @@ inline void readAll(bool play) {
     const uint32_t us = micros();
     const uint8_t events = signal[i].update(z, static_cast<float>(us - readAtUs[i]) * 1e-6f);
     readAtUs[i] = us;
-    pins[i].amount = signal[i].amount(), pins[i].open = signal[i].open();
+    pins[i].amount = signal[i].amount(), pins[i].press = signal[i].open() ? signal[i].pressure() : signal[i].proximity(), pins[i].open = signal[i].open();
     if (events & mc::sig::TOUCH_OFF) taught(i, now);
     if (!play) continue;
     pins::Setup set;
@@ -185,6 +206,49 @@ inline void readAll(bool play) {
 }
 
 static constexpr const char* UNITS[mc::sig::WAYS] = {"counts", "us", "ohms"};
+
+// Where every pin rests and how much it wanders there, nothing touched: kept as the base each start begins from
+inline void learnBase() {
+  using namespace mc::sig;
+  stop = false, clear = 0, outcome = mc::InputLearning::NONE;
+  const auto cancelled = [] { return stop || wanted.load() == HELD; };
+  static Contact::Base b[board::PAD_COUNT];
+  static float last[board::PAD_COUNT][WAYS];
+  letGo();
+  phase = HANDS_OFF;
+  console->printf("learn: hands off every pin and what is wired to them");
+  int moved = -1;
+  for (int t = 0; t < BASE_TRIES && !cancelled(); ++t) {
+    delay(t ? HANDS_OFF_MS : BASE_HANDS_OFF_MS);
+    moved = -1;
+    for (int r = -WARM_UP; r < BASE_READS && !cancelled() && moved < 0; ++r, delay(1)) {
+      readPins();
+      clear = std::max(0.0f, static_cast<float>(r) / BASE_READS);
+      for (int i = 0; i < board::PAD_COUNT; ++i) {
+        if (r <= 0) b[i] = {};
+        for (int w = 0; w < WAYS; ++w) {
+          const float z = logOf(pins[i].reading[w]);
+          if (r > 0) b[i].noise[w] += (std::fabs(z - last[i][w]) - b[i].noise[w]) / static_cast<float>(r);
+          if (r >= 0) b[i].rest[w] += r ? (z - b[i].rest[w]) / static_cast<float>(r + 1) : z;
+          // (by the count alone: an open pin's resistance is what hums on it)
+          if (w == static_cast<int>(Way::Touch) && r > 20 && std::fabs(z - b[i].rest[w]) > 0.03f) moved = i;
+          last[i][w] = z;
+        }
+      }
+    }
+    if (moved < 0) break;
+  }
+  phase = NONE;
+  if (cancelled()) return outcome = mc::InputLearning::STOPPED, console->printf("learn: stopped, the pins stay as they were");
+  if (moved >= 0) return outcome = mc::InputLearning::DISTURBED, console->printf("learn: pin %u moved meanwhile, the pins stay as they were", board::PADS[moved]);
+  for (int i = 0; i < board::PAD_COUNT; ++i) {
+    b[i].known = true, pins[i].restAt(b[i]);
+    console->printf("  pin %-2u rests at %.0f counts (wandering %.2f %%), %.3f us, %.4g ohms", board::PADS[i], static_cast<double>(std::exp(b[i].rest[0])),
+                    static_cast<double>(100 * b[i].noise[0]), static_cast<double>(std::exp(b[i].rest[1])), static_cast<double>(std::exp(b[i].rest[2])));
+  }
+  learned = true, outcome = mc::InputLearning::FOUND;
+  console->printf("learn: that is where they rest from now on");
+}
 
 inline void learn(int i) {
   using namespace mc::sig;
@@ -236,6 +300,11 @@ inline void learn(int i) {
   if (!l.result(&s)) return outcome = mc::InputLearning::NOTHING_FELT, console->printf("learn: no touch felt, pin %u stays as it was", board::PADS[i]);
   f.way = s.way;
   pins[i].find(f);
+  if (pins[i].based) {  // (its place in the base is where it rested just now)
+    Contact::Base b = pins[i].base();
+    for (int w = 0; w < WAYS; ++w) b.rest[w] = l.restOf(static_cast<Way>(w));
+    pins[i].restAt(b);
+  }
   pins[i].way = WAY_AUTO;
   learned = true, outcome = mc::InputLearning::FOUND;
   console->printf("learn: pin %u feels that most by %s; let go of it", board::PADS[i], PIN_WAYS[static_cast<int>(s.way)]);
@@ -266,7 +335,8 @@ inline void run(void*) {
       at = xTaskGetTickCount();
     }
     if (const int i = learning; i >= 0) {
-      learn(i);
+      if (i == EVERY) learnBase();
+      else learn(i);
       learning = -1;
       startAll();
       at = xTaskGetTickCount();
@@ -300,7 +370,7 @@ public:
     const Pin& p = pins[i];
     const mc::sig::Contact::Found f = p.found();
     mc::InputNow n;
-    n.value = static_cast<uint8_t>(mc::sig::clamp01(p.amount) * 127 + 0.5f);
+    n.value = static_cast<uint8_t>(mc::sig::clamp01(p.press) * 127 + 0.5f);
     n.flags = static_cast<uint8_t>((p.open ? mc::InputNow::GATE : 0) | (f.times() ? mc::InputNow::KNOWN : 0) | (f.falls && f.way == mc::sig::Way::Resistance ? mc::InputNow::FALLS : 0));
     n.way = p.wayNow();
     n.range = pins::percentOf(f);
@@ -309,14 +379,14 @@ public:
   mc::InputLearning learning() const override {
     mc::InputLearning l;
     const int i = sensing::learning;
-    if (i >= 0) l.input = static_cast<uint8_t>(i);
+    if (i >= 0) l.input = i == EVERY ? mc::InputLearning::EVERY : static_cast<uint8_t>(i);
     l.phase = phase, l.result = outcome, l.clear = static_cast<uint8_t>(mc::sig::clamp01(clear) * 127 + 0.5f);
     return l;
   }
 };
 inline Inputs inputs;
 
-// What the pins have found, as it is kept (NVS "contact"), beside the controls
+// What the pins have found, as it is kept (NVS "contact"), beside the controls; and their base (NVS "base")
 struct Kept {
   float full[mc::sig::WAYS], hit;
   uint8_t touches[mc::sig::WAYS], way, falls, none[3];
@@ -335,6 +405,27 @@ inline void restore(const Kept (&k)[board::PAD_COUNT]) {
     for (int w = 0; w < mc::sig::WAYS; ++w) f.full[w] = k[i].full[w], f.touches[w] = k[i].touches[w];
     f.hit = k[i].hit, f.way = static_cast<mc::sig::Way>(k[i].way), f.falls = k[i].falls != 0;
     pins[i].find(f);
+  }
+}
+
+struct KeptBase {
+  float rest[mc::sig::WAYS], noise[mc::sig::WAYS];
+  uint32_t known;
+};
+inline void keep(KeptBase (&k)[board::PAD_COUNT]) {
+  for (int i = 0; i < board::PAD_COUNT; ++i) {
+    const mc::sig::Contact::Base b = pins[i].base();
+    k[i] = {};
+    for (int w = 0; w < mc::sig::WAYS; ++w) k[i].rest[w] = b.rest[w], k[i].noise[w] = b.noise[w];
+    k[i].known = b.known;
+  }
+}
+inline void restore(const KeptBase (&k)[board::PAD_COUNT]) {
+  for (int i = 0; i < board::PAD_COUNT; ++i) {
+    mc::sig::Contact::Base b;
+    b.known = k[i].known == 1;
+    for (int w = 0; w < mc::sig::WAYS; ++w) b.rest[w] = k[i].rest[w], b.noise[w] = k[i].noise[w], b.known = b.known && std::isfinite(b.rest[w]) && std::isfinite(b.noise[w]);
+    if (b.known) pins[i].restAt(b);
   }
 }
 

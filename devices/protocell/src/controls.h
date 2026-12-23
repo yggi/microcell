@@ -80,7 +80,7 @@ static const char* const PIN_PLAYS[] = {"Off", "Note", "CC"};
 static const char* const PIN_WAYS[] = {"Touch", "Charge", "Resistance", "Auto"};
 static const char* const PINS_TO[] = {"Engine", "USB", "Both"};
 static const char* const PINS_PRESSURE[] = {"Off", "Key", "Channel"};
-static const char* const PINS_LEARN[] = {"Off", "Pin 7", "Pin 8", "Pin 9", "Pin 10", "Pin 11", "Pin 12", "Pin 13"};
+static const char* const PINS_LEARN[] = {"Off", "Pin 7", "Pin 8", "Pin 9", "Pin 10", "Pin 11", "Pin 12", "Pin 13", "All, untouched"};
 static const char* const MGMT_CHANNELS[] = {"Off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"};
 
 static const mc::Control CONTROLS[] = {
@@ -96,7 +96,7 @@ static const mc::Control CONTROLS[] = {
   {"pins.to", "Pins play", "Pins", DEVICE, CtlType::Enum, 0, 2, TO_ENGINE, N_PINS_TO, CTL_NO_CC, CTL_PERSIST, PINS_TO, 3, ""},
   {"pins.channel", "Channel", "Pins", DEVICE, CtlType::Int, 1, 16, 1, N_PINS_CHANNEL, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"pins.pressure", "USB pressure", "Pins", DEVICE, CtlType::Enum, 0, 2, PRESSURE_KEY, N_PINS_PRESSURE, CTL_NO_CC, CTL_PERSIST, PINS_PRESSURE, 3, ""},
-  {"pins.learn", "Learn", "Pins", DEVICE, CtlType::Enum, 0, 7, 0, N_PINS_LEARN, CTL_NO_CC, 0, PINS_LEARN, 8, ""},
+  {"pins.learn", "Learn", "Pins", DEVICE, CtlType::Enum, 0, 8, 0, N_PINS_LEARN, CTL_NO_CC, 0, PINS_LEARN, 9, ""},
   {"pin7.plays", "Plays", "Pin 7", DEVICE, CtlType::Enum, 0, 2, PLAYS_NOTE, N_PIN + 0, CTL_NO_CC, CTL_PERSIST, PIN_PLAYS, 3, ""},
   {"pin7.number", "Note or CC", "Pin 7", DEVICE, CtlType::Int, 0, 127, 60, N_PIN + 1, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"pin7.drum", "Drum on a kit", "Pin 7", DEVICE, CtlType::Int, 1, DRUMS, 1, N_DRUM + 0, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
