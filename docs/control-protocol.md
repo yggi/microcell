@@ -96,7 +96,7 @@ A device whose channels pass their notes through a processor first (a step seque
 |---|---|---|
 | `70` about | | `71` receiving (0/1), bytecode version, dictionary (u32), profile, voices, first slot (u14), last slot (u14), largest piece (u21, bytes), free bytes (u32), next sequence (u21) |
 | `72` list, from slot (u14) | | `73` last (0/1), count, count × (slot u14, size u21, hash u32, name, 00): the occupied slots, in parts; ask again from the last one + 1 |
-| `74` begin | slot (u14), size (u21), hash (u32, FNV-1a of the bytecode), name (ASCII, up to 40), 00 | `7F` ack, or `7E` nak: 2 slot or name, 3 a built-in program, 5 busy, 6 too large or no room |
+| `74` begin | slot (u14), size (u21), hash (u32, FNV-1a of the bytecode), name (ASCII, up to 40), 00 | `7F` ack, or `7E` nak: 2 slot or name, 3 a built-in program, 5 busy (another slot is being received, or something is measured; the same slot is begun again), 6 too large or no room |
 | `75` data | sequence (u21, from 0), up to 98 bytes packed | `76` next sequence (u21), or `7E` nak 8 with the sequence expected (u21): resend from there |
 | `77` end | | `7F` ack: it is written, and playing if its slot is the one chosen; or `7E` nak: 5 busy, 6 short, 9 not kept, 11 not the hash announced, 15 this firmware can't play it, then why as text, 00 |
 | `78` abort | | `7F` ack |

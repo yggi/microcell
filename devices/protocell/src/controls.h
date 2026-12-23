@@ -63,11 +63,11 @@ static constexpr uint8_t DRUMS = 16;  // as many as a kit may have (INSTRUMENT_V
 // What a channel's notes pass before its instrument (processors.h): cells' own
 // processors as they are, or a piece a host sent for that channel
 enum Processing : uint8_t { PROCESS_OFF = 0, PROCESS_SEQUENCER, PROCESS_SENT, PROCESSES };
-static const char* const PROCESSORS[] = {"Off", "Sequencer", "Sent"};
+static const char* const PROCESSORS[] = {"Off", "Sequencer", "Edited"};
 // How it is handed the keys held (the library's cells/processor.h follow()): all of them, or the latest alone, which
-// starts it, transposes it and stops it; and when a change of them is taken up, in its Take's order
-enum RunBy : uint8_t { RUN_HELD = 0, RUN_LATEST, RUNS };
-static const char* const RUN_BY[] = {"All keys", "Latest key"};
+// starts it, transposes it and stops it, or none: the clock starts and stops it, a key struck transposes it (its Keys' order); and when a change of them is taken up, in its Take's order
+enum RunBy : uint8_t { RUN_HELD = 0, RUN_LATEST, RUN_CLOCK, RUNS };
+static const char* const RUN_BY[] = {"All keys", "Latest key", "Clock"};
 enum ChangeAt : uint8_t { CHANGE_NOTE = 0, CHANGE_BAR, CHANGE_LOOP, CHANGES };
 static const char* const CHANGE_AT[] = {"Next note", "Next bar", "Next loop"};
 // The slots they are read and written at (cells/library.h): the firmware's own after the first, by Processing, and what a

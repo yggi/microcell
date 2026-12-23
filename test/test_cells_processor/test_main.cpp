@@ -285,7 +285,7 @@ void test_keys_at_random_leave_nothing_hanging() {
       else r.p.noteOff(key);
       if (draw(40) == 0) r.stop(), r.start();
       if (draw(40) == 0) r.p.letGo();
-      if (draw(40) == 0) r.p.follow(draw(2), static_cast<Processor::Take>(draw(3)));
+      if (draw(40) == 0) r.p.follow(static_cast<Processor::Keys>(draw(3)), static_cast<Processor::Take>(draw(3)));
       r.planner = draw(10) > 0;
       r.bpm = 40 + draw(200);
       r.run(48 * (1 + draw(100)));
@@ -294,6 +294,7 @@ void test_keys_at_random_leave_nothing_hanging() {
     TEST_ASSERT_TRUE(r.ordered);
     TEST_ASSERT_FALSE(r.strays);
     TEST_ASSERT_TRUE(r.notes.size() > 100);
+    r.p.follow(Processor::Keys::Held, Processor::Take::NextNote);
     r.p.letGo();
     r.run(48000 * 3);
     TEST_ASSERT_TRUE(r.down.empty());
@@ -326,7 +327,7 @@ constexpr double BEAT = 24000, SIXTEENTH = BEAT / 4;
 // last let go stops it, and the next starts it from the top again
 void test_run_by_key() {
   Rig r(SEQUENCER);
-  r.p.follow(true, Processor::Take::NextNote);
+  r.p.follow(Processor::Keys::Latest, Processor::Take::NextNote);
   r.start();
   const double from = r.next;
   r.run(BEAT * 2.6);
@@ -366,7 +367,7 @@ void test_a_change_waits_for_the_bar_or_the_loop() {
   for (const auto when : {Processor::Take::NextBar, Processor::Take::NextLoop})
     for (const double at : {.4, 3.2, 3.98}) {
       Rig r(SEQUENCER);
-      r.p.follow(true, when);
+      r.p.follow(Processor::Keys::Latest, when);
       r.start();
       r.run(BEAT * 1.3);
       r.p.noteOn(60, 100);
@@ -397,7 +398,7 @@ void test_a_change_waits_for_the_bar_or_the_loop() {
 // A clock that stands is started by the first key, the sequence with it
 void test_by_key_from_a_clock_that_stands() {
   Rig r(SEQUENCER);
-  r.p.follow(true, Processor::Take::NextLoop);
+  r.p.follow(Processor::Keys::Latest, Processor::Take::NextLoop);
   r.p.noteOn(65, 100);
   r.run(480);
   TEST_ASSERT_TRUE(r.p.set());
@@ -472,6 +473,36 @@ void test_what_is_no_processor_is_said() {
   TEST_ASSERT_FALSE(why.empty());
 }
 
+// Run by the clock: it plays while that runs, no key held, as it is written; a key transposes it and may be let go; the
+// clock stopped ends it, and the next start is as written again. A key starts no clock.
+void test_run_by_the_clock() {
+  Rig r(SEQUENCER);
+  r.p.follow(Processor::Keys::Clock, Processor::Take::NextNote);
+  r.run(4800);
+  TEST_ASSERT_FALSE(r.p.holding());
+  r.start();
+  const double top = r.next;
+  r.run(BEAT * 4);
+  const double struck = r.now;
+  runs(r.notes, 60, top, top, struck);
+  r.p.noteOn(67, 100);
+  TEST_ASSERT_FALSE(r.p.holding());
+  r.run(480);
+  TEST_ASSERT_TRUE(r.p.noteOff(67));
+  r.run(BEAT * 4);
+  runs(r.notes, 67, top, struck + SIXTEENTH, r.now);
+  r.stop();
+  const size_t played = r.notes.size();
+  TEST_ASSERT_TRUE(r.down.empty());
+  r.run(BEAT * 4);
+  TEST_ASSERT_EQUAL(played, r.notes.size());
+  TEST_ASSERT_EQUAL(-1, r.p.heard());
+  r.start();
+  const double again = r.next;
+  r.run(BEAT * 3);
+  runs(r.notes, 60, again, again, r.now);
+}
+
 // A transposer's notes last as long as its keys: it says so instead of playing them short or for ever
 void test_a_piece_of_lasting_notes_is_refused() {
   Rig r(TRANSPOSE);
@@ -492,6 +523,7 @@ int main() {
   RUN_TEST(test_a_late_planner_misses_notes_and_catches_up);
   RUN_TEST(test_keys_at_random_leave_nothing_hanging);
   RUN_TEST(test_run_by_key);
+  RUN_TEST(test_run_by_the_clock);
   RUN_TEST(test_a_change_waits_for_the_bar_or_the_loop);
   RUN_TEST(test_by_key_from_a_clock_that_stands);
   RUN_TEST(test_one_piece_after_another);

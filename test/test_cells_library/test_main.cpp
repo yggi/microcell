@@ -201,9 +201,18 @@ void test_a_lost_chunk_is_asked_for_again() {
   const Bytes code = seed("ensemble_kit");
   r.ask(cmd::BEGIN, u14(9) + u21(code.size()) + u32(hashOf(code.data(), code.size())) + text("a"));
   same(Bytes{0x7E, cmd::DATA, R_SEQ} + u21(0), r.ask(cmd::DATA, u21(1) + pack(chunk(code, 1))));
-  same({0x7E, cmd::BEGIN, R_STATE}, r.ask(cmd::BEGIN, u14(9) + u21(5) + u32(0) + text("b")));
+  same({0x7E, cmd::BEGIN, R_STATE}, r.ask(cmd::BEGIN, u14(10) + u21(5) + u32(0) + text("b")));
   same({0x7E, cmd::END, R_SIZE}, r.ask(cmd::END));
   same({0x7E, cmd::DATA, R_STATE}, r.ask(cmd::DATA, u21(0) + pack(chunk(code, 0))));
+}
+
+// A sender that lost its way (its first answer never came) starts over at once, not after the ten seconds
+void test_the_same_slot_is_begun_again() {
+  Rig r;
+  const Bytes code = seed("ensemble_kit");
+  r.ask(cmd::BEGIN, u14(9) + u21(code.size()) + u32(hashOf(code.data(), code.size())) + text("a"));
+  r.ask(cmd::DATA, u21(0) + pack(chunk(code, 0)));
+  give(r, 9, "a", code);
 }
 
 void test_a_failed_transfer_leaves_the_slot_as_it_was() {
@@ -373,6 +382,7 @@ int main() {
   RUN_TEST(test_what_it_takes_is_said);
   RUN_TEST(test_every_seed_instrument_is_sent_kept_and_read_back);
   RUN_TEST(test_a_lost_chunk_is_asked_for_again);
+  RUN_TEST(test_the_same_slot_is_begun_again);
   RUN_TEST(test_a_failed_transfer_leaves_the_slot_as_it_was);
   RUN_TEST(test_a_quiet_transfer_is_dropped);
   RUN_TEST(test_what_is_refused_before_a_byte_is_sent);

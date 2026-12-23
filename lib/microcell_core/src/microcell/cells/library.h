@@ -168,8 +168,10 @@ private:
 
   void begin(const uint8_t* p, size_t n, MidiOut& out) {
     // slot(u14) size(u21) hash(u32) name 00
-    if (receiving || player.busy()) return nak(out, cmd::BEGIN, R_STATE);
     if (n < 2 + 3 + 5 + 2) return nak(out, cmd::BEGIN, proto::NAK_RANGE);
+    // (the slot being received begun again: its sender lost its way, and starts over)
+    if ((receiving && rd14(p) != slotTo) || player.busy()) return nak(out, cmd::BEGIN, R_STATE);
+    drop();
     slotTo = rd14(p);
     if (!shelf.takes(slotTo)) return nak(out, cmd::BEGIN, shelf.fixed(slotTo) ? proto::NAK_READONLY : proto::NAK_RANGE);
     size = ota::rd21(p + 2);

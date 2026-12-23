@@ -161,8 +161,9 @@ inline void service(Wanted&& wanted, Find&& find) {
   for (int part = 0; part < PARTS; ++part) {
     Place& at = places[part];
     const uint16_t want = wanted(part);
-    if (want == at.slot && !at.renew) continue;
     const State s = at.state.load(std::memory_order_acquire);
+    // (its piece given up for another, and then wanted again after all: built again)
+    if (want == at.slot && !at.renew && s != State::Renewing && s != State::Waiting) continue;
     if (!want && (s == State::Empty || s == State::Ready || s == State::Waiting)) {
       at.slot = 0, at.renew = false, at.error.clear();
       detail::kept.slot[part] = 0;
@@ -216,7 +217,7 @@ inline bool note(int part, const mc::MidiMsg& m) {
 }
 // How a part's processor is handed its keys from now on (controls.h RunBy, ChangeAt)
 inline void follow(int part, uint8_t run, uint8_t change) {
-  if (on(part)) places[part].p->follow(run == RUN_LATEST, static_cast<mc::cells::Processor::Take>(change));
+  if (on(part)) places[part].p->follow(static_cast<mc::cells::Processor::Keys>(run), static_cast<mc::cells::Processor::Take>(change));
 }
 inline void letGo(int part) {
   if (on(part)) places[part].p->letGo();
