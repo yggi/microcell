@@ -30,6 +30,9 @@ inline mc::cells::library::FsShelf shelf(LittleFS, "/cells/instruments", SLOT_FI
 class Shelves : public mc::cells::library::Shelf {
 public:
   using Entry = mc::cells::library::Entry;
+  std::function<uint16_t(int)> playedBy;  // the slot a channel plays: its own, or one of the patterns
+  // A channel's slot is whichever it plays, so whoever writes its steps writes what is heard
+  uint16_t of(uint16_t s) const { return s > PROCESSOR_OF && s <= PROCESSOR_OF + 16 && playedBy ? playedBy(s - PROCESSOR_OF) : s; }
   // `moved`: how many programs further the slots start than when this was last kept (0 but once after an update)
   bool begin(uint8_t& moved) {
     static const char* const FIRST = "/cells/first";  // the first slot's program, as last kept; without the file it was 8
@@ -44,49 +47,61 @@ public:
   }
   uint16_t first() const override { return shelf.first(); }
   uint16_t last() const override { return shelf.last(); }
-  bool takes(uint16_t s) const override { return s <= last() ? s >= first() : s > PROCESSOR_OF && s <= PROCESSOR_OF + 16; }
+  bool takes(uint16_t s) const override { return s <= last() ? s >= first() : s > PROCESSOR_OF && s <= LAST; }
   bool fixed(uint16_t s) const override { return s < first() || own(s); }
   const Entry* find(uint16_t s) const override {
     if (s <= last()) return shelf.find(s);
     if (own(s)) return entryOf(s);
-    const auto it = waiting.find(s);
-    return it != waiting.end() ? &it->second.entry : files.find(s);
+    const uint16_t at = of(s);
+    const auto it = waiting.find(at);
+    const Entry* e = it != waiting.end() ? &it->second.entry : files.find(at);
+    if (!e || at == s) return e;
+    static Entry said[16];  // (under the number it was asked for by)
+    Entry& as = said[s - PROCESSOR_OF - 1];
+    return as = *e, as.slot = s, &as;
   }
   const Entry* from(uint16_t s) const override {
     if (s <= last()) return shelf.from(s);
-    for (; s <= PROCESSOR_OF + 16; ++s)
+    for (; s <= LAST; ++s)
       if (const Entry* e = s > PROCESSOR_OWN ? find(s) : nullptr) return e;
     return nullptr;
   }
   bool read(uint16_t s, std::vector<uint8_t>& code) override {
     if (s <= last()) return shelf.read(s, code);
     if (own(s)) return code.assign(instruments::EMPTY_SEQUENCER, instruments::EMPTY_SEQUENCER + sizeof(instruments::EMPTY_SEQUENCER)), true;
+    s = of(s);
     const auto it = waiting.find(s);
     return it != waiting.end() ? (code = it->second.code, true) : files.read(s, code);
   }
   bool write(uint16_t s, const std::string& name, const std::vector<uint8_t>& code) override {
     if (s <= last()) return shelf.write(s, name, code);
+    s = of(s);
     Waiting& w = waiting[s];
     w.code = code;
     w.entry = {s, static_cast<uint32_t>(code.size()), mc::cells::library::hashOf(code.data(), code.size()), name};
     return true;
   }
-  bool erase(uint16_t s) override { return s <= last() ? shelf.erase(s) : (waiting.erase(s), files.erase(s)); }
+  bool erase(uint16_t s) override {
+    if (s <= last()) return shelf.erase(s);
+    s = of(s), waiting.erase(s);
+    return files.erase(s);
+  }
   uint32_t freeBytes() override { return shelf.freeBytes(); }
   // One of those waiting written to the flash; nothing where none is. The log says one that can't be.
   void keep() {
     if (waiting.empty()) return;
     const auto it = waiting.begin();
-    if (!files.write(it->first, it->second.entry.name, it->second.code)) mc::logPrintf("library: channel %u's processor can't be kept, it is gone at the next start", it->first - PROCESSOR_OF);
+    if (!files.write(it->first, it->second.entry.name, it->second.code)) mc::logPrintf("library: %s %u can't be kept, it is gone at the next start", it->first > PATTERN_OF ? "pattern" : "the processor of channel", it->first - (it->first > PATTERN_OF ? PATTERN_OF : PROCESSOR_OF));
     else waiting.erase(it);
   }
 
 private:
+  static constexpr uint16_t LAST = PATTERN_OF + PATTERNS;
   struct Waiting {
     Entry entry;
     std::vector<uint8_t> code;
   };
-  mc::cells::library::FsShelf files{LittleFS, "/cells/processors", PROCESSOR_OF + 1, PROCESSOR_OF + 16, slots::freeBytes};
+  mc::cells::library::FsShelf files{LittleFS, "/cells/processors", PROCESSOR_OF + 1, LAST, slots::freeBytes};
   std::map<uint16_t, Waiting> waiting;
   static bool own(uint16_t s) { return s == PROCESSOR_EMPTY; }
   static const Entry* entryOf(uint16_t s) {
@@ -159,7 +174,7 @@ public:
   }
   bool busy() override { return measuring && measuring(); }
   void changed(uint16_t slot) override {
-    if (slot > PROGRAM_LAST) return processors::renew(slot);
+    if (slot > PROGRAM_LAST) return processors::renew(shelves.of(slot));
     if (shelf.find(slot)) loader::renew(slot);  // (one erased plays on until another is chosen)
   }
 };
@@ -187,8 +202,19 @@ inline std::string edit(int channel, Change&& change) {
   if (editor.read(code, *s) && (changed = change(*s))) next = editor.write(code, *s);
   mc::rt::memory::toPsram(false);
   if (!editor.error().empty()) return editor.error();
-  if (changed && next != code) shelves.write(slot, name, next), processors::renew(slot);
+  if (changed && next != code) shelves.write(slot, name, next), processors::renew(shelves.of(slot));
   return "";
+}
+
+// The pattern a button takes a channel to: the next that has something, round by the channel's own, and one with nothing
+// on it yet
+inline uint8_t nextPattern(uint8_t p) {
+  const auto has = [](int k) { return shelves.find(static_cast<uint16_t>(PATTERN_OF + k)) != nullptr; };
+  int fresh = 1;
+  while (fresh <= PATTERNS && has(fresh)) ++fresh;
+  for (int k = p + 1; k <= PATTERNS; ++k)
+    if (k == fresh || has(k)) return static_cast<uint8_t>(k);
+  return 0;
 }
 
 inline Player player;

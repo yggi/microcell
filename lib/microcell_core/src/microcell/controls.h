@@ -72,8 +72,10 @@ struct CellsDecl {
   uint16_t          first, last;   // the slots
   // Slots for processors, where a part of the stage names a control for one (0: none taken). The control's options after
   // Off, but the last, are the firmware's own, read at `processors` + 1 and on; the last plays what a host wrote for that
-  // part's channel, at `processorOf` + 1 to 16.
-  uint16_t          processors = 0, processorOf = 0;
+  // part's channel, at `processorOf` + 1 to 16. A device with a bank of patterns any channel may play has them at
+  // `patternOf` + 1 and on: a channel's slot is then the one it plays (0: none).
+  uint16_t          processors = 0, processorOf = 0, patternOf = 0;
+  uint8_t           patterns = 0;  // how many
 };
 
 // A device's inside as a stage (cell-universe's decision 196): where notes come from, its parts and what sets each, what
@@ -352,6 +354,10 @@ public:
       if (c.processorOf) {
         out += ",\"processors\":{\"own\":"; num(out, c.processors);
         out += ",\"channel\":"; num(out, c.processorOf);
+        if (c.patterns) {
+          out += ",\"pattern\":"; num(out, c.patternOf);
+          out += ",\"patterns\":"; num(out, c.patterns);
+        }
         out += '}';
       }
       out += '}';

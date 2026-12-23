@@ -42,9 +42,9 @@ void test_table_is_sound() {
 void test_the_manifest_says_what_it_takes() {
   std::string m;
   table.appendManifest(m);
-  char want[256];
-  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":4,\"voices\":16,\"bank\":1,\"first\":12,\"last\":127,\"processors\":{\"own\":%d,\"channel\":%d}}",
-                mc::cells::bytecode::VERSION, static_cast<unsigned>(mc::cells::bytecode::DICTIONARY_HASH), PROCESSOR_OWN, PROCESSOR_OF);
+  char want[320];
+  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":4,\"voices\":16,\"bank\":1,\"first\":12,\"last\":127,\"processors\":{\"own\":%d,\"channel\":%d,\"pattern\":%d,\"patterns\":%d}}",
+                mc::cells::bytecode::VERSION, static_cast<unsigned>(mc::cells::bytecode::DICTIONARY_HASH), PROCESSOR_OWN, PROCESSOR_OF, PATTERN_OF, PATTERNS);
   TEST_ASSERT_TRUE_MESSAGE(m.find(want) != std::string::npos, want);
   TEST_ASSERT_EQUAL_INT(SLOT_FIRST, instruments::COUNT);
 }
@@ -64,8 +64,9 @@ void test_the_stage_is_a_part_a_channel() {
     TEST_ASSERT_EQUAL_INT(N_PROCESSOR + ch - 1, before.nrpn);
     TEST_ASSERT_EQUAL_UINT8(PROCESSES, before.optionCount);
     TEST_ASSERT_EQUAL_FLOAT(PROCESS_OFF, before.def);
-    TEST_ASSERT_EQUAL_UINT8(2, p.processingCount);
-    const mc::Control &run = table.at(static_cast<uint16_t>(table.indexOf(p.processing[0]))), &transpose = table.at(static_cast<uint16_t>(table.indexOf(p.processing[1])));
+    TEST_ASSERT_EQUAL_UINT8(3, p.processingCount);
+    TEST_ASSERT_EQUAL_INT(N_PATTERN + ch - 1, table.at(static_cast<uint16_t>(table.indexOf(p.processing[0]))).nrpn);
+    const mc::Control &run = table.at(static_cast<uint16_t>(table.indexOf(p.processing[1]))), &transpose = table.at(static_cast<uint16_t>(table.indexOf(p.processing[2])));
     TEST_ASSERT_EQUAL_INT(N_RUN + ch - 1, run.nrpn);
     TEST_ASSERT_EQUAL_INT(N_TRANSPOSE + ch - 1, transpose.nrpn);
     TEST_ASSERT_EQUAL_FLOAT(RUN_TRIGGER, run.def);
@@ -150,6 +151,8 @@ void test_a_processor_goes_with_its_channel() {
   for (int part = 0; part < PARTS; ++part) TEST_ASSERT_EQUAL_UINT16(0, c.processorOf(part));  // (channel 3 plays channel 1's, as that plays)
   TEST_ASSERT_TRUE(c.set(3, 2));
   TEST_ASSERT_EQUAL_UINT16(PROCESSOR_OF + 3, c.processorOf(c.partOf(3)));  // (its own piece, whichever engine it has)
+  c.setPattern(3, 16);
+  TEST_ASSERT_EQUAL_UINT16(PATTERN_OF + 16, c.processorOf(c.partOf(3)));  // (one of the bank's in its place)
   TEST_ASSERT_TRUE(c.set(3, AS_CHANNEL_1));
   TEST_ASSERT_TRUE(c.set(5, 1));
   TEST_ASSERT_EQUAL_UINT16(0, c.processorOf(c.partOf(5)));

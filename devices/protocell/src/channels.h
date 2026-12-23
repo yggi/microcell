@@ -17,6 +17,7 @@ public:
     for (auto& p : parts) p = 0;
     for (auto& l : levels) l = 1;
     for (auto& p : processors) p = 0;
+    for (auto& p : patterns) p = 0;
     for (auto& r : runs) r = RUN_TRIGGER;
     for (auto& c : transposes) c = TRANSPOSE_BEAT;
     programs[0] = 0;
@@ -71,6 +72,11 @@ public:
     if (ch >= 1 && ch <= 16) processors[ch - 1] = v;
   }
   uint8_t processor(int ch) const { return ch < 1 || ch > 16 ? 0 : processors[ch - 1].load(); }
+  // Which of the bank's patterns it plays, 1 to PATTERNS; 0: its own
+  void setPattern(int ch, uint8_t v) {
+    if (ch >= 1 && ch <= 16) patterns[ch - 1] = v;
+  }
+  uint8_t pattern(int ch) const { return ch < 1 || ch > 16 ? 0 : patterns[ch - 1].load(); }
   // How it is handed the keys held (controls.h RunBy, ChangeAt)
   void setRun(int ch, uint8_t v) {
     if (ch >= 1 && ch <= 16) runs[ch - 1] = v;
@@ -81,10 +87,10 @@ public:
   }
   uint8_t transpose(int ch) const { return ch < 1 || ch > 16 ? 0 : transposes[ch - 1].load(); }
   // And what engine `part`'s do: its channel's, as a slot (controls.h processorSlot); 0: nothing
-  uint16_t processorOf(int part) const { return processorSlot(channelOf(part), processor(channelOf(part))); }
+  uint16_t processorOf(int part) const { return processorSlot(channelOf(part), processor(channelOf(part)), pattern(channelOf(part))); }
 
 private:
-  std::atomic<uint8_t> programs[16], parts[16], processors[16], runs[16], transposes[16];
+  std::atomic<uint8_t> programs[16], parts[16], processors[16], patterns[16], runs[16], transposes[16];
   std::atomic<float> levels[16];
 };
 
