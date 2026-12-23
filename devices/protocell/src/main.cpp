@@ -565,6 +565,20 @@ static void serviceButton(uint32_t nowMs, uint8_t gestures) {
 }
 
 // ============================================================================
+// The USB connection's losses, warned about on the console once it is back (its serial port goes with it) and counted
+// by `usb`; the library's watch logs each (usb_watch.h).
+// ============================================================================
+static void serviceUsb(uint32_t nowMs) {
+  static uint32_t told = 0;
+  for (const sensing::Pin& p : sensing::pins)
+    if (p.open) usbMidi.watch.touched(nowMs);
+  if (usbMidi.watch.returns == told) return;
+  told = usbMidi.watch.returns;
+  console.printf("warning: the USB connection was lost for %lu ms%s (%lu times since the start)", static_cast<unsigned long>(usbMidi.watch.awayMs),
+                 usbMidi.watch.byTouch ? " while the pins were touched" : "", static_cast<unsigned long>(usbMidi.watch.losses));
+}
+
+// ============================================================================
 // The console's commands
 // ============================================================================
 static uint32_t messagesLost() { 
@@ -895,6 +909,11 @@ static void addCommands() {
     ways::measure(console);  // (the loop lets go of the pins as it goes on)
   });
   console.add("scan", "on|off", "reads the free pins while a probe runs, for their cost", [](const mc::rt::Console::Args& a) { scanning = a.is(1, "on"); });
+  console.add("usb", "", "how often the USB connection was lost", [](const mc::rt::Console::Args&) {
+    const mc::UsbWatch& w = usbMidi.watch;
+    console.printf("usb: lost %lu times since the start, %lu of them while the pins were touched; the last for %lu ms (log)",
+                   static_cast<unsigned long>(w.losses), static_cast<unsigned long>(w.touchLosses), static_cast<unsigned long>(w.awayMs));
+  });
   console.add("log", "", "what the firmware logged since the start", [](const mc::rt::Console::Args&) {
     String s;
     mc::log.dumpTo(s);
@@ -1064,5 +1083,6 @@ void loop() {
   }
   serviceButton(now, button.update(now));
   serviceLed(now);
+  serviceUsb(now);
   delay(1);
 }

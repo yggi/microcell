@@ -13,6 +13,7 @@
 #include <microcell/rt/parts.h>
 #include <microcell/rt/probe.h>
 #include <microcell/rt/report.h>
+#include <microcell/usb_watch.h>
 
 using namespace mc::rt;
 
@@ -402,6 +403,25 @@ void test_report_prints_its_lines() {
   TEST_ASSERT_TRUE(saw("dev governor: ok"));
 }
 
+void test_usb_watch_counts_losses_and_whose_hands_were_on() {
+  mc::UsbWatch w;
+  const auto step = [&](bool up, uint32_t ms) { return static_cast<int>(w.step(up, ms)); };
+  TEST_ASSERT_EQUAL(mc::UsbWatch::NOTHING, step(false, 0));  // (no computer yet: nothing lost)
+  TEST_ASSERT_EQUAL(mc::UsbWatch::NOTHING, step(true, 300));
+  w.touched(900);
+  TEST_ASSERT_EQUAL(mc::UsbWatch::LOST, step(false, 1000));
+  TEST_ASSERT_TRUE(w.byTouch);
+  TEST_ASSERT_EQUAL(mc::UsbWatch::NOTHING, step(false, 2000));  // said once
+  TEST_ASSERT_EQUAL(mc::UsbWatch::BACK, step(true, 4000));
+  TEST_ASSERT_EQUAL_UINT32(3000, w.awayMs.load());
+  // hands long off: a loss of its own
+  TEST_ASSERT_EQUAL(mc::UsbWatch::LOST, step(false, 9000));
+  TEST_ASSERT_FALSE(w.byTouch);
+  TEST_ASSERT_EQUAL_UINT32(2, w.losses.load());
+  TEST_ASSERT_EQUAL_UINT32(1, w.touchLosses.load());
+  TEST_ASSERT_EQUAL_UINT32(1, w.returns.load());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_meter_sums_sections_and_blocks);
@@ -423,5 +443,6 @@ int main(int, char**) {
   RUN_TEST(test_parts_switch_by_name_and_baseline);
   RUN_TEST(test_probe_runs_a_plan_and_prints_a_table);
   RUN_TEST(test_report_prints_its_lines);
+  RUN_TEST(test_usb_watch_counts_losses_and_whose_hands_were_on);
   return UNITY_END();
 }

@@ -1,6 +1,8 @@
 #pragma once
 #include <Arduino.h>
+#include "log.h"
 #include "midi.h"
+#include "usb_watch.h"
 
 // Opt-in TinyUSB Device MIDI transport.
 // Guarded so USB-Host builds (ARDUINO_USB_MODE=1) and non-OTG chips (ESP32-C3) compile
@@ -19,6 +21,11 @@
   #endif
 #else
   #define MC_HAS_USB_DEVICE_MIDI 0
+#endif
+
+// A lost connection is counted and logged (usb_watch.h) unless a device's build says 0.
+#ifndef MC_USB_WATCH
+  #define MC_USB_WATCH 1
 #endif
 
 namespace mc {
@@ -82,9 +89,15 @@ public:
 #endif
   }
 
+  // The connection's losses since the start, for a device to show; stepped by poll()
+  UsbWatch watch;
+
   bool poll(MidiMsg& out) override {
 #if MC_HAS_USB_DEVICE_MIDI
     if (!ready) return false;
+#if MC_USB_WATCH
+    watchConnection();
+#endif
     uint8_t pkt[4] = {0, 0, 0, 0};
     while (tud_midi_packet_read(pkt)) {
       uint8_t cable = (pkt[0] >> 4) & 0x0F;
@@ -208,6 +221,18 @@ private:
   volatile uint32_t lastTxMs = 0;
   volatile bool seenRx = false;
   volatile bool seenTx = false;
+
+  void watchConnection() {
+    const bool mounted = tud_mounted();
+    switch (watch.step(mounted && !tud_suspended(), millis())) {
+      case UsbWatch::LOST:
+        // (a cable pulled looks like a computer asleep: the bus goes quiet)
+        logPrintf("warning: usb lost, %s%s", mounted ? "asleep or unplugged" : "the port was reset", watch.byTouch ? ", pins touched" : "");
+        break;
+      case UsbWatch::BACK: logPrintf("usb back after %lu ms", static_cast<unsigned long>(watch.awayMs)); break;
+      default: break;
+    }
+  }
 
   void writePacket(const uint8_t pkt[4]) {
     // a full FIFO with a host attached drains within a frame; without one, drop rather than block
