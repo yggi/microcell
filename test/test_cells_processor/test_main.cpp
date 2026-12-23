@@ -703,7 +703,7 @@ void test_steps_written_as_cells_encodes_them() {
     cells::steps::Sequence back;
     TEST_ASSERT_TRUE(e.read(got, back));
     TEST_ASSERT_EQUAL(n, back.size);
-    TEST_ASSERT_EQUAL_DOUBLE(4, back.rate);
+    TEST_ASSERT_EQUAL_FLOAT(4, back.rate);
     for (int i = 0; i < n; ++i) {
       TEST_ASSERT_EQUAL(s.steps[i].count, back.steps[i].count);
       TEST_ASSERT_EQUAL_INT8_ARRAY(s.steps[i].notes, back.steps[i].notes, cells::steps::NOTES_MOST);
