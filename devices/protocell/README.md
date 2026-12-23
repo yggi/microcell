@@ -130,6 +130,8 @@ For a host they are controls (`clock.bpm`, `.play`, `.source`, `.click`); the te
 **Its steps** come from a computer over the configuration port ([control-protocol.md](../../docs/control-protocol.md#cells)), as the piece of cells they are written in, each channel its own; any other processor of cells may be sent in its place. One sent while it plays is taken up on the beat: the notes laid already play on for the tenth of a second it takes to build.
 It is kept in the flash's `library` partition once nothing has sounded for two seconds, since a write is heard. If the device crashed with one in place, it starts with that channel's off and says so.
 
+`step 1` lists channel 1's steps, `step 1 5 0 4 7` puts a chord on its fifth, `step 1 5 off` makes that a rest, `step 1 long 8` cuts it to eight: changed on the device itself (`cells/steps.h`), heard as one sent is, and what a computer then reads back.
+
 `processor` alone says how long planning its notes takes and whether any came late.
 It is cells' piece, some 550 bytes with nothing on its steps, run by the library (`cells/processor.h`), which plays any processor of cells that makes notes with an end of their own; this firmware carries the one. Its cutoff, resonance and send steps (CC 74, 71, 91) aren't sent.
 
@@ -193,7 +195,7 @@ While a probe or the hardware test runs, the pins play nothing.
 | `led` | red, green, blue: yours |
 | `steady` | a minute of eight voices, the chord changed every half second: no late block, no underrun, no message late or lost, and as many blocks as 48 kHz makes |
 | `clock` | ten seconds of its own clock at 137 beats a minute, clicking under a chord: no tick missing, each told a block ahead of its frame at least |
-| `plan` | cells' step sequencer planned for eight seconds as it would play, the chord held changed eight times: four of them fit in one window of 43 ms at worst, the keys of one changed in it. It isn't heard; this says how it can be built in |
+| `plan` | cells' step sequencer planned for eight seconds as it would play, the chord held changed eight times: four of them fit in one window of 43 ms at worst, the keys of one changed in it. Then a step changed in a pattern of 32 full ones: written and built before the 250 ms of notes laid ahead run out. It isn't heard; this says how it can be built in |
 | `touch` | pins 7 to 13 at rest, then touched: their raw counts and how far they rise |
 
 ## Measuring

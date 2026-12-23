@@ -42,6 +42,7 @@ struct Token {
   uint32_t index = 0;   // Name: the names pool; Word/Key: the dictionary; PoolWord/Text: their pool; Number: the numbers pool where spelled; Spaces: the count; Char: the code point
   double value = 0;     // Number: its value
   uint64_t digits = 0;  // Number: a decimal's digits
+  uint32_t at = 0;      // its first byte's place in the bytecode
   uint8_t spelling = 0; // Number: 0 a whole number, 1..5 a decimal of that many fractional digits, 6 a double, 7 spelled in the pool
 };
 
@@ -71,6 +72,7 @@ struct Control {
   bool whole = false;   // a whole number: a count, an index, a turn
   bool log = false;     // a knob that multiplies as it turns
   double value = 0, lo = 0, hi = 0;
+  uint32_t highAt = 0, highEnd = 0;  // where its `hi` stands in the bytecode, for who writes it anew (steps.h)
   View unit;
   std::vector<View> choices;  // a choice's or a note's names
   View braid;                 // a braid's steps as written
@@ -130,7 +132,9 @@ class Bytecode {
       c.log = flags & 4;
       c.value = number();
       c.lo = number();
+      c.highAt = static_cast<uint32_t>(p_ - begin_);
       c.hi = number();
+      c.highEnd = static_cast<uint32_t>(p_ - begin_);
       c.unit = view();
       if (c.kind == Control::Choice || c.kind == Control::Note)
         for (uint64_t k = varint(); k > 0 && ok(); k--) c.choices.push_back(view());
@@ -305,6 +309,7 @@ class Bytecode {
     const uint8_t* at = p_;
     uint8_t b = byte();
     Token t;
+    t.at = static_cast<uint32_t>(at - begin_);
     t.op = b & 0x7f;
     t.spaced = b & 0x80;
     uint8_t op = t.op;

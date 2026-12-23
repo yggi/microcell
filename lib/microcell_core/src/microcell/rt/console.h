@@ -70,7 +70,7 @@ public:
 
   // A line of the device's answer: "<device> " then the text
   void printf(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
-    char out[192];
+    char out[320];
     const int n = std::snprintf(out, sizeof(out), "%s ", device_);
     va_list ap;
     va_start(ap, fmt);

@@ -788,6 +788,48 @@ static void addCommands() {
     for (int k = 1; k <= 16; ++k)
       if (k == ch || channels.processor(k)) console.printf("channel %d: run by %s, transposed: %s", k, RUN_BY[channels.run(k)], TRANSPOSE[channels.transpose(k)]);
   });
+  console.add("step", "1-16 [N off|NOTE... | long N]", "a channel's sequence, or step N of it set to notes in semitones over the key held", [](const mc::rt::Console::Args& a) {
+    long ch = 0, n = 0, note[mc::cells::steps::NOTES_MOST] = {};
+    const bool off = a.is(3, "off"), length = a.is(2, "long");
+    int notes = 0;
+    bool fine = a.num(1, ch) && ch >= 1 && ch <= 16;
+    if (a.count > 2) fine = fine && a.count > 3 && a.num(length ? 3 : 2, n) && n >= 1 && n <= mc::cells::steps::MOST;
+    if (a.count > 3 && !off && !length)
+      for (; fine && notes + 3 < a.count; ++notes) fine = notes < mc::cells::steps::NOTES_MOST && a.num(notes + 3, note[notes]) && note[notes] >= -48 && note[notes] <= 48;
+    if (!fine) return console.printf("step takes a channel from 1 to 16; then a step from 1 to 32 and off, or its notes from -48 to 48; or long and how many steps");
+    const uint32_t t0 = micros();
+    char said[mc::cells::steps::MOST + 1][28] = {};
+    bool none = false;
+    const std::string why = slots::edit(static_cast<int>(ch), [&](mc::cells::steps::Sequence& s) {
+      if (length) {
+        // (longer, it comes round again, as it is heard)
+        for (int k = s.size; k < n; ++k) s.steps[k] = s.steps[k % s.size];
+        s.size = static_cast<int>(n);
+      } else if (n > s.size) {
+        none = true;
+      } else if (n) {
+        mc::cells::steps::Step& x = s.steps[n - 1];
+        x.count = 0;
+        for (int k = 0; k < notes; ++k) x.add(static_cast<int>(note[k]));
+      }
+      for (int i = 0; i < s.size; ++i) {
+        int at = snprintf(said[i], sizeof(said[i]), "%d:", i + 1);
+        for (int k = 0; k < s.steps[i].count && at < static_cast<int>(sizeof(said[i])); ++k) at += snprintf(said[i] + at, sizeof(said[i]) - at, "%s%d", k ? "," : "", s.steps[i].notes[k]);
+        if (!s.steps[i].count) snprintf(said[i] + at, sizeof(said[i]) - at, "~");
+      }
+      return n > 0 && !none;
+    });
+    const uint32_t us = micros() - t0;
+    if (!why.empty()) return console.printf("channel %ld: %s", ch, why.c_str());
+    if (none) return console.printf("channel %ld's sequence has no step %ld", ch, n);
+    for (int i = 0; said[i][0]; i += 8) {
+      char line[8 * sizeof(said[0]) + 8] = "";
+      for (int k = 0; k < 8 && said[i + k][0]; ++k) strlcat(line, " ", sizeof(line)), strlcat(line, said[i + k], sizeof(line));
+      console.printf(" %s", line);
+    }
+    if (n) console.printf("written in %lu ms; `processor` says how long it took to build", static_cast<unsigned long>(us / 1000));
+    if (!channels.processor(static_cast<int>(ch))) console.printf("nothing plays it yet: processor %ld sequencer", ch);
+  });
   console.add("parts", "1-4 KEYS", "that many instruments at once, KEYS held on each (a probe's step)", [](const mc::rt::Console::Args& a) {
     long count = 0, keys = 0;
     if (!probe.running()) return console.printf("parts is a step of a probe: probe parts");

@@ -15,7 +15,7 @@ inline const char* word(Verdict v) { return v == Verdict::Pass ? "pass" : v == V
 
 struct Result {
   Verdict verdict = Verdict::Fail;
-  char detail[150] = "";
+  char detail[260] = "";
 };
 
 inline Result say(Verdict v, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -107,7 +107,10 @@ inline Result clock(const Clock& c, uint32_t rate, uint32_t block) {
 // A step sequencer of cells planned as it would play (planning.h): its windows as they pass (`worstUs`, the slowest) and
 // those where the keys held change (`keysUs`). In one window every part's is
 // planned, and one part's keys change: the others' new keys wait for the next.
+// Then a step changed as it plays: the piece written with 32 full steps (`writeUs`) and begun anew (`anewUs`), while the
+// notes laid ahead play on (`coverUs`).
 struct Plan {
+  uint32_t writeUs = 0, anewUs = 0, coverUs = 0;
   uint32_t windowUs = 0, windows = 0, worstUs = 0, worstAt = 0, keysUs = 0, beginUs = 0, notes = 0, bytes = 0;
   uint64_t sumUs = 0;
   char error[80] = "";
@@ -122,10 +125,12 @@ inline Result plan(const Plan& p, uint32_t parts) {
   if (p.error[0]) return say(Verdict::Fail, "%s", p.error);
   if (!p.windows || !p.notes) return say(Verdict::Fail, "nothing was planned");
   const uint32_t together = (parts - 1) * p.worstUs + (p.keysUs > p.worstUs ? p.keysUs : p.worstUs);
-  return say(together <= p.windowUs ? Verdict::Pass : Verdict::Fail,
-             "a window in %.1f ms, %.1f at worst (window %lu), new keys %.1f: %lu parts in %.1f of %.1f ms; begun in %.0f ms, %lu KB, %lu notes",
+  return say(together <= p.windowUs && p.writeUs + p.anewUs <= p.coverUs ? Verdict::Pass : Verdict::Fail,
+             "a window in %.1f ms, %.1f at worst (window %lu), new keys %.1f: %lu parts in %.1f of %.1f ms; begun in %.0f ms, %lu KB, %lu notes; "
+             "a step of 32 full ones changed in %.0f ms (written in %.0f) of %.0f",
              ms(p.sumUs / p.windows), ms(p.worstUs), static_cast<unsigned long>(p.worstAt), ms(p.keysUs), static_cast<unsigned long>(parts), ms(together),
-             ms(p.windowUs), ms(p.beginUs), static_cast<unsigned long>(p.bytes / 1024), static_cast<unsigned long>(p.notes));
+             ms(p.windowUs), ms(p.beginUs), static_cast<unsigned long>(p.bytes / 1024), static_cast<unsigned long>(p.notes), ms(p.writeUs + p.anewUs), ms(p.writeUs),
+             ms(p.coverUs));
 }
 
 // Readings in a row: how far they wander about their mean, as a share of it
