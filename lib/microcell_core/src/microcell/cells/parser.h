@@ -245,6 +245,7 @@ struct Cell {
   std::vector<SwingLevel> swing;
   // bend= on a meter (decision 080, 081): its level by note value, the table of its nodes' lengths and their depth
   bool hasBend = false, hasBendDepth = false;
+  bool readHead = false;  // read=: a tape's read head (its tape is its play=)
   std::string bendLevel;
   Ref bendTable;
   double bendDepth = 1;
@@ -1027,6 +1028,28 @@ class Parser {
       c.params.emplace_back("fm", Value{false, 0, r.name});
       return;
     }
+    if (key == "couple" || key == "excite") {
+      // a resonator's links (resonator.ts): the resonator it rings and is rung by, the mix whose sound drives it, by name
+      Ref r;
+      if (!ref(&r) || !r.slot.empty() || r.moved()) {
+        if (ok()) fail(key + "= takes a cell, " + key + "=&x");
+        return;
+      }
+      c.params.emplace_back(key, Value{false, 0, r.name});
+      return;
+    }
+    if (key == "write" || key == "read") {
+      // a tape (tape.md): what its write head records, by name; a read head plays it back, read= kept as cells keeps
+      // it, play= of a read head
+      Ref r;
+      if (!ref(&r) || !r.slot.empty() || r.moved()) {
+        if (ok()) fail(key + "= takes a cell, " + key + "=&tape");
+        return;
+      }
+      c.params.emplace_back(key == "read" ? "play" : "write", Value{false, 0, r.name});
+      if (key == "read") c.readHead = true;
+      return;
+    }
     if (key == "play") {
       // a gate (mix.md): the line its voices play, by name (its level=, licence= and accents= are parameters)
       Ref r;
@@ -1118,7 +1141,7 @@ class Parser {
       return;
     }
     if (among(key, {"base", "show", "label", "chance", "size", "about",
-                    "bend", "read", "write", "couple", "excite", "trigger", "velocity", "gate"})) {
+                    "bend", "trigger", "velocity", "gate"})) {
       fail(key + "= is not profile 1 yet");
       return;
     }

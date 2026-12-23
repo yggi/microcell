@@ -37,6 +37,8 @@
 #include "plan.h"
 #include "press.h"
 #include "render.h"
+#include "resonator.h"
+#include "tape.h"
 
 namespace mc::cells::live {
 
@@ -128,6 +130,8 @@ struct Cue {
   uint16_t levels = 0;  // a note's: the levels before it
   // A lasting note let go where a load takes over: its voice in `voice`, its pitch in `freq`, its time in `at`.
   bool isRelease = false;
+  // A sound tape's speeds (schedule.ts tapeSpeeds): its place in Score::tapes() in `voice`, each mark a time and a speed.
+  bool isSpeed = false;
 };
 
 // One writer, one reader, no lock: `N` slots, a power of two. The writer's index moves only on its core, the reader's
@@ -286,17 +290,25 @@ class Score {
         if (a.freq != b.freq) return a.freq < b.freq;
         return a.dur < b.dur;
       });
+      // (its marks, MARKS a cue: a held note's ramp is a mark every few ms)
+      auto mark = [&](Cue& m, double at, double value, bool ramp) {
+        if (m.marks == MARKS) pending_.push_back(m), m.marks = 0, m.ramps = 0;
+        m.body.mark[m.marks] = {at, value};
+        if (ramp) m.ramps = static_cast<uint16_t>(m.ramps | (1u << m.marks));
+        m.marks++;
+      };
+      // (the sound tapes' speeds over it, sampled a hair past its end, before its notes: schedule.ts windowAt)
+      {
+        std::vector<Cue> speeds(piece_->planner.tapes().size());
+        for (size_t k = 0; k < speeds.size(); k++) speeds[k].isSpeed = true, speeds[k].voice = static_cast<uint16_t>(k);
+        piece_->planner.tapeSpeeds(from, to + 1e-9, [&](size_t k, double at, double speed) { mark(speeds[k], at, speed, false); });
+        for (const Cue& sp : speeds)
+          if (sp.marks) pending_.push_back(sp);
+      }
       for (const plan::Note& n : notes) {
         if (n.off) continue;  // (a line switched off: laid, not played, as cells' player mutes it)
         Cue c;
         if (!cue(n, &c)) continue;
-        // (its marks, MARKS a cue: a held note's ramp is a mark every few ms)
-        auto mark = [&](Cue& m, double at, double value, bool ramp) {
-          if (m.marks == MARKS) pending_.push_back(m), m.marks = 0, m.ramps = 0;
-          m.body.mark[m.marks] = {at, value};
-          if (ramp) m.ramps = static_cast<uint16_t>(m.ramps | (1u << m.marks));
-          m.marks++;
-        };
         Cue bend;
         bend.isBend = true;
         for (const plan::Note::Bend& b : n.bends) mark(bend, b.at, b.cents, b.ramp);
@@ -322,6 +334,16 @@ class Score {
 
   // The voices the stage plays, in cue order.
   const std::vector<std::string>& voices() const { return voices_; }
+  // The piece's sound tapes, in the order of their speeds' cues (the stage plays them: Stage::begin).
+  const std::vector<TapeSpec>& tapes() const {
+    static const std::vector<TapeSpec> none;
+    return piece_ ? piece_->planner.tapes() : none;
+  }
+  // The piece's resonators (the stage plays them: Stage::begin).
+  const std::vector<BodySpec>& bodies() const {
+    static const std::vector<BodySpec> none;
+    return piece_ ? piece_->planner.bodies() : none;
+  }
   // The keys of the cues' moving parameters, fixed once begun.
   const std::vector<std::string>& keys() const { return keys_; }
   // Notes laid so far; notes dropped (a voice not played, more moving parameters than a cue holds).
@@ -518,8 +540,13 @@ class Stage {
   // moving parameters, read when a cue is pressed (the score's own, fixed once it has begun). False and `error()` where
   // a voice can't be rendered.
   // `stereo`: each voice renders both channels (render with `outR`), at about twice the work of the left alone.
-  bool begin(const std::vector<Cell>& cells, const std::vector<std::string>& names, const std::vector<std::string>* keys, double rate = 48000, bool stereo = false) {
+  // `tapes`: the score's sound tapes (Score::tapes()), played here; a piece with one and none given is refused.
+  // `bodies`: the score's resonators (Score::bodies()), played here; a piece with one and none given is refused.
+  bool begin(const std::vector<Cell>& cells, const std::vector<std::string>& names, const std::vector<std::string>* keys, double rate = 48000, bool stereo = false,
+             const std::vector<TapeSpec>* tapes = nullptr, const std::vector<BodySpec>* bodies = nullptr) {
     rate_ = rate;
+    tapes_.clear(), records_.clear(), returns_.clear();
+    resonators_.clear(), resOf_.clear(), resGains_.clear(), links_.clear(), drives_.clear(), resHeads_.clear();
     stereo_ = stereo;
     keys_ = keys;
     position_ = 0;
@@ -529,7 +556,25 @@ class Stage {
     laid_.clear(), owners_.clear(), bends_.clear(), bent_.clear(), pointed_.clear(), leveled_.clear(), lasting_.clear(), ids_ = 0;
     const double master = masterOf(cells);
     places_ = drawkey::noisePlaces(cells);
-    for (const std::string& name : names) {
+    // (a resonator's voice strikes it: no synth of its own)
+    resOf_.assign(names.size(), -1);
+    if (bodies)
+      for (const BodySpec& b : *bodies) {
+        resonators_.push_back(std::make_unique<render::Resonator>(b, rate));
+        resGains_.push_back({b.gains[0], b.gains[1]});
+        auto v = std::find(names.begin(), names.end(), b.name);
+        if (v != names.end()) resOf_[static_cast<size_t>(v - names.begin())] = static_cast<int>(resonators_.size() - 1);
+      }
+    else
+      for (const Cell& c : cells)
+        if (c.param("body") && !c.param("body")->isNumber && std::find(names.begin(), names.end(), c.name) != names.end())
+          return error_ = "&" + c.name + ": a resonator, and no bodies given to play it", false;
+    for (size_t j = 0; j < names.size(); j++) {
+      const std::string& name = names[j];
+      if (resOf_[j] >= 0) {
+        synths_.push_back(nullptr);
+        continue;
+      }
       Press press;
       press.places(&places_);
       press.planned(true);  // (its moving parameters come with each cue)
@@ -542,6 +587,66 @@ class Stage {
     }
     mixed_.assign(static_cast<size_t>(render::BLOCK), 0.f);
     mixedR_.assign(static_cast<size_t>(render::BLOCK), 0.f);
+    // the sound tapes: written by the voices that record onto them, read back to the card by their heads
+    if (!tapes)
+      for (const Cell& c : cells)
+        if (const Value* w = c.param("write"))
+          for (const Cell& m : cells)
+            if (m.name == w->text && !m.braid.empty() && m.braid[0].kind == Atom::Mix) return error_ = "&" + c.name + ": a sound tape, and no tapes given to play it", false;
+    records_.resize(names.size());
+    if (tapes) {
+      render::Noise pink;
+      for (const TapeSpec& t : *tapes)
+        if (t.hiss > 0) pink = render::noise(1, rate);
+      for (const TapeSpec& t : *tapes) {
+        tapes_.push_back(std::make_unique<render::SoundTape>(t, rate, render::BLOCK, pink));
+        const size_t k = tapes_.size() - 1;
+        for (const TapeSpec::Record& r : t.records) {
+          auto v = std::find(names.begin(), names.end(), r.voice);
+          if (v == names.end()) return error_ = "&" + r.voice + ": records onto &" + t.name + " and isn't played", false;
+          records_[static_cast<size_t>(v - names.begin())].push_back({k, r.gain});
+        }
+        for (const TapeSpec::Return& r : t.returns) {
+          size_t h = 0;
+          while (h < t.heads.size() && t.heads[h].name != r.head) h++;
+          if (h == t.heads.size()) return error_ = "&" + r.head + ": no head of &" + t.name, false;
+          returns_.push_back({k, h, {r.gains[0], r.gains[1]}});
+        }
+      }
+    }
+    // what drives each resonator (render.ts resonatorWiring): voices' sound, read heads, the resonators coupled to it
+    drives_.resize(names.size());
+    if (bodies)
+      for (size_t r = 0; r < bodies->size(); r++) {
+        const BodySpec& b = (*bodies)[r];
+        for (const BodySpec::Drive& d : b.drives) {
+          auto v = std::find(names.begin(), names.end(), d.voice);
+          if (v == names.end() || resOf_[static_cast<size_t>(v - names.begin())] >= 0) return error_ = "&" + d.voice + ": drives &" + b.name + " and isn't played", false;
+          drives_[static_cast<size_t>(v - names.begin())].push_back({r, d.gain});
+        }
+        for (const BodySpec::Head& h : b.heads) {
+          size_t t = 0;
+          while (t < tapes_.size() && tapes_[t]->name() != h.tape) t++;
+          if (t == tapes_.size()) return error_ = "&" + h.head + ": drives &" + b.name + " from a tape not played", false;
+          size_t k = 0;
+          while (k < tapes_[t]->heads.size() && tapes_[t]->heads[k].name != h.head) k++;
+          if (k == tapes_[t]->heads.size()) return error_ = "&" + h.head + ": no head of &" + h.tape, false;
+          resHeads_.push_back({t, k, r, h.gain * render::DRIVE});
+        }
+        for (const BodySpec::Couple& c : b.couples) {
+          size_t o = 0;
+          while (o < bodies->size() && (*bodies)[o].name != c.to) o++;
+          if (o == bodies->size()) return error_ = "&" + b.name + ": coupled to &" + c.to + ", no resonator", false;
+          links_.push_back({r, o, c.k});
+        }
+      }
+    // (what a resonator records onto its tapes: its sound to the card, at its gain in the mix written)
+    resRecords_.assign(resonators_.size(), {});
+    for (size_t j = 0; j < names.size(); j++)
+      if (resOf_[j] >= 0) resRecords_[static_cast<size_t>(resOf_[j])] = records_[j];
+    for (const auto& d : drives_)
+      if (!d.empty()) driven_.assign(resonators_.size() * static_cast<size_t>(render::BLOCK), 0.0);
+    master_ = master;
     return true;
   }
 
@@ -553,6 +658,11 @@ class Stage {
       if (c.isBend) bent_.push_back({m.at, m.value, ramp});
       else if (c.isPoint) pointed_.push_back({c.voice, {m.at, m.value, ramp}});
       else leveled_.push_back({m.at, m.value, ramp});
+    }
+    if (c.isSpeed) {
+      if (c.voice < tapes_.size())
+        for (uint8_t k = 0; k < c.marks; k++) tapes_[c.voice]->speed(c.body.mark[k].at, c.body.mark[k].value);
+      return;
     }
     if (c.isRelease) release(c);
     else if (!c.isBend && !c.isPoint && !c.isLevel) press(c);
@@ -566,6 +676,16 @@ class Stage {
     Lasting kept{c.voice, c.freq, 0, firstId, ids_};
     if (c.lasting) lasting_.push_back(kept);
     if (c.voice >= synths_.size()) return bent_.clear(), pointed_.clear(), leveled_.clear();
+    if (resOf_[c.voice] >= 0) {
+      // (a resonator's note strikes the exciter nearest its pitch, at its middle, whatever its level: render.ts)
+      bent_.clear(), pointed_.clear(), leveled_.clear();
+      const double frame = std::ceil(c.at * rate_ - render::NOTE_SLACK);
+      if (frame < static_cast<double>(position_)) return void(late_++);
+      pressed_++;
+      render::Resonator& r = *resonators_[static_cast<size_t>(resOf_[c.voice])];
+      r.strike(static_cast<long>(frame), r.nearest(c.freq), 0.5);
+      return;
+    }
     Pressed p;
     p.at = c.at;
     p.dur = c.dur;
@@ -614,7 +734,7 @@ class Stage {
   void release(const Cue& c) {
     auto it = std::find_if(lasting_.begin(), lasting_.end(), [&](const Lasting& l) { return l.voice == c.voice && std::fabs(1200 * std::log2(l.freq / c.freq)) < 1; });
     if (it == lasting_.end()) return;
-    if (it->key && c.voice < synths_.size()) synths_[c.voice]->release(it->key, c.at);
+    if (it->key && c.voice < synths_.size() && synths_[c.voice]) synths_[c.voice]->release(it->key, c.at);
     const long off = std::max(position_, static_cast<long>(std::ceil(c.at * rate_ - render::NOTE_SLACK)));
     std::vector<Laid> moved;
     for (auto l = laid_.begin(); l != laid_.end();)
@@ -648,18 +768,79 @@ class Stage {
       for (long f = 0; f < frames; f++) outR[f] = 0;
     for (long from = 0; from < frames;) {
       const long n = std::min<long>(frames - from, render::BLOCK);
-      for (auto& s : synths_) {
-        s->render(mixed_.data(), outR ? mixedR_.data() : nullptr, n);
+      if (!driven_.empty()) std::fill(driven_.begin(), driven_.end(), 0.0);
+      for (size_t j = 0; j < synths_.size(); j++) {
+        auto& s = synths_[j];
+        if (!s) continue;
+        if (!drives_[j].empty()) {
+          // (what it drives: a resonator hears its sound, both channels as one, as it leaves the voice; excite=)
+          double recL[render::BLOCK], recR[render::BLOCK];
+          for (long f = 0; f < n; f++) recL[f] = recR[f] = 0;
+          s->render(mixed_.data(), outR ? mixedR_.data() : nullptr, n, recL, recR);
+          for (long f = 0; f < n; f++) {
+            const double m = ((recL[f] + recR[f]) / 2) * render::DRIVE;
+            for (const auto& [r, g] : drives_[j]) driven_[r * static_cast<size_t>(render::BLOCK) + static_cast<size_t>(f)] += m * g;
+          }
+          for (const auto& [k, g] : records_[j])
+            for (long f = 0; f < n; f++) tapes_[k]->input[0][static_cast<size_t>(f)] += recL[f] * g, tapes_[k]->input[1][static_cast<size_t>(f)] += recR[f] * g;
+        } else if (records_[j].empty()) s->render(mixed_.data(), outR ? mixedR_.data() : nullptr, n);
+        else {
+          // (what it records onto its tapes, each at its gain in the mix written)
+          double recL[render::BLOCK], recR[render::BLOCK];
+          for (long f = 0; f < n; f++) recL[f] = recR[f] = 0;
+          s->render(mixed_.data(), outR ? mixedR_.data() : nullptr, n, recL, recR);
+          for (const auto& [k, g] : records_[j])
+            for (long f = 0; f < n; f++) tapes_[k]->input[0][static_cast<size_t>(f)] += recL[f] * g, tapes_[k]->input[1][static_cast<size_t>(f)] += recR[f] * g;
+        }
         for (long f = 0; f < n; f++) out[from + f] += mixed_[static_cast<size_t>(f)];
         if (outR)
           for (long f = 0; f < n; f++) outR[from + f] += mixedR_[static_cast<size_t>(f)];
       }
+      // the tapes and resonators a frame at a time (render.ts resonatorBlock): each head read, back to the card; each
+      // resonator driven, coupled, struck, into the card and the tapes it records onto; then each tape written
+      if (!tapes_.empty() || !resonators_.empty())
+        for (long f = 0; f < n; f++) {
+          const long frame = position_ + from + f;
+          for (auto& t : tapes_) t->read(frame);
+          for (const Back& r : returns_) {
+            const double* o = tapes_[r.tape]->heads[r.head].out;
+            const double m = ((o[0] + o[1]) / 2) * master_;
+            out[from + f] += static_cast<float>(m * r.gains[0]);
+            if (outR) outR[from + f] += static_cast<float>(m * r.gains[1]);
+          }
+          if (resonators_.empty()) {
+            for (auto& t : tapes_) t->write(frame, f);
+            continue;
+          }
+          ext_.assign(resonators_.size(), 0.0);
+          if (!driven_.empty())
+            for (size_t r = 0; r < resonators_.size(); r++) ext_[r] = driven_[r * static_cast<size_t>(render::BLOCK) + static_cast<size_t>(f)];
+          for (const ResHead& h : resHeads_) {
+            const double* o = tapes_[h.tape]->heads[h.head].out;
+            ext_[h.to] += ((o[0] + o[1]) / 2) * h.gain;
+          }
+          // (each feels the other's motion a coupling's delay ago, read before either moves this frame)
+          for (const Link& c : links_) {
+            const double a = resonators_[c.a]->coupled.read(), b = resonators_[c.b]->coupled.read();
+            ext_[c.b] += c.k * a;
+            ext_[c.a] += c.k * b;
+          }
+          for (size_t r = 0; r < resonators_.size(); r++) {
+            const double y = resonators_[r]->step(frame, ext_[r]);
+            const double l = y * resGains_[r][0] * render::VOICE_GAIN, rr = y * resGains_[r][1] * render::VOICE_GAIN;
+            for (const auto& [k, g] : resRecords_[r]) tapes_[k]->input[0][static_cast<size_t>(f)] += l * g, tapes_[k]->input[1][static_cast<size_t>(f)] += rr * g;
+            out[from + f] += static_cast<float>(l * master_);
+            if (outR) outR[from + f] += static_cast<float>(rr * master_);
+          }
+          for (auto& t : tapes_) t->write(frame, f);
+        }
       from += n;
     }
     position_ += frames;
     // (what a piece playing for hours lets go: once a second of audio)
     if (position_ / static_cast<long>(rate_) != (position_ - frames) / static_cast<long>(rate_))
-      for (auto& s : synths_) s->forget();
+      for (auto& s : synths_)
+        if (s) s->forget();
   }
 
   // Every key still held let go now (a note off each), as a host stops: `midi` as render's.
@@ -675,7 +856,8 @@ class Stage {
   size_t late() const { return late_; }
   size_t sounding() const {
     size_t n = 0;
-    for (const auto& s : synths_) n += s->sounding();
+    for (const auto& s : synths_)
+      if (s) n += s->sounding();
     return n;
   }
   const std::string& error() const { return error_; }
@@ -799,6 +981,31 @@ class Stage {
   long position_ = 0;
   size_t pressed_ = 0, late_ = 0;
   std::vector<std::unique_ptr<render::Synth>> synths_;
+  // the sound tapes: by each synth, the tapes it records onto and its gain there; each head back to the card
+  struct Back {
+    size_t tape, head;
+    double gains[2];
+  };
+  std::vector<std::unique_ptr<render::SoundTape>> tapes_;
+  // the resonators: each voice's (-1 for a synth's), their gains, what drives them over a block, and their links
+  std::vector<std::unique_ptr<render::Resonator>> resonators_;
+  std::vector<int> resOf_;
+  std::vector<std::array<double, 2>> resGains_;
+  std::vector<std::vector<std::pair<size_t, double>>> drives_, resRecords_;
+  std::vector<double> driven_, ext_;
+  struct Link {
+    size_t a, b;
+    double k;
+  };
+  std::vector<Link> links_;
+  struct ResHead {
+    size_t tape, head, to;
+    double gain;
+  };
+  std::vector<ResHead> resHeads_;
+  std::vector<std::vector<std::pair<size_t, double>>> records_;
+  std::vector<Back> returns_;
+  double master_ = 1;
   std::map<std::string, std::string> places_;
   std::vector<float> mixed_, mixedR_;
   bool stereo_ = false;

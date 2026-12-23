@@ -1179,8 +1179,12 @@ class Synth {
   MC_CELLS_HOT_CODE void render(float* out, long frames) { render(out, nullptr, frames); }
   // The next `frames` frames, the left channel to `out` and the right to `outR` (begun stereo; else `outR` is left
   // as it is).
-  MC_CELLS_HOT_CODE void render(float* out, float* outR, long frames) {
+  MC_CELLS_HOT_CODE void render(float* out, float* outR, long frames) { render(out, outR, frames, nullptr, nullptr); }
+  // The same, and what it records onto a tape (render.ts voiceBlock's records, both channels at the level each leaves
+  // the voice, before the card's master and its sends) added into `recL` and `recR`, `frames` long; null records none.
+  MC_CELLS_HOT_CODE void render(float* out, float* outR, long frames, double* recL, double* recR) {
     if (!stereo_) outR = nullptr;
+    recL_ = recL, recR_ = recR;
     const long end = position_ + frames;
     for (long f = 0; f < frames; f++) out[f] = 0;
     if (outR)
@@ -1836,7 +1840,7 @@ class Synth {
     // its notes' sum
     real dry[BLOCK], dryR[BLOCK];
     for (long f = from; f < to; f++) dry[f - blockStart] = dryR[f - blockStart] = 0;
-    const bool both = compressor_ != nullptr || outR;  // (the right channel only where it is heard, or for the compressor, which reads the louder)
+    const bool both = compressor_ != nullptr || outR || recL_;  // (the right channel only where it is heard, recorded, or for the compressor, which reads the louder)
     for (auto& n : notes_) {
       if (n.start >= to) break;
 #if MC_CELLS_FAST
@@ -1919,7 +1923,13 @@ class Synth {
         dry[i] *= static_cast<real>(g);
         dryR[i] *= static_cast<real>(g);
       }
-    // into the mix, and its sends
+    // into the mix, and its sends; what it records onto a tape
+    if (recL_)
+      for (long f = from; f < to; f++) {
+        const long i = f - blockStart;
+        recL_[f - position_] += static_cast<double>(dry[i]) * VOICE_GAIN;
+        recR_[f - position_] += static_cast<double>(dryR[i]) * VOICE_GAIN;
+      }
     for (long f = from; f < to; f++) {
       const long i = f - blockStart;
       const real l = dry[i] * static_cast<real>(VOICE_GAIN) * static_cast<real>(master_);
@@ -1950,6 +1960,7 @@ class Synth {
   double placedFor_[2] = {NAN, NAN}, placed_[2] = {1, 0};  // the gains last placed, and their place (left, right)
   Held held_{};
   bool holding_ = false, started_ = false;
+  double *recL_ = nullptr, *recR_ = nullptr;  // (what it records this render, render's)
   int keys_ = 0;
   long position_ = 0;
   float bendRatio_ = 1;

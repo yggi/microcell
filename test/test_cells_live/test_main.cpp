@@ -43,6 +43,17 @@ const std::vector<uint8_t> MIDI_AND_PAN = {
     0x89, 0x06, 0xbd, 0x8b, 0xbf, 0x8b, 0x29, 0x19, 0x8a, 0xbe, 0x8b, 0x3f, 0x07, 0x01, 0xc1, 0x56, 0xeb, 0x06, 0xbd, 0x8b, 0x3f,
     0x07};
 
+// &a step=1 0
+// &f body=fork loop=440 ring=2 board=none couple=&g coupling=.1 0
+// &g body=fork loop=440 ring=2 board=none 0
+// &c map=sample [&a * &f * .5, &g * .5]
+const std::vector<uint8_t> FORKS = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0xff, 0xfe, 0xad, 0xf3, 0x05, 0x04, 0x00, 0x04, 0x01, 0x61, 0x01, 0x66, 0x01, 0x67, 0x01, 0x63,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd, 0x55, 0xae, 0x2d, 0x01, 0xbe, 0x22, 0x33, 0xa1, 0xfc, 0x01, 0x5a, 0xa4, 0xb8, 0x03,
+    0x22, 0x34, 0xaf, 0x22, 0x36, 0xa1, 0xaa, 0x02, 0x22, 0x37, 0xbf, 0x22, 0x38, 0xa8, 0x01, 0x2d, 0x01, 0xbf, 0x22, 0x33, 0xa1,
+    0xfc, 0x01, 0x5a, 0xa4, 0xb8, 0x03, 0x22, 0x34, 0xaf, 0x22, 0x36, 0xa1, 0xaa, 0x02, 0x2d, 0x01, 0xc0, 0x56, 0xeb, 0x06, 0xbd,
+    0x8b, 0xbe, 0x8b, 0x28, 0x05, 0x8a, 0xbf, 0x8b, 0x28, 0x05, 0x07, 0x01};
+
 constexpr long SECONDS = 3, FRAMES = SECONDS * 48000, BLOCK = 64;
 
 struct Piece {
@@ -316,6 +327,59 @@ void test_keys_held_take_over_at_a_window() {
   TEST_ASSERT_EQUAL(0, stage.late());
 }
 
+// Two forks on one table (resonator.h): &f struck once a second, &g never, rung by &f through couple=; each at its level
+// to the card, panned as a mono sound is. A stage given no resonators refuses the piece; one played in blocks of 64
+// sounds as one played in blocks of 1000, frame for frame.
+void test_a_struck_resonator_rings_the_one_coupled_to_it() {
+  bytecode::Bytecode b;
+  Parser p;
+  TEST_ASSERT_TRUE(b.read(FORKS.data(), FORKS.size()) && p.parse(b));
+  live::Score score;
+  TEST_ASSERT_TRUE_MESSAGE(score.begin(p.cells), score.error().c_str());
+  TEST_ASSERT_EQUAL(2, score.bodies().size());
+  const BodySpec& f = score.bodies()[0];
+  const BodySpec& g = score.bodies()[1];
+  TEST_ASSERT_EQUAL_STRING("fork", f.body.c_str());
+  TEST_ASSERT_EQUAL(1, f.couples.size());
+  TEST_ASSERT_EQUAL_STRING("g", f.couples[0].to.c_str());
+  TEST_ASSERT_TRUE(std::fabs(f.couples[0].k - 0.1) < 1e-12);
+  TEST_ASSERT_TRUE(std::fabs(f.gains[0] - 0.5 * std::cos(3.14159265358979323846 / 4)) < 1e-12);
+  TEST_ASSERT_TRUE(std::fabs(g.gains[1] - f.gains[1]) < 1e-12);  // (the never struck one rings in its mix alone)
+  live::Stage none;
+  TEST_ASSERT_FALSE(none.begin(p.cells, score.voices(), &score.keys(), 48000, false, &score.tapes()));
+  auto play = [&](long block, std::vector<float>* out) {
+    live::Score sc;
+    live::Stage st;
+    TEST_ASSERT_TRUE(sc.begin(p.cells));
+    TEST_ASSERT_TRUE_MESSAGE(st.begin(p.cells, sc.voices(), &sc.keys(), 48000, false, &sc.tapes(), &sc.bodies()), st.error().c_str());
+    live::Cues q;
+    out->assign(FRAMES, 0.f);
+    for (long at = 0; at < FRAMES; at += block) {
+      sc.fill(q, st.position());
+      st.render(q, out->data() + at, std::min(block, FRAMES - at));
+    }
+  };
+  std::vector<float> a, c;
+  play(BLOCK, &a);
+  play(1000, &c);
+  double peak = 0;
+  for (long k = 0; k < FRAMES; k++) {
+    TEST_ASSERT_EQUAL_FLOAT(a[static_cast<size_t>(k)], c[static_cast<size_t>(k)]);
+    peak = std::max(peak, static_cast<double>(std::fabs(a[static_cast<size_t>(k)])));
+  }
+  TEST_ASSERT_TRUE(peak > 0.01);
+  // (&g alone, rung only by &f: it sounds)
+  render::Resonator rf(f, 48000), rg(g, 48000);
+  rf.strike(0, 0, 0.5);
+  double heard = 0;
+  for (long k = 0; k < 48000; k++) {
+    const double a2g = rf.coupled.read(), g2a = rg.coupled.read();
+    rf.step(k, 0.1 * g2a);
+    heard = std::max(heard, std::fabs(rg.step(k, 0.1 * a2g)));
+  }
+  TEST_ASSERT_TRUE(heard > 1e-4);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_the_queue_keeps_order_and_refuses_when_full);
@@ -326,5 +390,6 @@ int main() {
   RUN_TEST(test_its_midi_card_sends_notes_at_their_frames);
   RUN_TEST(test_stereo_keeps_the_left_and_adds_the_right);
   RUN_TEST(test_keys_held_take_over_at_a_window);
+  RUN_TEST(test_a_struck_resonator_rings_the_one_coupled_to_it);
   return UNITY_END();
 }

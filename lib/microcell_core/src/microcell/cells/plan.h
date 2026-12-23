@@ -33,6 +33,8 @@
 #include "laws.h"
 #include "parser.h"
 #include "swing.h"
+#include "bodyspec.h"
+#include "tapespec.h"
 #include "warp.h"
 
 namespace mc::cells::plan {
@@ -381,8 +383,8 @@ class Planner {
         // (a selector's restart=, read where it switches: a section's plan, a band's selector)
         if (k == "restart" && c.hasOver && !c.paramCell(k)) continue;
         // (a meter's motor, its body and spring, and what taps it as its load: its time warped, physics.ts; warpOf)
-        if ((k == "motor" || k == "mass" || k == "friction" || k == "wind" || k == "wow") && c.perBeat > 0 && motorized(c) && !c.paramCell(k)) continue;
-        if (k == "varispeed" && moverOf(c) == &c && !c.paramCell(k)) continue;
+        if ((k == "motor" || k == "mass" || k == "friction" || k == "wind" || k == "wow") && turns(c) && !c.paramCell(k)) continue;
+        if (k == "varispeed" && (moverOf(c) == &c || c.param("write")) && !c.paramCell(k)) continue;
         if ((k == "mass" || k == "friction") && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber && (loads(c) || (k == "mass" && belted(c)))) continue;
         // (a belt's spring, its damping and its grip: the cell's own clock follows its driver's through it, warpOf)
         if ((k == "belt" || k == "damping" || k == "slip") && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber && belted(c)) continue;
@@ -391,6 +393,8 @@ class Planner {
         if (k == "legato" && cells_[c.name]->hasLegato && !cells_[c.name]->paramCell(k)) continue;
         // (a voice's glide= as a number: its runs laid as one note each, laidNotes)
         if (k == "glide" && isVoice(c) && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber) continue;
+        // (a resonator's body=: its notes strike it, laid as a voice's; what sounds them is the Stage's, resonator.h)
+        if (k == "body" && isVoice(c) && !c.paramCell(k) && c.param(k) && !c.param(k)->isNumber) continue;
         if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": " + std::string(k) + "= is not laid by the planner yet");
       }
       // (a voice's parameter moved by lines: an envelope, or its points under each note; what MIDI sends of a voice isn't
@@ -413,9 +417,50 @@ class Planner {
     kit_.clear();
     for (const Cell& c : cells)
       if (c.hasStep && !c.hasOver && c.map.empty() && !isVoice(c) && !isMix(c)) numberVoices(c, kit_, 0);
+    // (sound tapes: a tape whose write= is a mix, its settings and heads, compiler/index.ts tapes)
+    tapes_.clear();
+    for (const Cell& c : cells) {
+      const Value* wv = c.param("write");
+      const Cell* src = wv ? find(wv->text) : nullptr;
+      if (!src || !isMix(*src)) continue;
+      auto num = [](const Cell& x, const char* k, double d) {
+        const Value* v = x.param(k);
+        return v && v->isNumber ? v->number : d;
+      };
+      TapeSpec tp;
+      tp.name = c.name;
+      tp.length = num(c, "length", 0);
+      tp.erase = std::min(1.0, std::max(0.0, num(c, "erase", 1)));
+      tp.tone = num(c, "tone", 7000), tp.drive = num(c, "drive", 0.15), tp.hiss = num(c, "hiss", 0);
+      tp.print = num(c, "print", 0), tp.printgap = num(c, "printgap", 0.6), tp.dropout = num(c, "dropout", 0);
+      for (const Cell& h : cells) {
+        const Value* pv = h.param("play");
+        if (!pv || pv->text != c.name) continue;
+        tp.heads.push_back({h.name, num(h, "at", 0), num(h, "wander", 0), num(h, "wanderhz", 0.2)});
+      }
+      // (what records onto it: the voices the mix written plays, each at its gain there, render.ts resonatorWiring)
+      for (const Expr& e : src->braid[0].terms) {
+        std::vector<Term> got;
+        expand(e, Term{}, "", 0, got);
+        if (!ok()) return false;
+        for (const Term& t : got) {
+          if (!t.voice || shaped(t) || t.sound) return fail("&" + src->name + ": a tape that writes a mix of heads, or through an instrument's filters or sends, is not played yet");
+          tp.records.push_back({t.voice->name, t.gain});
+        }
+      }
+      tapes_.push_back(tp);
+    }
+    bodyLevels_.clear();
     for (const Cell& c : cells)
       if (isOutputCell(c)) output(c);
     if (!ok()) return false;
+    if (!resonators(cells)) return false;
+    for (const TapeSpec& tp : tapes_)
+      for (const TapeSpec::Record& r : tp.records) {
+        const std::vector<std::string> heard = heardVoices();
+        if (std::find(heard.begin(), heard.end(), r.voice) == heard.end())
+          return fail("&" + r.voice + ": a voice that records onto a tape and isn't heard is not played yet");
+      }
     if (!readable(nullptr)) return false;
     // (a pan= on a line that no output plays as its line, or plays as its own voice: not laid yet)
     for (const Cell& c : cells) {
@@ -429,7 +474,7 @@ class Planner {
     if (tracks_.empty()) {
       // a voice and nothing playing it: it sounds, held (a drone)
       for (const Cell& c : cells)
-        if (isVoice(c) && !c.hasEnv) drones_.push_back(&c);
+        if (isVoice(c) && !c.hasEnv && !isBody(c)) drones_.push_back(&c);
     }
     return ok();
   }
@@ -491,6 +536,32 @@ class Planner {
       for (const auto& [k, name] : kit) add(name);
     }
     return out;
+  }
+
+  // The sound tapes of the piece (write= a mix): their settings, heads, what records onto them and their returns.
+  const std::vector<TapeSpec>& tapes() const { return tapes_; }
+  // The resonators of the piece (body=): their bodies, exciters, levels to the card and what drives them.
+  const std::vector<BodySpec>& bodies() const { return bodies_; }
+
+  // Each moving tape's speed from `from` to `to` (schedule.ts tapeSpeeds): `out(tape, at, speed)` at every multiple of
+  // 0.05 s from the one at or before `from` to the one at or after `to`. A tape that runs steadily, on real time with
+  // no dropouts or wandering heads, gives none.
+  template <typename Out>
+  void tapeSpeeds(double from, double to, Out&& out) const {
+    for (size_t i = 0; i < tapes_.size(); i++) {
+      const TapeSpec& tp = tapes_[i];
+      const Cell* tape = find(tp.name);
+      if (!tape) continue;
+      bool wanders = false;
+      for (const auto& h : tp.heads) wanders = wanders || h.wander > 0;
+      TapeMotion m;
+      if (!motionOf(*tape, &m)) continue;
+      if (!m.moving && !tp.dropout && !wanders) continue;
+      for (long k = static_cast<long>(std::floor(from / 0.05 + 1e-6)); k <= static_cast<long>(std::ceil(to / 0.05 - 1e-6)); k++) {
+        const double x = static_cast<double>(k) * 0.05;
+        out(i, x, m.speed(x));
+      }
+    }
   }
 
   // How long the piece's line of notes takes to come round, in seconds: the longest of those on a steady clock of their
@@ -605,6 +676,8 @@ class Planner {
     const Cell* lock = nullptr;  // the mix whose snap= moves its pitch onto that mix's table (#1246)
     const Cell* env = nullptr;  // an envelope in its product (map=adsr), shaping its notes in place of its voice's
     std::vector<const Cell*> path;  // the mixes it is found in, the outermost first
+    const Cell* head = nullptr;  // a tape's read head it plays off (its line the tape's write=)
+    bool sound = false;          // (that head's tape one of sound: what it reads returns to the card, tapes())
   };
   // A held term of a pitch sum under the line that starts the notes: its sign.
   using Mod = std::pair<const Cell*, int>;
@@ -628,6 +701,7 @@ class Planner {
     const Cell* gate = nullptr;  // (Term::gate)
     const Cell* env = nullptr;  // (Term::env)
     std::vector<const Cell*> path;  // (Term::path)
+    const Cell* head = nullptr;  // (Term::head: its notes played off a tape, tapeNotes)
     // a stream (decision 085, #792): its line a fill of a built-in plugin-fragment with a lap, its notes what the law's
     // code writes lap by lap, read by the language (realize.ts streamOf, lawLap)
     const laws::Law* law = nullptr;
@@ -904,8 +978,13 @@ class Planner {
           if (mentions(e, c.name)) return false;
       // (a card's step that is the mix plays it: no output of its own)
       if (o->map == "sample" || o->map == "midi")
-        for (const Atom& a : o->braid)
+        for (const Atom& a : o->braid) {
           if (a.kind == Atom::Cellref && a.ref.name == c.name) return false;
+          // (or a step of terms that names it, `[&i, &k * .5] [&i, &l * .5]`)
+          if (a.kind == Atom::Mix)
+            for (const Expr& e : a.terms)
+              if (mentions(e, c.name)) return false;
+        }
     }
     return true;
   }
@@ -914,6 +993,101 @@ class Planner {
     for (const Expr& x : e.items)
       if (mentions(x, n)) return true;
     return false;
+  }
+
+  // Does a term go through a mix that shapes its sound: an instrument's filters, grit, compressor or sends.
+  static bool shaped(const Term& t) {
+    for (const Cell* m : t.path)
+      for (const char* k : {"lpf", "hpf", "bpf", "ftype", "crush", "distort", "compressor", "room", "delay"})
+        if (m->param(k) || m->paramCell(k)) return true;
+    return false;
+  }
+
+  // A resonator: a voice whose body= is one of the bodies (resonator.ts isBody).
+  static bool isBody(const Cell& c) {
+    const Value* b = c.param("body");
+    if (!b || b->isNumber) return false;
+    for (const char* x : {"fork", "bell", "bar", "plate", "box", "tine", "pipe", "wire", "spring"})
+      if (b->text == x) return true;
+    return false;
+  }
+
+  // The piece's resonators (render.ts resonatorWiring, display.ts exciters): each body cell's settings and exciters,
+  // its level panned, the resonators it is coupled to, and the voices and read heads its excite= mix drives it by.
+  bool resonators(const std::vector<Cell>& cells) {
+    bodies_.clear();
+    auto num = [](const Cell& x, const char* k, double d) {
+      const Value* v = x.param(k);
+      return v && v->isNumber ? v->number : d;
+    };
+    const std::vector<std::string> heard = heardVoices();
+    for (const Cell& c : cells) {
+      if (!isBody(c)) continue;
+      if (!isVoice(c)) return fail("&" + c.name + ": a resonator that isn't a voice is not played yet");
+      for (const char* k : {"lpf", "hpf", "bpf", "ftype", "crush", "distort", "compressor", "room", "delay", "fm", "s", "env"})
+        if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": a resonator's " + k + "= is not played yet");
+      for (const char* k : {"ring", "hard", "coupling", "board", "body", "pan", "gain"})
+        if (c.paramCell(k)) return fail("&" + c.name + ": a resonator's " + k + "= moved is not played yet");
+      BodySpec b;
+      b.name = c.name;
+      b.body = c.param("body")->text;
+      if (const Value* bd = c.param("board"); bd && !bd->isNumber) b.board = bd->text;
+      b.freq = baseFreq(c);
+      b.ring = num(c, "ring", 4), b.hard = num(c, "hard", 0.5), b.coupling = num(c, "coupling", 0.08);
+      // (its exciters: its braid's values as shifts; a cell it names brings its own settings)
+      for (const Atom& a : c.braid) {
+        if (a.kind == Atom::Note) b.exciters.push_back({a.value + a.alter, "", -1, -1});
+        else if (a.kind == Atom::Chord)
+          for (size_t j = 0; j < a.notes.size(); j++) b.exciters.push_back({a.notes[j] + (j < a.alters.size() ? a.alters[j] : 0), "", -1, -1});
+        else if (a.kind == Atom::Cellref && !a.moved()) {
+          const Cell* r = find(a.ref.name);
+          if (!r) return fail("&" + a.ref.name + " is no cell of this piece");
+          const Value* rb = r->param("body");
+          for (const Atom& u : r->braid)
+            if (u.kind == Atom::Note) b.exciters.push_back({u.value + u.alter, rb && !rb->isNumber ? rb->text : "", num(*r, "ring", -1), num(*r, "hard", -1)});
+        } else if (a.kind != Atom::Rest)
+          return fail("&" + c.name + ": a resonator's braid of this kind is not played yet");
+      }
+      if (b.exciters.empty())
+        for (int i = 0; i < 12; i++) b.exciters.push_back({static_cast<double>(i), "", -1, -1});
+      // (its gains: its level's mean, panned by its balance, as a mono sound is: render.ts panned)
+      const auto lv = bodyLevels_.count(c.name) ? bodyLevels_[c.name] : std::array<double, 2>{0, 0};
+      const double pan = lv[0] + lv[1] > 0 ? std::min(1.0, std::max(-1.0, (lv[1] - lv[0]) / (lv[0] + lv[1]))) : 0;
+      const double x = ((pan + 1) / 2) * (3.14159265358979323846 / 2);
+      b.gains[0] = ((lv[0] + lv[1]) / 2) * std::cos(x);
+      b.gains[1] = ((lv[0] + lv[1]) / 2) * std::sin(x);
+      if (const Value* cv = c.param("couple")) {
+        const Cell* to = find(cv->text);
+        if (!to || !isBody(*to)) return fail("&" + c.name + ": couple= a cell that isn't a resonator is not played yet");
+        if (to->off || c.off) continue;
+        const Value* k = c.param("coupling");
+        b.couples.push_back({to->name, k && k->isNumber ? std::min(0.2, std::max(0.0, k->number)) : 0.02});
+      }
+      if (const Value* ev = c.param("excite")) {
+        const Cell* m = find(ev->text);
+        if (!m || !isMix(*m)) return fail("&" + c.name + ": excite= a cell that isn't a mix is not played yet");
+        for (const Expr& e : m->braid[0].terms) {
+          std::vector<Term> got;
+          expand(e, Term{}, "", 0, got);
+          if (!ok()) return false;
+          for (const Term& t : got) {
+            if (t.sound && t.head) {
+              const Value* pv = t.head->param("play");
+              if (!pv) return fail("&" + t.head->name + ": a read head of no tape");
+              b.heads.push_back({pv->text, t.head->name, t.gain});
+              continue;
+            }
+            if (!t.voice || shaped(t) || t.sound) return fail("&" + m->name + ": a resonator excited by a mix of this kind is not played yet");
+            if (isBody(*t.voice) || t.voice == &c) continue;
+            if (std::find(heard.begin(), heard.end(), t.voice->name) == heard.end())
+              return fail("&" + t.voice->name + ": a voice that drives a resonator and isn't heard is not played yet");
+            b.drives.push_back({t.voice->name, t.gain});
+          }
+        }
+      }
+      bodies_.push_back(std::move(b));
+    }
+    return true;
   }
 
   static double baseFreq(const Cell& v) { return v.hasStep && v.step.whole && v.step.kind == mc::cells::Step::Rate ? v.step.perSecond : DEFAULT_FREQ; }
@@ -963,6 +1137,44 @@ class Planner {
     for (size_t k = 0; k < terms.size(); k++) {
       Term& t = terms[k];
       const int side = sides ? channels[k] : 0;
+      if (t.sound) {
+        // a sound tape's read head in a mix (outputs.ts returns): what it reads back to the card at these gains
+        if (t.voice || t.line || !t.pitches.empty() || !t.levels.empty() || t.env || t.gate || t.lock || o.map != "sample")
+          return void(fail("&" + t.head->name + ": a sound tape's read head in a product, or on a card of no sound, is not played yet"));
+        const Value* pv = t.head->param("play");
+        TapeSpec* tp = nullptr;
+        for (TapeSpec& x : tapes_)
+          if (pv && x.name == pv->text) tp = &x;
+        if (!tp) return void(fail("&" + t.head->name + ": its tape is not read"));
+        TapeSpec::Return r;
+        r.head = t.head->name;
+        r.gains[0] = side == 2 ? 0 : t.gain;
+        r.gains[1] = side == 1 ? 0 : t.gain;
+        tp->returns.push_back(r);
+        continue;
+      }
+      if (t.voice && isBody(*t.voice)) {
+        // a resonator: its level to the card, each output that strikes it and each mix it rings in alone (render.ts
+        // resonatorWiring); its notes strike it, whatever their level
+        // (through mixes that shape nothing: an instrument's filters, grit and sends on it are not played yet)
+        if (shaped(t)) return void(fail("&" + t.voice->name + ": a resonator through an instrument's filters or sends is not played yet"));
+        if (!t.pitches.empty() || !t.levels.empty() || t.env || t.gate || t.lock || t.offset != 0 || o.map != "sample")
+          return void(fail("&" + t.voice->name + ": a resonator moved, or on a card of no sound, is not played yet"));
+        if (t.line && t.line != t.voice && (t.line->param("pan") || t.line->paramCell("pan"))) return void(fail("&" + t.line->name + ": pan= on a resonator's line is not played yet"));
+        if (!switchedOff(o, t)) {
+          const Value* vg = t.voice->param("gain");
+          const double g = t.gain * (vg && vg->isNumber ? vg->number : 1);
+          double l = side == 2 ? 0 : g, r = side == 1 ? 0 : g;
+          if (const Value* pan = t.voice->param("pan"); pan && pan->isNumber) {
+            const double x = std::min(1.0, std::max(0.0, pan->number));
+            l *= std::min(1.0, 2 * (1 - x));
+            r *= std::min(1.0, 2 * x);
+          }
+          auto& lv = bodyLevels_[t.voice->name];
+          lv[0] += l, lv[1] += r;
+        }
+        if (!t.line) continue;
+      }
       if (!t.line && t.voice) {
         // (a volume that steps starts the notes where nothing pitched does, outputs.ts: each of its steps a note at the
         // voice's own pitch, its value the note's level)
@@ -985,7 +1197,7 @@ class Planner {
       // (a line of voices: its voices numbered as the mix meets them, over the whole output)
       Track* tr = nullptr;
       for (Track& x : tracks_)
-        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset && x.ampLed == t.ampLed && x.gate == t.gate && x.lock == t.lock && x.env == t.env && x.path == t.path) tr = &x;
+        if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset && x.ampLed == t.ampLed && x.gate == t.gate && x.lock == t.lock && x.env == t.env && x.path == t.path && x.head == t.head) tr = &x;
       if (!tr) {
         tracks_.push_back({});
         tr = &tracks_.back();
@@ -999,6 +1211,7 @@ class Planner {
         tr->lock = t.lock;
         tr->env = t.env;
         tr->path = t.path;
+        tr->head = t.head;
         if (t.line->hasFill)
           if (const laws::Law* L = laws::byFragment(t.line->fill.fragment))
             if (const laws::Fill* f = L->fillOf(t.line->fill.name); f && f->lap > 0 && !f->mark) tr->law = L;
@@ -1145,7 +1358,21 @@ class Planner {
           next.push_back(p);
           continue;
         }
-        if (c->param("play") && !c->blank) {
+        if (c->readHead) {
+          // a tape's read head (outputs.ts tapeOf): what its write head records, its line a pitch term here, its notes
+          // played off the tape (tapeNotes); a tape of sound returns to the card, not laid yet
+          const Value* pv = c->param("play");
+          const Cell* tape = pv ? find(pv->text) : nullptr;
+          const Value* wv = tape ? tape->param("write") : nullptr;
+          const Cell* src = wv ? find(wv->text) : nullptr;
+          if (!src) return void(fail("&" + c->name + ": a read head of no tape that writes"));
+          if (isVoice(*src)) return void(fail("&" + c->name + ": a tape that writes a voice alone is not played yet"));
+          if (p.head) return void(fail("two read heads in one product, &" + p.head->name + " * &" + c->name));
+          p.head = c;
+          if (isMix(*src)) p.sound = true;
+          else p.pitches.push_back({src, 1});
+          next.push_back(p);
+        } else if (c->param("play") && !c->blank) {
           // a gate (declare.ts gates): its receivers played with each note of its part, at its level
           if (!gate(*c, p, next)) return;
         } else if (isVoice(*c)) {
@@ -1462,6 +1689,11 @@ class Planner {
     const Value* m = c.param("motor");
     return m && m->isNumber;
   }
+  // A clock of its own that a motor turns: a meter's, or a rate's (a cell driven by another runs on its root's clock,
+  // compiler/clocks.ts timeOf, so a motor there turns nothing).
+  bool turns(const Cell& c) const {
+    return motorized(c) && c.hasStep && !c.step.whole && (c.step.kind == mc::cells::Step::Rate || (c.perBeat > 0 && c.step.kind != mc::cells::Step::Tap));
+  }
   // A cell that taps a meter with a motor, or is driven by it, directly: its mass= and friction= are the motor's load.
   const Cell* driverOf(const Cell& c) const {
     if (!c.hasStep) return nullptr;
@@ -1472,7 +1704,7 @@ class Planner {
   // The cell whose physics a cell's clock turns by: a meter with a motor it taps or is driven through, or a belt.
   const Cell* moverOf(const Cell& c, int depth = 0) const {
     if (depth > 8 || !c.hasStep) return nullptr;
-    if (belted(c) || (c.perBeat > 0 && c.step.kind != mc::cells::Step::Tap && motorized(c))) return &c;
+    if (belted(c) || turns(c)) return &c;
     if (c.perBeat > 0 && c.step.kind != mc::cells::Step::Tap && c.step.kind != mc::cells::Step::Driven) return nullptr;
     const Cell* d = driverOf(c);
     return d && d != &c ? moverOf(*d, depth + 1) : nullptr;
@@ -1490,7 +1722,7 @@ class Planner {
   }
   bool loads(const Cell& c) const {
     const Cell* d = driverOf(c);
-    return d && d != &c && d->perBeat > 0 && motorized(*d);
+    return d && d != &c && turns(*d);
   }
   // The physics a cell's clock turns by (physics.ts warpOf, clocking.ts base), worked out once a piece: a meter's motor
   // (and what taps it, or is driven by it, through it), a belt's spring; null where it turns ideally.
@@ -2685,6 +2917,8 @@ class Planner {
     *turn = 0;
     if (!t.hasStep) return true;
     const mc::cells::Step& st = t.step;
+    // (what loops oscillates, it doesn't turn: a voice's, a wave's, a hold's or a ramp's loop=, resolve.ts loops)
+    if (st.whole && (t.hold || t.map == "lin" || t.map == "sample" || isVoice(t) || isWave(t) || t.param("body"))) return true;
     if (st.restart && st.restartBars) return *why = "&" + t.name + ": a turning grid restarted on a tap is not read yet", false;
     const Clock* ck = clockOf(t);
     if (!ck) return *why = "&" + t.name + ": a turning grid's clock is not read yet", false;
@@ -2938,6 +3172,7 @@ class Planner {
   // A track's notes in [from, to): as its line lays them, then, under `lead`, each chord led from the one before.
   void notes(const Track& t, double from, double to, std::vector<Note>& out) const {
     const size_t first = out.size();
+    if (t.head) return tapeNotes(t, from, to, out);
     if (t.law) return streamNotes(t, from, to, out);
     laidNotes(t, from, to, out);
     if (!t.line || !t.line->lead || out.size() == first) return;
@@ -3165,7 +3400,7 @@ class Planner {
     const double sps = L.stepSeconds;
     const double s0 = std::ceil(from / sps - 1e-9) + off, s1 = std::ceil(to / sps - 1e-9) + off;
     if (!t.voice) return void(unlaid("&" + t.line->name + ": a stream with no voice of its own is not laid yet"));
-    if (t.sided || !t.mods.empty() || t.offset != 0 || t.lock || t.gate ||
+    if (!t.mods.empty() || t.offset != 0 || t.lock || t.gate ||
         std::any_of(t.path.begin(), t.path.end(), [](const Cell* m) { return !m->params.empty() || !m->paramCells.empty() || !m->paramClocks.empty(); }))
       return void(unlaid("&" + t.line->name + ": a stream played this way is not laid yet"));
     const double base = baseFreq(*t.voice);
@@ -3182,11 +3417,98 @@ class Planner {
         x.dur = n.dur * sps;
         x.voice = t.voice->name;
         x.freq = base * n.ratio;
-        x.gains[0] = t.gain * n.gains[0] * k;
-        x.gains[1] = t.gain * n.gains[1] * k;
+        // (on a card of two steps, each side its own: outs.ts)
+        x.gains[0] = (t.sided ? t.sides[0] : t.gain) * n.gains[0] * k;
+        x.gains[1] = (t.sided ? t.sides[1] : t.gain) * n.gains[1] * k;
         x.level = n.level;
         x.midi = t.midi;
         out.push_back(x);
+      }
+    }
+  }
+
+  // How a tape moves (clocking.ts tapeMotion): how far it has moved at x, in tape-seconds, when it has moved u, and how
+  // fast it runs at x; with its clock (a meter, a belt: physics and all), or real time where it has none.
+  struct TapeMotion {
+    const Motion* w = nullptr;
+    double per = 1;
+    bool moving = false;
+    double pos(double x) const {
+      x = std::max(0.0, x);
+      return moving ? ((w ? w->nominal(x) : x) * per) / per : x;
+    }
+    double real(double u) const {
+      if (u <= 0) return 0.0;
+      if (!moving) return u;
+      const double ideal = (u * per) / per;
+      return w ? w->real(ideal) : ideal;
+    }
+    double speed(double x) const {
+      const double a = std::max(0.0, x - 0.01);
+      return std::max(1e-3, (pos(x + 0.01) - pos(a)) / (x + 0.01 - a));
+    }
+  };
+  bool motionOf(const Cell& tape, TapeMotion* m) const {
+    m->w = warpOf(tape);
+    m->moving = tape.hasStep;
+    if (!tape.hasStep) return true;
+    const auto& [good, k] = laidClock(tape, 0);
+    if (!good || k.size() != 1 || k[0].t0 != 0 || k[0].s0 != 0 || (tape.step.kind == mc::cells::Step::Driven && tape.step.ratio != 1)) return false;
+    m->per = k[0].rate;
+    return true;
+  }
+
+  // A tape (realize.ts, taped): what its write head records passes a read head at= tape-seconds on, when the tape has
+  // moved that far, and on a loop of length= again every length, (1 - erase=) as loud each pass under the write head.
+  // The tape moves with its clock (physics and all, tapeMotion); varispeed= on it bends what it plays by its speed then
+  // against its speed when it was written, two octaves at most either way.
+  void tapeNotes(const Track& t, double from, double to, std::vector<Note>& out) const {
+    const Value* pv = t.head->param("play");
+    const Cell* tape = pv ? find(pv->text) : nullptr;
+    if (!tape) return;
+    auto num = [](const Cell& x, const char* k, double d) {
+      const Value* v = x.param(k);
+      return v && v->isNumber ? v->number : d;
+    };
+    const double at0 = num(*t.head, "at", 0), length = num(*tape, "length", 0), erase = std::min(1.0, std::max(0.0, num(*tape, "erase", 1)));
+    const double vari = num(*tape, "varispeed", 0);
+    TapeMotion m;
+    if (!motionOf(*tape, &m)) return void(unlaid("&" + tape->name + ": a tape on a clock of sections, or of a rate to its driver's, is not laid yet"));
+    const bool moving = m.moving;
+    auto pos = [&](double x) { return m.pos(x); };
+    auto real = [&](double u) { return m.real(u); };
+    auto speed = [&](double x) { return m.speed(x); };
+    const double keep = 1 - erase;
+    const int passes = length > 0 ? static_cast<int>(std::min(40.0, keep > 0 ? std::ceil(std::log(0.02) / std::log(keep)) : 1)) : 1;
+    Track source = t;
+    source.head = nullptr;
+    for (int k = 0; k < passes; k++) {
+      const double shift = at0 + k * length, g = std::pow(keep, k);
+      const double s0 = real(pos(from) - shift), s1 = real(pos(to) - shift);
+      if (!(s1 > 0) || !std::isfinite(s1)) continue;
+      auto through = [&](double x) { return real(pos(x) + shift); };
+      std::vector<Note> got;
+      notes(source, std::max(0.0, s0), s1, got);
+      for (Note& e : got) {
+        const double at = through(e.at);
+        if (!(at >= from && at < to) || !std::isfinite(at)) continue;
+        const double end = through(e.at + e.dur);
+        // (a tape at a standstill records nothing)
+        if (moving && speed(e.at) < 0.05) continue;
+        const double ratio = vari ? std::min(4.0, std::max(0.25, std::pow(speed(at) / speed(e.at), vari))) : 1;
+        Note n = e;
+        n.at = at;
+        n.dur = std::max(0.01, (std::isfinite(end) ? end : at + e.dur) - at);
+        n.freq = e.freq * ratio;
+        for (Note::Bend& b : n.bends) b.at = through(b.at);
+        for (Note::Level& l : n.levels) l.at = through(l.at);
+        for (PointParam& m : n.moves)
+          for (PointParam::Point& x : m.points) x.at = through(x.at);
+        for (Note::Through& th : n.through)
+          for (PointParam& m : th.moves)
+            for (PointParam::Point& x : m.points) x.at = through(x.at);
+        n.gains[0] *= g, n.gains[1] *= g;
+        out.push_back(std::move(n));
       }
     }
   }
@@ -4026,7 +4348,10 @@ class Planner {
   const std::vector<Cell>* all_ = nullptr;
   mutable std::map<std::string, Cell> played_;  // (a voice with what it takes from its instruments, throughOf)
   mutable std::map<std::pair<const Track*, long>, std::vector<LapNote>> laps_;  // (a stream's laps laid, lawLap)
-  mutable std::map<std::string, std::unique_ptr<Motion>> warps_;  // (each motor's physics, by its meter: warpOf)  // (a stream's laps laid, lawLap)
+  mutable std::map<std::string, std::unique_ptr<Motion>> warps_;
+  std::vector<BodySpec> bodies_;                          // (the resonators, lay)
+  std::map<std::string, std::array<double, 2>> bodyLevels_;  // (each resonator's level to the card, output)
+  std::vector<TapeSpec> tapes_;  // (the sound tapes, lay)  // (each motor's physics, by its meter: warpOf)  // (a stream's laps laid, lawLap)
   mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
   mutable std::map<const Cell*, std::optional<SwungTap>> taps_;  // (swungTap)
