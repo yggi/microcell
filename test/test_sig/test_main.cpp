@@ -366,9 +366,11 @@ void test_every_thing_plays_from_the_first_touch() {
       TEST_ASSERT_EQUAL_INT_MESSAGE(k, p.offs, t.name);
     }
     TEST_ASSERT_EQUAL_INT_MESSAGE(static_cast<int>(t.way), static_cast<int>(p.c.found().way), t.name);
-    // half as firm is about half the pressure
+    // half as firm is about half the way, and the pressure starts at the threshold
     p.play(part(t, 0.5f), 150, 8);
-    if (t.way != Way::Resistance || t.rest.ohms != OPEN) TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.1f, 0.5f, p.c.pressure(), t.name);
+    if (t.way == Way::Resistance && t.rest.ohms == OPEN) continue;
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.1f, 0.5f, p.c.amount(), t.name);
+    TEST_ASSERT_TRUE_MESSAGE(p.c.pressure() > 0.25f && p.c.pressure() < p.c.amount(), t.name);
   }
 }
 
@@ -482,6 +484,60 @@ void test_a_pin_set_to_one_way() {
   p.play({43000, 0.66f, OPEN}, 500);
   TEST_ASSERT_EQUAL_HEX8(0, p.play({200000, 2, OPEN}, 500));
   TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, p.play({200000, 2, 50000}, 100));
+}
+
+// A neighbour still held, or the hand still near, leaves a pin above its rest: the note ends all the same, and the next
+// touch is one again (a gate that waits for the rest hangs there)
+void test_what_is_left_of_a_touch_holds_no_note() {
+  for (const float left : {1.03f, 1.06f, 1.15f, 1.25f}) {
+    Pin p;
+    p.c.begin({});
+    p.play({43000, 0.66f, OPEN}, 1000);
+    for (int k = 1; k <= 30; ++k) {
+      p.play({90000, 0.8f, OPEN}, 120, 8);
+      TEST_ASSERT_EQUAL_INT(k, p.ons);
+      p.play({43000 * left, 0.66f, OPEN}, 100, 12);
+      TEST_ASSERT_EQUAL_INT(k, p.offs);
+    }
+    TEST_ASSERT_EQUAL_HEX8(0, p.play({43000 * left, 0.66f, OPEN}, 20000));
+    TEST_ASSERT_EQUAL_HEX8(0, p.play({43000, 0.66f, OPEN}, 1000));
+    TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, p.play({90000, 0.8f, OPEN}, 100, 8));
+  }
+}
+
+// A hand over the pin is near, not touching; it lands with one note, and a held note may be eased
+void test_near_is_not_touched() {
+  Pin p;
+  p.c.begin({});
+  const Three rest{43000, 0.66f, OPEN}, near{52000, 0.68f, OPEN}, held{186000, 1.1f, OPEN}, eased{75000, 0.75f, OPEN};
+  p.play(rest, 1000);
+  for (int k = 0; k < 3; ++k) p.play(held, 150, 8), p.play(rest, 300, 8);
+  TEST_ASSERT_TRUE(p.c.proximity() < 0.02f);
+  TEST_ASSERT_EQUAL_HEX8(0, p.play(near, 800, 500));
+  TEST_ASSERT_TRUE(p.c.proximity() > 0.3f && p.c.proximity() < 0.9f && p.c.pressure() == 0);
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, p.play(held, 200, 8));
+  TEST_ASSERT_TRUE(p.c.pressure() > 0.85f);
+  TEST_ASSERT_EQUAL_HEX8(0, p.play(eased, 1500, 700));
+  TEST_ASSERT_TRUE(p.c.pressure() > 0.1f && p.c.pressure() < 0.5f);
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_OFF, p.play(near, 100, 8));
+}
+
+// With its base learned a pin plays at once, and a hand there at the start holds nothing. What drifts is followed so far.
+void test_a_base_learned_is_where_it_starts() {
+  Contact::Base b;
+  b.rest[0] = logOf(43000), b.rest[1] = logOf(0.66f), b.rest[2] = logOf(OPEN), b.known = true;
+  Pin hand;
+  hand.c.begin({}, Contact::ALL, b);
+  TEST_ASSERT_EQUAL_HEX8(0, hand.play({120000, 0.9f, OPEN}, 2000));
+  TEST_ASSERT_TRUE(hand.c.proximity() > 0.9f);
+  TEST_ASSERT_EQUAL_HEX8(0, hand.play({43000, 0.66f, OPEN}, 60));
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, hand.play({120000, 0.9f, OPEN}, 60, 8));
+  Pin warm;
+  warm.c.begin({}, Contact::ALL, b);
+  TEST_ASSERT_EQUAL_HEX8(0, warm.play({47000, 0.66f, OPEN}, 60000, 60000));
+  TEST_ASSERT_TRUE(warm.c.proximity() < 0.5f);
+  TEST_ASSERT_FLOAT_WITHIN(1e-6f, b.rest[0], warm.c.base().rest[0]);
+  TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, warm.play({120000, 0.9f, OPEN}, 60, 8));
 }
 
 void test_readings_of_a_pin() {
@@ -675,6 +731,9 @@ int main(int, char**) {
   RUN_TEST(test_a_contact_held_and_a_hand_at_the_start);
   RUN_TEST(test_a_side_and_a_slow_hand);
   RUN_TEST(test_a_pin_set_to_one_way);
+  RUN_TEST(test_what_is_left_of_a_touch_holds_no_note);
+  RUN_TEST(test_near_is_not_touched);
+  RUN_TEST(test_a_base_learned_is_where_it_starts);
   RUN_TEST(test_readings_of_a_pin);
   RUN_TEST(test_proximity_follows_a_hand);
   RUN_TEST(test_quadrature_decoding);

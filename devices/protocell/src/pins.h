@@ -1,5 +1,6 @@
 #pragma once
-// What the free pins play: each a note (its strike the velocity, its pressure polyphonic aftertouch) or a controller (how
+// What the free pins play: each a note (its strike the velocity, its pressure polyphonic aftertouch; how near a hand is
+// before that, the same message while no note is held, which a bowed or blown instrument plays by) or a controller (how
 // near, how firm), from its contact (lib microcell/sig/contact.h). CC 70 to 77 are the instrument's knobs, 7 the
 // volume, as from a host. While a kit is loaded a pin's note is one of its drums (drumNote). Pure; sensing.h reads the pins.
 #include <microcell/midi.h>
@@ -34,6 +35,7 @@ class Player {
 public:
   static constexpr uint32_t GAP_MS = 10;    // between two values of one pin
   static constexpr float DEAD = 0.02f;      // a controller's rest: wandering stays under it
+  static constexpr float NEAR = 0.3f;       // a hand further off than this is nowhere
   static constexpr uint8_t SOFTEST = 24;    // the lightest strike's velocity: heard, if only just
 
   // After every reading: `events` and the signal's state in, messages out
@@ -42,8 +44,8 @@ public:
     if (set.plays != was.plays || set.number != was.number) letGo(send), was = set, value = 0;
     if (set.plays == PLAYS_NOTE) {
       if (events & mc::sig::TOUCH_ON) {
-        letGo(send);
-        note = set.number, pressure = 0, atMs = nowMs;
+        letGo(send);  // (and what the hand did by it before)
+        note = set.number, pressure = 0, away = false, atMs = nowMs;
         send(mc::MidiMsg::noteOn(1, set.number, velocityOf(s.velocity())));
       } else if (events & mc::sig::TOUCH_OFF) {
         letGo(send);
@@ -52,6 +54,13 @@ public:
         if (differs(p, pressure) && nowMs - atMs >= GAP_MS) {
           pressure = p, atMs = nowMs;
           send(mc::MidiMsg{0, 0xA0, static_cast<uint8_t>(note), p});
+        }
+      } else if (!s.open()) {
+        away = away || s.proximity() < NEAR;  // (a hand leaving its note does nothing on its way)
+        const uint8_t p = seven(!away || s.proximity() < NEAR ? 0 : s.proximity());
+        if (p != near && (!p || differs(p, near)) && nowMs - atMs >= GAP_MS) {
+          near = p, atMs = nowMs;
+          send(mc::MidiMsg{0, 0xA0, set.number, p});
         }
       }
     } else if (set.plays == PLAYS_CC) {
@@ -68,7 +77,8 @@ public:
   template <typename Send>
   void letGo(Send&& send) {
     if (note >= 0) send(mc::MidiMsg::noteOff(1, static_cast<uint8_t>(note)));
-    note = -1;
+    else if (near) send(mc::MidiMsg{0, 0xA0, was.number, 0});
+    note = -1, near = 0;
   }
 
   static uint8_t velocityOf(float v) { return static_cast<uint8_t>(SOFTEST + mc::sig::clamp01(v) * (127 - SOFTEST) + 0.5f); }
@@ -76,7 +86,8 @@ public:
 private:
   Setup was;
   int note = -1;
-  uint8_t pressure = 0, value = 0;
+  uint8_t pressure = 0, value = 0, near = 0;
+  bool away = true;  // no hand by it since its last note
   uint32_t atMs = 0;
 
   static uint8_t seven(float v) { return static_cast<uint8_t>(mc::sig::clamp01(v) * 127 + 0.5f); }

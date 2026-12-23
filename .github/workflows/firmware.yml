@@ -74,6 +74,7 @@ jobs:
           node-version: 22
       - run: tools/cells_vectors/run.sh
       - run: devices/voxcell/tools/voice.sh --check  # vox-cell's voice: its bytecode written by cells at the pin, current
+      - run: devices/protocell/tools/instruments.sh --check  # protocell's instruments, likewise
       - run: tools/cells_bench/run.sh  # the bench's instruments current, and its code run on the computer
 
   companion-golden:
