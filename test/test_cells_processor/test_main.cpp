@@ -836,7 +836,7 @@ void test_a_key_struck_by_hand_is_left_to_it() {
 }
 
 // Another piece in its place: as the pattern comes round, from its own first step, the one before played to its end
-void test_a_piece_that_waits_for_the_loop() {
+void waitsForTheLoop(bool beside) {
   cells::steps::Editor e;
   cells::steps::Sequence s = rests(12);
   for (int i = 0; i < 12; ++i) s.steps[i].add(i);
@@ -855,16 +855,21 @@ void test_a_piece_that_waits_for_the_loop() {
       const double top = r.next;
       r.run(step * (12 + asked));
       TEST_ASSERT_TRUE(r.p.heard() >= 0);
+      std::string why;
+      if (beside) TEST_ASSERT_TRUE(r.p.prepare(sixteen.data(), sixteen.size(), why));
       r.p.turnNext(true);
       TEST_ASSERT_FALSE(r.p.turnsNow());
       while (!r.p.turnsNow()) r.run(48);
       r.p.turns(true);
       while (r.p.ahead() < r.p.covers() && r.p.lay()) {}
-      r.p.end();
-      r.planner = false;
-      r.run(9600);  // (0.2 s to build it)
-      TEST_ASSERT_TRUE(r.p.begin(sixteen.data(), sixteen.size()));
-      r.planner = true;
+      if (beside) r.p.adopt();
+      else {
+        r.p.end();
+        r.planner = false;
+        r.run(9600);  // (0.2 s to build it)
+        TEST_ASSERT_TRUE(r.p.begin(sixteen.data(), sixteen.size()));
+        r.planner = true;
+      }
       r.run(step * 40);
       // (at the end of the lap, or of the next where there was no time left)
       const int round = r.notes.at(24).key < 80 ? 36 : 24;
@@ -885,6 +890,59 @@ void test_a_piece_that_waits_for_the_loop() {
   r.p.turnNext(true);
   r.run(96);
   TEST_ASSERT_TRUE(r.p.turnsNow());
+}
+void test_a_piece_that_waits_for_the_loop() { waitsForTheLoop(false); }
+void test_one_built_beside_it_waits_for_the_loop() { waitsForTheLoop(true); }
+
+// Steps changed again and again as it plays, each piece built beside the one there: not a note missing, late or twice, and
+// the planner never sent back to lay what is long past
+void test_steps_changed_as_it_plays() {
+  cells::steps::Editor e;
+  cells::steps::Sequence s = rests(16);
+  for (int i = 0; i < 16; ++i) s.steps[i].add(i);
+  std::vector<uint8_t> code = e.write(STEPS_EMPTY, s);
+  Rig r(code);
+  r.p.follow(Processor::Run::Transport, Processor::Transpose::Off);
+  r.run(9600);
+  r.start();
+  const double top = r.next, step = BEAT / 4;
+  r.run(step * 100);
+  uint32_t random = 7;
+  for (int k = 0; k < 40; ++k) {
+    random = random * 1664525u + 1013904223u;
+    s.steps[(random >> 8) % 16].add(20 + k % 16);
+    code = e.write(code, s);
+    TEST_ASSERT_FALSE_MESSAGE(code.empty(), e.error().c_str());
+    std::string why;
+    TEST_ASSERT_TRUE_MESSAGE(r.p.prepare(code.data(), code.size(), why), why.c_str());
+    r.run(48.0 * ((random >> 16) % 200));
+    while (r.p.ahead() < 2 * live::WINDOW && r.p.lay()) {}
+    r.p.adopt();
+    TEST_ASSERT_TRUE(r.p.ahead() >= live::WINDOW && r.p.ahead() <= 3 * live::WINDOW);
+    r.run(480);
+  }
+  r.run(step * 20);
+  // (each step's own note, there from the start, once and in its place)
+  std::vector<int> times(static_cast<size_t>((r.now - top) / step), 0);
+  for (const Played& n : r.notes) {
+    const double at = (n.at - top) / step;
+    const long i = std::lround(at);
+    TEST_ASSERT_TRUE(std::fabs(at - static_cast<double>(i)) * step < 2);
+    if (n.key == 60 + i % 16 && static_cast<size_t>(i) < times.size()) times[static_cast<size_t>(i)]++;
+  }
+  for (const int n : times) TEST_ASSERT_EQUAL(1, n);
+  TEST_ASSERT_TRUE(r.ordered && !r.strays);
+}
+
+// The numbers a draw is keyed on, written as JavaScript writes them, short or not
+void test_numbers_as_javascript_writes_them() {
+  using cells::drawkey::jsNumber;
+  using cells::drawkey::nine;
+  const std::pair<double, const char*> as[] = {{0, "0"}, {7, "7"}, {-12, "-12"}, {.5, "0.5"}, {-.05, "-0.05"}, {1.015, "1.015"}, {120, "120"}, {99999.5, "99999.5"},
+                                               {100000, "100000"}, {.0001, "0.0001"}, {.1 + .2, "0.30000000000000004"}, {1e-7, "1e-7"}, {1e21, "1e+21"}, {1. / 3, "0.3333333333333333"}};
+  for (const auto& [x, text] : as) TEST_ASSERT_EQUAL_STRING(text, jsNumber(x).c_str());
+  TEST_ASSERT_EQUAL_STRING("0.333333333", jsNumber(nine(1. / 3)).c_str());
+  TEST_ASSERT_EQUAL_STRING("0.3", jsNumber(nine(.1 + .2)).c_str());
 }
 
 int main() {
@@ -913,5 +971,8 @@ int main() {
   RUN_TEST(test_keys_written_while_it_stands);
   RUN_TEST(test_a_key_struck_by_hand_is_left_to_it);
   RUN_TEST(test_a_piece_that_waits_for_the_loop);
+  RUN_TEST(test_one_built_beside_it_waits_for_the_loop);
+  RUN_TEST(test_steps_changed_as_it_plays);
+  RUN_TEST(test_numbers_as_javascript_writes_them);
   return UNITY_END();
 }

@@ -6,6 +6,8 @@
 // Three sides, each one task's:
 //   begin(), end()     whoever builds it: long, the planner kept away meanwhile. The player may go on: over an end()
 //                      and a begin() it plays what is laid already, then the new piece from the beat it is at
+//   prepare(), adopt() the same in two halves, and nothing missed between them: the next piece built beside the one that
+//                      plays, by whoever builds, then put in its place by the planner, which played on meanwhile
 //   take(), lay()      the planner: lays the piece a window at a time, ahead of what is played (live.h Score)
 //   everything else    the player: keys, ticks, and play() every millisecond or so
 // The player tells the keys and where it is, the planner answers with notes. New keys are heard at the next step, not
@@ -56,19 +58,32 @@ public:
   // The piece read and laid over no keys. False and `error()` where it can't be played.
   bool begin(const uint8_t* code, size_t size) {
     error_.clear();
+    return prepare(code, size, error_) && (adopt(), true);
+  }
+  // The next piece built, the one here untouched; false and `why` where it can't be played
+  bool prepare(const uint8_t* code, size_t size, std::string& why) {
     bytecode::Bytecode b;
     Parser p;
     auto s = std::make_unique<live::Score>();
-    if (!b.read(code, size) || !p.parse(b)) return error_ = "it can't be read", false;
-    if (!s->begin(p.cells, {}, {}, "in", RATE)) return error_ = s->error(), false;
-    if (!s->rekeys()) return error_ = "its keys can't be changed as it plays", false;
-    const double lap = std::round(s->lapSeconds() * 48);  // (120 beats a minute, 24 ticks each)
+    if (!b.read(code, size) || !p.parse(b)) return why = "it can't be read", false;
+    if (!s->begin(p.cells, {}, {}, "in", RATE)) return why = s->error(), false;
+    if (!s->rekeys()) return why = "its keys can't be changed as it plays", false;
+    next_ = std::move(s);
+    return true;
+  }
+  // It isn't wanted after all
+  void discard() { next_.reset(); }
+  // The planner's: it takes the place of the one here, whose notes laid ahead play on until the player has asked for its
+  // own. Nothing before those is laid: a piece begun a minute in has a thousand windows behind it.
+  void adopt() {
+    error_.clear();
+    const double lap = std::round(next_->lapSeconds() * 48);  // (120 beats a minute, 24 ticks each)
     loop_.store(lap >= 1 ? static_cast<uint32_t>(lap) : BAR, std::memory_order_release);
-    score_ = std::move(s);
+    score_ = std::move(next_);
+    score_->skip(static_cast<long>(position_.load(std::memory_order_acquire)) / live::WINDOW + 2);
     laid_ = planned_;  // (one that was here before took keys up too: their count goes on)
     ready_.store(true, std::memory_order_release);
     pieces_.fetch_add(1, std::memory_order_release);
-    return true;
   }
   void end() {
     ready_.store(false, std::memory_order_release);
@@ -321,7 +336,7 @@ private:
   engine::Queue<Note, 64> notes_;
 
   // the builder's, then the planner's
-  std::unique_ptr<live::Score> score_;
+  std::unique_ptr<live::Score> score_, next_;  // (the one prepared: the builder's until it is adopted)
   std::string error_;
   uint32_t planned_ = 0;
 

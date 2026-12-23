@@ -68,9 +68,36 @@ inline std::string base36(uint64_t n) {
   return out;
 }
 
+// A number a text writes with few digits, as nearly all are: `digits` over 10^`places`, the fewest places it has. False for
+// any other. (Two decimals of up to 15 digits are never the same double, so what is found is its shortest writing.)
+// printf and strtod take some 0.1 ms each for a double on an S3, and a pattern's key holds hundreds.
+inline bool plain(double x, uint32_t* digits, int* places) {
+  static constexpr double TENS[] = {1, 10, 100, 1000, 10000};
+  x = std::fabs(x);
+  if (!(x < 100000)) return false;
+  for (int k = 0; k < 5; k++) {
+    const double scaled = x * TENS[k];
+    const uint32_t m = static_cast<uint32_t>(scaled + .5);
+    if (k ? m / TENS[k] == x : m == x) return *digits = m, *places = k, true;
+  }
+  return false;
+}
+
 // A number as JavaScript writes it (Number.prototype.toString): the shortest digits that read back as it.
 inline std::string jsNumber(double x) {
   if (x == 0) return "0";
+  uint32_t whole;
+  int places;
+  if (plain(x, &whole, &places)) {
+    char text[16];
+    char* at = text + sizeof text;
+    for (int k = 0; whole || k <= places; whole /= 10) {
+      *--at = static_cast<char>('0' + whole % 10);
+      if (++k == places) *--at = '.';
+    }
+    if (x < 0) *--at = '-';
+    return std::string(at, text + sizeof text);
+  }
   if (std::isnan(x)) return "null";
   std::string sign = x < 0 ? "-" : "";
   x = std::fabs(x);
@@ -97,6 +124,9 @@ inline std::string jsNumber(double x) {
 
 // A number to 9 significant digits, as the key reads it (so a sum in another order keys alike).
 inline double nine(double x) {
+  uint32_t digits;
+  int places;
+  if (plain(x, &digits, &places) && digits < 1000000000u) return x;
   char buf[40];
   std::snprintf(buf, sizeof buf, "%.8e", x);
   return std::strtod(buf, nullptr);
@@ -199,7 +229,7 @@ class Keys {
       env = jsString(e);
     }
     *out = hashOf("[" + jsNumber(static_cast<double>(c.seed)) + "," + std::to_string(length) + "," + steps + "," + ps + "," + env + "]");
-    if (seen.empty()) memo_[name] = *out;
+    memo_[name] = *out;  // (whatever led here: a cell that comes round to itself has no key, nor has any on the way)
     return true;
   }
 

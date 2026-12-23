@@ -1,7 +1,7 @@
 #pragma once
 // What cells' step sequencer costs before there is a place for it: the seed Sequencer (src/instruments.h) begun over the
 // keys of a chord and planned a window at a time for eight seconds as they pass, the chord changed eight times, its
-// notes counted and dropped. Then a step of a full pattern changed, as a hand on the device would (cells/steps.h). On the loader's task, where a part's processor would be planned, beside whatever plays.
+// notes counted and dropped. Then a step of a full pattern changed as it plays, as a hand on the device would (cells/steps.h, processors.h). On the loader's task, where a part's processor would be planned, beside whatever plays.
 #include <esp_heap_caps.h>
 #include <microcell/cells/bytecode.h>
 #include <microcell/cells/live.h>
@@ -69,7 +69,8 @@ inline void plan(checks::Plan& r) {
   r.notes = q.notes;
 }
 
-// A step changed in a pattern as full as one gets, chords and all, and the piece begun anew with it, as processors.h does
+// A step changed in a pattern as full as one gets, chords and all, as it plays: the piece built beside it, and put in its
+// place with its first notes, as processors.h does
 inline void change(checks::Plan& r) {
   using namespace mc::cells;
   const std::vector<uint8_t> code(instruments::SEQUENCER, instruments::SEQUENCER + sizeof(instruments::SEQUENCER));
@@ -92,9 +93,21 @@ inline void change(checks::Plan& r) {
   r.writeUs = static_cast<uint32_t>(audio::nowUs() - t);
   t = audio::nowUs();
   auto p = std::make_unique<Processor>();
-  if (next.empty() || !p->begin(next.data(), next.size())) return void(snprintf(r.error, sizeof(r.error), "32 steps: %s", next.empty() ? editor.error().c_str() : p->error().c_str()));
+  std::string why;
+  if (next.empty() || !p->begin(full.data(), full.size())) return void(snprintf(r.error, sizeof(r.error), "32 steps: %s", next.empty() ? editor.error().c_str() : p->error().c_str()));
+  const auto put = [](const mc::MidiMsg&, double) {};
+  const auto plays = [&](uint32_t tick) { p->tick(tick, tick, 1), p->play(tick + 1, put); };
+  p->follow(Processor::Run::Transport, Processor::Transpose::Off);
+  plays(0);
+  p->take(), p->lay();
+  t = audio::nowUs();
+  if (!p->prepare(next.data(), next.size(), why)) return void(snprintf(r.error, sizeof(r.error), "32 steps: %s", why.c_str()));
   r.anewUs = static_cast<uint32_t>(audio::nowUs() - t);
-  r.coverUs = static_cast<uint32_t>(processors::COVER * live::WINDOW * 1000000ULL / audio::RATE);
+  t = audio::nowUs();
+  p->adopt();
+  plays(1);
+  if (!p->take()) return void(snprintf(r.error, sizeof(r.error), "32 steps: nobody asked for its notes"));
+  r.swapUs = static_cast<uint32_t>(audio::nowUs() - t);
 }
 }  // namespace detail
 
