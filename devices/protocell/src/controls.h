@@ -29,7 +29,7 @@ enum Nrpn : uint16_t {
   N_PROGRAM = 0x070,  // one a channel, 2 to 16 at 0x071 to 0x07F: channel 1's is N_INSTRUMENT
   N_LEVEL = 0x080,  // one a channel, 1 to 16 at 0x080 to 0x08F
   N_PROCESSOR = 0x090,  // one a channel, 1 to 16 at 0x090 to 0x09F
-  N_RUN = 0x0A0, N_CHANGE = 0x0B0,  // and how it is handed its keys, likewise
+  N_RUN = 0x0A0, N_TRANSPOSE = 0x0B0,  // and how it is handed its keys, likewise
   N_INSTRUMENT = 0x100, N_KEYS = 0x101,
   N_KNOB = 0x110,  // the first of KNOBS
 };
@@ -60,22 +60,19 @@ static constexpr uint8_t WAY_AUTO = 3;
 static constexpr uint8_t PARTS = 4, AS_CHANNEL_1 = 128;
 static constexpr uint8_t DRUM_CHANNEL = 10, DRUM_PROGRAM = 6;  // ensemble_kit
 static constexpr uint8_t DRUMS = 16;  // as many as a kit may have (INSTRUMENT_VOICES)
-// What a channel's notes pass before its instrument (processors.h): cells' own
-// processors as they are, or a piece a host sent for that channel
-enum Processing : uint8_t { PROCESS_OFF = 0, PROCESS_SEQUENCER, PROCESS_SENT, PROCESSES };
-static const char* const PROCESSORS[] = {"Off", "Sequencer", "Edited"};
-// How it is handed the keys held (the library's cells/processor.h follow()): all of them, or the latest alone, which
-// starts it, transposes it and stops it, or none: the clock starts and stops it, a key struck transposes it (its Keys' order); and when a change of them is taken up, in its Take's order
-enum RunBy : uint8_t { RUN_HELD = 0, RUN_LATEST, RUN_CLOCK, RUNS };
-static const char* const RUN_BY[] = {"Chord", "Latest", "Clock"};
-enum ChangeAt : uint8_t { CHANGE_NOTE = 0, CHANGE_BAR, CHANGE_LOOP, CHANGES };
-static const char* const CHANGE_AT[] = {"Next note", "Next bar", "Next loop"};
-// The slots they are read and written at (cells/library.h): the firmware's own after the first, by Processing, and what a
-// host sent for a channel after the second, by channel
-static constexpr uint16_t PROCESSOR_OWN = 1024, PROCESSOR_OF = 1040;
-constexpr uint16_t processorSlot(int channel, uint8_t which) {
-  return which == PROCESS_OFF ? 0 : which == PROCESS_SENT ? static_cast<uint16_t>(PROCESSOR_OF + channel) : static_cast<uint16_t>(PROCESSOR_OWN + which);
-}
+// What a channel's notes pass before its instrument (processors.h): the piece a host sent for that channel, whatever
+// processor of cells that is, or until one is sent cells' own Sequencer with nothing on its steps
+enum Processing : uint8_t { PROCESS_OFF = 0, PROCESS_SEQUENCER, PROCESSES };
+static const char* const PROCESSORS[] = {"Off", "Sequencer"};
+// How it is run, and what it is played over (the library's cells/processor.h follow(), its Run's and Transpose's order)
+enum RunBy : uint8_t { RUN_TRANSPORT = 0, RUN_GATE, RUN_TRIGGER, RUNS };
+static const char* const RUN_BY[] = {"Transport", "Gate", "Trigger"};
+enum Transposes : uint8_t { TRANSPOSE_OFF = 0, TRANSPOSE_BEAT, TRANSPOSE_BAR, TRANSPOSE_LOOP, TRANSPOSE_CHORD, TRANSPOSES };
+static const char* const TRANSPOSE[] = {"Off", "Beat", "Bar", "Loop", "Chord"};
+// The slots they are read and written at (cells/library.h): the empty Sequencer after the first, and what a host sent for
+// a channel after the second, by channel
+static constexpr uint16_t PROCESSOR_OWN = 1024, PROCESSOR_OF = 1040, PROCESSOR_EMPTY = PROCESSOR_OWN + 1;
+constexpr uint16_t processorSlot(int channel, uint8_t which) { return which == PROCESS_OFF ? 0 : static_cast<uint16_t>(PROCESSOR_OF + channel); }
 static const char* const PIN_PLAYS[] = {"Off", "Note", "CC"};
 static const char* const PIN_WAYS[] = {"Touch", "Charge", "Resistance", "Auto"};
 static const char* const PINS_TO[] = {"Engine", "USB", "Both"};
@@ -179,38 +176,38 @@ static const mc::Control CONTROLS[] = {
   {"ch14.processor", "Channel 14", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 13, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
   {"ch15.processor", "Channel 15", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 14, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
   {"ch16.processor", "Channel 16", "Processors", DEVICE, CtlType::Enum, 0, PROCESSES - 1, PROCESS_OFF, N_PROCESSOR + 15, CTL_NO_CC, CTL_PERSIST, PROCESSORS, PROCESSES, ""},
-  {"ch1.run", "Channel 1", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 0, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch2.run", "Channel 2", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 1, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch3.run", "Channel 3", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 2, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch4.run", "Channel 4", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 3, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch5.run", "Channel 5", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 4, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch6.run", "Channel 6", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 5, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch7.run", "Channel 7", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 6, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch8.run", "Channel 8", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 7, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch9.run", "Channel 9", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 8, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch10.run", "Channel 10", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 9, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch11.run", "Channel 11", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 10, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch12.run", "Channel 12", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 11, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch13.run", "Channel 13", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 12, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch14.run", "Channel 14", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 13, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch15.run", "Channel 15", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 14, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch16.run", "Channel 16", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_HELD, N_RUN + 15, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
-  {"ch1.change", "Channel 1", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 0, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch2.change", "Channel 2", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 1, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch3.change", "Channel 3", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 2, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch4.change", "Channel 4", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 3, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch5.change", "Channel 5", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 4, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch6.change", "Channel 6", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 5, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch7.change", "Channel 7", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 6, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch8.change", "Channel 8", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 7, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch9.change", "Channel 9", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 8, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch10.change", "Channel 10", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 9, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch11.change", "Channel 11", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 10, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch12.change", "Channel 12", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 11, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch13.change", "Channel 13", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 12, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch14.change", "Channel 14", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 13, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch15.change", "Channel 15", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 14, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
-  {"ch16.change", "Channel 16", "Processor takes new keys", DEVICE, CtlType::Enum, 0, CHANGES - 1, CHANGE_NOTE, N_CHANGE + 15, CTL_NO_CC, CTL_PERSIST, CHANGE_AT, CHANGES, ""},
+  {"ch1.run", "Channel 1", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 0, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch2.run", "Channel 2", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 1, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch3.run", "Channel 3", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 2, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch4.run", "Channel 4", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 3, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch5.run", "Channel 5", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 4, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch6.run", "Channel 6", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 5, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch7.run", "Channel 7", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 6, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch8.run", "Channel 8", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 7, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch9.run", "Channel 9", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 8, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch10.run", "Channel 10", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 9, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch11.run", "Channel 11", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 10, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch12.run", "Channel 12", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 11, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch13.run", "Channel 13", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 12, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch14.run", "Channel 14", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 13, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch15.run", "Channel 15", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 14, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch16.run", "Channel 16", "Processor runs by", DEVICE, CtlType::Enum, 0, RUNS - 1, RUN_TRIGGER, N_RUN + 15, CTL_NO_CC, CTL_PERSIST, RUN_BY, RUNS, ""},
+  {"ch1.transpose", "Channel 1", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 0, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch2.transpose", "Channel 2", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 1, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch3.transpose", "Channel 3", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 2, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch4.transpose", "Channel 4", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 3, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch5.transpose", "Channel 5", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 4, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch6.transpose", "Channel 6", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 5, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch7.transpose", "Channel 7", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 6, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch8.transpose", "Channel 8", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 7, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch9.transpose", "Channel 9", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 8, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch10.transpose", "Channel 10", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 9, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch11.transpose", "Channel 11", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 10, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch12.transpose", "Channel 12", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 11, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch13.transpose", "Channel 13", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 12, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch14.transpose", "Channel 14", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 13, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch15.transpose", "Channel 15", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 14, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
+  {"ch16.transpose", "Channel 16", "Processor transposes at", DEVICE, CtlType::Enum, 0, TRANSPOSES - 1, TRANSPOSE_BEAT, N_TRANSPOSE + 15, CTL_NO_CC, CTL_PERSIST, TRANSPOSE, TRANSPOSES, ""},
   {"cells.instrument", "Instrument", "Instrument", CELLS, CtlType::Int, 0, PROGRAM_LAST, 0, N_INSTRUMENT, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.keys", "Keys at once", "Instrument", CELLS, CtlType::Int, 1, 32, 8, N_KEYS, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.knob1", "Knob 1", "Knobs", CELLS, CtlType::Float, 0, 1, 0, N_KNOB + 0, CC_KNOB + 0, 0, nullptr, 0, ""},
@@ -254,10 +251,10 @@ static const mc::StageSourceDecl SOURCES[] = {
 };
 static constexpr uint8_t FROM_ALL = 0b11;
 static const char* const PROCESSING[16][2] = {
-  {"ch1.run", "ch1.change"}, {"ch2.run", "ch2.change"}, {"ch3.run", "ch3.change"}, {"ch4.run", "ch4.change"},
-  {"ch5.run", "ch5.change"}, {"ch6.run", "ch6.change"}, {"ch7.run", "ch7.change"}, {"ch8.run", "ch8.change"},
-  {"ch9.run", "ch9.change"}, {"ch10.run", "ch10.change"}, {"ch11.run", "ch11.change"}, {"ch12.run", "ch12.change"},
-  {"ch13.run", "ch13.change"}, {"ch14.run", "ch14.change"}, {"ch15.run", "ch15.change"}, {"ch16.run", "ch16.change"},
+  {"ch1.run", "ch1.transpose"}, {"ch2.run", "ch2.transpose"}, {"ch3.run", "ch3.transpose"}, {"ch4.run", "ch4.transpose"},
+  {"ch5.run", "ch5.transpose"}, {"ch6.run", "ch6.transpose"}, {"ch7.run", "ch7.transpose"}, {"ch8.run", "ch8.transpose"},
+  {"ch9.run", "ch9.transpose"}, {"ch10.run", "ch10.transpose"}, {"ch11.run", "ch11.transpose"}, {"ch12.run", "ch12.transpose"},
+  {"ch13.run", "ch13.transpose"}, {"ch14.run", "ch14.transpose"}, {"ch15.run", "ch15.transpose"}, {"ch16.run", "ch16.transpose"},
 };
 static const mc::StagePartDecl STAGE_PARTS[] = {
   {"ch1", "Channel 1", "and the rest", 1, FROM_ALL, CELLS, "cells.instrument", -1, "ch1.level", nullptr, "ch1.processor", PROCESSING[0], 2},
