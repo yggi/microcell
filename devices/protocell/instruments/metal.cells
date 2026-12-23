@@ -1,0 +1,7 @@
+&box body=box loop=73.41619197935188 ring=.5 hard=.35 board=none gain=2.6 note=36 0
+&plate body=plate loop=146.8323839587038 ring=1.2 hard=.8 board=none gain=0.6 note=38 0
+&bar body=bar loop=783.9908719634985 ring=.9 hard=.9 board=none gain=0.5 note=42 0
+&spring body=spring loop=100 ring=1.5 hard=.7 board=none gain=9 note=45 0
+&wire body=wire loop=73.41619197935188 ring=2.5 hard=.6 board=none note=46 0
+&bell body=bell loop=523.2511306011972 ring=3 hard=.6 board=none gain=0.35 note=49 0
+&fork body=fork loop=880 ring=2.5 hard=.7 board=none gain=0.55 note=51 0

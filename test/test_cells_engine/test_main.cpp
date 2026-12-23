@@ -13,6 +13,7 @@
 #include <microcell/cells/engine.h>
 #include <microcell/engine/stage.h>
 
+#include "../../devices/protocell/src/instruments.h"
 #include "../../tools/cells_bench/src/instruments.h"
 
 using mc::MidiMsg;
@@ -30,6 +31,13 @@ static std::unique_ptr<Instrument> make(const char* id) {
     if (std::strcmp(i.id, id) == 0) {
       auto in = std::make_unique<Instrument>();
       if (!in->begin(i.bytecode, i.size, 48000)) TEST_FAIL_MESSAGE(in->why().c_str());
+      return in;
+    }
+  namespace own = protocell::instruments;
+  for (int k = 0; k < own::COUNT; ++k)
+    if (std::strcmp(own::NAMES[k], id) == 0) {
+      auto in = std::make_unique<Instrument>();
+      if (!in->begin(own::BYTECODE[k].data, own::BYTECODE[k].size, 48000)) TEST_FAIL_MESSAGE(in->why().c_str());
       return in;
     }
   TEST_FAIL_MESSAGE("no such instrument");
@@ -217,6 +225,56 @@ void test_pressure_swells_a_held_key() {
   TEST_ASSERT_FLOAT_WITHIN(0.01f, 1, b.run(40) / a.run(40));
 }
 
+// A resonator by keys: struck as hard as the velocity, ringing on when let go, damped by a hand that leans on it, and
+// rung by one near it that doesn't touch; silent and at rest once all is over
+void test_a_resonator_is_struck_damped_and_bowed() {
+  for (const char* id : {"kalimba", "bowls", "pipes"}) {
+    Rig soft(id), hard(id);
+    soft.engine.midi(MidiMsg::noteOn(1, 64, 50)), hard.engine.midi(MidiMsg::noteOn(1, 64, 127));
+    const float a = soft.run(75), b = hard.run(75);
+    TEST_ASSERT_TRUE_MESSAGE(b > 4 * a && a > 0.003f && b > 0.1f && b < 0.5f, id);
+    hard.engine.midi(MidiMsg::noteOff(1, 64));
+    hard.run(225);
+    const float rings = hard.run(15);
+    TEST_ASSERT_TRUE_MESSAGE(rings > 0.02f * b, id);
+
+    Rig held(id);
+    held.engine.midi(MidiMsg::noteOn(1, 64, 127));
+    held.engine.midi(MidiMsg{0, 0xA0, 64, 127});  // (the finger is on it as it strikes: a tap isn't damped)
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.02f, b, held.run(75), id);
+    held.run(225);
+    TEST_ASSERT_TRUE_MESSAGE(held.run(15) < 0.1f * rings, id);
+
+    Rig bow(id);
+    bow.engine.midi(MidiMsg{0, 0xA0, 64, 30});
+    TEST_ASSERT_TRUE_MESSAGE(bow.run(75) < 1e-6f, id);  // (too far off)
+    bow.engine.midi(MidiMsg{0, 0xA0, 64, 127});
+    bow.run(375);
+    const float bowed = bow.run(375);
+    TEST_ASSERT_TRUE_MESSAGE(bowed > 0.02f && bowed < 0.5f, id);
+    TEST_ASSERT_EQUAL_INT(0, bow.engine.held());
+    bow.engine.midi(MidiMsg{0, 0xA0, 64, 0});
+    bow.engine.midi(MidiMsg::cc(1, 120, 0));
+    bow.run(750);
+    TEST_ASSERT_TRUE_MESSAGE(bow.run(15) < 0.01f * bowed, id);
+    bow.run(3000);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, bow.engine.awake(), id);
+  }
+}
+
+void test_a_kit_of_resonators_answers_on_its_drum_notes() {
+  auto in = make("metal");
+  TEST_ASSERT_TRUE(in->kit());
+  TEST_ASSERT_EQUAL_INT(7, in->voices());
+  Instrument::Key key;
+  for (int k = 0; k < in->voices(); ++k) {
+    TEST_ASSERT_TRUE(in->press(in->kitNote(k), 1, &key));
+    TEST_ASSERT_TRUE(rms(*in, 0.1) > 0.004f);
+    in->release(key);
+  }
+  TEST_ASSERT_FALSE(in->press(60, 1, &key));
+}
+
 void test_past_the_most_keys_the_oldest_goes() {
   Rig rig("sine_bass");
   rig.engine.most = 4;
@@ -389,6 +447,8 @@ int main() {
   RUN_TEST(test_a_knob_moves_the_sound);
   RUN_TEST(test_the_engine_plays_velocity_pedal_and_all_off);
   RUN_TEST(test_pressure_swells_a_held_key);
+  RUN_TEST(test_a_resonator_is_struck_damped_and_bowed);
+  RUN_TEST(test_a_kit_of_resonators_answers_on_its_drum_notes);
   RUN_TEST(test_past_the_most_keys_the_oldest_goes);
   RUN_TEST(test_parts_share_the_keys);
   RUN_TEST(test_one_is_built_while_another_plays);

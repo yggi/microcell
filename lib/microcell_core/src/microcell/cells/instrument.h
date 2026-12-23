@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -10,12 +11,15 @@
 #include "parser.h"
 #include "press.h"
 #include "render.h"
+#include "resonator.h"
 
 // Any cells instrument, ready to be played by keys: what a device that takes instruments at run time holds of one
 // (voice.h plays one a device knows, its layers named by the device). It works out from the bytecode how keys reach it:
 //   - a kit (a voice with note=): each member on its drum note, one without on the next free from 36 up, as cells'
 //     midi.ts kitNotes gives them;
 //   - a mix of voices (&keys [&a * .5, &b * .2]): every voice of it a key, each at its share and its own interval;
+//   - a resonator (body=): a key strikes its exciter nearest in pitch, a kit's its first; velocity is how hard. A key held
+//     is a hand on it: pressure damps, and a hand near it, not yet touching, bows it (near()). It rings on when let go;
 //   - else its first voice, or the one named. A key is a MIDI note at its pitch.
 // Each voice is a render::Synth with a clock of its own, which stops while the voice is silent, so what nobody plays
 // costs nothing.
@@ -32,6 +36,10 @@ public:
   static constexpr size_t MAX_BLOCK = 128;
   static constexpr double FORGET_GAP = 3;         // seconds of a voice's history kept between two clearings
   static constexpr double SILENCE = 1.0;          // seconds below AUDIBLE, no note sounding, before a voice's clock stops
+  static constexpr float LEAN = 0.2f;             // a key's pressure from here on damps a resonator
+  static constexpr float EDGE = 0.35f;            // a hand nearer than this bows it, 1 about to touch
+  static constexpr double BODY_LEVEL = 0.015;     // a resonator's hardest strike peaks about where a voice's note does (at gain=1)
+  static constexpr float BOW = 0.12f;             // of the bow's most: the nearest hand rings it as a strike does
   static constexpr float AUDIBLE = 1.0f / 65536;  // under half a step of 16 bits
 
   // False, with why() saying so, where it can't be played.
@@ -46,6 +54,16 @@ public:
     for (size_t i = 0; i < names.size(); ++i) {
       auto v = std::make_unique<Voice>();
       Press press;
+      const Cell& cell = *std::find_if(cells.begin(), cells.end(), [&](const Cell& c) { return c.name == names[i]; });
+      if (isBody(cell)) {
+        BodySpec b;
+        if (!readBody(cells, cell, freqOf(cell), &b, &why_)) return fail(std::string(why_));
+        v->body = std::make_unique<render::Resonator>(b, rate);
+        v->gain = static_cast<float>(BODY_LEVEL * (cell.param("gain") && cell.param("gain")->isNumber ? cell.param("gain")->number : 1));
+        v->key = notes[i];
+        voices_.push_back(std::move(v));
+        continue;
+      }
       if (!press.press(cells, names[i], 0, &v->note, &v->spec, !mixed)) return fail(press.error());
       if (!v->synth.begin(v->spec, rate)) return fail("the renderer refused &" + names[i]);
       if (v->spec.blend) {  // (a blend's table is made by the first note that needs it: now, and the voice begun afresh)
@@ -74,6 +92,12 @@ public:
     bool mixed = false;
     if (!read(code, size, head, parser, names, notes, mixed)) return false;
     for (const std::string& n : names) {
+      const Cell& cell = *std::find_if(parser.cells.begin(), parser.cells.end(), [&](const Cell& c) { return c.name == n; });
+      if (isBody(cell)) {
+        BodySpec b;
+        if (!readBody(parser.cells, cell, freqOf(cell), &b, &why_)) return fail(std::string(why_));
+        continue;
+      }
       Press press;
       Pressed note;
       VoiceSpec spec;
@@ -100,7 +124,7 @@ public:
 
   // A key: the voices it started, for release()
   struct Key {
-    int id[VOICES] = {};
+    int id[VOICES] = {};  // (a resonator's: its exciter, from 1)
   };
   // `note` pressed at `velocity` (0 to 1); false where nothing answers to it
   bool press(int note, float velocity, Key* key) {
@@ -109,6 +133,14 @@ public:
     for (size_t i = 0; i < voices_.size(); ++i) {
       Voice& v = *voices_[i];
       if (kit_ && v.key != note) continue;
+      if (v.body) {
+        const size_t part = kit_ ? 0 : v.body->nearest(hz(note));
+        v.body->bow(part, 0), v.body->damp(part, 0);
+        v.body->strike(static_cast<long>(v.frames), part, 0.5, static_cast<double>(velocity) * velocity);
+        key->id[i] = static_cast<int>(part) + 1;
+        v.awake = any = true, v.quiet = 0;
+        continue;
+      }
       // (pressed in place: a copy is its name and its tracks, dozens of allocations)
       v.note.at = v.seconds(rate_);
       v.note.level = static_cast<double>(velocity) * velocity;
@@ -121,12 +153,27 @@ public:
   }
   void release(const Key& key) {
     for (size_t i = 0; i < voices_.size(); ++i)
-      if (key.id[i]) voices_[i]->synth.release(key.id[i], voices_[i]->seconds(rate_));
+      if (key.id[i] && voices_[i]->body) voices_[i]->body->damp(static_cast<size_t>(key.id[i] - 1), 0);
+      else if (key.id[i]) voices_[i]->synth.release(key.id[i], voices_[i]->seconds(rate_));
+  }
+  // A key held at `pressure`, 0 to 1: a hand on the resonator it struck
+  void lean(const Key& key, float pressure) {
+    for (size_t i = 0; i < voices_.size(); ++i)
+      if (key.id[i] && voices_[i]->body) voices_[i]->body->damp(static_cast<size_t>(key.id[i] - 1), (pressure - LEAN) / (1 - LEAN));
+  }
+  // A hand by the key of `note`, not on it, 0 to 1 (about to touch): it bows a resonator, or blows it
+  void near(int note, float proximity) {
+    const float p = proximity <= EDGE ? 0 : (proximity - EDGE) / (1 - EDGE);
+    for (auto& v : voices_) {
+      if (!v->body || (kit_ && v->key != note)) continue;
+      v->body->bow(kit_ ? 0 : v->body->nearest(hz(note)), BOW * p * p);
+      if (p > 0) v->awake = true, v->quiet = 0;
+    }
   }
   // A key held pressed further: its notes at `gain` times their level (a board's build alone, MC_CELLS_FAST)
   void swell(const Key& key, float gain) {
     for (size_t i = 0; i < voices_.size(); ++i)
-      if (key.id[i]) voices_[i]->synth.swell(key.id[i], gain);
+      if (key.id[i] && !voices_[i]->body) voices_[i]->synth.swell(key.id[i], gain);
   }
   // Every note bent by `semitones`; at most `most` notes a voice, the oldest tails beyond faded over `fade` seconds
   // (a board's build alone, MC_CELLS_FAST)
@@ -134,7 +181,9 @@ public:
     for (auto& v : voices_) v->synth.bend(semitones);
   }
   void choke(size_t most, double fade) {
-    for (auto& v : voices_) v->synth.choke(most, fade);
+    for (auto& v : voices_)
+      if (!v->body) v->synth.choke(most, fade);
+      else if (!most) v->body->hush();
   }
   // Notes sounding, a layered key's once a voice
   int sounding() const {
@@ -154,7 +203,9 @@ public:
     for (auto& p : voices_) {
       Voice& v = *p;
       if (!v.awake) continue;
-      v.synth.render(scratch_, static_cast<long>(n));
+      if (v.body)
+        for (size_t i = 0; i < n; ++i) scratch_[i] = v.gain * static_cast<float>(v.body->step(static_cast<long>(v.frames + i), 0));
+      else v.synth.render(scratch_, static_cast<long>(n));
       v.frames += n;
       float peak = 0;
       for (size_t i = 0; i < n; ++i) {
@@ -163,9 +214,9 @@ public:
         const float a = x < 0 ? -x : x;
         if (a > peak) peak = a;
       }
-      v.quiet = peak < AUDIBLE && !v.synth.sounding() ? v.quiet + static_cast<uint32_t>(n) : 0;
+      v.quiet = peak < AUDIBLE && !(v.body ? v.body->bowed() : v.synth.sounding()) ? v.quiet + static_cast<uint32_t>(n) : 0;
       if (v.quiet > SILENCE * rate_) v.awake = false;
-      if (v.frames - v.forgot > FORGET_GAP * rate_) v.synth.forget(), v.forgot = v.frames;
+      if (!v.body && v.frames - v.forgot > FORGET_GAP * rate_) v.synth.forget(), v.forgot = v.frames;
     }
   }
 
@@ -175,7 +226,7 @@ public:
     size_t moved = 0;
 #if MC_CELLS_FAST
     for (auto& v : voices_) {
-      if (!v->spec.braided && waveBit(v->spec.source) & played) continue;
+      if (v->body || (!v->spec.braided && waveBit(v->spec.source) & played)) continue;
       const double a = kit_ ? v->note.freq : hz(lo) * v->interval, b = kit_ ? v->note.freq : hz(hi) * v->interval;
       moved += v->synth.warm(a, b, isFast);
     }
@@ -188,6 +239,7 @@ public:
   uint32_t waves() const {
     uint32_t w = 0;
     for (const auto& v : voices_) {
+      if (v->body) continue;
       if (!v->spec.braided) w |= waveBit(v->spec.source);
       if (v->spec.blend) w |= waveBit(v->spec.to);
       for (const auto& m : v->spec.fm) w |= waveBit(m.source);
@@ -208,6 +260,8 @@ private:
     render::Synth synth;
     Pressed note;
     VoiceSpec spec;
+    std::unique_ptr<render::Resonator> body;  // a resonator, in the synth's place
+    float gain = 0;
     int key = -1;  // a kit member's note
     double interval = 1;
     uint64_t frames = 0, forgot = 0;
@@ -271,7 +325,8 @@ private:
     return false;
   }
   static double hz(double note) { return 440.0 * std::pow(2.0, (note - 69) / 12.0); }
-  static bool hasSource(const Cell& c) { return c.param("s") || c.paramCell("s"); }
+  static bool hasSource(const Cell& c) { return c.param("s") || c.paramCell("s") || isBody(c); }
+  static double freqOf(const Cell& c) { return c.hasStep && c.step.whole && c.step.kind == Step::Rate ? c.step.perSecond : DEFAULT_FREQ; }
   // The voices a cell mixes; none where it is no mix of voices
   static std::vector<std::string> mixOf(const std::vector<Cell>& cells, const Cell& c) {
     std::vector<std::string> out;

@@ -40,7 +40,6 @@
 #include "processors.h"
 #include "sensing.h"
 #include "slots.h"
-#include "usb_watch.h"
 #include "ways.h"
 
 using namespace protocell;
@@ -282,6 +281,9 @@ static void saveState() {
   sensing::Kept k[board::PAD_COUNT];
   sensing::keep(k);
   store.putBytes("contact", k, sizeof(k));
+  sensing::KeptBase bases[board::PAD_COUNT];
+  sensing::keep(bases);
+  store.putBytes("base", bases, sizeof(bases));
   static uint8_t blob[mc::route::RouteTable::BLOB_MAX];
   store.putBytes("routes", blob, sensing::routes.save(blob, sizeof(blob)));
 }
@@ -297,6 +299,8 @@ static void loadState() {
   sensing::Kept found[board::PAD_COUNT];
   const bool kept = store.getBytes("contact", found, sizeof(found));
   if (kept) sensing::restore(found);
+  sensing::KeptBase bases[board::PAD_COUNT];
+  if (store.getBytes("base", bases, sizeof(bases))) sensing::restore(bases);
   uint8_t before[16 * board::PAD_COUNT];  // (what the firmware before found, one way a pin: its ranges say nothing here)
   const bool finds = kept || store.getBytes("found", before, sizeof(before));  // saved by a firmware whose pins find their own way
   // (the channels' programs are given out anew: the drums' default could hold the engine a kept one needs)
@@ -305,7 +309,11 @@ static void loadState() {
   for (const KeptValue& k : s) {
     if (!finds && k.nrpn >= N_PIN && k.nrpn < N_PIN + 3 * board::PAD_COUNT && (k.nrpn - N_PIN) % 3 == 2) continue;  // (a way nobody chose)
     const int i = controlTable.indexOfNrpn(static_cast<uint16_t>(k.nrpn));
-    if (i >= 0 && controlTable.at(static_cast<uint16_t>(i)).flags & mc::CTL_PERSIST) host.set(static_cast<uint16_t>(i), k.v);
+    if (i < 0 || !(controlTable.at(static_cast<uint16_t>(i)).flags & mc::CTL_PERSIST)) continue;
+    // (a slot's program, kept by a firmware with fewer of its own)
+    const bool program = k.nrpn == N_INSTRUMENT || (k.nrpn > N_PROGRAM && k.nrpn < N_PROGRAM + 16);
+    const bool moved = program && k.v >= SLOT_FIRST - slots::moved && k.v + slots::moved <= PROGRAM_LAST;
+    host.set(static_cast<uint16_t>(i), moved ? k.v + slots::moved : k.v);
   }
   static uint8_t blob[mc::route::RouteTable::BLOB_MAX];
   size_t n = 0;
@@ -314,7 +322,7 @@ static void loadState() {
     n = n && n <= sizeof(blob) ? p.getBytes("routes", blob, n) : 0;
   });
   if (n && !sensing::routes.load(blob, n)) mc::logPrintf("pins: the routes kept are for other inputs, none taken up");
-  dirtyAtMs = 0;
+  dirtyAtMs = slots::moved ? millis() | 1 : 0;
 }
 
 // ============================================================================
@@ -396,15 +404,27 @@ static uint8_t engineNote(int pin, int channel, uint8_t own) {
 static void handlePin(mc::MidiMsg m) {
   static int playing[board::PAD_COUNT] = {-1, -1, -1, -1, -1, -1, -1};  // each pin's note on the engine
   static uint8_t on[board::PAD_COUNT] = {};                               // and its channel
+  static int by[board::PAD_COUNT] = {-1, -1, -1, -1, -1, -1, -1};       // the note a hand is by, not on it, and its channel
+  static uint8_t byOn[board::PAD_COUNT] = {};
   static_assert(board::PAD_COUNT == 7, "a note for every pin");
   const int pin = m.port;
   m.port = 0;
   const uint8_t to = pinsTo, channel = pinChannel[pin] ? pinChannel[pin].load() : pinsChannel.load();
+  // (a key's pressure while the key is up: how near the hand is, to the engine alone; a key that starts ends it)
+  const auto near = [](uint8_t ch, int note, uint8_t v) { play({0, static_cast<uint8_t>(0xA0 | mc::MidiMsg::chNib(ch)), static_cast<uint8_t>(note), v}); };
+  if (m.type() == 0xA0 && playing[pin] < 0 && !(m.data2 && to == TO_USB)) {
+    const int note = m.data2 ? engineNote(pin, channel, m.data1) : -1;
+    if (by[pin] >= 0 && (note != by[pin] || channel != byOn[pin])) near(byOn[pin], by[pin], 0);
+    if (note >= 0) near(channel, note, m.data2);
+    by[pin] = note, byOn[pin] = channel;
+    return;
+  }
   if (m.isNoteOff()) {
     if (playing[pin] >= 0) perform(mc::MidiMsg::noteOff(on[pin], static_cast<uint8_t>(playing[pin])));
     playing[pin] = -1;
   } else if (to != TO_USB && m.isNoteOn()) {
     playing[pin] = engineNote(pin, channel, m.data1), on[pin] = channel;
+    if (by[pin] >= 0) near(byOn[pin], by[pin], 0), by[pin] = -1;
     perform(mc::MidiMsg::noteOn(channel, static_cast<uint8_t>(playing[pin]), m.data2));
   } else if (to != TO_USB && m.isCc()) {
     perform(mc::MidiMsg::cc(channel, m.data1, m.data2));
@@ -464,24 +484,6 @@ static void queueSysEx(void*, const uint8_t* d, size_t n, uint8_t cable) {
 // ============================================================================
 static mc::out::Ws2812<1> led;
 static const uint8_t* volatile ledHeld = nullptr;  // the hardware test's colour
-
-// The computer's hold on the USB device (usb_watch.h): each loss and return logged, and offered anew where it should be.
-static UsbWatch usbWatch;
-
-static void serviceUsb(uint32_t nowMs) {
-  bool touched = false;
-  for (const sensing::Pin& p : sensing::pins) touched |= p.open;
-  const bool mounted = tud_mounted();
-  switch (usbWatch.step(mounted && !tud_suspended(), touched, nowMs)) {
-    case UsbWatch::LOST:
-      mc::logPrintf("usb: the computer %s, %s", mounted ? "went silent" : "reset the port", usbWatch.byTouch ? "while the pins were touched" : "nobody touching");
-      break;
-    case UsbWatch::BACK: mc::logPrintf("usb: back after %lu ms, offered anew %d times", static_cast<unsigned long>(usbWatch.awayMs), usbWatch.tried); break;
-    case UsbWatch::DETACH: tud_disconnect(); break;
-    case UsbWatch::ATTACH: tud_connect(); break;
-    default: break;
-  }
-}
 
 static void serviceLed(uint32_t nowMs) {
   static uint32_t shown = UINT32_MAX, lastMs = 0;
@@ -879,12 +881,12 @@ static void addCommands() {
     }
     console.printf("the pins play: %s; on channel %u, pressure over USB: %s", PINS_TO[pinsTo], pinsChannel.load(), PINS_PRESSURE[pinsPressure]);
   });
-  console.add("learn", "7-13", "compares the three ways of reading a pin: hands off, then a touch", [](const mc::rt::Console::Args& a) {
+  console.add("learn", "all|7-13", "all: where every pin rests, hands off; one: how it feels a touch, hands off, then a touch", [](const mc::rt::Console::Args& a) {
     long p = 0;
     if (meterBusy()) return;
-    const int i = pinArg(a, p);
+    const int i = a.is(1, "all") ? sensing::EVERY : pinArg(a, p);
     if (i < 0) return;
-    if (sensing::learning >= 0) return console.printf("pin %u is being learned", board::PADS[sensing::learning]);
+    if (sensing::learning >= 0) return console.printf("learn: one is under way");
     setControl(N_PINS_LEARN, static_cast<float>(i + 1));
   });
   console.add("ways", "", "every pin read all three ways in turn, beside how it is read today: hands off, 10 s", [](const mc::rt::Console::Args&) {
@@ -893,10 +895,6 @@ static void addCommands() {
     ways::measure(console);  // (the loop lets go of the pins as it goes on)
   });
   console.add("scan", "on|off", "reads the free pins while a probe runs, for their cost", [](const mc::rt::Console::Args& a) { scanning = a.is(1, "on"); });
-  console.add("usb", "", "how often the computer let go of the USB connection", [](const mc::rt::Console::Args&) {
-    console.printf("usb: lost %lu times since the start, %lu of them while the pins were touched; the last for %lu ms (log)",
-                   static_cast<unsigned long>(usbWatch.losses), static_cast<unsigned long>(usbWatch.touchLosses), static_cast<unsigned long>(usbWatch.awayMs));
-  });
   console.add("log", "", "what the firmware logged since the start", [](const mc::rt::Console::Args&) {
     String s;
     mc::log.dumpTo(s);
@@ -1065,7 +1063,6 @@ void loop() {
     saveState();  // (a flash write stops both cores for its length: not while something is measured)
   }
   serviceButton(now, button.update(now));
-  serviceUsb(now);
   serviceLed(now);
   delay(1);
 }

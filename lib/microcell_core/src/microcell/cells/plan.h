@@ -1004,52 +1004,19 @@ class Planner {
   }
 
   // A resonator: a voice whose body= is one of the bodies (resonator.ts isBody).
-  static bool isBody(const Cell& c) {
-    const Value* b = c.param("body");
-    if (!b || b->isNumber) return false;
-    for (const char* x : {"fork", "bell", "bar", "plate", "box", "tine", "pipe", "wire", "spring"})
-      if (b->text == x) return true;
-    return false;
-  }
+  static bool isBody(const Cell& c) { return mc::cells::isBody(c); }
 
   // The piece's resonators (render.ts resonatorWiring, display.ts exciters): each body cell's settings and exciters,
   // its level panned, the resonators it is coupled to, and the voices and read heads its excite= mix drives it by.
   bool resonators(const std::vector<Cell>& cells) {
     bodies_.clear();
-    auto num = [](const Cell& x, const char* k, double d) {
-      const Value* v = x.param(k);
-      return v && v->isNumber ? v->number : d;
-    };
     const std::vector<std::string> heard = heardVoices();
     for (const Cell& c : cells) {
       if (!isBody(c)) continue;
       if (!isVoice(c)) return fail("&" + c.name + ": a resonator that isn't a voice is not played yet");
-      for (const char* k : {"lpf", "hpf", "bpf", "ftype", "crush", "distort", "compressor", "room", "delay", "fm", "s", "env"})
-        if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": a resonator's " + k + "= is not played yet");
-      for (const char* k : {"ring", "hard", "coupling", "board", "body", "pan", "gain"})
-        if (c.paramCell(k)) return fail("&" + c.name + ": a resonator's " + k + "= moved is not played yet");
       BodySpec b;
-      b.name = c.name;
-      b.body = c.param("body")->text;
-      if (const Value* bd = c.param("board"); bd && !bd->isNumber) b.board = bd->text;
-      b.freq = baseFreq(c);
-      b.ring = num(c, "ring", 4), b.hard = num(c, "hard", 0.5), b.coupling = num(c, "coupling", 0.08);
-      // (its exciters: its braid's values as shifts; a cell it names brings its own settings)
-      for (const Atom& a : c.braid) {
-        if (a.kind == Atom::Note) b.exciters.push_back({a.value + a.alter, "", -1, -1});
-        else if (a.kind == Atom::Chord)
-          for (size_t j = 0; j < a.notes.size(); j++) b.exciters.push_back({a.notes[j] + (j < a.alters.size() ? a.alters[j] : 0), "", -1, -1});
-        else if (a.kind == Atom::Cellref && !a.moved()) {
-          const Cell* r = find(a.ref.name);
-          if (!r) return fail("&" + a.ref.name + " is no cell of this piece");
-          const Value* rb = r->param("body");
-          for (const Atom& u : r->braid)
-            if (u.kind == Atom::Note) b.exciters.push_back({u.value + u.alter, rb && !rb->isNumber ? rb->text : "", num(*r, "ring", -1), num(*r, "hard", -1)});
-        } else if (a.kind != Atom::Rest)
-          return fail("&" + c.name + ": a resonator's braid of this kind is not played yet");
-      }
-      if (b.exciters.empty())
-        for (int i = 0; i < 12; i++) b.exciters.push_back({static_cast<double>(i), "", -1, -1});
+      std::string why;
+      if (!readBody(cells, c, baseFreq(c), &b, &why)) return fail(why);
       // (its gains: its level's mean, panned by its balance, as a mono sound is: render.ts panned)
       const auto lv = bodyLevels_.count(c.name) ? bodyLevels_[c.name] : std::array<double, 2>{0, 0};
       const double pan = lv[0] + lv[1] > 0 ? std::min(1.0, std::max(-1.0, (lv[1] - lv[0]) / (lv[0] + lv[1]))) : 0;

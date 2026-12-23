@@ -1,6 +1,7 @@
 #pragma once
 // The slots a host fills over SysEx (lib microcell/cells/library.h): cells instruments kept in the `library` partition
-// (LittleFS, partitions.csv) as programs 8 to 127, after those the firmware carries, and played without the host.
+// (LittleFS, partitions.csv) as programs
+// SLOT_FIRST to 127, after those the firmware carries, and played without the host.
 // Everything here runs on the loop. Storing one stops the sound for a moment, as every flash write does.
 #include <LittleFS.h>
 #include <microcell/cells/library.h>
@@ -27,7 +28,18 @@ inline mc::cells::library::FsShelf shelf(LittleFS, "/cells/instruments", SLOT_FI
 class Shelves : public mc::cells::library::Shelf {
 public:
   using Entry = mc::cells::library::Entry;
-  bool begin() { return shelf.begin() && files.begin(); }
+  // `moved`: how many programs further the slots start than when this was last kept (0 but once after an update)
+  bool begin(uint8_t& moved) {
+    static const char* const FIRST = "/cells/first";  // the first slot's program, as last kept; without the file it was 8
+    uint8_t was = 8;
+    if (File f = LittleFS.open(FIRST, FILE_READ)) was = static_cast<uint8_t>(f.read()), f.close();
+    moved = was < SLOT_FIRST ? SLOT_FIRST - was : 0;
+    if (moved) shelf.move(was, moved);
+    if (!shelf.begin() || !files.begin()) return false;
+    if (was != SLOT_FIRST)
+      if (File f = LittleFS.open(FIRST, FILE_WRITE)) f.write(SLOT_FIRST), f.close();
+    return true;
+  }
   uint16_t first() const override { return shelf.first(); }
   uint16_t last() const override { return shelf.last(); }
   bool takes(uint16_t s) const override { return s <= last() ? s >= first() : s > PROCESSOR_OF && s <= PROCESSOR_OF + 16; }
@@ -84,8 +96,9 @@ private:
 inline Shelves shelves;
 
 // False where the partition can't be used (the log says so); an empty one is formatted, which takes seconds
+inline uint8_t moved = 0;  // since the last start, how much further the slots begin: a program kept is that much further too
 inline bool begin() {
-  if (LittleFS.begin(true, "/library", 4, "library") && shelves.begin()) return true;
+  if (LittleFS.begin(true, "/library", 4, "library") && shelves.begin(moved)) return true;
   mc::logPrintf("library: its partition can't be used, no slots");
   return false;
 }
