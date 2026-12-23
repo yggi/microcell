@@ -173,6 +173,8 @@ class Planner {
       if (!keys.empty() && c.name == keys) keyCells_[0] = &c;
       if (!level.empty() && c.name == level) keyCells_[1] = &c;
     }
+    taken_.clear();
+    physics_ = std::any_of(cells.begin(), cells.end(), [&](const Cell& c) { return belted(c) || turns(c); });
     // (a line with no step= that steps another, `&a step=&in`: one step that lasts, HELD_STEP, clocks.ts #1234)
     held_.clear();
     for (const Cell& c : cells)
@@ -1683,7 +1685,7 @@ class Planner {
   }
   // The cell whose physics a cell's clock turns by: a meter with a motor it taps or is driven through, or a belt.
   const Cell* moverOf(const Cell& c, int depth = 0) const {
-    if (depth > 8 || !c.hasStep) return nullptr;
+    if (!physics_ || depth > 8 || !c.hasStep) return nullptr;
     if (belted(c) || turns(c)) return &c;
     if (c.perBeat > 0 && c.step.kind != mc::cells::Step::Tap && c.step.kind != mc::cells::Step::Driven) return nullptr;
     const Cell* d = driverOf(c);
@@ -3543,6 +3545,11 @@ class Planner {
           };
           // (when a step placed there begins, `len` long: where its swing plays it)
           auto begins = [&](double x, double len) { return tap && tap->bent ? bentTime(*tap, x) : tap ? time(swungStep(*tap, x, swing::divisionOf(x, len))) : time(x); };
+          // (nothing of it starts in the window: not read, nor copied)
+          if (!tap && !warp) {
+            const double x = k * l.length + whole.at;
+            if (time(x) >= hi - TIME_SLACK || time(whole.countBy ? x + whole.len : x) < lo - TIME_SLACK) continue;
+          }
           // (`x*&r`: its count read as it begins, a whole one from 1; a rest there, the step as written: realize.ts ratcheted)
           int copies = 1;
           if (double v; whole.countBy && sounding(*whole.countBy, begins(k * l.length + whole.at, whole.len), &v))
@@ -3968,7 +3975,9 @@ class Planner {
   // where one can't be played as its voice's own: a parameter a stage of the sum alone plays (pan=, grit), a voice that
   // sets one itself, or plays it some other way too.
   bool throughOf(const Track& t, const Cell& voice, const Cell** own, Note& n) const {
-    const auto taken = all_ ? instruments::inherited(*all_, voice) : std::vector<std::pair<std::string, const Cell*>>{};
+    auto at = taken_.find(&voice);
+    if (at == taken_.end()) at = taken_.emplace(&voice, all_ ? instruments::inherited(*all_, voice) : std::vector<std::pair<std::string, const Cell*>>{}).first;
+    const auto& taken = at->second;
     for (auto it = t.path.rbegin(); it != t.path.rend(); ++it) {
       const Cell& m = **it;
       std::vector<std::string> keys;
@@ -4368,6 +4377,8 @@ class Planner {
 
   std::map<std::string, const Cell*> cells_;
   const std::vector<Cell>* all_ = nullptr;
+  bool physics_ = false;  // a motor or a belt turns a clock of the piece (moverOf)
+  mutable std::map<const Cell*, std::vector<std::pair<std::string, const Cell*>>> taken_;  // (what each voice takes from its instruments: inherited)
   mutable std::map<std::string, Cell> played_;  // (a voice with what it takes from its instruments, throughOf)
   mutable std::map<std::pair<const Track*, long>, std::vector<LapNote>> laps_;  // (a stream's laps laid, lawLap)
   mutable std::map<std::string, std::unique_ptr<Motion>> warps_;

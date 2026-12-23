@@ -7,10 +7,11 @@
 //   the loop      begins and ends them (service()), the reading done on the loader's task between two instruments
 //   the planner   lays the notes ahead, a part at a time; above the loop, so an instrument being built doesn't hold it
 //   the midi task plays: keys in, ticks in, notes to the part's port (note(), tick(), play())
-// A piece changed for another while keys are held: the notes laid already play on while the next is built, which then goes
-// on from the beat it is at. Another piece chosen while one runs waits for that to come round, and starts there from its
+// A piece changed for another while it plays: the next is built beside it, however long that takes, and then takes its
+// place at the beat it is at. Another piece chosen while one runs waits for that to come round, and starts there from its
 // own top.
-// A processor is some 200 KB of small blocks, all in PSRAM (rt/memory.h toPsram): internal RAM is the sound's.
+// A processor is some 200 KB of small blocks, all in PSRAM (rt/memory.h toPsram): internal RAM is the sound's. Where there
+// is no room for two, the one that plays is given up first, and what is laid ahead of it plays on meanwhile.
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
@@ -43,15 +44,28 @@ enum class State : uint8_t {
   Ending,    // the planner's: to give its memory back
 };
 
-// How many windows are laid ahead before a piece is given up for the next: what plays while that is built, some 250 ms
+// How many windows are laid ahead before a piece is given up for the next, no room being there for both: some 250 ms,
+// and silence for as long as the build takes longer
 static constexpr int COVER = 6;
+
+// The piece built beside the one that plays
+enum class Beside : uint8_t {
+  None,
+  Built,   // the loop's: to be handed over, or not wanted any more
+  Refused, // the loop's: it can't be played, `error` says why
+  Tight,   // the loop's: no room for both
+  Handed,  // the planner's: to take the other's place
+};
 
 struct Place {
   mc::cells::Processor* p = nullptr;  // in PSRAM, made at the start
   std::atomic<State> state{State::Empty};
+  std::atomic<Beside> beside{Beside::None};
   std::atomic<bool> on{false};  // the midi task gives it keys and ticks
   uint16_t slot = 0;            // what is there, or was refused (controls.h processorSlot); the loop's
   bool renew = false;           // and it was written anew
+  uint16_t next = 0;            // what is built beside it
+  bool tight = false;           // no room for that: this one is given up first
   bool waits = false, goes = false;  // another is wanted, once this comes round; and that is near
   std::string name, error;      // why it isn't there: the loader's while Building
   uint32_t buildMs = 0, worstUs = 0, windows = 0;
@@ -96,14 +110,41 @@ inline void build() {
   at.state.store(fine ? State::Ready : on(next) ? State::Stopping : State::Empty, std::memory_order_release);
 }
 
+// The next piece built while the one there plays on
+inline void buildBeside() {
+  Place& at = places[next];
+  const uint32_t t0 = millis();
+  Beside got = Beside::Tight;
+  std::string why;
+  mc::rt::memory::toPsram(true);
+  try {
+    if (!at.p->prepare(code.data(), code.size(), why)) got = Beside::Refused;
+    else if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= loader::SPARE) got = Beside::Built;
+  } catch (const std::bad_alloc&) {
+  }
+  if (got == Beside::Tight) at.p->discard();
+  mc::rt::memory::toPsram(false);
+  at.buildMs = millis() - t0;
+  if (got == Beside::Refused) at.error = why, mc::logPrintf("processor: %s: %s", at.name.c_str(), why.c_str());
+  at.beside.store(got, std::memory_order_release);
+}
+
 // One piece of work, the most urgent first: a part about to run out of notes, then new keys, then the notes to come
 inline bool plan() {
   using mc::cells::live::WINDOW;
   static int turn = 0;
   for (Place& at : places) {
     const State s = at.state.load(std::memory_order_acquire);
-    if (s != State::Ending && s != State::Renewing) continue;
+    const bool handed = s == State::Ready && at.beside.load(std::memory_order_acquire) == Beside::Handed;
+    if (s != State::Ending && s != State::Renewing && !handed) continue;
     const long covers = at.p->covers();
+    if (handed) {
+      // (what is laid plays until the new one's first notes are there, or up to where that starts)
+      if (at.p->ahead() < (covers < 0 ? 2 * WINDOW : covers) && at.p->lay()) return true;
+      at.p->adopt();
+      at.beside.store(Beside::None, std::memory_order_release);
+      return true;
+    }
     if (s == State::Renewing && at.p->ahead() < (covers < 0 ? COVER * WINDOW : covers) && at.p->lay()) return true;
     at.p->end();
     at.state.store(s == State::Ending ? State::Empty : State::Waiting, std::memory_order_release);
@@ -157,11 +198,61 @@ inline bool begin() {
 
 // A slot was written anew: taken up again wherever it plays
 inline void renew(uint16_t slot) {
-  for (Place& at : places) at.renew = at.renew || at.slot == slot;
+  for (Place& at : places) at.renew = at.renew || at.slot == slot || (at.beside.load(std::memory_order_acquire) != Beside::None && at.next == slot);
 }
 
 // The slot a part plays while another waits for its turn; else 0
-inline uint16_t before(int part) { return places[part].waits ? places[part].slot : 0; }
+inline uint16_t before(int part) {
+  const Place& at = places[part];
+  return at.waits || (at.beside.load(std::memory_order_acquire) != Beside::None && at.next != at.slot) ? at.slot : 0;
+}
+
+// A part that plays, and wants another piece or its own as it was written anew: built beside it, handed over once it is
+// there, another one only as the one there comes round. False: nothing here for it, or no room, the piece given up first.
+template <typename Find>
+inline bool exchange(int part, uint16_t want, Find&& find) {
+  Place& at = places[part];
+  const Beside b = at.beside.load(std::memory_order_acquire);
+  if (b == Beside::Handed) return true;
+  const bool wants = want && (want != at.slot || at.renew);
+  const auto drop = [&] {
+    if (b == Beside::Built) at.p->discard();
+    if (b == Beside::Refused) at.error.clear();
+    at.beside.store(Beside::None, std::memory_order_release);
+    if (at.waits) at.waits = false, at.p->turnNext(false);
+    at.renew = at.next == at.slot;
+    detail::kept.slot[part] = at.slot > PROCESSOR_OF ? at.slot : 0;
+  };
+  if (b != Beside::None && (!wants || want != at.next || (at.renew && want != at.slot))) {
+    drop();  // (wanted no more, or written anew while it waited)
+    return want != 0;
+  }
+  if (!wants) return false;
+  if (b == Beside::Tight) return at.tight = true, drop(), false;
+  if (b == Beside::Refused) {
+    at.slot = want, at.beside.store(Beside::None, std::memory_order_release);
+    if (at.waits) at.waits = false, at.p->turnNext(false);
+    at.state.store(State::Stopping, std::memory_order_release);
+    return true;
+  }
+  if (b == Beside::None) {
+    if (at.tight) return false;
+    at.name = find(want, detail::code);
+    if (detail::code.empty()) return false;
+    detail::next = part, at.next = want, at.error.clear();
+    detail::kept.slot[part] = want > PROCESSOR_OF ? want : 0;
+    if (want == at.slot) at.renew = false;
+    if (!loader::lend(detail::buildBeside)) at.renew = at.renew || want == at.slot;  // (the next turn)
+    return true;
+  }
+  if (want != at.slot) {
+    if (!at.waits) at.waits = true, at.p->turnNext(true);
+    if (!at.p->turnsNow()) return true;
+    at.p->turns(true), at.waits = false, at.slot = want;
+  }
+  at.beside.store(Beside::Handed, std::memory_order_release);
+  return true;
+}
 
 template <typename Wanted, typename Find>
 inline void service(Wanted&& wanted, Find&& find) {
@@ -170,6 +261,10 @@ inline void service(Wanted&& wanted, Find&& find) {
     Place& at = places[part];
     uint16_t want = wanted(part);
     const State s = at.state.load(std::memory_order_acquire);
+    if (s == State::Ready && exchange(part, want, find)) {
+      if (loader::busy()) return;
+      continue;
+    }
     if (want && at.slot && want != at.slot && on(part) && !at.goes) {
       if (!at.waits) at.waits = true, at.p->turnNext(true);
       if (s == State::Ready && at.p->turnsNow()) at.goes = true, at.p->turns(true);
@@ -180,7 +275,7 @@ inline void service(Wanted&& wanted, Find&& find) {
     // (its piece given up for another, and then wanted again after all: built again)
     if (want == at.slot && !at.renew && s != State::Renewing && s != State::Waiting) continue;
     if (!want && (s == State::Empty || s == State::Ready || s == State::Waiting)) {
-      at.slot = 0, at.renew = at.waits = at.goes = false, at.error.clear();
+      at.slot = 0, at.renew = at.waits = at.goes = at.tight = false, at.error.clear();
       at.p->turnNext(false), at.p->turns(false);
       detail::kept.slot[part] = 0;
       if (s != State::Empty) at.state.store(State::Stopping, std::memory_order_release);
@@ -199,7 +294,7 @@ inline void service(Wanted&& wanted, Find&& find) {
     detail::kept.slot[part] = want > PROCESSOR_OF ? want : 0;
     at.state.store(State::Building, std::memory_order_release);
     if (!loader::lend(detail::build)) at.renew = true, at.state.store(s, std::memory_order_release);  // (the next turn)
-    else at.waits = at.goes = false;
+    else at.waits = at.goes = at.tight = false;
     return;
   }
 }

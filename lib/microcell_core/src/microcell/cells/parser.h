@@ -454,7 +454,7 @@ class Parser {
         cur.text += ' ';
         return;
       }
-      lines_.push_back(cur);
+      lines_.push_back(std::move(cur));
       cur = Line{physical, "", {}};
       carry = false;
     };
@@ -470,7 +470,7 @@ class Parser {
       cur.text += sp;
       if (t.spaced) cur.text += ' ';
     }
-    lines_.push_back(cur);
+    lines_.push_back(std::move(cur));
   }
 
   bool ok() const { return error_.empty(); }

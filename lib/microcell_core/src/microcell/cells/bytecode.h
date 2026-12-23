@@ -176,6 +176,7 @@ class Bytecode {
       case Token::Char: appendUtf8(out, t.index); break;
       case Token::Number:
         if (t.spelling == 7) out.append(numbers[t.index].data, numbers[t.index].size);
+        else if (t.spelling == 0 && t.value >= 0 && t.value < 1e9) out += std::to_string(static_cast<uint32_t>(t.value));  // (printf takes 0.1 ms for a double on an S3)
         else if (t.spelling == 0) { std::snprintf(buf, sizeof buf, "%.0f", t.value); out += buf; }
         else if (t.spelling <= 5) out += decimalText(t.digits, t.spelling);
         else out += jsNumber(t.value);

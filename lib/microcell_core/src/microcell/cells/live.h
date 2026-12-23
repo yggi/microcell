@@ -267,6 +267,9 @@ class Score {
     return true;
   }
 
+  // Nothing laid before window `window`: a caller that joins it there
+  void skip(long window) { next_ = std::max(next_, window); }
+
   // (plan.h lapSeconds)
   double lapSeconds() const { return piece_ ? piece_->planner.lapSeconds() : 0; }
   // Are the keys held written anew in place (nothing else of the piece was laid from them).
@@ -445,10 +448,11 @@ class Score {
     Atom l;
     l.value = std::strtod(toFixed(std::pow(loudest / 127.0, 2), 2).c_str(), nullptr);
     level.braid.push_back(l);
-    for (const Cell* c : {&line, &level}) {
+    cells.reserve(cells.size() + 2);  // (3 KB each)
+    for (Cell* c : {&line, &level}) {
       auto it = std::find_if(cells.begin(), cells.end(), [&](const Cell& x) { return x.name == c->name; });
-      if (it != cells.end()) *it = *c;
-      else cells.push_back(*c);
+      if (it != cells.end()) *it = std::move(*c);
+      else cells.push_back(std::move(*c));
     }
     return true;
   }
@@ -456,12 +460,16 @@ class Score {
   // The keys' two cells written over the piece's own, in place: the planner points into these. False where the piece so
   // held is refused, and it is as it was.
   bool writeKeys(const std::vector<Cell>& next) {
-    std::vector<Cell> before;
-    for (const Cell& c : next) before.push_back(*cellOf(c.name));
-    for (const Cell& c : next) *cellOf(c.name) = c;
+    std::vector<std::pair<Cell*, Cell>> before;
+    before.reserve(next.size());
+    for (const Cell& c : next) {
+      Cell* const at = cellOf(c.name);
+      before.emplace_back(at, std::move(*at));
+      *at = c;
+    }
     if (piece_->planner.rekey()) return true;
     error_ = piece_->planner.error();
-    for (const Cell& c : before) *cellOf(c.name) = c;
+    for (auto& [at, was] : before) *at = std::move(was);
     piece_->planner.rekey();
     return false;
   }

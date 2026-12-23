@@ -222,7 +222,7 @@ While a probe or the hardware test runs, the pins play nothing.
 | `led` | red, green, blue: yours |
 | `steady` | a minute of eight voices, the chord changed every half second: no late block, no underrun, no message late or lost, and as many blocks as 48 kHz makes |
 | `clock` | ten seconds of its own clock at 137 beats a minute, clicking under a chord: no tick missing, each told a block ahead of its frame at least |
-| `plan` | cells' step sequencer planned for eight seconds as it would play, the chord held changed eight times: four of them fit in one window of 43 ms at worst, the keys of one changed in it. Then a step changed in a pattern of 32 full ones: written and built before the 250 ms of notes laid ahead run out. It isn't heard; this says how it can be built in |
+| `plan` | cells' step sequencer planned for eight seconds as it would play, the chord held changed eight times: four of them fit in one window of 43 ms at worst, the keys of one changed in it. Then a step changed in a pattern of 32 full ones as it plays: built beside it in a second at most, and put in its place with its first notes in one window. It isn't heard |
 | `touch` | pins 7 to 13 at rest, then touched: their raw counts and how far they rise |
 
 ## Measuring
