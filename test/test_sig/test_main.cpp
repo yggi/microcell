@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include <microcell/sig/approach.h>
 #include <microcell/sig/contact.h>
 #include <microcell/sig/sense.h>
 #include <microcell/sig/sig.h>
@@ -540,6 +541,65 @@ void test_a_base_learned_is_where_it_starts() {
   TEST_ASSERT_EQUAL_HEX8(TOUCH_ON, warm.play({120000, 0.9f, OPEN}, 60, 8));
 }
 
+// The near zone (approach.h), on a hand `mm` off whose effect falls with the square of its distance, and on three things
+// a pin may have on it: a bare one, a wire, foil
+namespace {
+struct Hand {
+  Approach a;
+  Lcg n;
+  float strength, wander = 0.0005f, reach = 0.8f;
+  explicit Hand(float s) : strength(s) { a.begin(), away(4000); }
+  float read(float up, int ms, bool open = false, bool others = false) {
+    float v = 0;
+    for (int k = 0; k < ms; k += 4) v = a.update(9.6f + up + wander * n.next(), open, open && k > 8, others, reach, 0.004f);
+    return v;
+  }
+  float at(float mm, int ms = 400, bool others = false) { return read(strength / (1 + mm * mm / 25), ms, false, others); }
+  float away(int ms) { return read(0, ms); }
+  void strike(float mmPerMs) {
+    for (float d = 150; d > 0; d -= 4 * mmPerMs) at(d, 4);
+    read(0.8f, 200, true), away(1500);
+  }
+};
+}  // namespace
+
+void test_the_near_zone_learns_where_a_touch_begins() {
+  for (const float strength : {0.03f, 0.1f, 0.4f}) {
+    Hand h(strength);
+    for (const float speed : {0.3f, 1.0f, 0.5f, 0.8f, 0.2f, 1.5f, 0.6f}) h.strike(speed);
+    TEST_ASSERT_EQUAL_UINT8(7, h.a.found().touches);
+    float most = 0;
+    for (int k = 0; k < 500; ++k) most = std::fmax(most, h.away(4));
+    TEST_ASSERT_EQUAL_FLOAT(0, most);  // nobody there: nothing
+    const float far = h.at(15), mid = h.at(8), close = h.at(2);
+    TEST_ASSERT_TRUE(mid > far && close >= mid && mid > 0.4f && close > 0.95f);  // whatever hangs on it
+    h.away(2000);
+    TEST_ASSERT_EQUAL_FLOAT(0, h.at(2, 400, true));  // beside a pin that is touched
+    Approach again;
+    again.begin(h.a.found());
+    TEST_ASSERT_EQUAL_FLOAT(h.a.found().top, again.found().top);
+  }
+  Hand wire(0.1f);
+  TEST_ASSERT_TRUE(wire.at(20) > 0.2f);  // at two centimetres, where the reading has risen by .6 %
+  wire.away(1000), wire.reach = 0.1f;
+  TEST_ASSERT_EQUAL_FLOAT(0, wire.at(20));
+}
+
+void test_the_near_zone_forgets_what_stands_still() {
+  Hand h(0.1f);
+  float least = 1;
+  for (int k = 0; k < 5000; ++k) {  // a hand that hovers for 20 s stays
+    const float v = h.at(14 + 3 * std::sin(static_cast<float>(k) * 0.01f), 4);
+    if (k > 200) least = std::fmin(least, v);
+  }
+  TEST_ASSERT_TRUE(least > 0.3f);
+  h.away(3000);
+  TEST_ASSERT_TRUE(h.read(0.02f, 400) > 0.8f);  // a cup put down
+  TEST_ASSERT_EQUAL_FLOAT(0, h.read(0.02f, 12000));
+  h.read(0, 3000);  // and taken away
+  TEST_ASSERT_TRUE(h.at(8) > 0.8f);
+}
+
 void test_readings_of_a_pin() {
   TEST_ASSERT_FLOAT_WITHIN(1, 45000, ohms(1650));
   TEST_ASSERT_FLOAT_WITHIN(0.1f, MOST_OHMS, ohms(3100));  // an open pin, as far as the ADC reads
@@ -734,6 +794,8 @@ int main(int, char**) {
   RUN_TEST(test_what_is_left_of_a_touch_holds_no_note);
   RUN_TEST(test_near_is_not_touched);
   RUN_TEST(test_a_base_learned_is_where_it_starts);
+  RUN_TEST(test_the_near_zone_learns_where_a_touch_begins);
+  RUN_TEST(test_the_near_zone_forgets_what_stands_still);
   RUN_TEST(test_readings_of_a_pin);
   RUN_TEST(test_proximity_follows_a_hand);
   RUN_TEST(test_quadrature_decoding);

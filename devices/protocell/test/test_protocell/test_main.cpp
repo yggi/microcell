@@ -18,6 +18,7 @@
 #include "../../src/held.h"
 #include "../../src/instruments.h"
 #include "../../src/output.h"
+#include "../../src/hands.h"
 #include "../../src/pins.h"
 #include "../../src/recording.h"
 
@@ -43,7 +44,7 @@ void test_the_manifest_says_what_it_takes() {
   std::string m;
   table.appendManifest(m);
   char want[420];
-  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":4,\"voices\":16,\"bank\":1,\"first\":12,\"last\":127,\"processors\":{\"own\":%d,\"channel\":%d,\"pattern\":%d,\"patterns\":%d},"
+  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":4,\"voices\":16,\"bank\":1,\"first\":13,\"last\":127,\"processors\":{\"own\":%d,\"channel\":%d,\"pattern\":%d,\"patterns\":%d},"
                 "\"wholes\":{\"slot\":%d,\"count\":%d,\"parts\":%d,\"control\":\"play.whole\"}}",
                 mc::cells::bytecode::VERSION, static_cast<unsigned>(mc::cells::bytecode::DICTIONARY_HASH), PROCESSOR_OWN, PROCESSOR_OF, PATTERN_OF, PATTERNS, WHOLE_OF, WHOLES, PARTS);
   TEST_ASSERT_TRUE(table.indexOf("play.whole") >= 0);
@@ -379,6 +380,7 @@ void test_memory_verdicts() {
 namespace {
 struct Finger {
   mc::sig::Contact signal;
+  mc::sig::Approach approach;
   protocell::pins::Player player;
   protocell::pins::Setup set;
   std::vector<mc::MidiMsg> sent;
@@ -391,7 +393,8 @@ struct Finger {
       const float v = raw + spread * (static_cast<float>(seed >> 16) / 65535 - 0.5f);
       const float z[mc::sig::WAYS] = {mc::sig::logOf(v), 0, mc::sig::logOf(mc::sig::MOST_OHMS)};
       const uint8_t e = signal.update(z, 0.004f);
-      player.update(signal, e, set, t, [&](const mc::MidiMsg& m) { sent.push_back(m); });
+      const float zone = approach.update(z[0], signal.open(), signal.touched(), false, 0.8f, 0.004f);
+      player.update(signal, protocell::pins::handBy(signal, zone, false, 0.8f), e, set, t, [&](const mc::MidiMsg& m) { sent.push_back(m); });
     }
   }
 };
@@ -433,7 +436,7 @@ void test_a_hand_near_a_pin() {
   f.sent.clear();
   for (int k = 0; k < 200; ++k) f.hold(14500 + 15.0f * static_cast<float>(k), 4, 8);
   TEST_ASSERT_TRUE(f.sent.size() > 5);
-  for (const mc::MidiMsg& m : f.sent) TEST_ASSERT_TRUE(m.type() == 0xA0 && m.data1 == 64 && m.data2 > 30);
+  for (const mc::MidiMsg& m : f.sent) TEST_ASSERT_TRUE(m.type() == 0xA0 && m.data1 == 64 && m.data2 > 0);
   TEST_ASSERT_TRUE(f.sent.back().data2 > f.sent.front().data2 + 20);
   f.sent.clear();
   f.hold(60000, 40, 8);
@@ -442,6 +445,37 @@ void test_a_hand_near_a_pin() {
   for (int k = 0; k < 200; ++k) f.hold(14500 + 15.0f * static_cast<float>(k), 4, 8);
   f.hold(14500, 200, 8);
   TEST_ASSERT_TRUE(f.sent.back().type() == 0xA0 && f.sent.back().data2 == 0);
+}
+
+// Before nautilus the pins are strikes on its channel; their gestures lift its knobs, and all of it ends where they go
+// back to being notes
+void test_the_pins_strike_an_instrument() {
+  protocell::Hands h;
+  std::vector<mc::MidiMsg> sent;
+  float lifted[KNOBS] = {};
+  uint32_t t = 0;
+  const auto play = [&](const mc::MidiMsg& m) { sent.push_back(m); };
+  const auto lift = [&](uint8_t ch, int k, float v) { lifted[k] = v, TEST_ASSERT_EQUAL_UINT8(3, ch); };
+  const auto run = [&](uint8_t ch, int ms) {
+    for (int k = 0; k < ms; ++k) h.run(ch, ++t, play, lift);
+  };
+  TEST_ASSERT_FALSE(h.take(0, mc::MidiMsg::noteOn(1, 60, 100), t, play));
+  run(3, 1);
+  TEST_ASSERT_TRUE(h.take(0, mc::MidiMsg::noteOn(1, 60, 100), t, play));  // (pin 7, whatever note it has)
+  TEST_ASSERT_TRUE(sent.back().isNoteOn() && sent.back().channel() == 3 && sent.back().data1 == 50);
+  TEST_ASSERT_TRUE(h.take(0, mc::MidiMsg{0, 0xA0, 60, 127}, t, play));
+  TEST_ASSERT_TRUE(h.take(4, mc::MidiMsg{0, 0xA0, 69, 64}, t, play));
+  run(3, 2);
+  TEST_ASSERT_EQUAL_FLOAT(1, lifted[0]);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.5f, lifted[3]);
+  sent.clear();
+  run(0, 1);
+  TEST_ASSERT_EQUAL_FLOAT(0, lifted[0] + lifted[3]);
+  int off = 0;
+  for (const mc::MidiMsg& m : sent) off += m.isNoteOff() && m.data1 == 50, TEST_ASSERT_EQUAL_UINT8(3, m.channel());
+  TEST_ASSERT_EQUAL_INT(1, off);
+  TEST_ASSERT_FALSE(h.take(0, mc::MidiMsg::noteOff(1, 60), t, play));
+  TEST_ASSERT_EQUAL_STRING("nautilus", instruments::NAMES[NAUTILUS]);
 }
 
 void test_a_pin_as_a_controller_and_changed_while_held() {
@@ -766,6 +800,7 @@ int main() {
   RUN_TEST(test_memory_verdicts);
   RUN_TEST(test_every_touch_of_the_boards_runs_is_a_note);
   RUN_TEST(test_a_hand_near_a_pin);
+  RUN_TEST(test_the_pins_strike_an_instrument);
   RUN_TEST(test_a_pin_as_a_controller_and_changed_while_held);
   RUN_TEST(test_channels_have_programs_of_their_own);
   RUN_TEST(test_each_channel_has_its_control);

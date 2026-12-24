@@ -5,6 +5,7 @@
 // volume, as from a host. While a kit is loaded a pin's note is one of its drums (drumNote). Pure; sensing.h reads the pins.
 #include <microcell/midi.h>
 #include <microcell/route/router.h>
+#include <microcell/sig/approach.h>
 #include <microcell/sig/contact.h>
 
 #include <algorithm>
@@ -35,12 +36,13 @@ class Player {
 public:
   static constexpr uint32_t GAP_MS = 10;    // between two values of one pin
   static constexpr float DEAD = 0.02f;      // a controller's rest: wandering stays under it
-  static constexpr float NEAR = 0.3f;       // a hand further off than this is nowhere
+  static constexpr float NEAR = 0.3f;       // a hand leaving its note is gone once it is further off than this
+  static constexpr float FAINT = 0.02f;     // and one coming is nowhere until it is nearer than this
   static constexpr uint8_t SOFTEST = 24;    // the lightest strike's velocity: heard, if only just
 
-  // After every reading: `events` and the signal's state in, messages out
+  // After every reading: the signal's state, how near a hand is (sig/approach.h), `events` in; messages out
   template <typename Send>
-  void update(const mc::sig::Contact& s, uint8_t events, const Setup& set, uint32_t nowMs, Send&& send) {
+  void update(const mc::sig::Contact& s, float hand, uint8_t events, const Setup& set, uint32_t nowMs, Send&& send) {
     if (set.plays != was.plays || set.number != was.number) letGo(send), was = set, value = 0;
     if (set.plays == PLAYS_NOTE) {
       if (events & mc::sig::TOUCH_ON) {
@@ -56,8 +58,8 @@ public:
           send(mc::MidiMsg{0, 0xA0, static_cast<uint8_t>(note), p});
         }
       } else if (!s.open()) {
-        away = away || s.proximity() < NEAR;  // (a hand leaving its note does nothing on its way)
-        const uint8_t p = seven(!away || s.proximity() < NEAR ? 0 : s.proximity());
+        away = away || hand < NEAR;  // (a hand leaving its note does nothing on its way)
+        const uint8_t p = seven(!away || hand < FAINT ? 0 : hand);
         if (p != near && (!p || differs(p, near)) && nowMs - atMs >= GAP_MS) {
           near = p, atMs = nowMs;
           send(mc::MidiMsg{0, 0xA0, set.number, p});
@@ -93,6 +95,14 @@ private:
   static uint8_t seven(float v) { return static_cast<uint8_t>(mc::sig::clamp01(v) * 127 + 0.5f); }
   static bool differs(uint8_t a, uint8_t b) { return a > b ? a - b >= 2 : b - a >= 2; }
 };
+
+// How near a hand is to a pin: its zone's (sig/approach.h), or beside a pin that is touched, where the rest of that hand
+// is near them all, only what the contact takes for about to touch. So too with the zone turned off (`reach` 0), or a pin
+// not read by touch, which feels nothing from afar.
+inline float handBy(const mc::sig::Contact& s, float zone, bool others, float reach) {
+  if (!others && reach > 0 && (s.ways() & 1 << static_cast<int>(mc::sig::Way::Touch))) return zone;
+  return s.proximity() < Player::NEAR ? 0 : s.proximity();
+}
 
 // What else the pins move, by the routes a host has set: each a pad of the bus, its value the hold's pressure (a
 // controller's: how near). A table that changed is taken up unheard: a route speaks once its pin is pressed.

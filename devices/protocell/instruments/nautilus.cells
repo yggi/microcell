@@ -1,0 +1,11 @@
+&nautilus from (&bend, &ring, &strike, &glow, &shell, &echo, &space)
+&nautilus [&chamber * .5, &hull * &shell * .5]
+&chamber body=fork gain=2 loop=146.8323839587038..164.81377845643496 * &bend ring=1..14 * &ring hard=0..1 * &strike lpf=300..9000 * &glow delay=0..0.8 * &echo delaytime=.42 delayfeedback=.55 room=0..1 * &space board=none couple=&hull coupling=.12 0 2 3 5 7 9 10 12 14 15 17 19 21 22
+&hull body=bell gain=2 loop=73.41619197935188..82.40688922821748 * &bend ring=2..20 * &ring hard=.2 lpf=300..9000 * &glow room=0..1 * &space board=none 0 7
+&bend 0
+&ring .5
+&strike .35
+&glow .5
+&shell .5
+&echo .25
+&space .4

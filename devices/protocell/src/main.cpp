@@ -34,6 +34,7 @@
 #include "channels.h"
 #include "clock.h"
 #include "controls.h"
+#include "hands.h"
 #include "hardware_test.h"
 #include "held.h"
 #include "loader.h"
@@ -109,6 +110,9 @@ static void silence() { inject(mc::MidiMsg::cc(1, 120, 0, EVERYWHERE)); }
 static std::atomic<float> volume{0.7f};
 static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, keysAtOnce{8}, pinsTo{TO_ENGINE}, pinsChannel{1}, pinsPressure{PRESSURE_KEY}, pinChannel[board::PAD_COUNT] = {};
 static Channels channels;
+// How the pins strike (hands.h): before which instruments, and what the midi task sets its strikes to
+static std::atomic<uint8_t> strikesBefore{STRIKE_NAUTILUS}, strikesPress{1}, strikesNear{4};
+static std::atomic<float> strikesGhost{0.45f}, strikesStrum{28}, strikesBreath{0.8f}, strikesDamp{0.7f};
 static Recorder recorder;
 static std::atomic<uint8_t> whole{0};  // the whole play chosen (plays.h), 0: none
 static std::atomic<bool> nextWhole{false};  // a button asked for the next one: the loop's to do, which knows them
@@ -146,6 +150,14 @@ public:
       case N_STEP: return recorder.step;
       case N_TOGGLE: return recorder.toggles;
       case N_PINS_LEARN: return static_cast<float>(sensing::learning + 1);
+      case N_PINS_REACH: return sensing::reach;
+      case N_STRIKES + 0: return strikesBefore;
+      case N_STRIKES + 1: return strikesGhost;
+      case N_STRIKES + 2: return strikesStrum;
+      case N_STRIKES + 3: return strikesBreath;
+      case N_STRIKES + 4: return strikesDamp;
+      case N_STRIKES + 5: return strikesPress;
+      case N_STRIKES + 6: return strikesNear;
       default:
         if (const int p = pinOf(controlTable.at(i)); p >= 0) {
           const sensing::Pin& pin = sensing::pins[p / 3];
@@ -198,6 +210,14 @@ public:
       case N_PINS_TO: pinsTo = static_cast<uint8_t>(v); break;
       case N_PINS_CHANNEL: pinsChannel = static_cast<uint8_t>(v); break;
       case N_PINS_PRESSURE: pinsPressure = static_cast<uint8_t>(v); break;
+      case N_PINS_REACH: sensing::reach = v; break;
+      case N_STRIKES + 0: strikesBefore = static_cast<uint8_t>(v); break;
+      case N_STRIKES + 1: strikesGhost = v; break;
+      case N_STRIKES + 2: strikesStrum = v; break;
+      case N_STRIKES + 3: strikesBreath = v; break;
+      case N_STRIKES + 4: strikesDamp = v; break;
+      case N_STRIKES + 5: strikesPress = static_cast<uint8_t>(v); break;
+      case N_STRIKES + 6: strikesNear = static_cast<uint8_t>(v); break;
       case N_PINS_LEARN:
         if (v < 1) sensing::stop = true;  // (one under way ends, its pin as it was)
         else if (sensing::learning < 0 && sensing::wanted == sensing::PLAYING) sensing::learning = static_cast<int>(v) - 1;
@@ -312,6 +332,9 @@ static void saveState() {
   sensing::KeptBase bases[board::PAD_COUNT];
   sensing::keep(bases);
   store.putBytes("base", bases, sizeof(bases));
+  sensing::KeptNear nears[board::PAD_COUNT];
+  sensing::keep(nears);
+  store.putBytes("near", nears, sizeof(nears));
   static uint8_t blob[mc::route::RouteTable::BLOB_MAX];
   store.putBytes("routes", blob, sensing::routes.save(blob, sizeof(blob)));
 }
@@ -330,6 +353,8 @@ static void loadState() {
   if (kept) sensing::restore(found);
   sensing::KeptBase bases[board::PAD_COUNT];
   if (store.getBytes("base", bases, sizeof(bases))) sensing::restore(bases);
+  sensing::KeptNear nears[board::PAD_COUNT];
+  if (store.getBytes("near", nears, sizeof(nears))) sensing::restore(nears);
   uint8_t before[16 * board::PAD_COUNT];  // (what the firmware before found, one way a pin: its ranges say nothing here)
   const bool finds = kept || store.getBytes("found", before, sizeof(before));  // saved by a firmware whose pins find their own way
   // (the channels' programs are given out anew: the drums' default could hold the engine a kept one needs)
@@ -374,6 +399,10 @@ static int programOf(int part) { return measuredParts ? PARTS_PROBED[part] : par
 // Something is measured: the keys reach the instruments themselves
 static std::atomic<bool> measuring{false};
 
+// The pins' strikes (hands.h), and the knobs their gestures lift
+static Hands hands;
+static void liftKnob(uint8_t channel, int k, float v) { audio::parts[partOf(channel)].lift(k, v); }
+
 static void play(const mc::MidiMsg& m) {
   static uint8_t last = SLOT_CELLS, heard[16] = {};  // the engine, and the part each channel played last
   const uint8_t to = engineNow();
@@ -389,6 +418,7 @@ static void play(const mc::MidiMsg& m) {
   }
   if (m.port == EVERYWHERE) {
     notesHeld.clear();
+    hands.clear(liftKnob);
     for (int p = 0; p < PARTS; ++p) processors::letGo(p);
     recorder.letAllGo();
     for (mc::engine::Port& p : ports) p.send(m);
@@ -457,6 +487,20 @@ static uint8_t engineNote(int pin, int channel, uint8_t own) {
   return n < 0 ? own : static_cast<uint8_t>(n);
 }
 
+// The channel the pins strike as one instrument, 0 where each plays its own note: before nautilus, or every instrument
+// that isn't a kit
+static uint8_t struckChannel() {
+  const uint8_t ch = pinsChannel, before = strikesBefore;
+  const int part = partOf(ch);
+  if (before == STRIKE_NONE || pinsTo == TO_USB || measuring || engineNow() != SLOT_CELLS || loader::busy(part) || loader::loaded[part].kit) return 0;
+  return before == STRIKE_EVERY || programOf(part) == NAUTILUS ? ch : 0;
+}
+static void serviceHands() {
+  hands.strikes.set = {strikesGhost, strikesStrum, strikesBreath, strikesDamp};
+  hands.pressKnob = strikesPress, hands.nearKnob = strikesNear;
+  hands.run(struckChannel(), millis(), play, liftKnob);
+}
+
 // What the pins play, to the engine, the computer or both. A note ends where it began, whatever was chosen since. The
 // computer is sent a pin's own note, also while a kit is loaded here (pins.h Controller), on the same channel.
 static void handlePin(mc::MidiMsg m) {
@@ -470,23 +514,28 @@ static void handlePin(mc::MidiMsg m) {
   const uint8_t to = pinsTo, channel = pinChannel[pin] ? pinChannel[pin].load() : pinsChannel.load();
   // (a key's pressure while the key is up: how near the hand is, to the engine alone; a key that starts ends it)
   const auto near = [](uint8_t ch, int note, uint8_t v) { play({0, static_cast<uint8_t>(0xA0 | mc::MidiMsg::chNib(ch)), static_cast<uint8_t>(note), v}); };
-  if (m.type() == 0xA0 && playing[pin] < 0 && !(m.data2 && to == TO_USB)) {
+  static bool down[board::PAD_COUNT] = {};  // touched, whoever plays it
+  if (m.isNoteOn() || m.isNoteOff()) down[pin] = m.isNoteOn();
+  // (before an instrument they strike, the pins without a channel of their own are its; what one plays plainly ends so)
+  if (hands.channel() && playing[pin] < 0 && by[pin] >= 0) near(byOn[pin], by[pin], 0), by[pin] = -1;
+  const bool strikes = playing[pin] < 0 && (!pinChannel[pin] || hands.strikes.holds(pin)) && hands.take(pin, m, millis(), play);
+  if (!strikes && m.type() == 0xA0 && !down[pin] && !(m.data2 && to == TO_USB)) {
     const int note = m.data2 ? engineNote(pin, channel, m.data1) : -1;
     if (by[pin] >= 0 && (note != by[pin] || channel != byOn[pin])) near(byOn[pin], by[pin], 0);
     if (note >= 0) near(channel, note, m.data2);
     by[pin] = note, byOn[pin] = channel;
     return;
   }
-  if (m.isNoteOff()) {
+  if (!strikes && m.isNoteOff()) {
     if (playing[pin] >= 0) perform(mc::MidiMsg::noteOff(on[pin], static_cast<uint8_t>(playing[pin])));
     playing[pin] = -1;
-  } else if (to != TO_USB && m.isNoteOn()) {
+  } else if (!strikes && to != TO_USB && m.isNoteOn()) {
     playing[pin] = engineNote(pin, channel, m.data1), on[pin] = channel;
     if (by[pin] >= 0) near(byOn[pin], by[pin], 0), by[pin] = -1;
     perform(mc::MidiMsg::noteOn(channel, static_cast<uint8_t>(playing[pin]), m.data2));
   } else if (to != TO_USB && m.isCc()) {
     perform(mc::MidiMsg::cc(channel, m.data1, m.data2));
-  } else if (m.type() == 0xA0 && playing[pin] >= 0) {
+  } else if (!strikes && m.type() == 0xA0 && playing[pin] >= 0) {
     play({0, static_cast<uint8_t>(0xA0 | mc::MidiMsg::chNib(on[pin])), static_cast<uint8_t>(playing[pin]), m.data2});
   }
   static pins::Controller computer;
@@ -509,6 +558,7 @@ static void midiTask(void*) {
     mc::MidiMsg m;
     TickType_t wait = 1;
     while (xQueueReceive(injected, &m, wait) == pdTRUE) play(m), wait = 0;
+    serviceHands();
     while (xQueueReceive(sensing::out, &m, 0) == pdTRUE) {
       if (m.port != sensing::ROUTED) handlePin(m);
       else m.port = 0, handleRouted(m);
@@ -1122,6 +1172,29 @@ static void addCommands() {
       else return console.printf("pins takes engine, usb or both, channel N, and pressure off, key or channel");
     }
     console.printf("the pins play: %s; on channel %u, pressure over USB: %s", PINS_TO[pinsTo], pinsChannel.load(), PINS_PRESSURE[pinsPressure]);
+  });
+  console.add("reach", "[0-100]", "how far off the pins feel a hand, in percent", [](const mc::rt::Console::Args& a) {
+    long n = 0;
+    if (a.num(1, n)) setControl(N_PINS_REACH, static_cast<float>(n) / 100);
+    console.printf("reach %d%%; what each pin reads above its rest just before a touch:", static_cast<int>(sensing::reach * 100 + 0.5f));
+    for (int i = 0; i < board::PAD_COUNT; ++i)
+      console.printf("  pin %-2u %.2f%%, from %u touches; a hand is at %.2f", board::PADS[i], static_cast<double>(100 * expm1f(sensing::pins[i].nearTop)), sensing::pins[i].nearTouches.load(),
+                     static_cast<double>(sensing::pins[i].open ? 0 : sensing::pins[i].press.load()));
+  });
+  console.add("strikes", "[off|nautilus|every] [ghost|breath|damp 0-100] [strum MS] [press|near KNOB]", "how the pins strike an instrument, and the knobs their gestures lift", [](const mc::rt::Console::Args& a) {
+    static const char* const NAMED[] = {"ghost", "strum", "breath", "damp", "press", "near"};
+    for (int k = 1; k < a.count; ++k) {
+      long n = 0;
+      const int before = a.is(k, "off") ? STRIKE_NONE : a.is(k, "nautilus") ? STRIKE_NAUTILUS : a.is(k, "every") ? STRIKE_EVERY : -1;
+      int which = -1;
+      for (int w = 0; w < 6; ++w)
+        if (a.is(k, NAMED[w])) which = w;
+      if (before >= 0) setControl(N_STRIKES, static_cast<float>(before));
+      else if (which >= 0 && a.num(k + 1, n)) setControl(static_cast<uint16_t>(N_STRIKES + 1 + which), which == 1 || which > 3 ? static_cast<float>(n) : static_cast<float>(n) / 100), ++k;
+      else return console.printf("strikes takes off, nautilus or every; ghost, breath and damp a percentage, strum milliseconds, press and near a knob (0: none)");
+    }
+    console.printf("the pins strike before: %s; ghost %d%%, strum %d ms, breath %d%%, damp %d%%; pressing lifts knob %u, a hand near knob %u", STRIKES_BEFORE[strikesBefore], static_cast<int>(strikesGhost * 100 + 0.5f),
+                   static_cast<int>(strikesStrum), static_cast<int>(strikesBreath * 100 + 0.5f), static_cast<int>(strikesDamp * 100 + 0.5f), strikesPress.load(), strikesNear.load());
   });
   console.add("learn", "all|7-13", "all: where every pin rests, hands off; one: how it feels a touch, hands off, then a touch", [](const mc::rt::Console::Args& a) {
     long p = 0;

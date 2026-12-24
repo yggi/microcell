@@ -21,7 +21,11 @@
 // a mode's Q to 2 at most and a spring's feedback to .1, 20 ms on and 50 ms off; a bow at 30 ms, .6 at most. The damping
 // takes from what rings and leaves the filter's level, where cells' keeps the make-up of the undamped one.
 //
-// Left out: a retune in place, a ring= or hard= moved while it rings. In `real`: doubles as cells computes it, floats in a board's build (MC_CELLS_REAL=float).
+// Moved while it rings (decision 130, cells#1185): its fundamental (tune), how long it rings (ring), its mallet (hard).
+// What rings is kept, its level following its ring as cells' does (a mode's sound is its amplitude times its Q). An
+// exciter's own ring= and hard= stay its own.
+//
+// In `real`: doubles as cells computes it, floats in a board's build (MC_CELLS_REAL=float).
 // Lifted from yggi/cells src/engine/resonator.ts @ v0.40.1.
 #pragma once
 
@@ -127,6 +131,19 @@ class Resonator {
       cr = static_cast<float>(level * alpha / a0), ci = static_cast<float>(-level * alpha / a0 * std::cos(th) / std::sin(th));
       cmHeld = cm, piHeld = pi;
     }
+    // Moved while it rings, `before` its level until now: the same numbers in float, each from what is small (1 less the
+    // cosine as twice the square of half the angle's sine), so that nothing near the pole is lost and a board can do it
+    // for every mode of a resonator within a block
+    void move(float freq, float q, float rate, float level, float before) {
+      const float half = static_cast<float>(PI_RAD) * std::min(std::max(freq, 1.0f), rate / 2 - 1) / rate;
+      const float s = std::sin(half), c = std::cos(half), sn = 2 * s * c, less = 2 * s * s;  // (sin w0, 1 - cos w0)
+      const float inv = 1 / (2 * std::max(q, 0.5001f)), alpha = sn * inv, a0 = 1 / (1 + alpha), root = std::sqrt(1 - inv * inv);
+      cm = (alpha + less) * a0, pi = sn * root * a0;
+      cr = level * alpha * a0, ci = -cr * (1 - less) / (sn * root);
+      const float by = level / before;
+      wr *= by, wi *= by;
+      cmHeld = cm, piHeld = pi;
+    }
     // A hand on it takes `lost` of what rings a frame
     void hold(float lost) { cmHeld = cm + lost * (1 - cm), piHeld = (1 - lost) * pi; }
     MC_CELLS_HOT_CODE float run(float u) {
@@ -164,7 +181,9 @@ class Resonator {
     for (const BodySpec::Exciter& x : xs) {
       const std::string t = !x.body.empty() && !bodyModes(x.body).empty() ? x.body : spec.body;
       parts_.push_back(body(t, std::pow(2.0, x.shift / 12), x.ring >= 0 ? x.ring : ring, clamp01(x.hard >= 0 ? x.hard : hard), x.shift));
+      parts_.back().ownRing = x.ring >= 0, parts_.back().ownHard = x.hard >= 0;
     }
+    tuned_ = f0_, ring_ = ring;
     hasBoard_ = spec.board != "none" && !bodyModes(spec.board).empty();
     if (hasBoard_) board_ = body(spec.board, 0.5, std::max(0.3, ring * 0.15), hard, 0);
     k_ = static_cast<real>(std::min(0.2, std::max(0.0, spec.coupling)));
@@ -209,6 +228,30 @@ class Resonator {
     for (Body& b : parts_) b.bowTo = 0, b.handed = true;
     board_.handed = hasBoard_;
   }
+  // Its fundamental moved to `hz`, its ring to `seconds`, from the next frame; its mallet, from the next strike
+  MC_CELLS_HOT_CODE void tune(double hz) {
+    if (!(hz > 0) || hz == tuned_) return;
+    tuned_ = hz;
+    for (Body& b : parts_) place(b);
+    if (hasBoard_) place(board_);
+  }
+  void ring(double seconds) {
+    if (!(seconds > 0) || seconds == ring_) return;
+    ring_ = seconds;
+    for (Body& b : parts_)
+      if (!b.ownRing) ringAt(b, seconds);
+    if (hasBoard_) ringAt(board_, std::max(0.3, seconds * 0.15));
+  }
+  void hard(double h) {
+    h = clamp01(h);
+    const auto set = [&](Body& b) {
+      if (b.ownHard || b.hard == h) return;
+      b.hard = h;
+      if (b.spring) b.sp.dark.set(3500 + h * 3000, -6, rate_);
+    };
+    for (Body& b : parts_) set(b);
+    if (hasBoard_) set(board_);
+  }
   bool bowed() const {
     for (const Body& b : parts_)
       if (b.bowTo > 0 || b.bowing > 1e-5f) return true;
@@ -249,13 +292,15 @@ class Resonator {
     return out;
   }
 
-  // `n` frames from `frame` on into `out`, of a resonator nothing drives from outside and none is coupled to: what step()
-  // gives, a chunk at a time. Everything it hears of itself comes back a render quantum later or more (the board's
+  // `n` frames from `frame` on into `out`, `ext` what drives it from outside (null: nothing; a resonator coupled to it at
+  // most, whose motion is a coupling's delay old, so `n` is at most that many frames): what step() gives, a chunk at a
+  // time. Everything it hears of itself comes back a render quantum later or more (the board's
   // delays, a spring's loop), so a body's chunk can be computed whole before the next one's: on an S3 a mode's frame then
   // costs its products alone, not its state read and written back each time.
-  MC_CELLS_HOT_CODE void render(float* __restrict out, size_t n, long frame) {
+  MC_CELLS_HOT_CODE void render(float* __restrict out, size_t n, long frame, const float* __restrict ext = nullptr) {
 #if MC_CELLS_FAST
     float exc[CHUNK], back[CHUNK], parts[CHUNK], own[CHUNK];
+    const bool feels = hasBoard_ || links_;
     while (n) {
       start(frame);
       size_t m = std::min(n, CHUNK);
@@ -264,13 +309,19 @@ class Resonator {
       if (handed) m = std::min(m, static_cast<size_t>(HAND_BLOCK - frame % HAND_BLOCK));
       if (!waiting_.empty()) m = std::min(m, static_cast<size_t>(waiting_.front().frame - frame));
       for (size_t i = 0; i < m; i++) out[i] = 0;
+      if (feels)
+        for (size_t i = 0; i < m; i++) parts[i] = 0;
+      // (what every exciter hears alike: the board's motion, or without one what comes from outside)
+      const bool shared = hasBoard_ || ext;
       if (hasBoard_)
-        for (size_t i = 0; i < m; i++) back[i] = static_cast<float>(k_ * fromBoard_.read(i)), parts[i] = 0;
+        for (size_t i = 0; i < m; i++) back[i] = static_cast<float>(k_ * fromBoard_.read(i));
+      else if (ext)
+        for (size_t i = 0; i < m; i++) back[i] = static_cast<float>(spread_) * ext[i];
       for (size_t p = 0; p < parts_.size(); p++) {
         Body& b = parts_[p];
         if (b.handed && frame % HAND_BLOCK == 0) lay(b, frame);
-        bool driven = hasBoard_;
-        for (size_t i = 0; i < m; i++) exc[i] = hasBoard_ ? back[i] : 0.0f;
+        bool driven = shared;
+        for (size_t i = 0; i < m; i++) exc[i] = shared ? back[i] : 0.0f;
         if (b.bowing > 0) {
           driven = true;
           for (size_t i = 0; i < m; i++) exc[i] += rub(b);
@@ -282,14 +333,19 @@ class Resonator {
           s.mallet.run(own, m);
           for (size_t i = 0; i < m; i++) exc[i] += static_cast<float>(s.level) * own[i];
         }
-        run(b, exc, driven, out, hasBoard_ ? parts : nullptr, m);
+        run(b, exc, driven, out, feels ? parts : nullptr, m);
       }
       if (hasBoard_) {
         if (board_.handed && frame % HAND_BLOCK == 0) lay(board_, frame);
-        for (size_t i = 0; i < m; i++) exc[i] = static_cast<float>(k_ * toBoard_.read(i)), own[i] = 0;
+        for (size_t i = 0; i < m; i++) exc[i] = static_cast<float>(k_ * toBoard_.read(i)) + (ext ? ext[i] : 0.0f), own[i] = 0;
         run(board_, exc, true, out, own, m);
         for (size_t i = 0; i < m; i++) toBoard_.write(parts[i]), fromBoard_.write(own[i]);
+        if (links_)
+          for (size_t i = 0; i < m; i++) parts[i] += own[i];
       }
+      if (links_)
+        for (size_t i = 0; i < m; i++) coupled.write(parts[i]);
+      if (ext) ext += m;
       if (!strikes_.empty()) {
         for (Strike& s : strikes_) s.at += m;
         sweep();
@@ -297,9 +353,12 @@ class Resonator {
       out += m, n -= m, frame += static_cast<long>(m);
     }
 #else
-    for (size_t i = 0; i < n; i++) out[i] = static_cast<float>(step(frame + static_cast<long>(i), 0));
+    for (size_t i = 0; i < n; i++) out[i] = static_cast<float>(step(frame + static_cast<long>(i), ext ? static_cast<double>(ext[i]) : 0));
 #endif
   }
+
+  // Another is coupled to it: render() keeps its motion for that one
+  void link() { links_ = true; }
 
   // Its motion as a coupled resonator reads it, a coupling's delay ago.
   Delay coupled;
@@ -331,6 +390,8 @@ class Resonator {
 #endif
     real sound = 0, motion = 0, take = 1;  // (under MC_CELLS_FAST its sound is in the filter, and `motion` a share of that)
     float turn = 0, q = 1;                 // for a damping hand: pi f / rate, and its Q
+    float ratio = 1, share = 1, level = 1; // of its body's pitch, ring and sound (BODIES): what moves it
+    float full = 1;                        // its sound's level now, its amplitude times its Q times 12
     real keep = 1;                         // what is left a frame of what rings, under it (under MC_CELLS_FAST in the filter)
   };
   struct Spring {
@@ -343,7 +404,8 @@ class Resonator {
     std::vector<Mode> modes;
     bool spring = false;
     Spring sp;
-    double hard = 0.5, shift = 0;
+    double hard = 0.5, shift = 0, over = 1, ring = 4;  // (over: its pitch over the resonator's)
+    bool ownRing = false, ownHard = false, moved = false;
     real exc = 0, own = 0;
     // the hands on it: whether any is, or still leaves; where each goes, and where it is
     bool handed = false, damped = false;
@@ -370,7 +432,7 @@ class Resonator {
 
   Body body(const std::string& type, double over, double ring, double hard, double shift) const {
     Body b;
-    b.hard = hard, b.shift = shift;
+    b.hard = hard, b.shift = shift, b.over = over, b.ring = ring;
     const double f = f0_ * over;
     if (type == "spring") {
       b.spring = true;
@@ -399,9 +461,37 @@ class Resonator {
       m.motion = static_cast<real>(1 / (q * 12));
 #endif
       m.turn = static_cast<float>(PI_RAD * fm / rate_), m.q = static_cast<float>(q);
+      m.ratio = static_cast<float>(r), m.share = static_cast<float>(t), m.level = static_cast<float>(a), m.full = static_cast<float>(a * q * 12);
       b.modes.push_back(m);
     }
     return b;
+  }
+
+  void ringAt(Body& b, double seconds) {
+    b.ring = seconds;
+    if (!b.spring) return place(b);
+    b.sp.own = static_cast<real>(std::min(0.92, std::pow(10.0, (-3 * SPRING_LOOP) / std::max(0.2, seconds))));
+    b.sp.fb = b.sp.own + static_cast<real>(b.damping) * (static_cast<real>(DAMPED_FEEDBACK) - b.sp.own);
+  }
+  // A body's modes at the fundamental and the ring as they are now, what rings kept. A mode past 18 kHz stands there
+  // unheard until it comes back.
+  MC_CELLS_HOT_CODE void place(Body& b) {
+    const float f = static_cast<float>(tuned_ * b.over), rate = static_cast<float>(rate_), ring = static_cast<float>(b.ring);
+    for (Mode& m : b.modes) {
+      const float fm = f * m.ratio, at = std::min(fm, 18000.0f);
+      const float q = std::max(1.0f, static_cast<float>(PI_RAD) * fm * std::max(0.05f, ring * m.share) / 6.908f);
+      const float full = fm > 18000 ? 1e-9f : m.level * q * 12;
+      m.turn = static_cast<float>(PI_RAD) * at / rate, m.q = q;
+#if MC_CELLS_FAST
+      m.bp.move(at, q, rate, full, m.full);
+      m.motion = fm > 18000 ? real(0) : static_cast<real>(1 / (q * 12));
+#else
+      m.bp.set(at, q, rate_);
+      m.sound = full, m.motion = fm > 18000 ? real(0) : static_cast<real>(m.level);
+#endif
+      m.full = full;
+    }
+    if (b.damping > 0) b.handed = b.moved = true;  // (the hand on it is laid on the new ones)
   }
 
   // The strikes due by `frame`
@@ -444,7 +534,8 @@ class Resonator {
     b.damped = b.damping > 0;
     b.bowing += (b.bowTo - b.bowing) * dt / (BOW_TAU + dt);
     if (b.bowTo <= 0 && b.bowing < 1e-5f) b.bowing = 0;
-    if (b.damping != was) {  // (a hand that rests costs nothing)
+    if (b.damping != was || b.moved) {  // (a hand that rests costs nothing)
+      b.moved = false;
       if (b.spring) b.sp.fb = b.sp.own + static_cast<real>(b.damping) * (static_cast<real>(DAMPED_FEEDBACK) - b.sp.own);
       for (Mode& m : b.modes) {
         const float damped = m.q + (std::min(m.q, static_cast<float>(DAMPED_Q)) - m.q) * b.damping;
@@ -595,7 +686,8 @@ class Resonator {
   long hold_ = 0;       // HOLD in frames
   std::vector<Body> parts_;
   Body board_;
-  bool hasBoard_ = false;
+  bool hasBoard_ = false, links_ = false;
+  double tuned_ = 440, ring_ = 4;  // its fundamental and its ring now
   real k_ = real(0.08), spread_ = 1;
   std::vector<real> burst_;
   Delay toBoard_, fromBoard_;

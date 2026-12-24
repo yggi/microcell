@@ -262,6 +262,56 @@ void test_a_resonator_is_struck_damped_and_bowed() {
   }
 }
 
+// nautilus: two resonators that ring each other, every one of its knobs heard as it rings, a gesture lifting one from
+// where it is set, breath, a firm release, and its room dying away in the end
+void test_nautilus_is_coupled_and_turned_as_it_rings() {
+  const char* const KNOBS[] = {"bend", "ring", "strike", "glow", "shell", "echo", "space"};
+  auto in = make("nautilus");
+  TEST_ASSERT_EQUAL_INT(7, in->knobs());
+  std::vector<float> plain, other;
+  const auto played = [](int knob, float to, bool lift) {
+    Rig rig("nautilus");
+    std::vector<float> out;
+    if (knob == 2) rig.engine.turn(knob, to), rig.run(100);  // (a mallet is heard at the strike)
+    rig.engine.midi(MidiMsg::noteOn(1, 57, 100));
+    for (int k = 0; k < 750; ++k) {
+      if (k == 150 && knob >= 0 && lift) rig.engine.lift(knob, to);
+      else if (k == 150 && knob >= 0) rig.engine.turn(knob, to);
+      rig.run(1);
+      for (float x : rig.l) out.push_back(x);
+    }
+    return out;
+  };
+  const auto apart = [](const std::vector<float>& a, const std::vector<float>& b) {
+    float d = 0, s = 0;
+    for (size_t i = a.size() / 2; i < a.size(); ++i) d += (a[i] - b[i]) * (a[i] - b[i]), s += a[i] * a[i];
+    return std::sqrt(d / s);
+  };
+  plain = played(-1, 0, false);
+  for (int k = 0; k < 7; ++k) {
+    TEST_ASSERT_EQUAL_STRING(KNOBS[k], in->knobName(k));
+    TEST_ASSERT_TRUE(in->glides(k));
+    TEST_ASSERT_TRUE_MESSAGE(apart(plain, played(k, in->knobWritten(k) > 0.5f ? 0.1f : 0.95f, false)) > 0.02f, KNOBS[k]);
+  }
+  // half a lift of a knob set to .5 is that knob at .75
+  TEST_ASSERT_TRUE(apart(played(3, 0.75f, false), played(3, 0.5f, true)) < 1e-4f);
+
+  Rig bow("nautilus");
+  bow.engine.midi(MidiMsg::noteOn(1, 57, 30));
+  bow.run(1500);
+  const float rings = bow.run(75);
+  bow.engine.midi(MidiMsg::cc(1, 2, 127)), bow.run(750);
+  TEST_ASSERT_TRUE(bow.run(75) > 1.5f * rings);
+
+  Rig open("nautilus"), firm("nautilus");
+  for (Rig* r : {&open, &firm}) r->engine.midi(MidiMsg::noteOn(1, 57, 100)), r->run(300);
+  open.engine.midi(MidiMsg::noteOff(1, 57)), firm.engine.midi(MidiMsg::noteOff(1, 57, 127));
+  open.run(300), firm.run(300);
+  TEST_ASSERT_TRUE(firm.run(75) < 0.5f * open.run(75));
+  firm.run(30000);
+  TEST_ASSERT_EQUAL_INT(0, firm.engine.awake());
+}
+
 void test_a_kit_of_resonators_answers_on_its_drum_notes() {
   auto in = make("metal");
   TEST_ASSERT_TRUE(in->kit());
@@ -500,6 +550,7 @@ int main() {
   RUN_TEST(test_the_engine_plays_velocity_pedal_and_all_off);
   RUN_TEST(test_pressure_swells_a_held_key);
   RUN_TEST(test_a_resonator_is_struck_damped_and_bowed);
+  RUN_TEST(test_nautilus_is_coupled_and_turned_as_it_rings);
   RUN_TEST(test_a_kit_of_resonators_answers_on_its_drum_notes);
   RUN_TEST(test_a_resonator_in_blocks_is_the_one_in_frames);
   RUN_TEST(test_late_it_sheds_the_oldest_key);

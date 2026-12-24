@@ -1,0 +1,5 @@
+[
+  {"id": "nautilus", "head": "nautilus", "file": "devices/protocell/instruments/nautilus.cells", "keys": [[62, 0], [69, 0.2], [77, 0.5]], "voices": ["chamber", "hull"]},
+  {"id": "nautilus-knobs", "head": "nautilus", "file": "devices/protocell/instruments/nautilus.cells", "knobs": {"bend": 0.2, "ring": 0.2, "strike": 0.9, "glow": 0.2, "shell": 1, "echo": 0.8, "space": 0.1}, "keys": [[55, 0], [64, 0.3]], "voices": ["chamber", "hull"]},
+  {"id": "board-ring", "head": "k", "core": "&k from (&ring, &hard, &tone)\n&k body=tine loop=261.6255653005986 ring=1..6 * &ring hard=0..1 * &hard lpf=600..12000 * &tone room=.3 board=box coupling=.06 0 2 4 7 9 12\n&ring .5\n&hard .3\n&tone .5", "keys": [[60, 0.25], [67, 0.5]], "turns": [["ring", 0.05, 0.02], ["tone", 0.1, 0.04]], "voices": ["k"]}
+]

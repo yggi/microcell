@@ -44,3 +44,9 @@ node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts
 node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/live.ts" "$cells" "$work/live" > /dev/null
 CELLS_PIECES="$work/live" "$work/runner" "$work/live"
 CELLS_PIECES="$work/live" "$work/fast" "$work/live"
+# resonators moved by knobs, coupled, with an echo and a room (bodies.json), struck by keys, to -70 dB
+node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/bodies.ts" "$cells" "$work/bodies" > /dev/null
+g++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -I"$root/lib/microcell_core/src" "$here/bodies.cpp" -o "$work/bodies-runner"
+"$work/bodies-runner" "$work/bodies"
+g++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -DMC_CELLS_REAL=float -DMC_CELLS_FAST=1 -I"$root/lib/microcell_core/src" "$here/bodies.cpp" -o "$work/bodies-fast"
+"$work/bodies-fast" "$work/bodies"

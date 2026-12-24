@@ -2,7 +2,8 @@
 # Writes src/instruments.h: the seed instruments protocell carries, each its core's bytecode, from yggi/cells' native
 # vectors at the tag microcell pins (tools/cells_vectors/pin.txt).
 # After them its own, from instruments/*.cells: resonators, which the pins strike, damp, bow and blow. A kalimba on its
-# board, singing bowls, pipes, and a kit of struck metal, each on the pins' own notes (C4 D4 E4 G4 A4 C5 D5).
+# board, singing bowls, pipes, and a kit of struck metal, each on the pins' own notes (C4 D4 E4 G4 A4 C5 D5);
+# and nautilus, two coupled resonators and seven knobs, which the pins play by strikes and gestures (keys/strikes.h).
 #   devices/protocell/tools/instruments.sh           writes src/instruments.h; --check fails where it is stale
 # One of each kind of work, from the cells bench's figures on this board: a mix of two voices in a room, a saw through
 # a filter, an echo and a room, a long pad, the dearest voice (synthstab), the dearest pitched note (clarinet), the
@@ -11,7 +12,7 @@
 import base64, json, re, subprocess, sys, tempfile
 
 IDS = ["ensemble_keys", "synthbass", "synthlead", "synthpad", "synthstab", "clarinet", "ensemble_kit", "drumkit"]
-OWN = ["kalimba", "bowls", "pipes", "metal"]
+OWN = ["kalimba", "bowls", "pipes", "metal", "nautilus"]
 cells, device = sys.argv[1], sys.argv[2]
 folder = f"{cells}/fixtures/native"
 def encode(files):
