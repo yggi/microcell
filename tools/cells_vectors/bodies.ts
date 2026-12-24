@@ -20,6 +20,8 @@ interface Case {
   readonly voices: readonly string[];
   readonly file?: string;
   readonly core?: string;
+  /** The gain= its resonators are written with, where not 1: cells passes it over on a resonator, instrument.h plays it. */
+  readonly gain?: number;
   /** (bend by less than half a step: cells takes a key for the exciter nearest as bent, instrument.h for the one it always had.) */
   readonly knobs?: Readonly<Record<string, number>>;
   /** MIDI note, second. */
@@ -41,7 +43,7 @@ for (const c of JSON.parse(readFileSync(join(here, 'bodies.json'), 'utf8')) as C
   for (const [k, at, v] of c.turns ?? []) if (!player.knob(k, v, at)) throw new Error(`${c.id}: &${k} doesn't move live`);
   writeFileSync(join(out, `${c.id}.f32`), Float32Array.from(player.render(SECONDS * 48000).mix[0]));
   writeFileSync(join(out, `${c.id}.bin`), encode(text));
-  list.push([c.id, c.keys.length, ...c.keys.flat(), c.turns?.length ?? 0, ...(c.turns ?? []).flat()].join(' '));
+  list.push([c.id, c.gain ?? 1, c.keys.length, ...c.keys.flat(), c.turns?.length ?? 0, ...(c.turns ?? []).flat()].join(' '));
 }
 writeFileSync(join(out, 'cases.txt'), list.join('\n') + '\n');
 console.log(`${list.length} resonators`);

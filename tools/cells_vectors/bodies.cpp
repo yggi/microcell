@@ -39,7 +39,8 @@ int main(int argc, char** argv) {
     };
     std::vector<Event> events;
     size_t n = 0;
-    in >> id >> n;
+    double gain = 1;
+    in >> id >> gain >> n;
     for (size_t i = 0; i < n; i++) {
       Event e{0, 0, "", 0};
       double at;
@@ -74,11 +75,11 @@ int main(int argc, char** argv) {
     }
     double gg = 0, gw = 0, ww = 0;
     for (size_t i = 0; i < got.size(); i++) gg += double(got[i]) * got[i], gw += double(got[i]) * want[i], ww += double(want[i]) * want[i];
-    if (!level) level = gg > 0 ? gw / gg : 1;
+    if (!level) level = gg > 0 ? gain * gw / gg : 1;
     double off = 0;
-    for (size_t i = 0; i < got.size(); i++) off += std::pow(level * got[i] - want[i], 2);
+    for (size_t i = 0; i < got.size(); i++) off += std::pow(level / gain * got[i] - want[i], 2);
     const double db = 10 * std::log10(off / ww + 1e-30);
-    std::printf("%s: %.1f dB of cells' (level %.4f)\n", id.c_str(), db, gw / gg);
+    std::printf("%s: %.1f dB of cells' (level %.4f)\n", id.c_str(), db, gain * gw / gg);
     if (!(db < LIMIT_DB)) bad++;
   }
   std::printf("%d of %d resonators as cells renders them\n", count - bad, count);
