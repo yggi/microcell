@@ -125,6 +125,8 @@ public:
   }
 
   bool kit() const { return kit_; }
+  // Whether its resonators ring each other: all of them work then whatever is held, so letting a key go saves nothing
+  bool coupled() const { return !links_.empty(); }
   int voices() const { return static_cast<int>(voices_.size()); }
   // The k-th note a kit answers to; -1 past its last, or where every note plays
   int kitNote(int k) const { return kit_ && k >= 0 && k < voices() ? voices_[static_cast<size_t>(k)]->key : -1; }

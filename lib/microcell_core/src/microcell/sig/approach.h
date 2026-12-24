@@ -42,6 +42,10 @@ public:
     if (!(found_.top >= LEAST_TOP && found_.top <= MOST_TOP)) found_ = {};
   }
   const Found& found() const { return found_; }
+  // The touches since the start that taught it nothing: with another pin touched as well, or with no hand seen coming
+  // (too quick, or never standing out of the wandering)
+  uint16_t beside() const { return beside_; }
+  uint16_t unseen() const { return unseen_; }
   float rest() const { return rest_; }
   float up() const { return up_; }     // how far the reading stands above its rest, smoothed
   float far() const { return FAR * noise_; }
@@ -59,7 +63,7 @@ public:
       last_ = z;
       return 0;
     }
-    if (open && !open_) before_ = others || others_ ? 0 : lead(), taught_ = false;
+    if (open && !open_) amid_ = others || others_, before_ = amid_ ? 0 : lead(), taught_ = false;
     if (open && touched && !taught_) taught_ = true, learn();
     open_ = open, others_ = others;
     if (open || others) {
@@ -88,7 +92,8 @@ private:
   float low_ = 0, high_ = 0, still_ = 0, before_ = 0;
   float past_[PAST] = {}, ago_[PAST] = {};  // how far up it was, and how long ago the one before was
   int settled_ = 0, at_ = 0;
-  bool open_ = false, others_ = false, taught_ = false;
+  bool open_ = false, others_ = false, taught_ = false, amid_ = false;
+  uint16_t beside_ = 0, unseen_ = 0;
 
   static float share(float dt, float tau) { return 1 - std::exp(-dt / tau); }
   void push(float up, float dt) { at_ = (at_ + 1) % PAST, past_[at_] = up, ago_[at_] = dt; }
@@ -106,7 +111,8 @@ private:
     return past_[(at_ + 1) % PAST];
   }
   void learn() {
-    if (before_ < far()) return;  // (too quick to be seen coming)
+    if (amid_) return void(++beside_);
+    if (before_ < far()) return void(++unseen_);
     const float seen = std::min(MOST_TOP, std::max(LEAST_TOP, before_));
     const float by = std::max(0.15f, 1.0f / static_cast<float>(found_.touches + 1));
     found_.top *= std::exp(by * std::log(seen / found_.top));
