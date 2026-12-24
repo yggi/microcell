@@ -247,10 +247,9 @@ public:
     for (const Link& l : links_) {
       Voice &a = *voices_[l.a], &b = *voices_[l.b];
       if (!a.awake) continue;
-      for (size_t i = 0; i < n; ++i) {
-        const float x = static_cast<float>(a.body->coupled.read(i)), y = static_cast<float>(b.body->coupled.read(i));
-        b.ext[i] = (l.firstB ? 0 : b.ext[i]) + l.k * x, a.ext[i] = (l.firstA ? 0 : a.ext[i]) + l.k * y;
-      }
+      if (l.firstB) std::fill(b.ext, b.ext + n, 0.0f);
+      if (l.firstA) std::fill(a.ext, a.ext + n, 0.0f);
+      a.body->coupled.add(b.ext, l.k, n), b.body->coupled.add(a.ext, l.k, n);
     }
     for (auto& p : voices_) {
       Voice& v = *p;
@@ -558,7 +557,7 @@ private:
     clear();
     return false;
   }
-  static double hz(double note) { return 440.0 * std::pow(2.0, (note - 69) / 12.0); }
+  static double hz(double note) { return 440.0 * std::exp2(static_cast<render::real>((note - 69) / 12.0)); }
   static bool hasSource(const Cell& c) { return c.param("s") || c.paramCell("s") || isBody(c); }
   static double freqOf(const Cell& c) { return c.hasStep && c.step.whole && c.step.kind == Step::Rate ? c.step.perSecond : DEFAULT_FREQ; }
   // The voices a cell mixes; none where it is no mix of voices

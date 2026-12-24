@@ -828,6 +828,35 @@ class Network {
     }
     return y * scale_;
   }
+  // `n` frames of `x` through it into `out`: step()'s, its lines read and written straight on up to where the first of
+  // them comes round
+  MC_CELLS_HOT_CODE void run(const real* __restrict x, real* __restrict out, size_t n) {
+    static constexpr real HALF_ROOT_HALF = static_cast<real>(1 / 1.4142135623730951 / 2);
+    while (n) {
+      size_t m = n;
+      for (int k = 0; k < 8; k++) m = std::min(m, size_[k] - at_[k]);
+      // (each line's place a register of its own)
+      real *p0 = line_[0] + at_[0], *p1 = line_[1] + at_[1], *p2 = line_[2] + at_[2], *p3 = line_[3] + at_[3];
+      real *p4 = line_[4] + at_[4], *p5 = line_[5] + at_[5], *p6 = line_[6] + at_[6], *p7 = line_[7] + at_[7];
+      const real* const g = gains_;
+      for (size_t i = 0; i < m; i++) {
+        real o0 = *p0 * g[0], o1 = *p1 * g[1], o2 = *p2 * g[2], o3 = *p3 * g[3], o4 = *p4 * g[4], o5 = *p5 * g[5], o6 = *p6 * g[6], o7 = *p7 * g[7], a;
+#define MC_CELLS_PAIR(i, j) a = o##i, o##i = a + o##j, o##j = a - o##j
+        MC_CELLS_PAIR(0, 1), MC_CELLS_PAIR(2, 3), MC_CELLS_PAIR(4, 5), MC_CELLS_PAIR(6, 7);
+        real y = o1 + o3;  // (what is heard: each pair's difference)
+        y += o5, y += o7;
+        out[i] = y * scale_;
+        MC_CELLS_PAIR(0, 2), MC_CELLS_PAIR(1, 3), MC_CELLS_PAIR(4, 6), MC_CELLS_PAIR(5, 7);
+        MC_CELLS_PAIR(0, 4), MC_CELLS_PAIR(1, 5), MC_CELLS_PAIR(2, 6), MC_CELLS_PAIR(3, 7);
+#undef MC_CELLS_PAIR
+        const real in = x[i];
+        *p0++ = in + o0 * HALF_ROOT_HALF, *p1++ = in + o1 * HALF_ROOT_HALF, *p2++ = in + o2 * HALF_ROOT_HALF, *p3++ = in + o3 * HALF_ROOT_HALF;
+        *p4++ = in + o4 * HALF_ROOT_HALF, *p5++ = in + o5 * HALF_ROOT_HALF, *p6++ = in + o6 * HALF_ROOT_HALF, *p7++ = in + o7 * HALF_ROOT_HALF;
+      }
+      for (int k = 0; k < 8; k++) at_[k] = at_[k] + m == size_[k] ? 0 : at_[k] + m;
+      x += m, out += m, n -= m;
+    }
+  }
 
  private:
   HotVector<real> lines_[8];
@@ -851,6 +880,17 @@ class Reverb : public Return {
   }
   MC_CELLS_HOT_CODE void run(long from, long to, long blockStart, real* out, real* outR) override {
     const bool right = outR && netR_;
+#if MC_CELLS_FAST
+    if (!right) {  // (a block at a time: half of a frame's work is finding its place in eight lines)
+      real x[BLOCK];
+      const long i = from - blockStart, n = to - from;
+      for (long j = 0; j < n; j++) {
+        x[j] = pre_[n_], pre_[n_] = input[i + j], input[i + j] = 0;
+        if (++n_ == pre_.size()) n_ = 0;
+      }
+      return net_.run(x, out + i, static_cast<size_t>(n));
+    }
+#endif
     for (long f = from; f < to; f++) {
       const long i = f - blockStart;
       const real x = pre_[n_];
