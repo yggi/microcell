@@ -568,6 +568,12 @@ void test_the_near_zone_learns_where_a_touch_begins() {
     Hand h(strength);
     for (const float speed : {0.3f, 1.0f, 0.5f, 0.8f, 0.2f, 1.5f, 0.6f}) h.strike(speed);
     TEST_ASSERT_EQUAL_UINT8(7, h.a.found().touches);
+    TEST_ASSERT_EQUAL_UINT16(0, h.a.unseen() + h.a.beside());
+    h.read(0.8f, 200, true), h.away(1500);  // (out of nowhere)
+    h.at(8, 100, true), h.read(0.8f, 200, true, true), h.away(1500);
+    TEST_ASSERT_EQUAL_UINT8(7, h.a.found().touches);
+    TEST_ASSERT_EQUAL_UINT16(1, h.a.unseen());
+    TEST_ASSERT_EQUAL_UINT16(1, h.a.beside());
     float most = 0;
     for (int k = 0; k < 500; ++k) most = std::fmax(most, h.away(4));
     TEST_ASSERT_EQUAL_FLOAT(0, most);  // nobody there: nothing

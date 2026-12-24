@@ -397,6 +397,30 @@ void test_late_it_sheds_the_oldest_key() {
   TEST_ASSERT_EQUAL_INT(10, rig.engine.held());
 }
 
+// Coupled resonators all work whatever is held, so late they keep their keys, and another part gives up its own
+void test_late_coupled_resonators_keep_their_keys() {
+  static Rig hull("nautilus"), bass("sine_bass");
+  static mc::cells::EngineGroup group;
+  hull.engine.join(group);
+  for (uint8_t n : {50, 52, 53, 55}) hull.engine.midi(MidiMsg::noteOn(1, n, 100));
+  hull.run(1);
+  TEST_ASSERT_FALSE(Engine::shed(group));
+  bass.engine.join(group);
+  for (uint8_t n : {40, 43, 47}) bass.engine.midi(MidiMsg::noteOn(1, n, 100));
+  bass.run(1);
+  TEST_ASSERT_TRUE(Engine::shed(group));
+  TEST_ASSERT_EQUAL_INT(4, hull.engine.held());
+  TEST_ASSERT_EQUAL_INT(2, bass.engine.held());
+  hull.engine.midi(MidiMsg::noteOn(1, 57, 100)), bass.engine.midi(MidiMsg::noteOn(1, 50, 100));
+  hull.run(1), bass.run(1);
+  TEST_ASSERT_EQUAL_INT(5, hull.engine.held());
+  TEST_ASSERT_EQUAL_INT(2, bass.engine.held());
+  hull.engine.most = 5;  // (as many as are asked for is still the most)
+  hull.engine.midi(MidiMsg::noteOn(1, 59, 100));
+  hull.run(1);
+  TEST_ASSERT_EQUAL_INT(5, hull.engine.held() + bass.engine.held());
+}
+
 void test_past_the_most_keys_the_oldest_goes() {
   Rig rig("sine_bass");
   rig.engine.most = 4;
@@ -575,6 +599,7 @@ int main() {
   RUN_TEST(test_a_resonator_in_blocks_is_the_one_in_frames);
   RUN_TEST(test_a_bend_keeps_what_rings);
   RUN_TEST(test_late_it_sheds_the_oldest_key);
+  RUN_TEST(test_late_coupled_resonators_keep_their_keys);
   RUN_TEST(test_past_the_most_keys_the_oldest_goes);
   RUN_TEST(test_parts_share_the_keys);
   RUN_TEST(test_one_is_built_while_another_plays);

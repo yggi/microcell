@@ -1176,10 +1176,12 @@ static void addCommands() {
   console.add("reach", "[0-100]", "how far off the pins feel a hand, in percent", [](const mc::rt::Console::Args& a) {
     long n = 0;
     if (a.num(1, n)) setControl(N_PINS_REACH, static_cast<float>(n) / 100);
-    console.printf("reach %d%%; what each pin reads above its rest just before a touch:", static_cast<int>(sensing::reach * 100 + 0.5f));
-    for (int i = 0; i < board::PAD_COUNT; ++i)
-      console.printf("  pin %-2u %.2f%%, from %u touches; a hand is at %.2f", board::PADS[i], static_cast<double>(100 * expm1f(sensing::pins[i].nearTop)), sensing::pins[i].nearTouches.load(),
-                     static_cast<double>(sensing::pins[i].open ? 0 : sensing::pins[i].press.load()));
+    console.printf("reach %d%%; what each pin reads above its rest, from the least that counts as a hand to just before a touch:", static_cast<int>(sensing::reach * 100 + 0.5f));
+    for (int i = 0; i < board::PAD_COUNT; ++i) {
+      const auto& p = sensing::pins[i];
+      console.printf("  pin %-2u %.2f to %.2f%%, from %u touches; %u beside other pins and %u with no hand seen coming taught nothing; a hand is at %.2f", board::PADS[i], static_cast<double>(100 * expm1f(p.nearFar)),
+                     static_cast<double>(100 * expm1f(p.nearTop)), p.nearTouches.load(), p.nearBeside.load(), p.nearUnseen.load(), static_cast<double>(p.open ? 0 : p.press.load()));
+    }
   });
   console.add("strikes", "[off|nautilus|every] [ghost|breath|damp 0-100] [strum MS] [press|near KNOB]", "how the pins strike an instrument, and the knobs their gestures lift", [](const mc::rt::Console::Args& a) {
     static const char* const NAMED[] = {"ghost", "strum", "breath", "damp", "press", "near"};

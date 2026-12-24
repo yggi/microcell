@@ -47,6 +47,8 @@ struct Pin {
   std::atomic<bool> based{false};
   std::atomic<float> nearTop{0};         // what the pin reads just before a finger lands on it, and by how many touches
   std::atomic<uint8_t> nearTouches{0};
+  std::atomic<float> nearFar{0};         // the least that counts as a hand there, and the touches that taught nothing, and why
+  std::atomic<uint16_t> nearBeside{0}, nearUnseen{0};
   std::atomic<float> press{0};           // how firm while touched, else how near
   std::atomic<float> reading[mc::sig::WAYS] = {}, amount{0};  // as last read: counts, microseconds, ohms; 0 to 1
 
@@ -207,6 +209,7 @@ inline void readAll(bool play) {
     const float zone = approach[i].update(z[static_cast<int>(mc::sig::Way::Touch)], signal[i].open(), signal[i].touched(), others, reach, dt);
     const float hand = pins::handBy(signal[i], zone, others, reach);
     readAtUs[i] = us;
+    pins[i].nearFar = approach[i].far(), pins[i].nearBeside = approach[i].beside(), pins[i].nearUnseen = approach[i].unseen();
     pins[i].amount = signal[i].amount(), pins[i].press = signal[i].open() ? signal[i].pressure() : hand, pins[i].open = signal[i].open();
     if (events & mc::sig::TOUCH_OFF) taught(i, now);
     if (!play) continue;

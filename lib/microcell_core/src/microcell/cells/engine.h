@@ -65,17 +65,16 @@ public:
   uint64_t (*clock)() = nullptr;     // microseconds, set before the first render
 
   // Load shed on the audio task, a governor's step (rt/governor.h): one key fewer at once over the whole group than sound
-  // now, the oldest let go and its sound with it, until given back. False when there is nothing left to let go.
+  // now, the oldest let go and its sound with it, until given back. False when there is nothing left to let go. The keys
+  // of coupled resonators don't count and stay: they cost the same let go.
   static bool shed(EngineGroup& g) {
-    int held = 0, notes = 0;
-    for (int i = 0; i < g.count; ++i) {
-      for (const Held& h : g.parts[i]->keys) held += h.on;
-      notes += g.parts[i]->deepest();
-    }
+    const int held = heldBy(g, true);
+    int notes = 0;
+    for (int i = 0; i < g.count; ++i) notes += g.parts[i]->deepest();  // (a synth's, which no resonator has)
     const int now = held > notes ? held : notes;
     if (now < 2 || g.cap < 2) return false;
     g.cap = (now < g.cap ? now : g.cap) - 1, ++g.sheds;
-    if (held > g.cap) letOldestGo(g, true);
+    if (held > g.cap) letOldestGo(g, true, true);
     for (int i = 0; i < g.count; ++i)
       if (Engine* const e = g.parts[i]; e->playing) {
         if (!e->trim) e->trim = true, e->trimAt = e->frames + static_cast<uint32_t>(SHORTEST * e->rate);
@@ -341,23 +340,31 @@ private:
     countHeld();
   }
 
-  int limit() const {
-    const int asked = most.load(std::memory_order_relaxed), n = asked < group->cap ? asked : group->cap;
-    return n < 1 ? 1 : n > KEYS ? KEYS : n;
-  }
-  void press(uint8_t note, float velocity) {
-    const int limit = this->limit();
+  // Coupled resonators' keys: not let go because the sound is late
+  bool spared() const { return playing && playing->coupled(); }
+  // The keys held over the group; `capped`: those that the sound being late may take
+  static int heldBy(const EngineGroup& g, bool capped) {
     int n = 0;
+    for (int i = 0; i < g.count; ++i)
+      if (!capped || !g.parts[i]->spared())
+        for (const Held& h : g.parts[i]->keys) n += h.on;
+    return n;
+  }
+  int limit() const { return bounded(std::min(most.load(std::memory_order_relaxed), group->cap)); }
+  static int bounded(int n) { return n < 1 ? 1 : n > KEYS ? KEYS : n; }
+  void press(uint8_t note, float velocity) {
     for (Held& h : keys)
       if (h.on && h.note == note) letGo(h);  // (struck again)
-    for (int i = 0; i < group->count; ++i)
-      for (const Held& h : group->parts[i]->keys) n += h.on;
-    for (; n >= limit; --n) {
-      letOldestGo(*group, false);
-      if (!trim) trim = true, trimAt = frames + static_cast<uint32_t>(SHORTEST * rate);
-      stolen.fetch_add(1, std::memory_order_relaxed);
-    }
-    chokeTails(limit - 1);
+    const auto steal = [&](int over, bool late) {
+      for (; over > 0; --over) {
+        letOldestGo(*group, false, late);
+        if (!trim) trim = true, trimAt = frames + static_cast<uint32_t>(SHORTEST * rate);
+        stolen.fetch_add(1, std::memory_order_relaxed);
+      }
+    };
+    steal(heldBy(*group, false) + 1 - bounded(most.load(std::memory_order_relaxed)), false);
+    if (!spared()) steal(heldBy(*group, true) + 1 - limit(), true);
+    chokeTails(limit() - 1);
     for (Held& h : keys) {
       if (h.on) continue;
       if (playing->press(note, velocity, &h.key)) {
@@ -382,13 +389,14 @@ private:
     }
   }
   int deepest() const { return playing ? playing->deepest() : 0; }
-  // The key held longest of all the parts'; `silenced`: a resonator's sound with it
-  static void letOldestGo(EngineGroup& g, bool silenced) {
+  // The key held longest of all the parts'; `silenced`: a resonator's sound with it; `late`: none of those spared
+  static void letOldestGo(EngineGroup& g, bool silenced, bool late) {
     Held* oldest = nullptr;
     Engine* its = nullptr;
     for (int i = 0; i < g.count; ++i)
-      for (Held& h : g.parts[i]->keys)
-        if (h.on && (!oldest || static_cast<int32_t>(h.age - oldest->age) < 0)) oldest = &h, its = g.parts[i];
+      if (!late || !g.parts[i]->spared())
+        for (Held& h : g.parts[i]->keys)
+          if (h.on && (!oldest || static_cast<int32_t>(h.age - oldest->age) < 0)) oldest = &h, its = g.parts[i];
     if (!oldest) return;
     its->letGo(*oldest);
     if (silenced) its->playing->damp(oldest->key);
