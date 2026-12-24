@@ -22,7 +22,7 @@ using mc::CtlType;
 enum Nrpn : uint16_t {
   N_VOLUME = 0x001, N_GAIN = 0x002, N_ENGINE = 0x003,
   N_BPM = 0x010, N_PLAY = 0x011, N_CLOCK_SOURCE = 0x012, N_CLICK = 0x013, N_MGMT_CHANNEL = 0x020, N_PANIC = 0x030,
-  N_PINS_PRESSURE = 0x03C, N_PINS_CHANNEL = 0x03D, N_PINS_TO = 0x03E, N_PINS_LEARN = 0x03F,
+  N_PINS_REACH = 0x03B, N_PINS_PRESSURE = 0x03C, N_PINS_CHANNEL = 0x03D, N_PINS_TO = 0x03E, N_PINS_LEARN = 0x03F,
   N_PIN = 0x040,  // three a pin, 7 to 13: what it plays, its number, how it is read
   N_DRUM = 0x058,  // one a pin: which of a kit's drums it plays
   N_PIN_CHANNEL = 0x060,  // one a pin
@@ -33,6 +33,7 @@ enum Nrpn : uint16_t {
   N_RECORD = 0x0C0, N_STEP = 0x0C1, N_TOGGLE = 0x0C2, N_CLEAR_STEP = 0x0C3, N_CLEAR = 0x0C4,
   N_PATTERN = 0x0D0,  // one a channel, 1 to 16 at 0x0D0 to 0x0DF
   N_WHOLE = 0x0E0,
+  N_STRIKES = 0x0F0,  // to 0x0F6: how the pins strike an instrument (lib microcell/keys/strikes.h)
   N_INSTRUMENT = 0x100, N_KEYS = 0x101,
   N_KNOB = 0x110,  // the first of KNOBS
 };
@@ -68,6 +69,10 @@ static constexpr uint8_t WAY_AUTO = 3;
 // The instruments that play at once, each on an engine of its own (channels.h), and what a channel without one is set to
 static constexpr uint8_t PARTS = 4, AS_CHANNEL_1 = 128;
 static constexpr uint8_t DRUM_CHANNEL = 10, DRUM_PROGRAM = 6;  // ensemble_kit
+static constexpr uint8_t NAUTILUS = 12;  // the instrument made for the pins' strikes (instruments/nautilus.cells)
+// Before which instruments the pins are strikes, chords and gestures (lib microcell/keys/strikes.h), not a note each
+enum StrikesBefore : uint8_t { STRIKE_NONE = 0, STRIKE_NAUTILUS, STRIKE_EVERY, STRIKING };
+static const char* const STRIKES_BEFORE[] = {"No instrument", "Nautilus", "Every instrument"};
 static constexpr uint8_t DRUMS = 16;  // as many as a kit may have (INSTRUMENT_VOICES)
 // What a channel's notes pass before its instrument (processors.h): the piece a host sent for that channel, whatever
 // processor of cells that is, or until one is sent cells' own Sequencer with nothing on its steps
@@ -111,6 +116,7 @@ static const mc::Control CONTROLS[] = {
   {"pins.to", "Pins play", "Pins", DEVICE, CtlType::Enum, 0, 2, TO_ENGINE, N_PINS_TO, CTL_NO_CC, CTL_PERSIST, PINS_TO, 3, ""},
   {"pins.channel", "Channel", "Pins", DEVICE, CtlType::Int, 1, 16, 1, N_PINS_CHANNEL, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"pins.pressure", "USB pressure", "Pins", DEVICE, CtlType::Enum, 0, 2, PRESSURE_KEY, N_PINS_PRESSURE, CTL_NO_CC, CTL_PERSIST, PINS_PRESSURE, 3, ""},
+  {"pins.reach", "Near zone", "Pins", DEVICE, CtlType::Float, 0, 1, 0.8f, N_PINS_REACH, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"pins.learn", "Learn", "Pins", DEVICE, CtlType::Enum, 0, 8, 0, N_PINS_LEARN, CTL_NO_CC, 0, PINS_LEARN, 9, ""},
   {"pin7.plays", "Plays", "Pin 7", DEVICE, CtlType::Enum, 0, 2, PLAYS_NOTE, N_PIN + 0, CTL_NO_CC, CTL_PERSIST, PIN_PLAYS, 3, ""},
   {"pin7.number", "Note or CC", "Pin 7", DEVICE, CtlType::Int, 0, 127, 60, N_PIN + 1, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
@@ -247,6 +253,13 @@ static const mc::Control CONTROLS[] = {
   {"steps.toggle", "Keys toggle notes", "Record steps", DEVICE, CtlType::Bool, 0, 1, 0, N_TOGGLE, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"steps.clear_step", "Clear step", "Record steps", DEVICE, CtlType::Trigger, 0, 1, 0, N_CLEAR_STEP, CTL_NO_CC, 0, nullptr, 0, ""},
   {"steps.clear", "Clear all steps", "Record steps", DEVICE, CtlType::Trigger, 0, 1, 0, N_CLEAR, CTL_NO_CC, 0, nullptr, 0, ""},
+  {"strikes.before", "Pins strike", "Strikes", DEVICE, CtlType::Enum, 0, STRIKING - 1, STRIKE_NAUTILUS, N_STRIKES + 0, CTL_NO_CC, CTL_PERSIST, STRIKES_BEFORE, STRIKING, ""},
+  {"strikes.ghost", "Held tones struck again", "Strikes", DEVICE, CtlType::Float, 0, 1, 0.45f, N_STRIKES + 1, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"strikes.strum", "Between two of them", "Strikes", DEVICE, CtlType::Int, 0, 200, 28, N_STRIKES + 2, CTL_NO_CC, CTL_PERSIST, nullptr, 0, "ms"},
+  {"strikes.breath", "Breath on a long hold", "Strikes", DEVICE, CtlType::Float, 0, 1, 0.8f, N_STRIKES + 3, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"strikes.damp", "Lifted out of a chord, damped", "Strikes", DEVICE, CtlType::Float, 0, 1, 0.7f, N_STRIKES + 4, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"strikes.press", "Pressure lifts knob (0: none)", "Strikes", DEVICE, CtlType::Int, 0, KNOBS, 1, N_STRIKES + 5, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"strikes.near", "Nearness lifts knob (0: none)", "Strikes", DEVICE, CtlType::Int, 0, KNOBS, 4, N_STRIKES + 6, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"play.whole", "Whole play (0: none)", "Play", DEVICE, CtlType::Int, 0, WHOLES, 0, N_WHOLE, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.instrument", "Instrument", "Instrument", CELLS, CtlType::Int, 0, PROGRAM_LAST, 0, N_INSTRUMENT, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.keys", "Keys at once", "Instrument", CELLS, CtlType::Int, 1, 32, 8, N_KEYS, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},

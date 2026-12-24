@@ -42,6 +42,30 @@ struct BodySpec {
     double gain = 1;
   };
   std::vector<Head> heads;
+  // What cells move of it, `ring=1..6 * &ring`: a range times the numbers its cells hold, each a knob (decision 123). By
+  // key: loop (its fundamental, Hz), ring, hard, lpf, lpq, delay, room. Only an instrument plays one that is moved.
+  struct Move {
+    std::string key;
+    bool range = false;
+    double lo = 0, hi = 1;
+    std::vector<std::string> knobs;
+    // Its value where its knobs' product is `x`
+    double at(double x) const { return range ? lo + (hi - lo) * x : x; }
+  };
+  std::vector<Move> moves;
+  // Its low-pass (lpf=, lpq=), and what it sends to an echo of its own (delay=, delaytime=, delayfeedback=) and to the
+  // room (room=), as written: a voice's, played by an instrument alone
+  std::vector<std::pair<std::string, double>> sound;
+  const double* written(const char* key) const {
+    for (const auto& [k, v] : sound)
+      if (k == key) return &v;
+    return nullptr;
+  }
+  const Move* moved(const char* key) const {
+    for (const Move& m : moves)
+      if (m.key == key) return &m;
+    return nullptr;
+  }
 };
 
 // A resonator: a voice whose body= is one of the bodies (resonator.ts isBody).
@@ -61,13 +85,24 @@ inline bool readBody(const std::vector<Cell>& cells, const Cell& c, double freq,
     const Value* v = x.param(k);
     return v && v->isNumber ? v->number : d;
   };
-  for (const char* k : {"lpf", "hpf", "bpf", "ftype", "crush", "distort", "compressor", "room", "delay", "fm", "s", "env"})
+  for (const char* k : {"hpf", "bpf", "ftype", "crush", "distort", "compressor", "fm", "s", "env"})
     if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": a resonator's " + k + "= is not played yet");
-  for (const char* k : {"ring", "hard", "coupling", "board", "body", "pan", "gain"})
+  for (const char* k : {"coupling", "board", "body", "pan", "gain", "delaytime", "delayfeedback"})
     if (c.paramCell(k)) return fail("&" + c.name + ": a resonator's " + k + "= moved is not played yet");
+  if (!c.paramClocks.empty()) return fail("&" + c.name + ": a resonator's " + c.paramClocks[0].first + "= by a clock is not played yet");
   BodySpec& b = *out;
   b = BodySpec{};
   b.name = c.name;
+  for (const char* k : {"lpf", "lpq", "delay", "delaytime", "delayfeedback", "room"})
+    if (const Value* v = c.param(k); v && v->isNumber) b.sound.emplace_back(k, v->number);
+  for (const auto& [k, pc] : c.paramCells) {
+    BodySpec::Move m{k, pc.hasRange, pc.lo, pc.hi, {}};
+    for (const Ref& r : pc.factors) {
+      if (r.moved() || !r.slot.empty() || !r.digit.empty()) return fail("&" + c.name + ": a resonator's " + k + "= moved so is not played yet");
+      m.knobs.push_back(r.name);
+    }
+    b.moves.push_back(std::move(m));
+  }
   b.body = c.param("body")->text;
   if (const Value* bd = c.param("board"); bd && !bd->isNumber) b.board = bd->text;
   b.freq = freq;

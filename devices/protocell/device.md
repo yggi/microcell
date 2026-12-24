@@ -33,7 +33,7 @@ facts:
   - label: MIDI
     value: USB, two ports; serial in and out later
   - label: Slots
-    value: 120 cells instruments, sent from cell-universe
+    value: 115 cells instruments, sent from cell-universe
   - label: Pins
     value: 7, each by touch, charge time and resistance at once
   - label: Console
@@ -45,6 +45,6 @@ links:
 
 As little as a sound device can be: one core renders, the other serves MIDI and a console, and there is no screen, no Wi-Fi and nothing else to share the chip with. So what is measured here is the engine alone.
 
-Eight of cells' seed instruments are built in and play from USB MIDI, their knobs on CCs, four at once on channels of their own with the drums on 10, and a probe says how many notes each leaves room for. Programs 8 to 127 are slots: an instrument sent from cell-universe is kept there and plays without the computer. The seven free pins are keys or controllers: touch a pin, or wire foil, a lamp or a pressure sensor to it, and it finds out how to read it and how hard you play. Over USB they are a MIDI controller for the computer.
+Eight of cells' seed instruments are built in and play from USB MIDI, their knobs on CCs, four at once on channels of their own with the drums on 10, and a probe says how many notes each leaves room for. Programs 13 to 127 are slots: an instrument sent from cell-universe is kept there and plays without the computer. The seven free pins are keys or controllers: touch a pin, or wire foil, a lamp or a pressure sensor to it, and it finds out how to read it and how hard you play. Nautilus, an ambient voice of two coupled resonators, is made for them: the order they are touched in makes the chord, pressing bends it, a hand coming near opens it. Over USB they are a MIDI controller for the computer.
 
 Its sound path, serial loop, instruments and touch pins have run on hardware.

@@ -4,7 +4,8 @@
 // microcell/in/sense_round.h), which its contact joins into one (lib microcell/sig/contact.h) and turns into what it
 // plays (pins.h), as messages for the midi task. The contact finds rest, thresholds and ranges by itself; from the base
 // learnBase() has measured, all pins untouched, where there is one. A pin set to one way is heard by that alone; learn()
-// finds a pin's ranges beforehand. A round grows by some ms with every pin that is
+// finds a pin's ranges beforehand. How near a hand is before it touches is listened for far closer than a touch may be
+// (lib microcell/sig/approach.h), in the touch count alone, as long as no pin is touched. A round grows by some ms with every pin that is
 // touched, as its count does: time is taken from the clock, never from the period.
 //
 // Should the chip refuse the rounds or one never end, the pins are read by touch alone, as Arduino does it.
@@ -17,6 +18,7 @@
 #include <microcell/in/sense_pin.h>
 #include <microcell/in/sense_round.h>
 #include <microcell/rt/console.h>
+#include <microcell/sig/approach.h>
 
 #include <atomic>
 
@@ -43,6 +45,8 @@ struct Pin {
   std::atomic<bool> open{false};         // touched now
   std::atomic<float> rest[mc::sig::WAYS] = {}, noise[mc::sig::WAYS] = {};  // its base, as logarithms
   std::atomic<bool> based{false};
+  std::atomic<float> nearTop{0};         // what the pin reads just before a finger lands on it, and by how many touches
+  std::atomic<uint8_t> nearTouches{0};
   std::atomic<float> press{0};           // how firm while touched, else how near
   std::atomic<float> reading[mc::sig::WAYS] = {}, amount{0};  // as last read: counts, microseconds, ohms; 0 to 1
 
@@ -66,6 +70,8 @@ struct Pin {
     for (int w = 0; w < mc::sig::WAYS; ++w) rest[w] = b.rest[w], noise[w] = b.noise[w];
     based = b.known;
   }
+  mc::sig::Approach::Found nears() const { return {nearTop, nearTouches}; }
+  void find(const mc::sig::Approach::Found& f) { nearTop = f.top, nearTouches = f.touches; }
   void find(const mc::sig::Contact::Found& f) {
     for (int w = 0; w < mc::sig::WAYS; ++w) full[w] = f.full[w], touches[w] = f.touches[w];
     hit = f.hit, falls = f.falls, foundWay = static_cast<uint8_t>(f.way);
@@ -83,6 +89,7 @@ enum Phase : uint8_t { NONE, HANDS_OFF, TOUCH_IT };  // what the LED asks for me
 inline std::atomic<uint8_t> phase{NONE};
 inline std::atomic<bool> stop{false};                // the learning is to end
 inline std::atomic<uint8_t> outcome{0};              // the last learning's (lib control_protocol.h InputLearning::Result)
+inline std::atomic<float> reach{0.8f};               // how far off a hand is felt, 0 (only about to touch) to 1
 inline std::atomic<float> clear{0};                  // how clearly it feels a touch, 0 to 1
 
 // What a host has routed the pins to. Edited on the loop, under the lock; read by the pins' task, which passes by while
@@ -101,6 +108,7 @@ inline mc::in::SenseRound round;
 inline mc::in::SensePin reader[board::PAD_COUNT];  // touch alone, where the rounds don't work
 inline bool alone = false;
 inline mc::sig::Contact signal[board::PAD_COUNT];
+inline mc::sig::Approach approach[board::PAD_COUNT];
 inline uint32_t readAtUs[board::PAD_COUNT] = {};
 inline pins::Player player[board::PAD_COUNT];
 inline pins::Routed routed(routes);
@@ -150,7 +158,8 @@ inline void readPins() {
 }
 // A pin's rest is measured anew, from what it has found so far
 inline void start(int i) {
-  if (pins[i].renew.exchange(false)) pins[i].find({}), pins[i].restAt({});
+  if (pins[i].renew.exchange(false)) pins[i].find(mc::sig::Contact::Found{}), pins[i].find(mc::sig::Approach::Found{}), pins[i].restAt({});
+  approach[i].begin(pins[i].nears());
   used[i] = pins[i].way;
   // (touch alone counts five times as many charges: no base of the rounds')
   if (alone) signal[i].begin(pins[i].found(), 1 << static_cast<int>(mc::sig::Way::Touch));
@@ -175,7 +184,7 @@ inline void takeAll() {
 // A touch has ended: what it taught the pin, saved at once while it is new and later only as it moves
 inline void taught(int i, uint32_t nowMs) {
   const mc::sig::Contact::Found& f = signal[i].found();
-  pins[i].find(f);
+  pins[i].find(f), pins[i].find(approach[i].found());
   const bool moved = keptFull[i] <= 0 || std::fabs(std::log(f.range() / keptFull[i])) > 0.25f;
   if (f.times() != 3 && (!moved || nowMs - keptAtMs < KEEP_MS)) return;
   keptFull[i] = f.range(), keptAtMs = nowMs;
@@ -185,19 +194,25 @@ inline void taught(int i, uint32_t nowMs) {
 inline void readAll(bool play) {
   readPins();
   const uint32_t now = millis();
+  int touched = 0;
+  for (const mc::sig::Contact& c : signal) touched += c.open();
   for (int i = 0; i < board::PAD_COUNT; ++i) {
     if (pins[i].way != used[i] || pins[i].renew) player[i].letGo(send(i)), routed.letGo(i), start(i);
     float z[mc::sig::WAYS];
     for (int w = 0; w < mc::sig::WAYS; ++w) z[w] = mc::sig::logOf(pins[i].reading[w]);
     const uint32_t us = micros();
-    const uint8_t events = signal[i].update(z, static_cast<float>(us - readAtUs[i]) * 1e-6f);
+    const float dt = static_cast<float>(us - readAtUs[i]) * 1e-6f;
+    const bool others = touched > (signal[i].open() ? 1 : 0);
+    const uint8_t events = signal[i].update(z, dt);
+    const float zone = approach[i].update(z[static_cast<int>(mc::sig::Way::Touch)], signal[i].open(), signal[i].touched(), others, reach, dt);
+    const float hand = pins::handBy(signal[i], zone, others, reach);
     readAtUs[i] = us;
-    pins[i].amount = signal[i].amount(), pins[i].press = signal[i].open() ? signal[i].pressure() : signal[i].proximity(), pins[i].open = signal[i].open();
+    pins[i].amount = signal[i].amount(), pins[i].press = signal[i].open() ? signal[i].pressure() : hand, pins[i].open = signal[i].open();
     if (events & mc::sig::TOUCH_OFF) taught(i, now);
     if (!play) continue;
     pins::Setup set;
     set.plays = pins[i].plays, set.number = pins[i].number;
-    player[i].update(signal[i], events, set, now, send(i));
+    player[i].update(signal[i], hand, events, set, now, send(i));
     routed.update(static_cast<uint8_t>(i), signal[i], events, set);
   }
   if (xSemaphoreTake(routesLock, 0) != pdTRUE) return;
@@ -406,6 +421,19 @@ inline void restore(const Kept (&k)[board::PAD_COUNT]) {
     f.hit = k[i].hit, f.way = static_cast<mc::sig::Way>(k[i].way), f.falls = k[i].falls != 0;
     pins[i].find(f);
   }
+}
+
+// Where each pin's near zone ends (NVS "near")
+struct KeptNear {
+  float top;
+  uint32_t touches;
+};
+inline void keep(KeptNear (&k)[board::PAD_COUNT]) {
+  for (int i = 0; i < board::PAD_COUNT; ++i) k[i] = {pins[i].nearTop, pins[i].nearTouches};
+}
+inline void restore(const KeptNear (&k)[board::PAD_COUNT]) {
+  for (int i = 0; i < board::PAD_COUNT; ++i)
+    if (std::isfinite(k[i].top) && k[i].touches <= mc::sig::Approach::KNOWN) pins[i].find(mc::sig::Approach::Found{k[i].top, static_cast<uint8_t>(k[i].touches)});
 }
 
 struct KeptBase {

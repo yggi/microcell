@@ -11,6 +11,8 @@
 // velocity, the sustain pedal (CC 64), pitch bend (2 semitones either way), CC 120 and 123. Pressure, a key's
 // (polyphonic aftertouch) or the channel's, swells a held key by up to 6 dB: none leaves it as it was struck.
 // On a resonator pressure damps instead, and a key's pressure while the key is up is a hand near it, which bows it.
+// Breath (CC 2) bows every key held, and a release faster than the middle one (64, what a keyboard without release
+// velocity sends) damps it as it goes, the fastest all the way.
 //
 // Instruments are built elsewhere, never on the audio task (waves, noises and delay lines are far more than a block's work): a loader takes
 // the one playing back (retire(): it fades and is handed over), builds the next and offers it (offer()). In between
@@ -87,6 +89,11 @@ public:
   void turn(int k, float v) {
     if (k >= 0 && k < Instrument::KNOBS) wanted[k].store(v, std::memory_order_relaxed);
   }
+  // Knob k lifted, for as long as a gesture lasts, from where it is set by `v` (0 to 1) of the way to its top; where it
+  // is set stays, and knob() says that. Of a resonator's knobs alone (Instrument::glides), which can be moved this often.
+  void lift(int k, float v) {
+    if (k >= 0 && k < Instrument::KNOBS) lifted[k].store(v, std::memory_order_relaxed);
+  }
   float knob(int k) const { return k >= 0 && k < Instrument::KNOBS ? wanted[k].load(std::memory_order_relaxed) : 0; }
 
   // ---- from the loader's task
@@ -126,8 +133,14 @@ public:
   // ---- the audio task's
   void midi(const MidiMsg& m) override {
     if (!playing) return;
+    if (m.isCc() && m.data1 == 2) {  // breath: at once, as pressure
+      breath = static_cast<float>(m.data2) / 127.0f;
+      for (Held& h : keys)
+        if (h.on) playing->breathe(h.key, breath);
+      return;
+    }
     if (m.isCc() && m.data1 == 120) {  // all sound off: at once, whatever waits
-      head = count = 0;
+      head = count = 0, breath = 0;
       letAllGo();
       playing->choke(0, FADE);
       return;
@@ -218,11 +231,12 @@ private:
   int head = 0, count = 0;
   Held keys[KEYS];
   bool pedal = false;
+  float breath = 0;
   bool trim = false;  // keys were let go to make room: the tails past the limit are faded at trimAt, once they can be
   uint32_t trimAt = 0;
   uint32_t frames = 0, turnedAt = 0;
   EngineGroup alone, *group = &alone;
-  std::atomic<float> wanted[Instrument::KNOBS] = {};
+  std::atomic<float> wanted[Instrument::KNOBS] = {}, lifted[Instrument::KNOBS] = {};
   float turned[Instrument::KNOBS] = {};
 
   std::atomic<uint32_t> presses{0}, pressUs{0}, pressWorst{0}, releaseWorst{0}, waited{0}, stolen{0}, lost{0};
@@ -244,7 +258,7 @@ private:
       playing = offered.exchange(nullptr, std::memory_order_acq_rel);
       if (!playing) return;
       for (int k = 0; k < Instrument::KNOBS; ++k) turned[k] = playing->knobWritten(k);
-      leaving = false, fade = 1, head = count = 0, pedal = false;
+      leaving = false, fade = 1, head = count = 0, pedal = false, breath = 0;
       for (Held& h : keys) h = Held{};
       countHeld();
     }
@@ -258,8 +272,16 @@ private:
     wantBack.store(false, std::memory_order_release);
   }
 
-  // The events in line, while the account allows, then one knob
+  // Where knob k goes now
+  float knobTo(int k) const {
+    const float set = wanted[k].load(std::memory_order_relaxed), up = lifted[k].load(std::memory_order_relaxed);
+    return up > 0 && playing->glides(k) ? set + up * (1 - set) : set;
+  }
+  // The events in line, while the account allows, then one knob; and every one that glides
   void work() {
+    for (int k = 0; k < playing->knobs(); ++k)
+      if (playing->glides(k))
+        if (const float to = knobTo(k); to != turned[k]) turned[k] = to, playing->turn(k, to);
     if (trim && static_cast<int32_t>(frames - trimAt) >= 0) chokeTails(limit()), trim = false;
     while (count && (!clock || group->debt < static_cast<float>(credit.load(std::memory_order_relaxed)))) {
       const Waiting w = line[head];
@@ -278,6 +300,7 @@ private:
     int far = -1;
     float most = 0.004f;  // (half a CC's step)
     for (int k = 0; k < playing->knobs(); ++k) {
+      if (playing->glides(k)) continue;
       const float d = std::fabs(wanted[k].load(std::memory_order_relaxed) - turned[k]);
       if (d > most) far = k, most = d;
     }
@@ -305,7 +328,7 @@ private:
       for (Held& h : keys)
         if (h.on && h.down && h.note == m.data1) {
           h.down = false;
-          if (!pedal) letGo(h);
+          if (!pedal) letGo(h, m.data2 > 64 ? static_cast<float>(m.data2 - 64) / 63.0f : 0);
         }
       return countHeld();
     }
@@ -339,6 +362,7 @@ private:
       if (h.on) continue;
       if (playing->press(note, velocity, &h.key)) {
         h.on = h.down = true, h.note = note, h.age = ++group->ages;
+        if (breath > 0) playing->breathe(h.key, breath);
         presses.fetch_add(1, std::memory_order_relaxed);
       }
       break;
@@ -370,8 +394,13 @@ private:
     if (silenced) its->playing->damp(oldest->key);
     its->countHeld();
   }
-  void letGo(Held& h) {
-    playing->release(h.key);
+  void letGo(Held& h, float damped = 0) {
+    // (a resonator's exciter that another key holds too is still that one's)
+    Instrument::Key mine = h.key;
+    for (const Held& o : keys)
+      for (int i = 0; i < Instrument::VOICES && o.on && &o != &h; ++i)
+        if (o.key.id[i] == mine.id[i]) mine.id[i] = 0;
+    playing->release(mine, damped);
     h.on = h.down = false;
   }
   void letAllGo() {

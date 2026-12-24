@@ -1032,6 +1032,8 @@ class Planner {
       BodySpec b;
       std::string why;
       if (!readBody(cells, c, baseFreq(c), &b, &why)) return fail(why);
+      if (!b.moves.empty() || !b.sound.empty())
+        return fail("&" + c.name + ": a resonator's " + (b.moves.empty() ? b.sound[0].first : b.moves[0].key) + "= is played by an instrument alone, not in a piece yet");
       // (its gains: its level's mean, panned by its balance, as a mono sound is: render.ts panned)
       const auto lv = bodyLevels_.count(c.name) ? bodyLevels_[c.name] : std::array<double, 2>{0, 0};
       const double pan = lv[0] + lv[1] > 0 ? std::min(1.0, std::max(-1.0, (lv[1] - lv[0]) / (lv[0] + lv[1]))) : 0;

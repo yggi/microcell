@@ -44,7 +44,7 @@ A tap on BOOT plays a short phrase, two take the next instrument (the slots' aft
 
 ## The instruments
 
-Eight of cells' seed instruments are built in, and four resonators made for the pins (`instruments/*.cells`). `tools/instruments.sh` writes `src/instruments.h` from both with cells at microcell's pin; its list is the program numbers:
+Eight of cells' seed instruments are built in, and five resonators made for the pins (`instruments/*.cells`). `tools/instruments.sh` writes `src/instruments.h` from both with cells at microcell's pin; its list is the program numbers:
 
 | Program | Instrument | What it is there for | Knobs from CC 70 |
 | --- | --- | --- | --- |
@@ -60,8 +60,9 @@ Eight of cells' seed instruments are built in, and four resonators made for the 
 | 9 | bowls | seven singing bowls, long | |
 | 10 | pipes | seven pipes, to blow | |
 | 11 | metal | a kit of struck things: box, plate, bar, spring, wire, bell, fork on 36, 38, 42, 45, 46, 49, 51 | |
+| 12 | nautilus | two coupled resonators, played by [strikes and gestures](#nautilus) | bend, ring, strike, glow, shell, echo, space |
 
-The last four are physical models, played with every value a pin has: **velocity** strikes, softly with a softer mallet; **pressure** damps, a tap rings on and a firm hold stops it (after the first 0.2 s); a hand **near** the wire, just before it touches, bows it or blows it. They have the notes the pins play as they come (C4 D4 E4 G4 A4 C5 D5); another key plays the nearest. Not yet on hardware: `probe seeds` says what they cost.
+Programs 8 to 11 are physical models, played with every value a pin has: **velocity** strikes, softly with a softer mallet; **pressure** damps, a tap rings on and a firm hold stops it (after the first 0.2 s); a hand **near** the wire, just before it touches, bows it or blows it. They have the notes the pins play as they come (C4 D4 E4 G4 A4 C5 D5); another key plays the nearest. Not yet on hardware: `probe seeds` says what they cost.
 
 Programs count from 0, as MIDI sends them; many hosts show them from 1. The one chosen is kept over a restart.
 An instrument is built on core 0 while nothing sounds; the first with a new wave or noise takes longest, and `instrument` says how long the last one took.
@@ -69,9 +70,33 @@ At most 8 keys sound at once (`keys N`, up to 32); past that the oldest is let g
 A key's start costs a block and a half (measured), so a chord's keys start one after another as the blocks allow, a few milliseconds apart; `load` says how long one waited.
 `engine sine` puts the test sine on the keys instead, to compare; the hardware test always plays the sine.
 
+## Nautilus
+
+`instrument nautilus` (program 12) is an ambient voice for bare pins: a chamber of fourteen tuned forks, nearly two octaves of D dorian, and a hull, a low bell, each ringing the other. Not on hardware yet; a computer's timing beside kalimba's puts it at 55 to 65 % of the core with seven pins held, which `probe seeds` will say better.
+
+The pins aren't a note each before it but strikes (the library's `keys/strikes.h`, `src/hands.h`), whatever notes they are set to:
+
+- **A pin is a degree of the scale**, pin 7 the first (D) to pin 13 the seventh (C). The first touched plays its own tone, each further one the nearest of its kind above the pin touched last, coming in underneath past the top. So the order they are touched in makes the chord, its inversion and its spread: seven pins have 13,699 orders, which give 1,738 different sets of tones.
+- **A strike rings the tones held again**, softer, one after another, the last touched first.
+- **A tap rings on. A hold** is breathed on after a while, more so pressed. **A finger lifted out of a chord** damps its tone; a chord let go within 60 ms rings on.
+- **Pressing** bends the whole of it up, by two semitones at most. **A hand coming near** any pin opens its tone, and bows the tone that pin would strike.
+
+Pressing and coming near lift a knob from where it is set, for as long as they last: bend (knob 1) and glow (knob 4), or whichever `strikes.press` and `strikes.near` name.
+
+| Knob, CC | Does |
+| --- | --- |
+| bend, 70 | the pitch of both resonators, to two semitones up |
+| ring, 71 | how long they ring |
+| strike, 72 | how hard the mallet is |
+| glow, 73 | the low-pass, 300 to 9000 Hz |
+| shell, 74 | how much of the hull is heard |
+| echo, 75 and space, 76 | what goes to the echo and the room |
+
+All seven are followed while it rings. `strikes` on the console says how the strikes are set, and changes it; for a host they are the controls `strikes.*`, kept over a restart. `strikes every` puts them before any instrument that isn't a kit, `strikes off` gives the pins their notes back. A pin with a channel of its own stays a note. A step sequencer on the channel comes after them. The computer is still sent the pins' own notes.
+
 ## Its slots
 
-Programs 12 to 127 are slots for instruments sent from a computer: cell-universe's *Send to a device* on an instrument's page, over the configuration port ([control-protocol.md](../../docs/control-protocol.md#cells)).
+Programs 13 to 127 are slots for instruments sent from a computer: cell-universe's *Send to a device* on an instrument's page, over the configuration port ([control-protocol.md](../../docs/control-protocol.md#cells)).
 One sent is read whole before it is kept: a piece this firmware can't play is refused with the reason, and the slot stays as it was.
 They live in the flash's `library` partition (LittleFS, 896 KB; an instrument is 100 to 600 bytes, and takes 4 KB there), a file a slot, and stay through an update of the firmware. A full flash of the merged image keeps them too, as long as the flash isn't erased first.
 The one chosen plays again after a restart. If the device crashed while playing a slot's instrument, it starts without it (channel 1 with program 0) and says so on the console, so a bad piece can't keep it from starting.
@@ -206,7 +231,9 @@ Should the chip refuse to be read so, the console says it and the pins go on by 
 
 What a pin plays is a note, or a controller, which follows how near and how firm. CC 70 to 77 are the instrument's knobs, 7 the volume.
 A note's velocity is its strike, and pressing on is aftertouch: the held note swells by up to 6 dB, a resonator is damped. A keyboard's aftertouch over USB does the same, a key's or the channel's.
-A hand near a pin, close to touching, is that key's aftertouch while the key is up: the resonators sound by it, others don't. It goes to the engine alone.
+A hand near a pin is that key's aftertouch while the key is up: the resonators sound by it, others don't. It goes to the engine alone.
+How near is its own reading of the touch count (the library's `sig/approach.h`), which decides no touch and so can listen far closer than the gate: from what just stands out of the pin's wandering, about a thousandth, to what it reads 12 ms before a finger lands on it. Every touch teaches it that end. Between them it is a logarithm, as a hand's effect falls steeply with distance. What stands perfectly still for 6 s is no hand. While one pin is touched the others feel only what is about to touch them, since the rest of that hand is near them all.
+`reach 80` sets how much of that zone is used, in percent (`pins.reach`): 0 is only the last stretch before a touch. Simulated only: how many centimetres it is on the board has yet to be tried.
 Where a pin's channel plays a kit, its note is one of its drums instead: pin 7 the first, pin 8 the second and so on, round again past the last (`pin 9 drum 1` changes one). The computer is still sent the pin's own note.
 `pin 9 cc 70 resistance` sets all three on the console, `pin` alone lists every pin with its reading and its range; the same are controls for a host (`pin9.plays`, `.number`, `.drum`, `.way`, and `pins.learn`).
 
@@ -273,6 +300,7 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/planning.h` | the `plan` check's sequencer |
 | `src/held.h` | the notes held, and a note's colour on the LED; pure |
 | `src/pins.h` | what a pin's touch plays, here and on a computer; pure |
+| `src/hands.h` | the pins as strikes and gestures before an instrument; pure |
 | `src/ways.h` | the console's `ways` |
 | `src/instruments.h` | the built-in instruments' bytecode, and the `plan` check's sequencer's, generated |
 | `src/checks.h`, `src/hardware_test.h` | the checks' verdicts (pure), and the measuring |

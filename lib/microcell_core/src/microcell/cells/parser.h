@@ -872,6 +872,7 @@ class Parser {
         at.value = v;
         c.braid.push_back(at);
       }
+    if (c.paramCell("loop") && !c.param("body")) { fail("loop= a range moved by cells is a resonator's (body=)"); return; }
     if (ramp) {
       if (!c.map.empty() && c.map != "amp") { fail("ramp with map=" + c.map); return; }
       c.map = "lin";
@@ -891,6 +892,7 @@ class Parser {
   void attribute(Cell& c, const std::string& key) {
     if (key == "loop" || key == "step") {
       c.hasStep = true;
+      if (key == "loop" && tuned(c)) return;
       timing(c.step, key == "loop");
       if (c.step.hasFree) c.frees.push_back(c.step.free);
       return;
@@ -1149,6 +1151,29 @@ class Parser {
       return;
     }
     param(c, key);
+  }
+
+  // A resonator's fundamental between two pitches, `loop=146..164 * &bend` (decision 130): its bottom the cell's rate, the
+  // range and its cells a moved parameter, as `ring=`'s. False, nothing read, where it is written otherwise; anything but a
+  // resonator with one is refused once the cell is read.
+  bool tuned(Cell& c) {
+    const size_t save = i_;
+    ParamCell pc;
+    if (isNumber(peek()) && number(&pc.lo) && isMark(peek(), "..") && touching(&line_->tokens[i_ - 1], peek())) {
+      i_++;
+      if (number(&pc.hi) && pc.lo > 0 && pc.hi > 0) {
+        pc.hasRange = true;
+        factors(pc);
+        if (!ok()) return true;
+        if (!pc.factors.empty()) {
+          c.step.whole = true, c.step.kind = Step::Rate, c.step.perSecond = pc.lo;
+          c.paramCells.emplace_back("loop", pc);
+          return true;
+        }
+      }
+    }
+    i_ = save;
+    return false;
   }
 
   // parseStep and rateChain, for profile 0's clocks: a rate, a note named as an envelope, a cell.
