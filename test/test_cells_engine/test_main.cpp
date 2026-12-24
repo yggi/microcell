@@ -325,7 +325,7 @@ void test_a_kit_of_resonators_answers_on_its_drum_notes() {
   TEST_ASSERT_FALSE(in->press(60, 1, &key));
 }
 
-// A resonator in blocks of any length gives what it gives a frame at a time: struck, damped, bowed and hushed, with a
+// A resonator in blocks of any length gives what it gives a frame at a time: struck, damped, bowed, bent and hushed, with a
 // board and without, a body of modes and a spring
 void test_a_resonator_in_blocks_is_the_one_in_frames() {
   static constexpr long FRAMES = 96000;
@@ -342,6 +342,7 @@ void test_a_resonator_in_blocks_is_the_one_in_frames() {
         for (auto* r : {&blocks, &frames}) {
           if (k == 0) r->strike(0, 0, 0.5), r->strike(700, 1, 0.3, 0.5);
           if (k == 300) r->damp(0, 0.4f), r->bow(2, 0.1f);
+          if (k >= 400 && k < 500) r->tune(262 * (1 + 0.0005 * static_cast<double>(k - 400))), r->ring(2 + 0.01 * static_cast<double>(k - 400));
           if (k == 600) r->damp(0, 0), r->bow(2, 0), r->strike(f + 9, 0, 0.5);
           if (k == 1000) r->hush();
         }
@@ -352,6 +353,25 @@ void test_a_resonator_in_blocks_is_the_one_in_frames() {
       for (size_t i = 0; i < a.size(); ++i) off += (a[i] - b[i]) * (a[i] - b[i]), sum += b[i] * b[i];
       TEST_ASSERT_TRUE_MESSAGE(sum > 1 && off < 1e-8 * sum, body);  // (-80 dB)
     }
+}
+
+// Bent up and back while it rings, a resonator is as loud as one left alone: a mode moved keeps what rings in it
+void test_a_bend_keeps_what_rings() {
+  for (const char* body : {"fork", "bell"}) {
+    mc::cells::BodySpec spec;
+    spec.body = body, spec.board = "none", spec.freq = 147, spec.ring = 7;
+    mc::cells::render::Resonator bent(spec, 48000), still(spec, 48000);
+    double a = 0, b = 0;
+    bent.strike(0, 0, 0.5), still.strike(0, 0, 0.5);
+    for (long k = 0; k < 1500; ++k) {
+      float x[64], y[64];
+      if (k >= 200 && k <= 1000) bent.tune(147 * std::pow(2.0, std::sin((k - 200) * 3.14159265 / 800) / 6));
+      bent.render(x, 64, k * 64), still.render(y, 64, k * 64);
+      if (k > 1000)
+        for (int i = 0; i < 64; ++i) a += x[i] * x[i], b += y[i] * y[i];
+    }
+    TEST_ASSERT_TRUE_MESSAGE(a > 0.9 * b && a < 1.1 * b, body);
+  }
 }
 
 // The sound late: one key goes at a time, the oldest, a resonator's sound with it, and no more than are left may be
@@ -553,6 +573,7 @@ int main() {
   RUN_TEST(test_nautilus_is_coupled_and_turned_as_it_rings);
   RUN_TEST(test_a_kit_of_resonators_answers_on_its_drum_notes);
   RUN_TEST(test_a_resonator_in_blocks_is_the_one_in_frames);
+  RUN_TEST(test_a_bend_keeps_what_rings);
   RUN_TEST(test_late_it_sheds_the_oldest_key);
   RUN_TEST(test_past_the_most_keys_the_oldest_goes);
   RUN_TEST(test_parts_share_the_keys);

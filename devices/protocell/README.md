@@ -72,7 +72,7 @@ A key's start costs a block and a half (measured), so a chord's keys start one a
 
 ## Nautilus
 
-`instrument nautilus` (program 12) is an ambient voice for bare pins: a chamber of fourteen tuned forks, nearly two octaves of D dorian, and a hull, a low bell, each ringing the other. Not on hardware yet; a computer's timing beside kalimba's puts it at 55 to 65 % of the core with seven pins held, which `probe seeds` will say better.
+`instrument nautilus` (program 12) is an ambient voice for bare pins: a chamber of fourteen tuned forks, nearly two octaves of D dorian, and a hull, a low bell, each ringing the other. Its first run on the board broke up, at 81 to 91 % of the core on average and up to 3.6 times a block at the worst ([the run](runs/2026-12-24-nautilus.md)). It takes half the instructions since; by that run's cycles for each, about 40 % of the core ringing, 50 % with seven pins held and blown, 65 % while they bend it, which `load` has yet to confirm.
 
 The pins aren't a note each before it but strikes (the library's `keys/strikes.h`, `src/hands.h`), whatever notes they are set to:
 
@@ -233,7 +233,7 @@ What a pin plays is a note, or a controller, which follows how near and how firm
 A note's velocity is its strike, and pressing on is aftertouch: the held note swells by up to 6 dB, a resonator is damped. A keyboard's aftertouch over USB does the same, a key's or the channel's.
 A hand near a pin is that key's aftertouch while the key is up: the resonators sound by it, others don't. It goes to the engine alone.
 How near is its own reading of the touch count (the library's `sig/approach.h`), which decides no touch and so can listen far closer than the gate: from what just stands out of the pin's wandering, about a thousandth, to what it reads 12 ms before a finger lands on it. Every touch teaches it that end. Between them it is a logarithm, as a hand's effect falls steeply with distance. What stands perfectly still for 6 s is no hand. While one pin is touched the others feel only what is about to touch them, since the rest of that hand is near them all.
-`reach 80` sets how much of that zone is used, in percent (`pins.reach`): 0 is only the last stretch before a touch. Simulated only: how many centimetres it is on the board has yet to be tried.
+`reach 80` sets how much of that zone is used, in percent (`pins.reach`): 0 is only the last stretch before a touch. Hovering works on the board (2026-12-24, pins read 2.8 to 6.8 % above their rest just before a touch); how many centimetres that is has yet to be measured.
 Where a pin's channel plays a kit, its note is one of its drums instead: pin 7 the first, pin 8 the second and so on, round again past the last (`pin 9 drum 1` changes one). The computer is still sent the pin's own note.
 `pin 9 cc 70 resistance` sets all three on the console, `pin` alone lists every pin with its reading and its range; the same are controls for a host (`pin9.plays`, `.number`, `.drum`, `.way`, and `pins.learn`).
 
