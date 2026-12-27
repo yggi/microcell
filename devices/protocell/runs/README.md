@@ -14,5 +14,5 @@ A change that means to make something cheaper adds its own run beside the one it
 | [2026-12-23, afternoon](2026-12-23-plan.md) | the step sequencer planned with 32 full steps: too slow, a changed step far too slow | `main` after #196 |
 | [2026-12-23](2026-12-23-resonators.md) | the resonators' cost, the pins overrunning the sound, `learn all` | `main` after #185 |
 | [2026-12-23, later](2026-12-23-blocks.md) | the resonators in blocks, the memory | `main` after #197 |
-| [2026-12-24](2026-12-24-nautilus.md) | nautilus from the pins, the near zone | `main` after #201 |
+| [2026-12-24](2026-12-24-nautilus.md) | nautilus from the pins, the near zone | `main` after #201, #202 and #203 |
 | [2026-12-27](2026-12-27-plan.md) | a step of 32 changed as it plays: built in time, put in its place too slowly | `main` after #199 |

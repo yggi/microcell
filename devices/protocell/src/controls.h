@@ -33,7 +33,7 @@ enum Nrpn : uint16_t {
   N_RECORD = 0x0C0, N_STEP = 0x0C1, N_TOGGLE = 0x0C2, N_CLEAR_STEP = 0x0C3, N_CLEAR = 0x0C4,
   N_PATTERN = 0x0D0,  // one a channel, 1 to 16 at 0x0D0 to 0x0DF
   N_WHOLE = 0x0E0,
-  N_STRIKES = 0x0F0,  // to 0x0F6: how the pins strike an instrument (lib microcell/keys/strikes.h)
+  N_STRIKES = 0x0F0,  // to 0x0F9: how the pins strike an instrument (lib microcell/keys/strikes.h)
   N_INSTRUMENT = 0x100, N_KEYS = 0x101,
   N_KNOB = 0x110,  // the first of KNOBS
 };
@@ -73,6 +73,18 @@ static constexpr uint8_t NAUTILUS = 12;  // the instrument made for the pins' st
 // Before which instruments the pins are strikes, chords and gestures (lib microcell/keys/strikes.h), not a note each
 enum StrikesBefore : uint8_t { STRIKE_NONE = 0, STRIKE_NAUTILUS, STRIKE_EVERY, STRIKING };
 static const char* const STRIKES_BEFORE[] = {"No instrument", "Nautilus", "Every instrument"};
+// The scale and root of those tones, which nautilus' forks are tuned to
+static const char* const STRIKE_SCALES[] = {"Dorian", "Aeolian", "Lydian", "Mixolydian", "Minor pentatonic", "Major pentatonic", "In sen"};
+static constexpr uint8_t SCALES = 7, SCALE_MINOR_PENTATONIC = 4, ROOT_D = 2;
+static const char* const ROOTS[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+constexpr int fromD(uint8_t root) { return (root + 12 - ROOT_D + 5) % 12 - 5; }  // semitones, the nearest way: A is below
+// A root by its name in either case, -1 for none
+constexpr int rootNamed(const char* w) {
+  const char c = w[0] >= 'a' ? static_cast<char>(w[0] - 'a' + 'A') : w[0];
+  for (int r = 0; r < 12; ++r)
+    if (ROOTS[r][0] == c && ROOTS[r][1] == w[1] && (!w[1] || !w[2])) return r;
+  return -1;
+}
 static constexpr uint8_t DRUMS = 16;  // as many as a kit may have (INSTRUMENT_VOICES)
 // What a channel's notes pass before its instrument (processors.h): the piece a host sent for that channel, whatever
 // processor of cells that is, or until one is sent cells' own Sequencer with nothing on its steps
@@ -256,10 +268,13 @@ static const mc::Control CONTROLS[] = {
   {"strikes.before", "Pins strike", "Strikes", DEVICE, CtlType::Enum, 0, STRIKING - 1, STRIKE_NAUTILUS, N_STRIKES + 0, CTL_NO_CC, CTL_PERSIST, STRIKES_BEFORE, STRIKING, ""},
   {"strikes.ghost", "Held tones struck again", "Strikes", DEVICE, CtlType::Float, 0, 1, 0.45f, N_STRIKES + 1, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"strikes.strum", "Between two of them", "Strikes", DEVICE, CtlType::Int, 0, 200, 28, N_STRIKES + 2, CTL_NO_CC, CTL_PERSIST, nullptr, 0, "ms"},
-  {"strikes.breath", "Breath on a long hold", "Strikes", DEVICE, CtlType::Float, 0, 1, 0.8f, N_STRIKES + 3, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
-  {"strikes.damp", "Lifted out of a chord, damped", "Strikes", DEVICE, CtlType::Float, 0, 1, 0.7f, N_STRIKES + 4, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"strikes.breath", "Breath on a long hold", "Strikes", DEVICE, CtlType::Float, 0, 1, 1, N_STRIKES + 3, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"strikes.damp", "Lifted out of a chord, damped", "Strikes", DEVICE, CtlType::Float, 0, 1, 0.3f, N_STRIKES + 4, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"strikes.press", "Pressure lifts knob (0: none)", "Strikes", DEVICE, CtlType::Int, 0, KNOBS, 1, N_STRIKES + 5, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"strikes.near", "Nearness lifts knob (0: none)", "Strikes", DEVICE, CtlType::Int, 0, KNOBS, 4, N_STRIKES + 6, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
+  {"strikes.scale", "Scale", "Strikes", DEVICE, CtlType::Enum, 0, SCALES - 1, SCALE_MINOR_PENTATONIC, N_STRIKES + 7, CTL_NO_CC, CTL_PERSIST, STRIKE_SCALES, SCALES, ""},
+  {"strikes.root", "Root", "Strikes", DEVICE, CtlType::Enum, 0, 11, ROOT_D, N_STRIKES + 8, CTL_NO_CC, CTL_PERSIST, ROOTS, 12, ""},
+  {"strikes.vary", "Variation", "Strikes", DEVICE, CtlType::Float, 0, 1, 0.7f, N_STRIKES + 9, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"play.whole", "Whole play (0: none)", "Play", DEVICE, CtlType::Int, 0, WHOLES, 0, N_WHOLE, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.instrument", "Instrument", "Instrument", CELLS, CtlType::Int, 0, PROGRAM_LAST, 0, N_INSTRUMENT, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
   {"cells.keys", "Keys at once", "Instrument", CELLS, CtlType::Int, 1, 32, 8, N_KEYS, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""},
