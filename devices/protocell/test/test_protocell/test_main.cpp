@@ -478,6 +478,32 @@ void test_the_pins_strike_an_instrument() {
   TEST_ASSERT_EQUAL_STRING("nautilus", instruments::NAMES[NAUTILUS]);
 }
 
+// Another scale lets go what is held, and the next strike is on it; the controls name the library's scales in its order
+void test_the_pins_strike_another_scale() {
+  protocell::Hands h;
+  std::vector<mc::MidiMsg> sent;
+  const auto play = [&](const mc::MidiMsg& m) { sent.push_back(m); };
+  const auto lift = [](uint8_t, int, float) {};
+  TEST_ASSERT_EQUAL_INT(mc::keys::MODE_COUNT, SCALES);
+  for (int s = 0; s < SCALES; ++s) TEST_ASSERT_EQUAL_STRING(mc::keys::MODES[s].name, STRIKE_SCALES[s]);
+  TEST_ASSERT_TRUE(fromD(ROOT_D) == 0 && fromD(9) == -5 && fromD(0) == -2 && fromD(8) == 6);
+  TEST_ASSERT_TRUE(rootNamed("f#") == 6 && rootNamed("D") == 2 && rootNamed("H") == -1 && rootNamed("root") == -1);
+  h.run(1, 1, play, lift);
+  h.take(2, mc::MidiMsg::noteOn(1, 60, 100), 1, play);
+  TEST_ASSERT_EQUAL_UINT8(53, sent.back().data1);
+  sent.clear();
+  h.scale(mc::keys::MODES[0].scale(), play, lift);  // the one it has
+  TEST_ASSERT_TRUE(sent.empty() && h.strikes.holds(2));
+  h.scale(mc::keys::MODES[2].scale(fromD(9)), play, lift);
+  TEST_ASSERT_FALSE(h.strikes.holds(2));
+  int off = 0;
+  for (const mc::MidiMsg& m : sent) off += m.isNoteOff() && m.data1 == 53;
+  TEST_ASSERT_EQUAL_INT(1, off);
+  h.take(2, mc::MidiMsg::noteOff(1, 60), 2, play);
+  h.take(2, mc::MidiMsg::noteOn(1, 60, 100), 3, play);
+  TEST_ASSERT_EQUAL_UINT8(49, sent.back().data1);  // A lydian's third
+}
+
 void test_a_pin_as_a_controller_and_changed_while_held() {
   Finger f;
   f.signal.begin({});
@@ -801,6 +827,7 @@ int main() {
   RUN_TEST(test_every_touch_of_the_boards_runs_is_a_note);
   RUN_TEST(test_a_hand_near_a_pin);
   RUN_TEST(test_the_pins_strike_an_instrument);
+  RUN_TEST(test_the_pins_strike_another_scale);
   RUN_TEST(test_a_pin_as_a_controller_and_changed_while_held);
   RUN_TEST(test_channels_have_programs_of_their_own);
   RUN_TEST(test_each_channel_has_its_control);

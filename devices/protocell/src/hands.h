@@ -15,6 +15,13 @@ public:
   mc::keys::Strikes strikes;
   uint8_t pressKnob = 1, nearKnob = 4;  // from 1; 0: none
 
+  // Another scale: what is held is let go, ringing on, since its tones are others now
+  template <typename Play, typename Lift>
+  void scale(const mc::keys::Stack::Scale& s, Play&& play, Lift&& lift) {
+    if (strikes.stack.scale == s) return;
+    if (on) strikes.letGo(to(play)), field.clear(), lifts(0, 0, lift);
+    strikes.stack.scale = s;
+  }
   // The channel they play, 0: none
   uint8_t channel() const { return on; }
 

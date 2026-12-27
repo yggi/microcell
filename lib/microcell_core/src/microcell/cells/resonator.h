@@ -228,7 +228,7 @@ class Resonator {
   // The exciter a note of `freq` Hz plays: the nearest by pitch.
   size_t nearest(double freq) const {
     static constexpr real NEARER = MC_CELLS_FAST ? real(1e-3) : real(0);  // (a key between two, in float: the first of them)
-    const real semis = 12 * std::log2(std::max(real(1e-6), static_cast<real>(freq / f0_)));
+    const real semis = 12 * std::log2(std::max(real(1e-6), static_cast<real>(freq / (f0_ * root_))));
     size_t best = 0;
     real least = real(1e9);
     for (size_t i = 0; i < parts_.size(); i++)
@@ -246,6 +246,16 @@ class Resonator {
   }
 
   size_t exciters() const { return parts_.size(); }
+  // Its exciters at other pitches, `shift` semitones above its fundamental each, one for every exciter, and all of it
+  // `root` semitones up; what rings goes with them
+  void retune(const int8_t* shift, int root) {
+    root_ = std::exp2(static_cast<float>(root) / 12);
+    for (size_t i = 0; i < parts_.size(); i++) {
+      if (shift) parts_[i].shift = shift[i], parts_[i].over = std::exp2(static_cast<float>(shift[i]) / 12);
+      parts_[i].placed = false;
+    }
+    board_.placed = placed_ = false;
+  }
   // A hand on exciter `part` from the next frame: damping it (0 to 1), once it was struck HOLD ago; 0 lifts it
   void damp(size_t part, float amount) {
     if (part < parts_.size()) parts_[part].lean = clamp01f(amount), parts_[part].handed = true;
@@ -586,7 +596,7 @@ class Resonator {
   MC_CELLS_HOT_CODE void place(Body& b) {
     b.placed = true;
     if (b.spring) return;
-    const float f = static_cast<float>(tuned_ * b.over), rate = static_cast<float>(rate_), ring = static_cast<float>(b.ring);
+    const float f = static_cast<float>(tuned_ * root_ * b.over), rate = static_cast<float>(rate_), ring = static_cast<float>(b.ring);
 #if MC_CELLS_FAST
     // (its Q is pi f seconds / 6.908; that and its inverse are products of what its body's are)
     const float half = static_cast<float>(PI_RAD) * f / rate, q1 = static_cast<float>(PI_RAD) * f / 6.908f, inv1 = 0.5f / q1, inv2 = inv1 / ring;
@@ -814,7 +824,7 @@ class Resonator {
   std::vector<Body> parts_;
   Body board_;
   bool hasBoard_ = false, links_ = false, placed_ = true;
-  double tuned_ = 440, ring_ = 4;  // its fundamental and its ring now
+  double tuned_ = 440, ring_ = 4, root_ = 1;  // its fundamental and its ring now, and retune()'s
   real k_ = real(0.08), spread_ = 1;
   std::vector<real> burst_;
   Delay toBoard_, fromBoard_;

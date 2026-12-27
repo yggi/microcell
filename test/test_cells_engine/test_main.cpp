@@ -293,8 +293,8 @@ void test_nautilus_is_coupled_and_turned_as_it_rings() {
     TEST_ASSERT_TRUE(in->glides(k));
     TEST_ASSERT_TRUE_MESSAGE(apart(plain, played(k, in->knobWritten(k) > 0.5f ? 0.1f : 0.95f, false)) > 0.02f, KNOBS[k]);
   }
-  // half a lift of a knob set to .5 is that knob at .75
-  TEST_ASSERT_TRUE(apart(played(3, 0.75f, false), played(3, 0.5f, true)) < 1e-4f);
+  // half a lift of a knob is it halfway from where it is set to its end
+  TEST_ASSERT_TRUE(apart(played(3, 0.5f + in->knobWritten(3) / 2, false), played(3, 0.5f, true)) < 1e-4f);
 
   Rig bow("nautilus");
   bow.engine.midi(MidiMsg::noteOn(1, 57, 30));
@@ -310,6 +310,49 @@ void test_nautilus_is_coupled_and_turned_as_it_rings() {
   TEST_ASSERT_TRUE(firm.run(75) < 0.5f * open.run(75));
   firm.run(30000);
   TEST_ASSERT_EQUAL_INT(0, firm.engine.awake());
+}
+
+// Tuned to other tones: each has a resonator that rings at its pitch, a root moves them all, what rings then goes along
+// without a click, and an instrument that isn't coupled stays as it is
+void test_coupled_resonators_are_tuned_to_a_scale() {
+  static const Instrument::Tuning LYDIAN = {{0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23}};
+  const auto part = [](const std::vector<float>& x, double hz) {  // how much of it is at `hz`
+    double c = 0, s = 0, all = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+      const double w = 2 * 3.14159265358979 * hz * static_cast<double>(i) / 48000;
+      c += x[i] * std::cos(w), s += x[i] * std::sin(w), all += x[i] * x[i];
+    }
+    return 2 * (c * c + s * s) / (static_cast<double>(x.size()) * all);
+  };
+  const auto hz = [](int note) { return 440 * std::pow(2.0, (note - 69) / 12.0); };
+  for (const int root : {0, -5, 6})
+    for (const int tone : {4, 18}) {
+      Rig rig("nautilus");
+      rig.engine.tune(&LYDIAN, root);
+      for (const int k : {1, 4, 5, 6}) rig.engine.turn(k, k == 1 ? 1.0f : 0.0f);  // (the chamber alone, dry)
+      rig.run(100);
+      rig.engine.midi(MidiMsg::noteOn(1, static_cast<uint8_t>(50 + root + tone), 100));
+      rig.run(375);
+      std::vector<float> x;
+      for (int k = 0; k < 375; ++k) rig.run(1), x.insert(x.end(), rig.l, rig.l + 64);
+      TEST_ASSERT_TRUE(part(x, hz(50 + root + tone)) > 0.8);
+    }
+  Rig rig("nautilus");
+  rig.engine.midi(MidiMsg::noteOn(1, 57, 100));
+  rig.run(375);
+  float before = 0, after = 0, last = rig.l[63];
+  const auto step = [&](float& most) {
+    rig.run(1);
+    for (float y : rig.l) most = std::max(most, std::fabs(y - last)), last = y;
+  };
+  for (int k = 0; k < 75; ++k) step(before);
+  rig.engine.tune(&LYDIAN, 2);
+  for (int k = 0; k < 75; ++k) step(after);
+  TEST_ASSERT_TRUE(after < 2 * before);
+  Rig plain("kalimba"), tuned("kalimba");
+  tuned.engine.tune(&LYDIAN, 3);
+  for (Rig* r : {&plain, &tuned}) r->engine.midi(MidiMsg::noteOn(1, 64, 100));
+  TEST_ASSERT_EQUAL_FLOAT(plain.run(50), tuned.run(50));
 }
 
 void test_a_kit_of_resonators_answers_on_its_drum_notes() {
@@ -595,6 +638,7 @@ int main() {
   RUN_TEST(test_pressure_swells_a_held_key);
   RUN_TEST(test_a_resonator_is_struck_damped_and_bowed);
   RUN_TEST(test_nautilus_is_coupled_and_turned_as_it_rings);
+  RUN_TEST(test_coupled_resonators_are_tuned_to_a_scale);
   RUN_TEST(test_a_kit_of_resonators_answers_on_its_drum_notes);
   RUN_TEST(test_a_resonator_in_blocks_is_the_one_in_frames);
   RUN_TEST(test_a_bend_keeps_what_rings);

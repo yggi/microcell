@@ -72,13 +72,15 @@ A key's start costs a block and a half (measured), so a chord's keys start one a
 
 ## Nautilus
 
-`instrument nautilus` (program 12) is an ambient voice for bare pins: a chamber of fourteen tuned forks, nearly two octaves of D dorian, and a hull, a low bell, each ringing the other. Its first run on the board broke up, at 81 to 91 % of the core on average and up to 3.6 times a block at the worst ([the run](runs/2026-12-24-nautilus.md)). At half the instructions it takes 61 to 69 % of the core on average as it is played, single blocks up to 2.5 ms, and nothing is lost: the output has blocks in hand.
+`instrument nautilus` (program 12) is an ambient voice for bare pins: a chamber of fourteen tuned forks, two and a half octaves of D minor pentatonic, and a hull, a low bell, each ringing the other. Its first run on the board broke up, at 81 to 91 % of the core on average and up to 3.6 times a block at the worst ([the run](runs/2026-12-24-nautilus.md)). At half the instructions it takes 61 to 69 % of the core on average as it is played, single blocks up to 2.5 ms, and nothing is lost: the output has blocks in hand.
 
 The pins aren't a note each before it but strikes (the library's `keys/strikes.h`, `src/hands.h`), whatever notes they are set to:
 
-- **A pin is a degree of the scale**, pin 7 the first (D) to pin 13 the seventh (C). The first touched plays its own tone, each further one the nearest of its kind above the pin touched last, coming in underneath past the top. So the order they are touched in makes the chord, its inversion and its spread: seven pins have 13,699 orders, which give 1,738 different sets of tones.
-- **A strike rings the tones held again**, softer, one after another, the last touched first.
-- **A tap rings on. A hold** is breathed on after a while, more so pressed. **A finger lifted out of a chord** damps its tone; a chord let go within 60 ms rings on.
+- **A pin is a tone of the scale**, pin 7 the lowest to pin 13 the seventh: D F G A C D F. The first touched plays its own tone, each further one the nearest of its kind above the pin touched last, coming in underneath past the top. So the order they are touched in makes the chord, its inversion and its spread: seven pins have 13,699 orders, which give 1,539 different sets of tones.
+- **The scale and its root are a choice**: `strikes scale 1` to `7` (dorian, aeolian, lydian, mixolydian, minor pentatonic, major pentatonic, in sen) and `strikes root D`, from A below that D to G# above it. The forks are tuned along, so every tone of any of them has a fork of its own; what rings goes with them.
+- **A strike rings the tones held again**, softer, one after another: the last touched first, or from the lowest up or the highest down.
+- **No two strikes are alike**: their order, time and force vary, and where the resonators are struck. A chord held rings by itself every few seconds, softly, on one of its tones or that an octave up. `strikes vary 0` ends that, but for the place; it starts at 70 %.
+- **A tap rings on. A hold** is breathed on within a second or so, more so pressed, and the breath carries the chord for as long as it is held. **A finger lifted out of a chord** damps its tone a little; a chord let go within 60 ms rings on, its breath running out over 2.5 s.
 - **Pressing** bends the whole of it up, by two semitones at most. **A hand coming near** any pin opens its tone, and bows the tone that pin would strike.
 
 Pressing and coming near lift a knob from where it is set, for as long as they last: bend (knob 1) and glow (knob 4), or whichever `strikes.press` and `strikes.near` name.
@@ -86,7 +88,7 @@ Pressing and coming near lift a knob from where it is set, for as long as they l
 | Knob, CC | Does |
 | --- | --- |
 | bend, 70 | the pitch of both resonators, to two semitones up |
-| ring, 71 | how long they ring |
+| ring, 71 | how long they ring: the forks 1 to 24 s, the hull 2 to 32 |
 | strike, 72 | how hard the mallet is |
 | glow, 73 | the low-pass, 300 to 9000 Hz |
 | shell, 74 | how much of the hull is heard |
