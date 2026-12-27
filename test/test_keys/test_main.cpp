@@ -102,6 +102,7 @@ struct Struck {
   mc::keys::Strikes s;
   uint32_t t = 1000;
   std::vector<mc::MidiMsg> out;
+  Struck() { s.set = {0.45f, 28, 0.8f, 0.7f, 0}; }  // every strike alike
   auto to() {
     return [this](const mc::MidiMsg& m) { out.push_back(m); };
   }
@@ -152,6 +153,31 @@ void test_the_order_of_the_keys_is_the_chord() {
   TEST_ASSERT_TRUE(lowest == 50 && highest == 72);
 }
 
+// Every scale to choose from: no order of any keys leaves its tones, which have a resonator each, or strikes one twice
+void test_every_scale_stays_on_its_tones() {
+  const std::vector<int> dorian = {0, 2, 3, 5, 7, 9, 10, 12, 14, 15, 17, 19, 21, 22};
+  for (int i = 0; i < mc::keys::Mode::TONES; ++i) TEST_ASSERT_EQUAL_INT(dorian[static_cast<size_t>(i)], mc::keys::MODES[0].tone(i));
+  TEST_ASSERT_TRUE(mc::keys::MODES[0].scale() == mc::keys::Stack::Scale{});
+  for (const mc::keys::Mode& m : mc::keys::MODES)
+    for (const int root : {-5, 6}) {
+      std::set<int> tones;
+      for (int i = 0; i < mc::keys::Mode::TONES; ++i) tones.insert(50 + root + m.tone(i));
+      TEST_ASSERT_EQUAL_INT(mc::keys::Mode::TONES, static_cast<int>(tones.size()));
+      TEST_ASSERT_TRUE(tones.count(57 + root) == 1);  // the fifth, which the hull rings with
+      int keys[] = {0, 1, 2, 3, 4, 5, 6};
+      do {
+        mc::keys::Stack s;
+        s.scale = m.scale(root);
+        std::set<int> held;
+        for (const int k : keys) {
+          const int t = s.press(k);
+          TEST_ASSERT_TRUE_MESSAGE(tones.count(t) == 1, m.name);
+          TEST_ASSERT_TRUE_MESSAGE(held.insert(t).second, m.name);
+        }
+      } while (std::next_permutation(keys, keys + 7));
+    }
+}
+
 void test_a_strike_rings_those_held_again() {
   Struck k;
   k.press(0), k.wait(300), k.press(2), k.wait(300);
@@ -170,13 +196,19 @@ void test_a_strike_rings_those_held_again() {
   TEST_ASSERT_EQUAL_STRING("", k.notes().c_str());
   k.wait(1);
   TEST_ASSERT_EQUAL_STRING("53-108 ", k.notes().c_str());
-  k.lift(0), k.wait(20), k.lift(4);
+  // (once the breath on them has run out)
+  k.lift(0), k.wait(20), k.lift(4), k.wait(2499);
+  TEST_ASSERT_EQUAL_STRING("", k.notes().c_str());
+  k.wait(21);
   TEST_ASSERT_EQUAL_STRING("50-0 57-0 ", k.notes().c_str());
   TEST_ASSERT_TRUE(k.s.idle());
   // a tap over a held one rings, and without ghosts nothing is struck again
   k.s.set.ghost = 0;
   k.press(0), k.wait(400), k.press(4), k.wait(100), k.lift(4), k.wait(100);
   TEST_ASSERT_EQUAL_STRING("50!100 57!100 57-0 ", k.notes().c_str());
+  // a new chord while the last one's breath runs out: that is let go at once
+  k.lift(0), k.wait(100), k.press(2);
+  TEST_ASSERT_EQUAL_STRING("50-0 53!100 ", k.notes().c_str());
 }
 
 void test_a_hold_is_breathed_on_and_a_hand_bows_what_it_would_strike() {
@@ -188,7 +220,7 @@ void test_a_hold_is_breathed_on_and_a_hand_bows_what_it_would_strike() {
       TEST_ASSERT_TRUE(m.data2 > last);
       ++breath, last = m.data2;
     }
-  TEST_ASSERT_TRUE(breath > 20 && last == 61);
+  TEST_ASSERT_TRUE(breath > 20 && last == 71);
   k.wait(40, 1);
   TEST_ASSERT_EQUAL_UINT8(102, k.out.back().data2);  // pressed harder
   k.out.clear();
@@ -200,6 +232,40 @@ void test_a_hold_is_breathed_on_and_a_hand_bows_what_it_would_strike() {
   k.s.letGo(k.to());
   TEST_ASSERT_TRUE(k.s.idle() && k.out.back().isCc() && k.out.back().data2 == 0);
   TEST_ASSERT_EQUAL_STRING("50-0 53-0 ", k.notes().c_str());
+}
+
+// Varied: the same chord again and again comes in other orders, times and forces, and held it rings by itself, softer than
+// it was struck, on its own tones or their octaves; every note that starts ends, and all of it with the hands
+void test_strikes_vary_and_a_held_chord_rings_by_itself() {
+  Struck k;
+  k.s.set.vary = 1;
+  std::set<std::string> ways;
+  for (int n = 0; n < 20; ++n) {
+    for (int key : {0, 2, 4}) k.press(key), k.wait(key == 4 ? 500 : 150);
+    for (int key : {0, 2, 4}) k.lift(key);
+    k.wait(3000);
+    ways.insert(k.notes());
+  }
+  TEST_ASSERT_TRUE(ways.size() > 15);
+  for (int key : {0, 2, 4}) k.press(key), k.wait(500);
+  k.out.clear();
+  k.wait(60000);
+  int rung = 0;
+  std::set<int> tones;
+  for (const mc::MidiMsg& m : k.out)
+    if (m.isNoteOn()) {
+      ++rung, tones.insert(m.data1);
+      TEST_ASSERT_TRUE(m.data2 >= 25 && m.data2 <= 60);
+    }
+  TEST_ASSERT_TRUE_MESSAGE(rung > 20 && rung < 90, std::to_string(rung).c_str());
+  const std::set<int> may = {50, 53, 57, 62, 65, 69};
+  TEST_ASSERT_TRUE(tones == may);
+  for (int key : {0, 2, 4}) k.lift(key);
+  k.wait(3000);
+  TEST_ASSERT_TRUE(k.s.idle());
+  k.out.clear();
+  k.wait(5000);
+  TEST_ASSERT_EQUAL_STRING("", k.notes().c_str());
 }
 
 void test_the_field_is_the_firmest_and_the_nearest() {
@@ -220,8 +286,10 @@ int main(int, char**) {
   RUN_TEST(test_pedal_follows_its_voice);
   RUN_TEST(test_release_all_lifts_everything);
   RUN_TEST(test_the_order_of_the_keys_is_the_chord);
+  RUN_TEST(test_every_scale_stays_on_its_tones);
   RUN_TEST(test_a_strike_rings_those_held_again);
   RUN_TEST(test_a_hold_is_breathed_on_and_a_hand_bows_what_it_would_strike);
+  RUN_TEST(test_strikes_vary_and_a_held_chord_rings_by_itself);
   RUN_TEST(test_the_field_is_the_firmest_and_the_nearest);
   return UNITY_END();
 }

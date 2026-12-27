@@ -111,8 +111,8 @@ static std::atomic<float> volume{0.7f};
 static std::atomic<uint8_t> gain{GAIN_9DB}, engine{SLOT_CELLS}, keysAtOnce{8}, pinsTo{TO_ENGINE}, pinsChannel{1}, pinsPressure{PRESSURE_KEY}, pinChannel[board::PAD_COUNT] = {};
 static Channels channels;
 // How the pins strike (hands.h): before which instruments, and what the midi task sets its strikes to
-static std::atomic<uint8_t> strikesBefore{STRIKE_NAUTILUS}, strikesPress{1}, strikesNear{4};
-static std::atomic<float> strikesGhost{0.45f}, strikesStrum{28}, strikesBreath{0.8f}, strikesDamp{0.7f};
+static std::atomic<uint8_t> strikesBefore{STRIKE_NAUTILUS}, strikesPress{1}, strikesNear{4}, strikesScale{SCALE_MINOR_PENTATONIC}, strikesRoot{ROOT_D};
+static std::atomic<float> strikesGhost{0.45f}, strikesStrum{28}, strikesBreath{1}, strikesDamp{0.3f}, strikesVary{0.7f};
 static Recorder recorder;
 static std::atomic<uint8_t> whole{0};  // the whole play chosen (plays.h), 0: none
 static std::atomic<bool> nextWhole{false};  // a button asked for the next one: the loop's to do, which knows them
@@ -158,6 +158,9 @@ public:
       case N_STRIKES + 4: return strikesDamp;
       case N_STRIKES + 5: return strikesPress;
       case N_STRIKES + 6: return strikesNear;
+      case N_STRIKES + 7: return strikesScale;
+      case N_STRIKES + 8: return strikesRoot;
+      case N_STRIKES + 9: return strikesVary;
       default:
         if (const int p = pinOf(controlTable.at(i)); p >= 0) {
           const sensing::Pin& pin = sensing::pins[p / 3];
@@ -218,6 +221,9 @@ public:
       case N_STRIKES + 4: strikesDamp = v; break;
       case N_STRIKES + 5: strikesPress = static_cast<uint8_t>(v); break;
       case N_STRIKES + 6: strikesNear = static_cast<uint8_t>(v); break;
+      case N_STRIKES + 7: strikesScale = static_cast<uint8_t>(v); break;
+      case N_STRIKES + 8: strikesRoot = static_cast<uint8_t>(v); break;
+      case N_STRIKES + 9: strikesVary = v; break;
       case N_PINS_LEARN:
         if (v < 1) sensing::stop = true;  // (one under way ends, its pin as it was)
         else if (sensing::learning < 0 && sensing::wanted == sensing::PLAYING) sensing::learning = static_cast<int>(v) - 1;
@@ -495,8 +501,22 @@ static uint8_t struckChannel() {
   if (before == STRIKE_NONE || pinsTo == TO_USB || measuring || engineNow() != SLOT_CELLS || loader::busy(part) || loader::loaded[part].kit) return 0;
   return before == STRIKE_EVERY || programOf(part) == NAUTILUS ? ch : 0;
 }
+// The scales as coupled resonators' tunings, so a strike's tone has a fork of its own in any of them
+static_assert(SCALES == mc::keys::MODE_COUNT && mc::cells::Instrument::Tuning::TONES == mc::keys::Mode::TONES, "a name and a fork for every tone");
+struct Tunings {
+  mc::cells::Instrument::Tuning of[SCALES];
+  Tunings() {
+    for (int s = 0; s < SCALES; ++s)
+      for (int i = 0; i < mc::keys::Mode::TONES; ++i) of[s].tone[i] = static_cast<int8_t>(mc::keys::MODES[s].tone(i));
+  }
+};
 static void serviceHands() {
-  hands.strikes.set = {strikesGhost, strikesStrum, strikesBreath, strikesDamp};
+  static const Tunings tunings;
+  hands.strikes.set = {strikesGhost, strikesStrum, strikesBreath, strikesDamp, strikesVary};
+  const uint8_t scale = strikesScale;
+  const int root = fromD(strikesRoot);
+  hands.scale(mc::keys::MODES[scale].scale(root), play, liftKnob);
+  for (mc::cells::Engine& e : audio::parts) e.tune(&tunings.of[scale], root);
   hands.pressKnob = strikesPress, hands.nearKnob = strikesNear;
   hands.run(struckChannel(), millis(), play, liftKnob);
 }
@@ -1183,7 +1203,7 @@ static void addCommands() {
                      static_cast<double>(100 * expm1f(p.nearTop)), p.nearTouches.load(), p.nearBeside.load(), p.nearUnseen.load(), static_cast<double>(p.open ? 0 : p.press.load()));
     }
   });
-  console.add("strikes", "[off|nautilus|every] [ghost|breath|damp 0-100] [strum MS] [press|near KNOB]", "how the pins strike an instrument, and the knobs their gestures lift", [](const mc::rt::Console::Args& a) {
+  console.add("strikes", "[off|nautilus|every] [ghost|breath|damp|vary 0-100] [strum MS] [press|near KNOB] [scale 1-7] [root C-B]", "how the pins strike an instrument, on which tones, and the knobs their gestures lift", [](const mc::rt::Console::Args& a) {
     static const char* const NAMED[] = {"ghost", "strum", "breath", "damp", "press", "near"};
     for (int k = 1; k < a.count; ++k) {
       long n = 0;
@@ -1193,10 +1213,18 @@ static void addCommands() {
         if (a.is(k, NAMED[w])) which = w;
       if (before >= 0) setControl(N_STRIKES, static_cast<float>(before));
       else if (which >= 0 && a.num(k + 1, n)) setControl(static_cast<uint16_t>(N_STRIKES + 1 + which), which == 1 || which > 3 ? static_cast<float>(n) : static_cast<float>(n) / 100), ++k;
-      else return console.printf("strikes takes off, nautilus or every; ghost, breath and damp a percentage, strum milliseconds, press and near a knob (0: none)");
+      else if (a.is(k, "vary") && a.num(k + 1, n)) setControl(N_STRIKES + 9, static_cast<float>(n) / 100), ++k;
+      else if (a.is(k, "scale") && a.num(k + 1, n) && n >= 1 && n <= SCALES) setControl(N_STRIKES + 7, static_cast<float>(n - 1)), ++k;
+      else if (const int root = a.is(k, "root") ? rootNamed(a.word[k + 1 < a.count ? k + 1 : k]) : -1; root >= 0) setControl(N_STRIKES + 8, static_cast<float>(root)), ++k;
+      else {
+        console.printf("strikes takes off, nautilus or every; ghost, breath, damp and vary a percentage, strum milliseconds, press and near a knob (0: none), root a tone as D or F#, scale:");
+        for (int s = 0; s < SCALES; ++s) console.printf("  %d %s", s + 1, STRIKE_SCALES[s]);
+        return;
+      }
     }
     console.printf("the pins strike before: %s; ghost %d%%, strum %d ms, breath %d%%, damp %d%%; pressing lifts knob %u, a hand near knob %u", STRIKES_BEFORE[strikesBefore], static_cast<int>(strikesGhost * 100 + 0.5f),
                    static_cast<int>(strikesStrum), static_cast<int>(strikesBreath * 100 + 0.5f), static_cast<int>(strikesDamp * 100 + 0.5f), strikesPress.load(), strikesNear.load());
+    console.printf("on the tones of %s %s (scale %d), varied %d%%", ROOTS[strikesRoot], STRIKE_SCALES[strikesScale], strikesScale + 1, static_cast<int>(strikesVary * 100 + 0.5f));
   });
   console.add("learn", "all|7-13", "all: where every pin rests, hands off; one: how it feels a touch, hands off, then a touch", [](const mc::rt::Console::Args& a) {
     long p = 0;

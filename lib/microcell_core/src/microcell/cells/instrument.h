@@ -127,6 +127,22 @@ public:
   bool kit() const { return kit_; }
   // Whether its resonators ring each other: all of them work then whatever is held, so letting a key go saves nothing
   bool coupled() const { return !links_.empty(); }
+  // Other pitches for coupled resonators, where one of them has as many exciters as the tuning has tones: that one's tones
+  // are those, and all of them `root` semitones up. Hands near them are lifted, whose tones are others now
+  struct Tuning {
+    static constexpr int TONES = 14;
+    int8_t tone[TONES];  // semitones above the lowest, rising
+  };
+  void tune(const Tuning& t, int root) {
+    const auto fits = [](const Voice& v) { return v.linked && v.body && v.body->exciters() == Tuning::TONES; };
+    if (std::none_of(voices_.begin(), voices_.end(), [&](const auto& v) { return fits(*v); })) return;
+    for (auto& v : voices_) {
+      if (!v->linked) continue;
+      for (size_t i = 0; i < v->body->exciters(); ++i) v->body->bow(i, 0);
+      v->body->retune(fits(*v) ? t.tone : nullptr, root);
+    }
+  }
+  bool wander = false;  // whether coupled resonators are struck in a new place each time (cells: always in the middle)
   int voices() const { return static_cast<int>(voices_.size()); }
   // The k-th note a kit answers to; -1 past its last, or where every note plays
   int kitNote(int k) const { return kit_ && k >= 0 && k < voices() ? voices_[static_cast<size_t>(k)]->key : -1; }
@@ -165,7 +181,7 @@ public:
       if (v.body) {
         const size_t part = kit_ ? 0 : v.body->nearest(hz(note));
         v.body->bow(part, 0), v.body->damp(part, 0);
-        v.body->strike(static_cast<long>(v.frames), part, 0.5, static_cast<double>(velocity) * velocity);
+        v.body->strike(static_cast<long>(v.frames), part, wander && v.linked ? place() : 0.5, static_cast<double>(velocity) * velocity);
         key->id[i] = static_cast<int>(part) + 1;
         wake(v), any = true;
         continue;
@@ -384,6 +400,14 @@ private:
   float toRoom_[MAX_BLOCK] = {};
   bool roomAwake_ = false, moving_ = false;
   uint32_t roomQuiet_ = 0;
+  float place_ = 0.5f;
+
+  // Where coupled resonators are struck: never twice in one place, so each strike brings out other modes
+  double place() {
+    place_ += 0.618034f;
+    if (place_ >= 1) place_ -= 1;
+    return 0.15 + 0.7 * static_cast<double>(place_);
+  }
 
   void clear() { voices_.clear(), knobs_.clear(), links_.clear(), room_.reset(), roomAwake_ = moving_ = false; }
   // A voice sounds again; one coupled wakes with those it is coupled to, or its motion would be read stale

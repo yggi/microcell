@@ -93,6 +93,8 @@ public:
   void lift(int k, float v) {
     if (k >= 0 && k < Instrument::KNOBS) lifted[k].store(v, std::memory_order_relaxed);
   }
+  // Coupled resonators' pitches (Instrument::tune), `t` one that stays; the next instrument's too, until it changes
+  void tune(const Instrument::Tuning* t, int root) { tones.store(t, std::memory_order_relaxed), root12.store(root, std::memory_order_relaxed); }
   float knob(int k) const { return k >= 0 && k < Instrument::KNOBS ? wanted[k].load(std::memory_order_relaxed) : 0; }
 
   // ---- from the loader's task
@@ -237,6 +239,10 @@ private:
   EngineGroup alone, *group = &alone;
   std::atomic<float> wanted[Instrument::KNOBS] = {}, lifted[Instrument::KNOBS] = {};
   float turned[Instrument::KNOBS] = {};
+  std::atomic<const Instrument::Tuning*> tones{nullptr};
+  std::atomic<int> root12{0};
+  const Instrument::Tuning* tuned = nullptr;  // as the one playing is
+  int rooted = 0;
 
   std::atomic<uint32_t> presses{0}, pressUs{0}, pressWorst{0}, releaseWorst{0}, waited{0}, stolen{0}, lost{0};
   std::atomic<int> heldNow{0}, soundingNow{0}, awakeNow{0};
@@ -257,6 +263,7 @@ private:
       playing = offered.exchange(nullptr, std::memory_order_acq_rel);
       if (!playing) return;
       for (int k = 0; k < Instrument::KNOBS; ++k) turned[k] = playing->knobWritten(k);
+      tuned = nullptr, rooted = 0, playing->wander = true;
       leaving = false, fade = 1, head = count = 0, pedal = false, breath = 0;
       for (Held& h : keys) h = Held{};
       countHeld();
@@ -278,6 +285,8 @@ private:
   }
   // The events in line, while the account allows, then one knob; and every one that glides
   void work() {
+    const Instrument::Tuning* const t = tones.load(std::memory_order_relaxed);
+    if (const int r = root12.load(std::memory_order_relaxed); t && (t != tuned || r != rooted)) tuned = t, rooted = r, playing->tune(*t, r);
     for (int k = 0; k < playing->knobs(); ++k)
       if (playing->glides(k))
         if (const float to = knobTo(k); to != turned[k]) turned[k] = to, playing->turn(k, to);
