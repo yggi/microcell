@@ -191,6 +191,7 @@ class Score {
   }
 
  private:
+  bool still_ = false;  // (begun over no keys)
   struct Held {
     const std::vector<int>* keys;
     const std::vector<int>* velocities;
@@ -210,6 +211,7 @@ class Score {
     piece_->cells = cells;
     keysWaiting_.reset();
     into_ = held ? *held->into : "";
+    still_ = held && held->keys->empty();
     if (held && !heldInto(*held->keys, *held->velocities, into_, piece_->cells)) return false;
     if (!layHeld(*piece_, into_)) return error_ = piece_->planner.error(), false;
     voices_ = piece_->planner.heardVoices();
@@ -259,12 +261,23 @@ class Score {
   bool jump(const std::vector<int>& keys, const std::vector<int>& velocities, long window) {
     if (!rekeys()) return error_ = "its keys can't be changed in place", false;
     std::vector<Cell> next;
-    if (!heldInto(keys, velocities, into_, next) || !writeKeys(next)) return false;
+    if (!heldInto(keys, velocities, into_, next) || !writeKeys(std::move(next))) return false;
     waiting_.reset(), keysWaiting_.reset();
     pending_.clear();
     next_ = std::max(0L, window);
     piece_->planner.strike(into_, static_cast<double>(next_ * WINDOW) / rate_);
     return true;
+  }
+
+  // What the planner finds out as it first lays a note, found out now, where there is time, and not in the first window
+  // that is due: the first notes of the piece laid and dropped, over a key where none is held. Before the first fill().
+  void warm() {
+    if (!piece_ || next_) return;
+    const bool still = still_ && rekeys();
+    if (still) jump({60}, {100}, 0);
+    for (long w = 0; w < 8; ++w)
+      if (!piece_->planner.between(static_cast<double>(w * WINDOW) / rate_, static_cast<double>((w + 1) * WINDOW) / rate_).empty()) break;
+    if (still) jump({}, {}, 0);
   }
 
   // Nothing laid before window `window`: a caller that joins it there
@@ -459,13 +472,13 @@ class Score {
 
   // The keys' two cells written over the piece's own, in place: the planner points into these. False where the piece so
   // held is refused, and it is as it was.
-  bool writeKeys(const std::vector<Cell>& next) {
+  bool writeKeys(std::vector<Cell>&& next) {
     std::vector<std::pair<Cell*, Cell>> before;
     before.reserve(next.size());
-    for (const Cell& c : next) {
+    for (Cell& c : next) {
       Cell* const at = cellOf(c.name);
       before.emplace_back(at, std::move(*at));
-      *at = c;
+      *at = std::move(c);
     }
     if (piece_->planner.rekey()) return true;
     error_ = piece_->planner.error();
@@ -480,7 +493,7 @@ class Score {
     const std::vector<plan::Note> was = piece_->planner.lastingAt(T);
     if (waiting_) piece_ = std::move(waiting_), into_ = intoNext_;
     else {
-      writeKeys(*keysWaiting_);  // (refused: the old ones play on)
+      writeKeys(std::move(*keysWaiting_));  // (refused: the old ones play on)
       keysWaiting_.reset();
     }
     plan::Planner& planner = piece_->planner;

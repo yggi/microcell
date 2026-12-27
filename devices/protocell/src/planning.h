@@ -47,6 +47,7 @@ inline void plan(checks::Plan& r) {
   live::Score score;
   if (!code.read(instruments::SEQUENCER, sizeof(instruments::SEQUENCER)) || !parser.parse(code)) return void(snprintf(r.error, sizeof(r.error), "it can't be read"));
   if (!score.begin(parser.cells, {60, 64, 67}, {100, 100, 100}, "in", audio::RATE)) return void(snprintf(r.error, sizeof(r.error), "%s", score.error().c_str()));
+  score.warm();  // (as a part's is: processor.h prepare)
   r.beginUs = static_cast<uint32_t>(audio::nowUs() - t);
   Count q;
   size_t next = 0;

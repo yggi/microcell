@@ -62,23 +62,30 @@ public:
   }
   // The next piece built, the one here untouched; false and `why` where it can't be played
   bool prepare(const uint8_t* code, size_t size, std::string& why) {
+    clear();
     bytecode::Bytecode b;
     Parser p;
     auto s = std::make_unique<live::Score>();
     if (!b.read(code, size) || !p.parse(b)) return why = "it can't be read", false;
     if (!s->begin(p.cells, {}, {}, "in", RATE)) return why = s->error(), false;
     if (!s->rekeys()) return why = "its keys can't be changed as it plays", false;
+    s->warm();
     next_ = std::move(s);
     return true;
   }
   // It isn't wanted after all
   void discard() { next_.reset(); }
+  // The one that was here before adopt(): giving back its memory, a thousand small pieces, takes as long as a window, so
+  // it is the builder's to do, once adopt() has returned
+  bool spent() const { return spent_ != nullptr; }
+  void clear() { spent_.reset(); }
   // The planner's: it takes the place of the one here, whose notes laid ahead play on until the player has asked for its
   // own. Nothing before those is laid: a piece begun a minute in has a thousand windows behind it.
   void adopt() {
     error_.clear();
     const double lap = std::round(next_->lapSeconds() * 48);  // (120 beats a minute, 24 ticks each)
     loop_.store(lap >= 1 ? static_cast<uint32_t>(lap) : BAR, std::memory_order_release);
+    spent_ = std::move(score_);
     score_ = std::move(next_);
     score_->skip(static_cast<long>(position_.load(std::memory_order_acquire)) / live::WINDOW + 2);
     laid_ = planned_;  // (one that was here before took keys up too: their count goes on)
@@ -87,7 +94,7 @@ public:
   }
   void end() {
     ready_.store(false, std::memory_order_release);
-    score_.reset();
+    score_.reset(), spent_.reset();
   }
   // Another piece in this one's place once the line of notes comes round, from its own top: asked for with turnNext(), the
   // one here given up once turnsNow(), and the piece begun after turns(true) starts there. This one plays on till then.
@@ -336,7 +343,7 @@ private:
   engine::Queue<Note, 64> notes_;
 
   // the builder's, then the planner's
-  std::unique_ptr<live::Score> score_, next_;  // (the one prepared: the builder's until it is adopted)
+  std::unique_ptr<live::Score> score_, next_, spent_;  // (the one prepared: the builder's until it is adopted; the one it took the place of: the builder's again)
   std::string error_;
   uint32_t planned_ = 0;
 
