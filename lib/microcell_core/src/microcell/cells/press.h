@@ -550,6 +550,7 @@ class Press {
     }
     for (const auto& [k, pc] : c.paramCells) {
       if (sentParam(k)) continue;
+      if (instruments::stands(k)) return fail("&" + c.name + " " + k + "= moved by cells is not played yet");
       if (k != "s") spec->moving.emplace_back(k, pc.hasRange ? pc.lo : NAN);
       if (!turnable(c, k, pc)) continue;
       VoiceSpec::Knobbed kb{k, pc.lo, {}, zeroKnob(pc)};
