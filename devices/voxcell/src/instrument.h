@@ -112,7 +112,7 @@ struct Events {
 };
 
 // What a gesture just did, for the device to say on screen
-enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw, Clear, Drums, Seed, Draw, Move, Check, Cluster };
+enum class Did : uint8_t { None, Glider, Brush, Rate, Key, Exhale, Freeze, Thaw, Clear, Drums, Seed, Draw, Move, Check, Cluster, Lock };
 // Each one's gesture and its effect, as the screen and the README name them
 struct DidName {
   const char *gesture, *effect;
@@ -120,8 +120,8 @@ struct DidName {
 inline constexpr DidName DID_NAMES[] = {
     {"", ""},           {"Hold", "Spawn"},        {"Hold", "Paint"},   {"Spread", "Tempo"},
     {"Twist", "Key"},   {"Swipe", "Exhale"},      {"Palm", "Freeze"},  {"Palm", "Thaw"},
-    {"Double Swipe", "Clear"}, {"Tap a Rhythm", "Beat"}, {"Tap", "Seed"}, {"Hold and Drag", "Draw"},
-    {"Two-Finger Drag", "Move"}, {"Tap", "Soundcheck"}, {"Tap a Rhythm", "Cluster"},
+    {"Double Swipe", "Clear"}, {"Tap a Rhythm", "Beat"}, {"Tap", "Seed"}, {"Drag", "Draw"},
+    {"Two-Finger Drag", "Move"}, {"Tap", "Soundcheck"}, {"Tap a Rhythm", "Cluster"}, {"Tap a Rhythm", "Locked In"},
 };
 static constexpr int DIDS = sizeof(DID_NAMES) / sizeof(DID_NAMES[0]);
 
@@ -336,17 +336,19 @@ public:
   // landing, and taken back if it lasts past QUICK_MS, moves or turns out a hand's gesture; it sounds when it lifts.
   // Once the taps are evidently a rhythm (START_BITS saved over taps at random) the field's generation follows its
   // beat (two under MIN_GENERATION_MS), and a step the rhythm is surest of (AHEAD) a part plays on time while still
-  // played, the player's tap landing just after it (ABSORB_MS) being that hit. The moment the player stops a part
-  // (a step the rhythm was sure of passes unstruck on its channel: missed()) its pattern becomes a cluster where it
-  // was played (spawn()): a glider of rhythm cells, heading away from the field's middle, playing from the step
-  // missed, so the rhythm goes on without a gap. Rhythm cells are cells of the Game of Life like the melodic ones,
+  // played, the player's tap landing just after it (ABSORB_MS) being that hit. Locked in (a part's pattern has come
+  // round once since the player took it up) the part drops its cluster where it is played (drop()): a glider of
+  // rhythm cells, heading away from the field's middle, held while the player goes on, pulsing with the steps the
+  // part plays and following the pattern as the playing varies it (take()). The moment the player stops (a step the
+  // rhythm was sure of passes unstruck on its channel: missed()) the cluster keeps the pattern as last heard and plays
+  // it by itself from the step missed (let()), so the rhythm goes on without a gap. Rhythm cells are cells of the Game of Life like the melodic ones,
   // on the same grid under the same rule: they live, die and are born, and a cell born of rhythm cells (most of its
   // parents of one cluster) joins that cluster. As a melodic cluster's cells share a note (and a voice), a rhythm
   // cluster's cells share a pattern and the drum sounds of where it was played: on each step the pattern strikes,
   // the cluster sounds that step's drum and note as they were tapped, as loud as the cluster is big, panned and
   // echoing from where its cells are now, and its cells pulse. A cluster whose cells all die is gone, and its rhythm
-  // with it. Tapping a part again silences its cluster until it stops again, and its new cluster takes the old
-  // one's place. With evolve (a drum knob) each step plays as likely as it was played, now and then lending some of
+  // with it. Tapping near a cluster's part again holds the cluster again: it follows the new playing, and plays that
+  // once it stops. With evolve (a drum knob) each step plays as likely as it was played, now and then lending some of
   // itself to a neighbour.
   using Rhythm = mc::rhythm::TapRhythm<4>;
   static constexpr float START_BITS = 12.0f;  // the evidence that starts the drums (tap-rhythm's bench: 0.3 % of random taps)
@@ -356,6 +358,7 @@ public:
   uint32_t beatMs = 0;
   static constexpr int PARTS = 4, GAPS = 6, LOOP = 32;
   static constexpr int PART_PX = 120;
+  static constexpr uint32_t TAKE_GAP_MS = 2000;  // a part quiet this long: its next tap begins a new take
   static constexpr uint8_t LOOP_ON = 115;  // 0.45 of 255: a step that plays when nothing evolves
   Rhythm rhythm;
   struct Part {
@@ -365,6 +368,7 @@ public:
     int gaps = 0;
     float heavy = 0, light = 0;
     bool live = false;             // played by the player now
+    uint32_t since = 0;            // when the player took it up: the first tap of this take
     uint32_t spokeAt = 0;          // when it played a step ahead of the player (0: none waiting for its hit)
     int32_t heard = INT32_MIN;     // the rhythm's latest step it sounded while live (a step sounds once)
     int8_t cluster = -1;           // the cluster its pattern became (-1: none)
@@ -459,8 +463,7 @@ private:
     int x0 = 0, y0 = 0, x = 0, y = 0, lastCell = -1;
     int hx = 0, hy = 0;     // where it began holding
     bool dragging = false;  // moved past the tap's slop
-    bool holding = false;   // held still (its hit taken back): lifted there a glider, moved a drawing
-    bool flicked = false;   // moved before it held: nothing
+    bool holding = false;   // held still (its hit taken back): lifted there a glider
     int8_t part = -1;       // the part its landing tapped (-1: none, or taken back: not a tap)
     bool absorbed = false;  // its part played its step just before it landed: that was its hit
     bool partLive = false, clusterHeld = false;  // its part as it was before it landed (given back if no tap)
@@ -629,8 +632,8 @@ private:
   }
 
   // The fingers. A finger lifted within QUICK_MS where it landed, of no hand's gesture, is a tap: its place sounded
-  // (a soundcheck), a tap to the rhythm from its landing. One alone that stays HOLD_MS is a hold: lifted where it is,
-  // it spawns a glider, moved, it draws. A quick move is nothing. Once a second lands the contact is a gesture of the
+  // (a soundcheck), a tap to the rhythm from its landing. One alone that moves past TAP_SLOP draws, at once, from
+  // where it landed; one that stays HOLD_MS still is a hold: lifted where it is, it spawns a glider. Once a second lands the contact is a gesture of the
   // hand until every finger lifts: two dragged together move what is under them (and push what is in the way),
   // pinched and turned the rate and the key; three or more swipe (the exhale), four held still freeze. Fingers
   // struck together and lifted at once are taps.
@@ -660,13 +663,13 @@ private:
       }
       const int dx = f[k].x - t.x, dy = f[k].y - t.y;
       const bool far = std::abs(f[k].x - t.x0) > TAP_SLOP || std::abs(f[k].y - t.y0) > TAP_SLOP;
-      if (!t.holding && far && !t.flicked) t.flicked = true, unstrike(t);  // moved before it held: no hit, nothing
-      if (!t.holding && !t.flicked && now - t.at >= HOLD_MS) {
+      if (!t.holding && !t.dragging && now - t.at >= HOLD_MS) {
         t.holding = true, t.hx = f[k].x, t.hy = f[k].y;
         unstrike(t);
         any = true;
       }
-      if (t.holding && far && !t.dragging) {  // a hold moved: drawing, from where it held
+      if (far && !t.dragging) {  // moved: drawing at once, from where it landed (no hold needed), its tap taken back
+        unstrike(t);
         t.dragging = true, told(Did::Draw, f[k].x, f[k].y);
         any |= stroke(t, t.x0, t.y0);
       }
@@ -729,14 +732,15 @@ private:
     hurry = 0;
     lastHitAt = 0, lastDrumAt = now;
     for (int c = 0; c < PARTS; ++c)
-      if (rhythm.model().used >> c & 1u) live(parts[c]);
+      if (rhythm.model().used >> c & 1u) live(parts[c], now);
     follow(at);
     lastGen = rhythm.timeOf(rhythm.stepAt(at - static_cast<uint32_t>(rhythm.model().step / 2)));  // a generation on its beat
     told(Did::Drums, x, y);
   }
   // Part p played by the player (again): its cluster silent until it stops
-  void live(Part& p) {
+  void live(Part& p, uint32_t now) {
     if (!p.live) p.spokeAt = 0;
+    if (!p.since) p.since = now ? now : 1;
     p.live = true;
     if (p.cluster >= 0) clusters[p.cluster].held = true;
   }
@@ -769,7 +773,7 @@ private:
     Part& p = partOf(t.x0, t.y0, now);
     t.part = static_cast<int8_t>(&p - parts);
     t.partLive = p.live, t.clusterHeld = p.cluster >= 0 && clusters[p.cluster].held;
-    if (drumming) live(p);  // played again: its cluster silent at once
+    if (drumming) live(p, now);  // played again: its cluster follows the playing from now
     rhythm.tap(now, static_cast<uint8_t>(t.part));
     follow(now);
     place(p, t.x0, t.y0, t.colour, now);  // (its step heard now: the part won't play it ahead while it lifts)
@@ -922,9 +926,16 @@ private:
           p.heard = n, p.spokeAt = now ? now : 1;
           sound(p, m.position(n));
         }
+        // locked in: once its pattern came round (a loop since the take began) it is a cluster at once, held
+        // (it pulses with the playing, silent: the part plays), following the pattern as the playing varies it
+        if (p.cluster < 0 && p.since && (m.used >> c & 1u) && now - p.since >= loopMs(m)) {
+          if (drop(p, c, rhythm.stepAt(now), true) >= 0) told(Did::Lock, static_cast<int>(p.x), static_cast<int>(p.y));
+        } else if (p.cluster >= 0 && clusters[p.cluster].held) {
+          take(clusters[p.cluster], p, c);
+        }
         const int32_t missed = rhythm.missed(now, c);
-        if (missed != INT32_MIN) {  // the player stopped: its pattern a cluster from the step missed (sounded late, unless it was)
-          const int k = spawn(p, c, missed);
+        if (missed != INT32_MIN) {  // the player stopped: its cluster plays on by itself from the step missed (sounded late, unless it was)
+          const int k = let(p, c, missed);
           if (k >= 0 && p.heard != missed) playStep(k, missed);
           if (k >= 0) clusters[k].next = missed + 1;
         }
@@ -935,17 +946,51 @@ private:
       if (!cl.used || !cl.period) continue;
       if (static_cast<int32_t>(now - cl.timeOf(cl.next)) > static_cast<int32_t>(2 * cl.period * cl.step)) cl.next += 2 * cl.period;  // a stall
       for (int guard = 0; static_cast<int32_t>(now - cl.timeOf(cl.next)) >= 0 && guard < 2 * LOOP; ++guard) {
-        if (!cl.held) playStep(k, cl.next);
+        playStep(k, cl.next, !cl.held);  // (held: its cells pulse with the steps the player plays, nothing sounds)
         ++cl.next;
       }
     }
   }
   static constexpr uint32_t TICK_MS = 20;  // about a loop's length: the step due "now" is within it
-  // Part p (channel c) left to itself: its channel's pattern as it is now becomes a cluster of rhythm cells where it
-  // was played, playing from step `from`; its earlier cluster gone. The cluster's index, -1 for none (nothing sure)
-  int spawn(Part& p, int c, int32_t from) {
+  // A loop of the rhythm, ms
+  static uint32_t loopMs(const typename Rhythm::Model& m) { return static_cast<uint32_t>(m.step * static_cast<float>(m.loop)); }
+  // Cluster cl takes part p's (channel c) pattern as the rhythm hears it now: its grid, each step's weight and where
+  // (and in which colour) it was struck. False where no step is sure enough to play
+  bool take(Cluster& cl, const Part& p, int c) {
     const auto& m = rhythm.model();
-    p.live = false, p.spokeAt = 0;
+    if (!rhythm.locked() || m.loop <= 0) return false;
+    const uint32_t at = cl.period ? cl.timeOf(cl.next) : 0;  // (its next step, renumbered on the rhythm's grid as it is now)
+    cl.period = std::min(m.loop, static_cast<int>(LOOP)), cl.beat = m.beat > 0 ? m.beat : 4, cl.anchor = m.anchor, cl.step = m.step, cl.swing = m.swing;
+    if (at) cl.next = rhythm.stepAt(at - static_cast<uint32_t>(m.step / 2));
+    cl.heavy = p.heavy, cl.light = p.light;
+    bool any = false;
+    for (int j = 0; j < m.loop && j < LOOP; ++j) {
+      const float q = m.hit[c][j];
+      cl.weight[j] = q < 0.25f ? 0 : static_cast<uint8_t>(std::min(255.0f, 255.0f * q + 0.5f));
+      cl.sx[j] = p.placed[j] ? p.px[j] : static_cast<int16_t>(p.x);
+      cl.sy[j] = p.placed[j] ? p.py[j] : static_cast<int16_t>(p.y);
+      cl.colour[j] = p.placed[j] ? p.pc[j] : lastColour;
+      any |= cl.weight[j] != 0;
+    }
+    return any;
+  }
+  // Part p (channel c) let go by the player at step `from`: its cluster (made now if it had none) plays on by
+  // itself from there, its pattern as the rhythm last heard it. The cluster's index, -1 for none (nothing sure)
+  int let(Part& p, int c, int32_t from) {
+    p.live = false, p.spokeAt = 0, p.since = 0;
+    if (p.cluster < 0) return drop(p, c, from, false);
+    Cluster& cl = clusters[p.cluster];
+    const int k = p.cluster;
+    if (!take(cl, p, c)) return removeCluster(k), -1;
+    cl.held = false, cl.next = from;
+    told(Did::Cluster, static_cast<int>(p.x), static_cast<int>(p.y));
+    return k;
+  }
+  // Part p (channel c)'s pattern as it is now made a cluster of rhythm cells where it was played, from step `from`:
+  // `held` while the player still plays it (it follows them), else playing by itself; its earlier cluster gone. The
+  // cluster's index, -1 for none (nothing sure)
+  int drop(Part& p, int c, int32_t from, bool held) {
+    if (!held) p.live = false, p.spokeAt = 0, p.since = 0;
     if (p.cluster >= 0) removeCluster(p.cluster), p.cluster = -1;
     int k = -1;
     for (int i = 0; i < CLUSTERS && k < 0; ++i)
@@ -958,17 +1003,12 @@ private:
     }
     Cluster& cl = clusters[k];
     cl = Cluster{};
-    cl.used = true, cl.period = m.loop, cl.beat = m.beat > 0 ? m.beat : 4, cl.anchor = m.anchor, cl.step = m.step, cl.swing = m.swing;
-    cl.next = from, cl.heavy = p.heavy, cl.light = p.light;
+    cl.used = true;
+    take(cl, p, c);
+    cl.next = from, cl.held = held;
     int strongest = -1;
-    for (int j = 0; j < m.loop && j < LOOP; ++j) {
-      const float q = m.hit[c][j];
-      cl.weight[j] = q < 0.25f ? 0 : static_cast<uint8_t>(std::min(255.0f, 255.0f * q + 0.5f));
-      cl.sx[j] = p.placed[j] ? p.px[j] : static_cast<int16_t>(p.x);
-      cl.sy[j] = p.placed[j] ? p.py[j] : static_cast<int16_t>(p.y);
-      cl.colour[j] = p.placed[j] ? p.pc[j] : lastColour;
+    for (int j = 0; j < cl.period && j < LOOP; ++j)
       if (cl.weight[j] && (strongest < 0 || cl.weight[j] > cl.weight[strongest])) strongest = j;
-    }
     p.cluster = static_cast<int8_t>(k);
     if (strongest < 0) return removeCluster(k), p.cluster = -1, -1;
     // its body: a glider where it was played, heading away from the field's middle, in its strongest step's colour
@@ -978,7 +1018,7 @@ private:
     for (int i = 0; i < CELLS; ++i)
       if (tileOf[i] == k + 1) flash[i] = 255;
     if (!tiles(k)) return removeCluster(k), p.cluster = -1, -1;
-    told(Did::Cluster, x, y);
+    if (!held) told(Did::Cluster, x, y);
     return k;
   }
   // A cluster gone: its cells with it
@@ -1007,7 +1047,7 @@ private:
       Part& p = parts[c];
       if (!p.live) continue;
       if (rhythm.locked() && rhythm.model().used >> c & 1u) {
-        spawn(p, c, rhythm.stepAt(now));
+        let(p, c, rhythm.stepAt(now));
       } else {
         p.live = false;
         if (p.cluster >= 0) clusters[p.cluster].held = false;
@@ -1024,7 +1064,8 @@ private:
   // Cluster k's step n: if the pattern strikes it (as surely as it was played, with evolve up), the step's drum and
   // note as tapped, as loud as the cluster is big (a glider's five cells a played hit), heard from its cells' middle,
   // and its cells pulse; on the beat they pulse softly. Births ghost soft hits between a light cluster's steps.
-  void playStep(int k, int32_t n) {
+  // Held (out loud false): its cells pulse alone, nothing sounds, nothing evolves.
+  void playStep(int k, int32_t n, bool aloud = true) {
     Cluster& cl = clusters[k];
     if (!cl.period || loopLevel <= 0) return;
     const int j = cl.position(n);
@@ -1045,6 +1086,10 @@ private:
         if (tileOf[i] == k + 1 && flash[i] < to) flash[i] = to;
     };
     if (cl.beat > 0 && j % cl.beat == 0) pulse(BEAT_FLASH);
+    if (!aloud) {
+      if (cl.weight[j] >= LOOP_ON) pulse(255);
+      return;
+    }
     if (!cl.weight[j]) {  // a ghost between a light cluster's hits, as the field gives birth
       const float ghost = born * (0.15f + 0.35f * cl.light) * (0.5f + 0.5f * evolve) * (1.0f - cl.heavy);
       if (ghost <= 0 || !roll(ghost)) return;
@@ -1105,6 +1150,7 @@ private:
       p.gaps = p.gaps < GAPS ? p.gaps + 1 : GAPS;
     }
     p.x += 0.3f * (x - p.x), p.y += 0.3f * (y - p.y);
+    if (!p.last || now - p.last > TAKE_GAP_MS) p.since = now ? now : 1;  // its take begins
     p.last = now ? now : 1;
     if (p.gaps >= 2 && beatMs) {
       float mean = 0, var = 0;

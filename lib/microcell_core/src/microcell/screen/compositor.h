@@ -8,16 +8,19 @@
 // ground (a background the device paints, e.g. a dream), a grid of cells (each a 32-bit look the device paints from)
 // and an overlay of shapes. Each frame every layer says what it wants; a tile is drawn again only where a cell's look
 // or a shape differs from what the tile shows (a shape that moved dirties the tiles it left and the ones it
-// reaches), so nothing a layer drew is left behind and nothing is seen half drawn. Lifted from vox-cell's play.h
-// (devices/voxcell) @ 8c9606e, where it began.
+// reaches), so nothing a layer drew is left behind and nothing is seen half drawn. Given a second, cell-sized sprite,
+// a tile whose overlay stayed as it was and only a few of whose cells changed draws just those cells (each composed
+// whole the same way, its ground, its look, the shapes over it): on a panel that is written slowly (vox-cell's frame
+// in PSRAM) the pixels pushed are what a frame costs. Lifted from vox-cell's play.h (devices/voxcell) @ 8c9606e,
+// where it began.
 //
 // Pure: drawing goes through the sprite type `G` (LovyanGFX's LGFX_Sprite has every call it makes: fillScreen,
 // fillRect, drawCircle, fillCircle, fillSmoothCircle, fillArc, fillTriangle) and a `Painter` the device supplies:
-//   void ground(G&, int ox, int oy, int size)                  the background of the tile at (ox, oy)
-//   void cell(G&, int i, uint32_t look, int x, int y)          cell i's look, at (x, y) in the tile
+//   void ground(G&, int ox, int oy, int size)                  the background of the tile (or cell) at (ox, oy)
+//   void cell(G&, int i, uint32_t look, int x, int y)          cell i's look, at (x, y) in the sprite
 //   void text(G&, const Shape&, int x, int y)                  a Text shape, its font the device's (Shape::index)
 //   void custom(G&, const Shape&, int x, int y)                a Custom shape (an icon, a thumbnail: Shape::index)
-//   void push(G&, int ox, int oy)                              the tile composed, to the panel
+//   void push(G&, int ox, int oy)                              the tile (or cell) composed, to the panel
 namespace mc::screen {
 
 struct Shape {
@@ -123,31 +126,50 @@ public:
     for (int v = u0; v <= u1; ++v)
       for (int t = t0; t <= t1; ++t) dirty[v * TX + t] = true;
   }
-  // Tiles drawn again at the next frame, how many, the last frame's
+  // The last frame's tiles drawn whole, and cells drawn alone
   int drawn() const { return lastDrawn; }
+  int cellsDrawn() const { return lastCells; }
+  // A tile with more cells changed than this is drawn whole (one push instead of several)
+  static constexpr int CELLS_ALONE = CPT * CPT / 2;
 
   // The frame: the tiles where a layer differs from what they show, drawn
-  template <class G, class P> void frame(G& g, P& painter) {
+  template <class G, class P> void frame(G& g, P& painter) { frame(g, static_cast<G*>(nullptr), painter); }
+  // the same, a tile where only cells changed (CELLS_ALONE of them at most) drawn cell by cell in `cg` (CELL x CELL)
+  template <class G, class P> void frame(G& g, G& cg, P& painter) { frame(g, &cg, painter); }
+
+private:
+  template <class G, class P> void frame(G& g, G* cg, P& painter) {
     std::memset(dirty, all || !once ? 1 : 0, sizeof(dirty));
     all = false;
-    for (int i = 0; i < CELLS; ++i)
-      if (want[i] != shown[i]) {
-        const int x = (i % COLS) * CELL, y = (i / COLS) * CELL;
-        markRect(x, y, x + CELL - 1, y + CELL - 1);
-      }
     const int most = std::max(count, shownCount);
     for (int k = 0; k < most; ++k) {
       if (k < count && k < shownCount && shapes[k] == was[k]) continue;
       if (k < count) markShape(shapes[k]);
       if (k < shownCount) markShape(was[k]);
     }
-    lastDrawn = 0;
+    int changed[TX * TY] = {};
+    for (int i = 0; i < CELLS; ++i)
+      if (want[i] != shown[i]) ++changed[(i / COLS / CPT) * TX + (i % COLS) / CPT];
+    lastDrawn = lastCells = 0;
     for (int v = 0; v < TY; ++v)
-      for (int t = 0; t < TX; ++t)
-        if (dirty[v * TX + t]) compose(g, painter, t, v), ++lastDrawn;
+      for (int t = 0; t < TX; ++t) {
+        const int k = v * TX + t;
+        if (dirty[k] || (changed[k] && (!cg || changed[k] > CELLS_ALONE))) {
+          compose(g, painter, t, v), ++lastDrawn;
+          continue;
+        }
+        if (!changed[k]) continue;
+        for (int r = 0; r < CPT; ++r)
+          for (int c = 0; c < CPT; ++c) {
+            const int i = (v * CPT + r) * COLS + t * CPT + c;
+            if (want[i] != shown[i]) composeCell(*cg, painter, i), ++lastCells;
+          }
+      }
     for (int k = 0; k < count; ++k) was[k] = shapes[k];
     shownCount = count, once = true;
   }
+
+public:
 
 private:
   void markShape(const Shape& s) {
@@ -161,18 +183,19 @@ private:
         if (!dirty[v * TX + t] && s.meets(t * TILE, v * TILE, TILE)) dirty[v * TX + t] = true;
   }
 
-  template <class G, class P> void compose(G& g, P& painter, int t, int v) {
-    const int ox = t * TILE, oy = v * TILE;
-    painter.ground(g, ox, oy, TILE);
-    for (int r = 0; r < CPT; ++r)
-      for (int c = 0; c < CPT; ++c) {
-        const int i = (v * CPT + r) * COLS + t * CPT + c;
-        if (want[i]) painter.cell(g, i, want[i], c * CELL, r * CELL);
-        shown[i] = want[i];
-      }
+  // Cell i alone, composed whole as a tile is: its ground, its look, the shapes over it
+  template <class G, class P> void composeCell(G& g, P& painter, int i) {
+    const int ox = (i % COLS) * CELL, oy = (i / COLS) * CELL;
+    painter.ground(g, ox, oy, CELL);
+    if (want[i]) painter.cell(g, i, want[i], 0, 0);
+    shown[i] = want[i];
+    overlay(g, painter, ox, oy, CELL);
+    painter.push(g, ox, oy);
+  }
+  template <class G, class P> void overlay(G& g, P& painter, int ox, int oy, int size) {
     for (int k = 0; k < count; ++k) {
       const Shape& s = shapes[k];
-      if (!s.meets(ox, oy, TILE)) continue;
+      if (!s.meets(ox, oy, size)) continue;
       const int x = s.x - ox, y = s.y - oy;
       switch (s.kind) {
         case Shape::Ring: g.drawCircle(x, y, s.r, s.colour), g.drawCircle(x, y, s.r - 1, s.colour); break;
@@ -183,11 +206,22 @@ private:
         case Shape::Custom: painter.custom(g, s, x, y); break;
       }
     }
+  }
+  template <class G, class P> void compose(G& g, P& painter, int t, int v) {
+    const int ox = t * TILE, oy = v * TILE;
+    painter.ground(g, ox, oy, TILE);
+    for (int r = 0; r < CPT; ++r)
+      for (int c = 0; c < CPT; ++c) {
+        const int i = (v * CPT + r) * COLS + t * CPT + c;
+        if (want[i]) painter.cell(g, i, want[i], c * CELL, r * CELL);
+        shown[i] = want[i];
+      }
+    overlay(g, painter, ox, oy, TILE);
     painter.push(g, ox, oy);
   }
 
   Shape shapes[SHAPES], was[SHAPES], spare;
-  int count = 0, shownCount = 0, lastDrawn = 0;
+  int count = 0, shownCount = 0, lastDrawn = 0, lastCells = 0;
   uint32_t shown[CELLS] = {};
   bool dirty[TX * TY] = {};
   bool all = true, once = false;
