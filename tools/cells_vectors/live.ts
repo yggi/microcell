@@ -1,6 +1,7 @@
 // Writes microcell's own live cases (live.json: pieces of profile 1 or less for the forms the examples don't cover,
 // MIDI on several channels and slots, bends off a key, velocities from levels, a kit's drum notes, noise of a seed,
-// voices panned and sent to an echo and the reverb)
+// voices panned and sent to an echo and the reverb; a mix a tape records or a resonator is driven by, at levels of its own;
+// a sum past 1 as a share, as a level and as hertz)
 // as cells' native vectors are written (fixtures/native/: core, bytecode, tree, events), into the folder given second,
 // with cells' own player's render and MIDI of each beside them, as pieces.ts writes the examples'.
 //   node --experimental-transform-types --import <cells>/tools/node-ts.mjs live.ts <cells> <out>
