@@ -268,7 +268,7 @@ While a probe or the hardware test runs, the pins play nothing.
 
 ## Measuring
 
-- `load`: what the audio task's blocks cost since the last look (mean, worst, the engines and the output stage apart), its stalls, its health.
+- `load`: what the audio task's blocks cost since the last look (mean, worst, the engines and the output stage apart), its stalls, its health. It ends with what was playing: the whole play chosen, whether the clock runs, and the instrument on each channel.
 - `mem`: the heaps, the allocations of each core, the stacks.
 - `probe parts`: four instruments at once, from one with 2 keys to four with 3 keys each, and the memory they leave.
 - `probe notes`: the instrument playing, from silence to 32 keys held, and 8 with every touch pin read beside them. Its last column, `fit`, is how many keys like these half a core holds, the bench's measure; the row where underruns start is how many really play. `key us` is the dearest key's start.

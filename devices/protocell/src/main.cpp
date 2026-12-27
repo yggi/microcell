@@ -811,6 +811,15 @@ static const mc::rt::Probe::Step PART_STEPS[] = {
 static mc::rt::Probe::Step seedSteps[1 + instruments::COUNT];
 static char seedCommands[instruments::COUNT][48];
 
+// What a reading of the load was taken of: the whole play chosen, if one is, and the instrument on each engine
+static void sayPlaying(mc::rt::Console& c) {
+  if (whole) c.printf("playing: play %u, %s; the clock %s", whole.load(), plays::name.c_str(), clock::running() ? "runs" : "stands");
+  else c.printf("playing: no whole play, the channels' own instruments; the clock %s", clock::running() ? "runs" : "stands");
+  for (int k = 0; k < static_cast<int>(PARTS); ++k)
+    if (const loader::Loaded& l = loader::loaded[k]; l.index >= 0 && channels.programOf(k) >= 0)
+      c.printf("  channel %d: %s, %d keys held, %d notes sounding", channels.channelOf(k), l.name.c_str(), audio::parts[k].held(), audio::parts[k].sounding());
+}
+
 static void addCommands() {
   console.add("load", "", "what the audio task's blocks cost since the last look", [](const mc::rt::Console::Args&) {
     if (meterBusy()) return;
@@ -827,6 +836,7 @@ static void addCommands() {
                    static_cast<unsigned long>(c.pressWorstUs), static_cast<unsigned long>(c.releaseWorstUs), static_cast<unsigned long>(c.waitedMs),
                    static_cast<unsigned long>(c.stolen), static_cast<unsigned long>(c.lost));
     audio::stage.resetStats();
+    sayPlaying(console);
   });
   console.add("mem", "", "the memory, and what changed since the last look", [](const mc::rt::Console::Args&) {
     static mc::rt::Memory last;
