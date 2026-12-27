@@ -280,8 +280,11 @@ private:
   // A press costs 1.5 to 3.7 ms on the S3 (cells' Synth::press: in double, from flash, about 100 allocations), a release
   // about 1.1 ms (about 50), more than a block's 1.33: eight at once (a chord, a new key, the voice let go of a chord)
   // stalled the sound 9 to 12 ms and broke it up. So one press each PRESS_GAP blocks (5 ms), a release each block; the
-  // notes waiting meanwhile sound on the pads, or a block or two longer on the voice.
+  // notes waiting meanwhile sound on the pads, or a block or two longer on the voice. A note's layers are pressed a
+  // block apart (staged, cells/voice.h): its 2.2 ms (on the board, 2026-12-27, three layers) over three blocks, done
+  // before the next press PRESS_GAP blocks on.
   static constexpr int PRESS_GAP = 4, RELEASE_GAP = 1;
+  static_assert(PRESS_GAP >= LAYERS, "a staged note is whole before the next press");
   int noteWait = 0;
   bool noteMore = false;
   instrument::Target last[instrument::VOICES];  // the targets set last (a shed or given-back note sets them again)
@@ -330,7 +333,7 @@ private:
     Slot& sl = slot[s];
     sl.target = v, sl.pitch = t.pitch;
     const float lv = t.level * (hasMood ? moodNow.level : 1.0f);
-    cells.press(s, t.pitch, lv * lv);
+    cells.press(s, t.pitch, lv * lv, true);  // (staged: a layer a block, so no block carries the whole note's press)
   }
 
   // The loudest targets on the voice: a slot keeps its target while it sounds at its pitch; a free slot takes the

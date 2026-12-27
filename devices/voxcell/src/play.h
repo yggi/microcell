@@ -604,8 +604,10 @@ private:
 
   // The dream (lib microcell/screen/dream.h) on the empty ground while nothing plays (no cell alive, no drums): it rises as the screen goes idle (after the boot,
   // and IDLE_MS after the last touch once the field is empty), zooms on, and on a touch slows to a stop where it
-  // is and sinks back into the ground. Drawn whole at DREAM_MS a frame at most, only while it moves or fades.
-  static constexpr uint32_t DREAM_MS = 33;
+  // is and sinks back into the ground. Drawn whole at DREAM_MS a frame at most, only while it moves or fades: a whole
+  // frame took 91 ms on the board (2026-12-27, pushed into the frame in PSRAM), so at 33 ms it held the loop's core
+  // all the time; its zoom moves about 1 % a tenth of a second, so ten frames a second keep it smooth.
+  static constexpr uint32_t DREAM_MS = 100;
   mc::screen::dream::Dream dream, dreamShown;
   float dreamLight = 0, dreamLightShown = 0;
   uint32_t dreamAt = 0;
@@ -634,7 +636,7 @@ private:
   static constexpr Demo DEMOS[] = {
       {"Tap - Soundcheck", 1, 1, 240, 260, 240, 260, 0, 0, 0, 0},
       {"Hold - Spawn", 1, 0, 300, 200, 300, 200, 0, 0, 0, 0},
-      {"Hold and Drag - Draw, Hurry", 1, 0, 120, 300, 360, 220, 0, 0, 0, 0},
+      {"Drag - Draw, Hurry", 1, 0, 120, 300, 360, 220, 0, 0, 0, 0},
       {"Two-Finger Drag - Move", 2, 0, 160, 300, 320, 300, 40, 40, 0, 0},
       {"Spread - Tempo, Bend", 2, 0, 240, 260, 240, 260, 80, 220, 0, 0},
       {"Twist - Key", 2, 0, 240, 260, 240, 260, 160, 160, 0, 60},
@@ -724,7 +726,7 @@ private:
   static constexpr int DIDS = instrument::DIDS, GESTURES = DIDS;  // instrument::Did's
   static constexpr uint32_t GESTURE_RGB[GESTURES] = {0,        0x7CF29A, 0xF2B45A, 0x5AD6F2, 0xB98CF2, 0xDCE8FF, 0x9CD8FF, 0xFF9C6A,
                                                      0xFF5A78, 0xFFD25A, 0x9CF2C8, 0x7CB8F2, 0xC8B4FF, 0xF2F2DC,
-                                                     0xFFD25A};
+                                                     0xFFD25A, 0xFFF0A0};
   int gestureDX = 0, gestureDY = 0;
   uint16_t gestureColour[GESTURES][DOT_LEVELS] = {};
   int gestureSeen = 0;
@@ -732,6 +734,14 @@ private:
   instrument::Did gestureKind = instrument::Did::None;
   int gestureX = 0, gestureY = 0;
   lgfx::LGFX_Sprite* tile = nullptr;  // TILE x TILE, 16 bits, internal RAM
+  lgfx::LGFX_Sprite* cellTile = nullptr;  // a cell's, for the cells changed alone (the compositor's cell sprite)
+public:
+  // What the frames drew since the last load: frames, tiles whole, cells alone, the time their pushes to the panel
+  // took (the frame in PSRAM), the dream's whole frames among them
+  struct Drawn {
+    uint32_t frames = 0, tiles = 0, cells = 0, pushUs = 0, dream = 0;
+  } drawnSince;
+private:
   // A cell's look for the compositor: a square (its size and colour; HOLLOW: a cluster's tile, its rim alone), a
   // ground dot (its level), or a gesture's dot (its kind and level); 0 nothing
   static constexpr uint32_t SQUARE = 1u << 30, DOT = 2u << 30, LIT = 3u << 30, HOLLOW = 1u << 24;
@@ -1023,6 +1033,12 @@ private:
         if (sq < 140 && static_cast<int>(sq / C) % 2 == 0) k = band(sq, 80);
         break;
       }
+      case instrument::Did::Lock: {  // locked in: square rings closing in on the cluster it drops, as it drops
+        const float sq = std::fmax(std::fabs(x), std::fabs(y));
+        const float ring = 20.0f + 160.0f * (1.0f - age);
+        k = std::fabs(sq - ring) < C ? 1.0f - std::fabs(sq - ring) / C : 0.0f;
+        break;
+      }
       case instrument::Did::Move:  // the hand's grip: a disc where it took hold
         k = dist < 50 ? 1.0f - dist / 60 : 0;
         break;
@@ -1148,7 +1164,11 @@ private:
         mc::screen::button(g, x, y, r, {s.colour, light});
       }
     }
-    void push(lgfx::LGFX_Sprite& g, int ox, int oy) { g.pushSprite(&d, ox, oy); }
+    void push(lgfx::LGFX_Sprite& g, int ox, int oy) {
+      const uint64_t t0 = Play::now();
+      g.pushSprite(&d, ox, oy);
+      p.drawnSince.pushUs += static_cast<uint32_t>(Play::now() - t0);
+    }
   };
 
   // The frame: what each layer wants, the tiles where it differs from what they show, drawn
@@ -1158,6 +1178,10 @@ private:
       tile->setColorDepth(16);
       tile->setPsram(false);
       tile->createSprite(TILE, TILE);
+      cellTile = new lgfx::LGFX_Sprite(&d);
+      cellTile->setColorDepth(16);
+      cellTile->setPsram(false);
+      cellTile->createSprite(Inst::CELL, Inst::CELL);
     }
     const bool dreamt = dreamFrame(now, dt);
     if (in.keyVersion != keyDrawn || dreamt || bootShown != bootDrawn || bootFade != bootFadeDrawn) screen.invalidate();
@@ -1169,8 +1193,10 @@ private:
     overlay(d, now);
     Painter painter{*this, d};
     d.startWrite();
-    screen.frame(*tile, painter);
+    screen.frame(*tile, *cellTile, painter);
     d.endWrite();
+    ++drawnSince.frames, drawnSince.tiles += static_cast<uint32_t>(screen.drawn()), drawnSince.cells += static_cast<uint32_t>(screen.cellsDrawn());
+    if (dreamt) ++drawnSince.dream;
   }
 
   // The about page, whole: the boot's title, the version, the link's QR code and the link as text, a hint at the

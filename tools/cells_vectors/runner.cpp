@@ -496,7 +496,19 @@ std::string event(const mc::cells::plan::Note& n) {
       p += (p.empty() ? "" : ",") + quote(m.key) + ":" + points(m.points) + (m.unit.empty() ? "" : ",\"unit\":" + points(m.unit) + "}") + "}";
     return "{" + p + "}";
   };
-  if (!n.params.empty() || !n.moves.empty()) o += ",\"params\":" + paramsOf(n.params, n.moves);
+  // (a voice plays its instruments' parameters as its own here, instruments.h; cells lists each in its instrument alone)
+  std::vector<mc::cells::plan::EnvParam> params;
+  std::vector<mc::cells::plan::PointParam> moves;
+  auto taken = [&](const std::string& key) {
+    for (const auto& x : n.through) {
+      for (const auto& e : x.params) if (e.key == key) return true;
+      for (const auto& m : x.moves) if (m.key == key) return true;
+    }
+    return false;
+  };
+  for (const auto& e : n.params) if (!taken(e.key)) params.push_back(e);
+  for (const auto& m : n.moves) if (!taken(m.key)) moves.push_back(m);
+  if (!params.empty() || !moves.empty()) o += ",\"params\":" + paramsOf(params, moves);
   if (!n.through.empty()) {
     std::string t;
     for (const auto& x : n.through)

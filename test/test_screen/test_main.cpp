@@ -78,6 +78,37 @@ void test_a_cell_draws_its_tile_alone() {
   TEST_ASSERT_EQUAL_INT(1, p.cells);
 }
 
+// Given a cell's sprite, a few changed cells under a still overlay are drawn alone, each with what lies over it
+void test_a_changed_cell_alone_is_drawn_alone() {
+  static Screen s;
+  Sprite g, cg;
+  Painter p;
+  Shape& label = s.add(Shape::Text, 0xFFFF);
+  label.x = 70, label.y = 30, label.r = 6;  // over cell (3, 1) and its neighbour (it stays)
+  s.frame(g, cg, p);
+  p.pushed.clear(), p.texts = 0;
+  s.want[1 * Screen::COLS + 3] = 0x1234;  // cell (3, 1): tile (1, 0)
+  s.frame(g, cg, p);
+  TEST_ASSERT_EQUAL_INT(0, s.drawn());
+  TEST_ASSERT_EQUAL_INT(1, s.cellsDrawn());
+  TEST_ASSERT_EQUAL_INT(1, static_cast<int>(p.pushed.size()));
+  TEST_ASSERT_EQUAL_INT(60 * 1000 + 20, p.pushed[0]);  // at the cell, not its tile
+  TEST_ASSERT_EQUAL_INT(1, p.texts);  // the label over it drawn again with it
+  s.frame(g, cg, p);
+  TEST_ASSERT_EQUAL_INT(0, s.cellsDrawn());
+  // most of a tile's cells changed: the tile whole
+  for (int i : {0, 1, Screen::COLS}) s.want[i] = 0x55;
+  p.pushed.clear();
+  s.frame(g, cg, p);
+  TEST_ASSERT_EQUAL_INT(1, s.drawn());
+  TEST_ASSERT_EQUAL_INT(0, s.cellsDrawn());
+  // a shape that moved: its tiles whole, as without a cell's sprite
+  label.x = 30;
+  s.want[1 * Screen::COLS + 3] = 0;
+  s.frame(g, cg, p);
+  TEST_ASSERT_TRUE(s.drawn() >= 2);
+}
+
 void test_a_moved_shape_draws_where_it_was_and_where_it_is() {
   static Screen s;
   Sprite g;
@@ -208,6 +239,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_the_first_frame_draws_every_tile_then_none);
   RUN_TEST(test_a_cell_draws_its_tile_alone);
+  RUN_TEST(test_a_changed_cell_alone_is_drawn_alone);
   RUN_TEST(test_a_moved_shape_draws_where_it_was_and_where_it_is);
   RUN_TEST(test_a_long_band_draws_only_the_tiles_it_crosses);
   RUN_TEST(test_a_ring_and_an_arc_draw_only_the_tiles_they_cross);

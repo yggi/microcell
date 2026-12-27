@@ -25,11 +25,20 @@ inline bool linear(const std::string& k) {
 // A voice's sound parameter (attributes.ts VOICE_PARAMS).
 inline bool voiceParam(const std::string& k) {
   static const char* VOICE[] = {"s", "begin", "end", "root", "pan", "distort", "compressor", "compressorRatio", "compressorKnee", "compressorAttack",
-                                "compressorRelease", "crush", "fm", "ratio", "index", "body", "ring", "hard", "program", "bank"};
+                                "compressorRelease", "compressorkey", "crush", "fm", "ratio", "index", "body", "ring", "hard", "program", "bank"};
   if (linear(k)) return true;
   for (const char* x : VOICE)
     if (k == x) return true;
   return k.size() > 2 && k[0] == 'c' && k[1] == 'c' && k.find_first_not_of("0123456789", 2) == std::string::npos;
+}
+
+// A sound parameter cells moves from v0.42.0 (decision 151) that the renderer here reads as a number alone.
+inline bool stands(const std::string& k) {
+  static const char* STANDS[] = {"gain", "glide", "begin", "end", "distort", "crush", "drive", "delaytime", "delayfeedback", "compressor", "compressorRatio",
+                                 "compressorKnee", "compressorAttack", "compressorRelease"};
+  for (const char* x : STANDS)
+    if (k == x) return true;
+  return false;
 }
 
 inline bool writes(const Cell& c, const std::string& k) {

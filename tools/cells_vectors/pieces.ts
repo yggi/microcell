@@ -32,7 +32,14 @@ for (const f of readdirSync(folder).sort()) {
   while (b[i]! & 0x80) i++;
   if (b[i + 1]! > 4) continue;  // (profile 2 too, #64; profiles 3 and 4, what of them the planner lays)
   const player = createPlayer();
-  if (!player.load(v.core, 0).ok) throw new Error(`${v.id} doesn't load`);
+  if (!player.load(v.core, 0).ok) {
+    // (a core keeps its `through`s, cells decision 148: with no library of processors to read them from it plays nowhere)
+    if (/ through /.test(v.core)) {
+      console.log(`${v.id} skipped: its core plays through processors of cells' library`);
+      continue;
+    }
+    throw new Error(`${v.id} doesn't load`);
+  }
   const total = SECONDS * RATE;
   const mix = new Float32Array(total), right = new Float32Array(total);
   for (let at = 0; at < total; at += CHUNK) {

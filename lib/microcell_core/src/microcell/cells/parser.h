@@ -1033,7 +1033,7 @@ class Parser {
       c.params.emplace_back("fm", Value{false, 0, r.name});
       return;
     }
-    if (key == "couple" || key == "excite") {
+    if (key == "couple" || key == "excite" || key == "compressorkey") {
       // a resonator's links (resonator.ts): the resonator it rings and is rung by, the mix whose sound drives it, by name
       Ref r;
       if (!ref(&r) || !r.slot.empty() || r.moved()) {

@@ -416,6 +416,7 @@ class Planner {
       if (isVoice(c))
         for (const auto& [key, pc] : c.paramCells) {
           if (sentParam(key)) continue;
+          if (instruments::stands(key)) return fail("&" + c.name + ": " + key + "= moved by cells is not played yet");
           if (!pc.to.empty() && key != "s")
             return fail("&" + c.name + ": " + key + "= moved by a line is not laid by the planner yet");
           int envs = 0;
@@ -451,29 +452,28 @@ class Planner {
         if (!pv || pv->text != c.name) continue;
         tp.heads.push_back({h.name, num(h, "at", 0), num(h, "wander", 0), num(h, "wanderhz", 0.2)});
       }
-      // (what records onto it: the voices the mix written plays, each at its gain there, render.ts resonatorWiring)
+      tapes_.push_back(tp);
+    }
+    bodyLevels_.clear();
+    bodyCards_.clear();
+    for (const Cell& c : cells)
+      if (isOutputCell(c)) output(c);
+    if (!ok()) return false;
+    // (what records onto each tape: the voices the mix written plays, at its level there)
+    for (TapeSpec& tp : tapes_) {
+      const Cell* src = find(find(tp.name)->param("write")->text);
       for (const Expr& e : src->braid[0].terms) {
         std::vector<Term> got;
         expand(e, Term{}, "", 0, got);
         if (!ok()) return false;
-        for (const Term& t : got) {
+        for (const Term& t : got)
           if (!t.voice || shaped(t) || t.sound) return fail("&" + src->name + ": a tape that writes a mix of heads, or through an instrument's filters or sends, is not played yet");
-          tp.records.push_back({t.voice->name, t.gain});
-        }
       }
-      tapes_.push_back(tp);
+      std::vector<std::pair<std::string, double>> read;
+      if (!readLevels(*src, "records onto a tape", &read)) return false;
+      for (const auto& [voice, gain] : read) tp.records.push_back({voice, gain});
     }
-    bodyLevels_.clear();
-    for (const Cell& c : cells)
-      if (isOutputCell(c)) output(c);
-    if (!ok()) return false;
     if (!resonators(cells)) return false;
-    for (const TapeSpec& tp : tapes_)
-      for (const TapeSpec::Record& r : tp.records) {
-        const std::vector<std::string> heard = heardVoices();
-        if (std::find(heard.begin(), heard.end(), r.voice) == heard.end())
-          return fail("&" + r.voice + ": a voice that records onto a tape and isn't heard is not played yet");
-      }
     if (!readable(nullptr)) return false;
     // (a pan= on a line that no output plays as its line, or plays as its own voice: not laid yet)
     for (const Cell& c : cells) {
@@ -620,6 +620,8 @@ class Planner {
       n.voice = d->name;
       n.freq = baseFreq(*d);
       n.held = true;
+      // (at its own gain=, as a voice a line plays is)
+      if (const Value* g = d->param("gain"); g && g->isNumber) n.gains[0] = n.gains[1] = g->number;
       out.push_back(n);
     }
     for (const Track& t : tracks_) {
@@ -949,7 +951,9 @@ class Planner {
     if (c.blank || !c.hasStep || c.step.kind != mc::cells::Step::Rate || !c.map.empty() || c.hold) return false;
     for (const Atom& a : c.braid)
       if (a.kind != Atom::Note && a.kind != Atom::Rest) return false;  // (a mix is an instrument, a braid of cells a line)
-    const double k = std::max<double>(1, c.braid.size());
+    double k = 0;
+    for (const Atom& a : c.braid) k += a.repeat * a.elongate;  // (its steps as they play: `0!16` is sixteen, cells #1044)
+    k = std::max(1.0, k);
     return (c.step.whole ? c.step.perSecond : c.step.perSecond / k) >= 20;
   }
   // A mix: its braid one mix and no clock of its own (a loop= on it is a pitch its layers' own loop= stand over: an
@@ -985,11 +989,14 @@ class Planner {
       if (in(e)) return true;
     return false;
   }
-  // An output: a card, a MIDI card, or a bare mix no other mix plays.
+  // An output: a card, a MIDI card, or a bare mix no other cell plays or reads.
   bool isOutput(const Cell& c) const {
     if (c.map == "sample" || c.map == "midi") return true;
     if (!c.map.empty()) return false;
     for (const auto& [name, o] : cells_) {
+      // (a mix a tape records, a resonator is driven by or a compressor listens to is heard there alone, bindings.ts reads)
+      for (const char* k : {"write", "excite", "compressorkey"})
+        if (const Value* v = o->param(k); v && !v->isNumber && v->text == c.name) return false;
       if (isMix(*o))
         for (const Expr& e : o->braid[0].terms)
           if (mentions(e, c.name)) return false;
@@ -1014,10 +1021,89 @@ class Planner {
 
   // Does a term go through a mix that shapes its sound: an instrument's filters, grit, compressor or sends.
   static bool shaped(const Term& t) {
-    for (const Cell* m : t.path)
-      for (const char* k : {"lpf", "hpf", "bpf", "ftype", "crush", "distort", "compressor", "room", "delay"})
-        if (m->param(k) || m->paramCell(k)) return true;
+    return std::any_of(t.path.begin(), t.path.end(), [](const Cell* m) { return shaped(*m); });
+  }
+  static bool shaped(const Cell& mix) {
+    for (const char* k : {"lpf", "hpf", "bpf", "ftype", "crush", "distort", "compressor", "room", "delay", "pan"})
+      if (mix.param(k) || mix.paramCell(k)) return true;
     return false;
+  }
+
+  // A volume that steps starts the notes where nothing pitched does (outputs.ts): each of its steps a note at the voice's
+  // own pitch, its value the note's level.
+  static void ledByVolume(Term& t) {
+    if (t.line || !t.voice) return;
+    const Cell* by = nullptr;
+    for (const Cell* lc : t.levels)
+      if (lc->map == "amp" && lc->hasStep && !lc->hold) {
+        if (by) return;
+        by = lc;
+      }
+    if (!by) return;
+    t.line = by;
+    t.ampLed = true;
+    t.levels.erase(std::find(t.levels.begin(), t.levels.end(), by));
+  }
+
+  // A mix read by name (a tape's write=, a resonator's excite=): each voice in it, its level there over its level on the
+  // card. A mix is a place, its level counted once for whoever reads it (cells decision 149), and a voice's sound leaves
+  // it at the card's level: this is what turns the one into the other. One gain a voice, so a voice whose lines are read
+  // at different shares of what the card plays, or on one side of it alone, is refused; `how`: what it does, for the error.
+  bool readLevels(const Cell& mix, const char* how, std::vector<std::pair<std::string, double>>* out) {
+    std::vector<std::pair<const Track*, double>> read;  // (each track's level in the mix, summed over its terms)
+    std::vector<std::pair<std::string, double>> bodies;
+    for (const Expr& e : mix.braid[0].terms) {
+      std::vector<Term> got;
+      expand(e, Term{}, "", 0, got);
+      if (!ok()) return false;
+      for (Term& t : got) {
+        if (t.sound || !t.voice) continue;  // (a head, or a kit: the caller's to read or refuse)
+        if (isBody(*t.voice)) {
+          // (a resonator rings once, at the sum of its levels, whatever strikes it)
+          auto b = std::find_if(bodies.begin(), bodies.end(), [&](const auto& x) { return x.first == t.voice->name; });
+          if (b == bodies.end()) bodies.push_back({t.voice->name, t.gain});
+          else b->second += t.gain;
+          continue;
+        }
+        ledByVolume(t);
+        const Track* on = nullptr;
+        for (const Track& x : tracks_)
+          if (x.line == t.line && x.voice == t.voice && sameLevels(x.levels, t.levels) && x.mods == t.pitches && x.offset == t.offset && x.ampLed == t.ampLed && x.gate == t.gate && x.lock == t.lock && x.env == t.env && x.head == t.head) {
+            if (on) return fail("&" + t.voice->name + ": a voice that " + how + " and is heard two ways is not played yet");
+            on = &x;
+          }
+        if (!on) return fail("&" + t.voice->name + ": a voice that " + how + " and isn't heard is not played yet");
+        for (const Cell* m : on->path)
+          if (shaped(*m)) return fail("&" + t.voice->name + ": a voice that " + how + " dry and is heard through &" + m->name + " is not played yet");
+        auto r = std::find_if(read.begin(), read.end(), [&](const auto& x) { return x.first == on; });
+        if (r == read.end()) read.push_back({on, t.gain});
+        else r->second += t.gain;
+      }
+    }
+    auto uneven = [&](const std::string& voice) { return fail("&" + voice + ": a voice that " + how + " at another balance than it is heard at is not played yet"); };
+    auto over = [&](const std::string& voice, double gain, const double card[2], double* share) {
+      if (card[0] != card[1] || card[0] == 0) return uneven(voice);
+      return *share = gain / card[0], true;
+    };
+    for (const auto& [name, gain] : bodies) {
+      const auto card = bodyCards_.count(name) ? bodyCards_[name] : std::array<double, 2>{0, 0};
+      double share = 0;
+      if (!over(name, gain, card.data(), &share)) return false;
+      out->push_back({name, share});
+    }
+    std::map<std::string, double> shares;
+    for (const auto& [t, gain] : read) {
+      const double both[2] = {t->gain, t->gain};
+      double share = 0;
+      if (!over(t->voice->name, gain, t->sided ? t->sides : both, &share)) return false;
+      auto [s, first] = shares.emplace(t->voice->name, share);
+      if (first) out->push_back({t->voice->name, share});
+      else if (std::fabs(s->second - share) > 1e-9 * std::max(1.0, std::fabs(share))) return uneven(t->voice->name);
+    }
+    // (and every line the voice plays is in it: one that isn't would be read all the same)
+    for (const Track& t : tracks_)
+      if (t.voice && shares.count(t.voice->name) && std::none_of(read.begin(), read.end(), [&](const auto& x) { return x.first == &t; })) return uneven(t.voice->name);
+    return true;
   }
 
   // A resonator: a voice whose body= is one of the bodies (resonator.ts isBody).
@@ -1027,7 +1113,6 @@ class Planner {
   // its level panned, the resonators it is coupled to, and the voices and read heads its excite= mix drives it by.
   bool resonators(const std::vector<Cell>& cells) {
     bodies_.clear();
-    const std::vector<std::string> heard = heardVoices();
     for (const Cell& c : cells) {
       if (!isBody(c)) continue;
       if (!isVoice(c)) return fail("&" + c.name + ": a resonator that isn't a voice is not played yet");
@@ -1064,12 +1149,12 @@ class Planner {
               continue;
             }
             if (!t.voice || shaped(t) || t.sound) return fail("&" + m->name + ": a resonator excited by a mix of this kind is not played yet");
-            if (isBody(*t.voice) || t.voice == &c) continue;
-            if (std::find(heard.begin(), heard.end(), t.voice->name) == heard.end())
-              return fail("&" + t.voice->name + ": a voice that drives a resonator and isn't heard is not played yet");
-            b.drives.push_back({t.voice->name, t.gain});
+            if (isBody(*t.voice)) return fail("&" + t.voice->name + ": a resonator that drives another by a mix is not played yet");
           }
         }
+        std::vector<std::pair<std::string, double>> read;
+        if (!readLevels(*m, "drives a resonator", &read)) return false;
+        for (const auto& [voice, gain] : read) b.drives.push_back({voice, gain});
       }
       bodies_.push_back(std::move(b));
     }
@@ -1151,6 +1236,8 @@ class Planner {
           const Value* vg = t.voice->param("gain");
           const double g = t.gain * (vg && vg->isNumber ? vg->number : 1);
           double l = side == 2 ? 0 : g, r = side == 1 ? 0 : g;
+          auto& card = bodyCards_[t.voice->name];
+          card[0] += side == 2 ? 0 : t.gain, card[1] += side == 1 ? 0 : t.gain;
           if (const Value* pan = t.voice->param("pan"); pan && pan->isNumber) {
             const double x = std::min(1.0, std::max(0.0, pan->number));
             l *= std::min(1.0, 2 * (1 - x));
@@ -1161,21 +1248,7 @@ class Planner {
         }
         if (!t.line) continue;
       }
-      if (!t.line && t.voice) {
-        // (a volume that steps starts the notes where nothing pitched does, outputs.ts: each of its steps a note at the
-        // voice's own pitch, its value the note's level)
-        const Cell* by = nullptr;
-        for (const Cell* lc : t.levels)
-          if (lc->map == "amp" && lc->hasStep && !lc->hold) {
-            if (by) { by = nullptr; break; }
-            by = lc;
-          }
-        if (by) {
-          t.line = by;
-          t.ampLed = true;
-          t.levels.erase(std::find(t.levels.begin(), t.levels.end(), by));
-        }
-      }
+      ledByVolume(t);
       if (!t.line) {
         fail("&" + o.name + ": a voice played by no line is not read yet");
         return;
@@ -3945,7 +4018,7 @@ class Planner {
               std::vector<Pt> pts;
               // (a rest in such a line sets nothing, its note in the middle, decision 143: not read yet)
               const bool rests = f && std::any_of(f->braid.begin(), f->braid.end(), [](const Atom& a) { return a.kind == Atom::Rest; });
-              if (!f || rests || f->map == "adsr" || !factorSeries(*f, r.slot, n.at, n.at + std::max(n.dur, 1e-6), &pts) || pts.empty()) {
+              if (!f || rests || f->map == "adsr" || r.moved() || !factorSeries(*f, r.slot, n.at, n.at + std::max(n.dur, 1e-6), &pts, pc.hasRange) || pts.empty()) {
                 unlaid("&" + voice->name + ": pan= moved by &" + r.name + " is not read yet");
                 return;
               }
@@ -3978,7 +4051,7 @@ class Planner {
       const Cell* f = find(r.name);
       std::vector<Pt> pts;
       const bool rests = f && std::any_of(f->braid.begin(), f->braid.end(), [](const Atom& a) { return a.kind == Atom::Rest; });
-      if (!f || rests || f->map == "adsr" || !factorSeries(*f, r.slot, at, at + std::max(dur, 1e-6), &pts) || pts.empty()) return false;
+      if (!f || rests || f->map == "adsr" || r.moved() || !factorSeries(*f, r.slot, at, at + std::max(dur, 1e-6), &pts, pc->hasRange) || pts.empty()) return false;
       x *= valueThen(pts, at);
     }
     *out = pc->hasRange ? pc->lo + (pc->hi - pc->lo) * x : x;
@@ -4097,14 +4170,14 @@ class Planner {
     const Cell* env = nullptr;
     for (const Ref& r : pc.factors) {
       const Cell* c = find(r.name);
-      if (!c) return false;
+      if (!c || r.moved()) return false;  // (a cell turned here, `lpf=&k[>>1]`, plays turned from v0.42.0: not read yet)
       if (c->map == "adsr" && r.slot.empty()) {
         if (c->braid.size() != 4) return false;
         env = c;
         continue;
       }
       series.emplace_back();
-      if (!factorSeries(*c, r.slot, n.at, n.at + n.dur, &series.back())) return false;
+      if (!factorSeries(*c, r.slot, n.at, n.at + n.dur, &series.back(), pc.hasRange)) return false;
     }
     auto scaled = [&](double x) { return pc.hasRange ? pc.lo + (pc.hi - pc.lo) * x : x; };
     // (a knob written 0 on a parameter a renderer turns: its notes carry their track with it at 1 beside, realize.ts zero)
@@ -4234,17 +4307,17 @@ class Planner {
   }
 
   // A factor's levels over [from, to) (series.ts levelSeries for a parameter: a value below 0 held at 0): a style's
-  // axis, a cell of one value, a ramp (rampedSeries) or a stepped line on one steady clock.
-  bool factorSeries(const Cell& written, const std::string& slot, double from, double to, std::vector<Pt>* out) const {
-    if (!laying_ || reads_) return seriesRead(written, slot, from, to, out);  // (as valueAt)
+  // axis, a cell of one value, a ramp (rampedSeries) or a stepped line on one steady clock. `share`: a range reads it.
+  bool factorSeries(const Cell& written, const std::string& slot, double from, double to, std::vector<Pt>* out, bool share = false) const {
+    if (!laying_ || reads_) return seriesRead(written, slot, from, to, out, share);  // (as valueAt)
     for (const KeptSeries& k : series_)
-      if (k.cell == &written && k.from == from && k.to == to && k.slot == slot) return *out = k.points, true;
-    if (!seriesRead(written, slot, from, to, out)) return false;
+      if (k.cell == &written && k.from == from && k.to == to && k.share == share && k.slot == slot) return *out = k.points, true;
+    if (!seriesRead(written, slot, from, to, out, share)) return false;
     KeptSeries& k = series_[seriesNext_++ % KEPT];
-    k.cell = &written, k.slot = slot, k.from = from, k.to = to, k.points = *out;
+    k.cell = &written, k.slot = slot, k.from = from, k.to = to, k.share = share, k.points = *out;
     return true;
   }
-  bool seriesRead(const Cell& written, const std::string& slot, double from, double to, std::vector<Pt>* out) const {
+  bool seriesRead(const Cell& written, const std::string& slot, double from, double to, std::vector<Pt>* out, bool share) const {
     out->clear();
     if (written.hasStyleRange) {
       // (between two styles where its curve is: each axis from the first's value to the second's, styles.ts range)
@@ -4253,13 +4326,14 @@ class Planner {
       const Cell* k = find(written.styleCurve.name);
       double va, vb;
       if (!a || !b || !k || a->map != "style" || b->map != "style" || !axisOf(*a, slot, &va) || !axisOf(*b, slot, &vb)) return false;
-      if (written.styleCurve.moved() || !written.styleCurve.slot.empty() || !factorSeries(*k, "", from, to, out)) return false;
+      if (written.styleCurve.moved() || !written.styleCurve.slot.empty() || !factorSeries(*k, "", from, to, out, true)) return false;
       for (Pt& p : *out) p.v = std::max(0.0, va + (vb - va) * p.v);
       return true;
     }
     if (slot.empty() && isMix(written) && written.braid[0].terms.size() == 1 && written.braid[0].terms[0].kind == Expr::Sum) {
       // (a sum of values, decision 079: its terms' levels by their weights and its constant, at each change of any
-      // term, held to 0…1, series.ts levelSeries; a term a line times a number, or a number)
+      // term, held at 0 below, and to 0…1 where a range reads it as its share, decision 151, series.ts levelSeries; a term
+      // a line times a number, or a number)
       const Expr& sum = written.braid[0].terms[0];
       double constant = 0;
       std::vector<std::pair<double, std::vector<Pt>>> parts;
@@ -4298,7 +4372,8 @@ class Planner {
           level += w * valueThen(ps, at);
           for (const Pt& q : ps) ramp = ramp || (q.ramp && std::fabs(q.at - at) < SERIES_EPS);
         }
-        out->push_back({at, std::min(1.0, std::max(0.0, level)), ramp});
+        level = std::max(0.0, level);
+        out->push_back({at, share ? std::min(1.0, level) : level, ramp});
       }
       return true;
     }
@@ -4307,7 +4382,7 @@ class Planner {
       // (an axis moved round its value by cells, `bite=.55 ± .35 * &walk`: its range across the cell's levels)
       const ParamCell& pc = *c.paramCell(slot);
       const Cell* k = pc.factors.size() == 1 ? find(pc.factors[0].name) : nullptr;
-      if (!k || !pc.hasRange || !pc.to.empty() || pc.factors[0].moved() || !pc.factors[0].slot.empty() || !factorSeries(*k, "", from, to, out)) return false;
+      if (!k || !pc.hasRange || !pc.to.empty() || pc.factors[0].moved() || !pc.factors[0].slot.empty() || !factorSeries(*k, "", from, to, out, true)) return false;
       for (Pt& p : *out) p.v = std::max(0.0, pc.lo + (pc.hi - pc.lo) * p.v);
       return true;
     }
@@ -4405,6 +4480,7 @@ class Planner {
   mutable std::map<std::string, std::unique_ptr<Motion>> warps_;
   std::vector<BodySpec> bodies_;                          // (the resonators, lay)
   std::map<std::string, std::array<double, 2>> bodyLevels_;  // (each resonator's level to the card, output)
+  std::map<std::string, std::array<double, 2>> bodyCards_;   // (the same before its own gain= and pan=: what a mix's level is read against)
   std::vector<TapeSpec> tapes_;  // (the sound tapes, lay)  // (each motor's physics, by its meter: warpOf)  // (a stream's laps laid, lawLap)
   mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
@@ -4431,6 +4507,7 @@ class Planner {
     const Cell* cell = nullptr;
     std::string slot;
     double from = 0, to = 0;
+    bool share = false;
     std::vector<Pt> points;
   };
   struct Laying {
