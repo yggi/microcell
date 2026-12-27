@@ -76,6 +76,29 @@ void test_notes_sound_and_fall_silent_when_let_go() {
   TEST_ASSERT_TRUE(rms(v, 0.2) < 1e-4f);
 }
 
+// A note pressed staged: a layer a block, whole after as many blocks as it has layers, about as loud as one pressed at once
+void test_a_staged_note_is_pressed_a_layer_a_block() {
+  static Voice a, b;
+  a.begin(vox::BYTECODE, sizeof(vox::BYTECODE), vox::LAYERS, 3, 24000);
+  b.begin(vox::BYTECODE, sizeof(vox::BYTECODE), vox::LAYERS, 3, 24000);
+  a.press(0, 60, 0.5f);
+  b.press(0, 60, 0.5f, true);
+  TEST_ASSERT_FALSE(a.pressing());
+  TEST_ASSERT_TRUE(b.pressing());
+  float buf[64];
+  for (int k = 1; k < a.layerCount(); ++k) b.render(buf, 64), a.render(buf, 64);
+  TEST_ASSERT_FALSE(b.pressing());
+  TEST_ASSERT_EQUAL_UINT32(1, b.presses);
+  const float ra = rms(a, 1.0), rb = rms(b, 1.0);
+  TEST_ASSERT_TRUE(rb > 0.01f);
+  TEST_ASSERT_FLOAT_WITHIN(0.3f * ra, ra, rb);  // (its layers a block or two apart: their phases, and so the sum, differ a little)
+  // let go before it is whole: what it pressed let go, the rest never pressed
+  b.press(1, 67, 0.5f, true);
+  b.release(1);
+  TEST_ASSERT_FALSE(b.pressing());
+  TEST_ASSERT_EQUAL_INT(1, b.holding());
+}
+
 void test_a_layers_share_and_a_knob_change_the_sound() {
   static Voice a, b;
   for (Voice* v : {&a, &b}) {
@@ -169,6 +192,7 @@ int main() {
   RUN_TEST(test_a_voice_reads_its_bytecode_and_refuses_garbage);
   RUN_TEST(test_warm_moves_the_tables_its_range_reads_and_only_those);
   RUN_TEST(test_notes_sound_and_fall_silent_when_let_go);
+  RUN_TEST(test_a_staged_note_is_pressed_a_layer_a_block);
   RUN_TEST(test_a_layers_share_and_a_knob_change_the_sound);
   RUN_TEST(test_a_boards_short_ways_give_what_the_long_ones_do);
   RUN_TEST(test_tails_past_the_held_notes_are_choked);

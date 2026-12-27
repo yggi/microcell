@@ -107,6 +107,14 @@ void printLoad() {
   parts.describe(l, sizeof(l));
   console.printf("parts: %s; fixture %d notes; pixel clock %lu MHz", l, player->fixWanted,
                  static_cast<unsigned long>(display.panel.pclkHz / 1000000));
+  {
+    const auto dn = player->drawnSince;
+    player->drawnSince = {};
+    const unsigned long fr = dn.frames ? dn.frames : 1;
+    console.printf("screen frames since the last load: %lu (%lu of them the dream's, drawn whole); a frame %lu tiles whole and %lu cells alone, pushed in %lu us",
+                   static_cast<unsigned long>(dn.frames), static_cast<unsigned long>(dn.dream), static_cast<unsigned long>(dn.tiles / fr),
+                   static_cast<unsigned long>(dn.cells / fr), static_cast<unsigned long>(dn.pushUs / fr));
+  }
   const Engine& e = *player->engine;
   static uint32_t pressSeen = 0, pressUsSeen = 0, releaseSeen = 0, releaseUsSeen = 0;
   const uint32_t p = e.presses() - pressSeen, r = e.releases() - releaseSeen;

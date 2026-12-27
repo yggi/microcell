@@ -108,13 +108,17 @@ static uint32_t paint(Inst& in, uint32_t t, int x0, int y, int x1, uint32_t hold
   return t + 20;
 }
 
-// A hold that drags paints its path, in one colour; a quick drag (no hold first) paints nothing
-void test_a_held_drag_paints_its_path_in_one_colour() {
+// A drag paints its path at once, in one colour, with no hold first; a hold that then drags paints too
+void test_a_drag_paints_its_path_in_one_colour() {
   static Inst in;
   in.begin(1, 0);
-  const int at[1][2] = {{20, 250}};
-  hand(in, 500, 200, 1, at, 400, 0);
-  TEST_ASSERT_EQUAL_INT(0, alive(in));
+  in.frozen = true;
+  paint(in, 500, 20, 250, 420, 0);  // dragged at once: painted
+  TEST_ASSERT_TRUE(alive(in) >= 10);
+  TEST_ASSERT_TRUE(in.did == Did::Draw);
+  TEST_ASSERT_EQUAL_INT(0, in.takeEvents().hits);  // (its tap taken back: no soundcheck)
+  in.begin(1, 0);
+  in.frozen = true;
   paint(in, 1000, 20, 250, 420);
   TEST_ASSERT_TRUE(alive(in) >= 10);
   TEST_ASSERT_TRUE(in.did == Did::Draw);
@@ -929,8 +933,8 @@ void test_steady_taps_start_the_drums() {
   for (; taps < 8 && !in.drumming; ++taps) e = tapAt(in, t += 500 + (taps % 2 ? 5 : -5), X[taps], 380 + 10 * (taps % 3));
   TEST_ASSERT_TRUE(in.drumming);
   TEST_ASSERT_TRUE(taps >= 5 && taps <= 8);
-  TEST_ASSERT_TRUE(in.did == Did::Drums);
-  TEST_ASSERT_EQUAL_INT(0, alive(in));
+  TEST_ASSERT_TRUE(in.did == Did::Drums || in.did == Did::Lock);  // (a steady beat has come round: locked in at once)
+  TEST_ASSERT_EQUAL_INT(alive(in), tilesOf(in));  // nothing melodic planted, its cluster alone
   TEST_ASSERT_UINT32_WITHIN(5, 500, in.beatMs);
   TEST_ASSERT_UINT32_WITHIN(5, 500, in.generationMs);  // the field follows the beat
   const perc::Strike* s = drumIn(e);
@@ -999,8 +1003,9 @@ void test_how_a_part_is_played_gives_its_role() {
   // slow and steady in the top right (where the mood's body sits): heavy, a kick's note
   Events slow;
   for (int i = 0; i < 5; ++i) slow = tapAt(in, t += 1000, 400, 80);
-  TEST_ASSERT_EQUAL_INT(36, slow.hit[0].gm);
-  const float slowDecay = slow.hit[0].shape.mode[0].decayS;
+  const perc::Strike slowHit = hitAt(slow, 400, 80);  // (the finger's: the first part's cluster plays on beside it)
+  TEST_ASSERT_EQUAL_INT(36, slowHit.gm);
+  const float slowDecay = slowHit.shape.mode[0].decayS;
   // fast and varied in the bottom left (where the kick sits): light, a hat's note
   static const int gaps[] = {120, 180, 110, 200, 130, 170, 120};
   Events fast;
@@ -1012,7 +1017,7 @@ void test_how_a_part_is_played_gives_its_role() {
   while (h < fast.hits - 1 && fast.hit[h].cell != here) ++h;
   TEST_ASSERT_EQUAL_INT(here, fast.hit[h].cell);
   TEST_ASSERT_TRUE(fast.hit[h].gm == 42 || fast.hit[h].gm == 46);
-  TEST_ASSERT_TRUE(fast.hit[h].level < slow.hit[0].level);
+  TEST_ASSERT_TRUE(fast.hit[h].level < slowHit.level);
   TEST_ASSERT_TRUE(fast.hit[h].shape.mode[0].decayS < slowDecay);
 }
 
@@ -1207,6 +1212,45 @@ void test_a_beat_stopped_mid_bar_plays_on() {
 }
 
 // A tapped rhythm, stopped, becomes a cluster of rhythm cells where it was played (a glider), playing its pattern;
+// Locked in: once a played pattern comes round, its cluster is dropped at once, held while the player goes on
+// (it pulses with the playing and sounds nothing of its own), and it plays on by itself once they stop
+void test_a_repeated_pattern_drops_its_cluster_while_you_play() {
+  static Inst in;
+  in.begin(1, 0);
+  in.percussion = false;
+  in.drumKnob[4] = 0;
+  in.frozen = true;
+  // dum-da on each beat pair, 16ths at 120, for four bars, then nothing
+  uint32_t taps[32];
+  int n = 0;
+  const uint32_t from = 1000;
+  for (int bar = 0; bar < 4; ++bar)
+    for (int k : {0, 6, 8, 14}) taps[n++] = from + 125 * (16 * bar + k);
+  int held = -1, next = 0, lockedAt = -1;
+  bool pulsed = false;
+  uint32_t down = 0;
+  const uint32_t stop = taps[n - 1] + 125;
+  for (uint32_t t = from - 100; t < stop; t += 10) {
+    if (next < n && taps[next] == t) down = t, ++next;
+    const bool touching = down && t - down < 60;
+    Finger f{0, 240, 240, 30};
+    in.update(touching ? &f : nullptr, touching ? 1 : 0, t);
+    in.takeEvents();
+    for (int c = 0; c < Inst::CLUSTERS; ++c)
+      if (held < 0 && in.clusters[c].used && in.clusters[c].held) held = c, lockedAt = next;
+    for (int i = 0; i < CELLS; ++i) pulsed |= held >= 0 && in.tileOf[i] && in.flash[i] > 200;
+  }
+  TEST_ASSERT_TRUE(held >= 0);  // dropped while the playing went on
+  TEST_ASSERT_TRUE(lockedAt <= 8);  // in its second bar: as soon as the drums start
+  TEST_ASSERT_TRUE(in.clusters[held].held);
+  TEST_ASSERT_TRUE(pulsed);  // its cells pulsing with the playing
+  TEST_ASSERT_TRUE(tilesOf(in) >= 4);
+  // stopped: the same cluster plays by itself
+  const int after = loopHits(in, stop, stop + 4000, nullptr, 0, 0, 0);
+  TEST_ASSERT_TRUE(in.clusters[held].used);
+  TEST_ASSERT_FALSE(in.clusters[held].held);
+  TEST_ASSERT_TRUE(after >= 6);
+}
 // its cells live under the field's rule, pulse as it plays, and its rhythm goes with them
 void test_a_tapped_rhythm_becomes_a_cluster_of_rhythm_cells() {
   static Inst in;
@@ -1431,7 +1475,7 @@ void test_a_drum_rings_its_echoes_later() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_a_quick_tap_sounds_its_place_and_plants_nothing);
-  RUN_TEST(test_a_held_drag_paints_its_path_in_one_colour);
+  RUN_TEST(test_a_drag_paints_its_path_in_one_colour);
   RUN_TEST(test_the_heaviest_notes_get_the_twelve_voices);
   RUN_TEST(test_a_gone_note_frees_its_voice_after_fading);
   RUN_TEST(test_the_engine_plays_the_targets);
@@ -1480,6 +1524,7 @@ int main() {
   RUN_TEST(test_a_beat_stopped_mid_bar_plays_on);
   RUN_TEST(test_a_loose_steady_kick_plays_on_in_time);
   RUN_TEST(test_the_dream_zooms_on_without_a_jump);
+  RUN_TEST(test_a_repeated_pattern_drops_its_cluster_while_you_play);
   RUN_TEST(test_a_tapped_rhythm_becomes_a_cluster_of_rhythm_cells);
   RUN_TEST(test_a_cell_born_of_rhythm_cells_joins_their_cluster);
   RUN_TEST(test_evolve_varies_a_cluster_and_a_double_swipe_clears_it);

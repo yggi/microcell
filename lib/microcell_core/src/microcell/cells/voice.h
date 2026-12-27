@@ -69,25 +69,25 @@ public:
   }
 
   // Note s (0 to NOTES - 1) pressed at MIDI `pitch`, `level` (cells' level: the device's curve already on it); a note
-  // already sounding there is let go first
-  void press(int s, float pitch, float level) {
+  // already sounding there is let go first. `staged`: a layer at a time, the first now and each next at the start of
+  // the next render() (a layer's press is most of a millisecond on an S3: the three of a note at once were more than a
+  // block of 64 frames), a block apart; a staged note not yet whole is made whole before another is pressed.
+  void press(int s, float pitch, float level, bool staged = false) {
     if (!ready || s < 0 || s >= NOTES) return;
+    while (stage.s >= 0) pressNext();
     release(s);
-    const uint64_t t0 = clock ? clock() : 0;
-    const double at = seconds(), freq = 440.0 * std::pow(2.0, (pitch - 69.0) / 12.0);
-    for (int l = 0; l < layers; ++l) {
-      // (the layer's note as pressed in place: a copy is its name and every track's points, dozens of allocations)
-      Pressed& n = note[l];
-      n.at = at, n.freq = freq * (base[l] / base[0]);  // (each layer at its own octave over the first)
-      n.level = level;
-      key[s][l] = layer[l].press(n);
-    }
+    for (int l = 0; l < layers; ++l) key[s][l] = 0;
+    stage = {s, 440.0 * std::pow(2.0, (pitch - 69.0) / 12.0), level, 0};
     held[s] = true;
-    presses = presses + 1;
-    if (clock) pressUs = pressUs + static_cast<uint32_t>(clock() - t0);
+    pressNext();
+    if (!staged)
+      while (stage.s >= 0) pressNext();
   }
+  // Whether a staged note is still to be pressed whole
+  bool pressing() const { return stage.s >= 0; }
   void release(int s) {
     if (s < 0 || s >= NOTES || !held[s]) return;
+    if (stage.s == s) stage.s = -1, presses = presses + 1;  // (staged: what it pressed so far let go, the rest not pressed)
     const uint64_t t0 = clock ? clock() : 0;
     const double at = seconds();
     for (int l = 0; l < layers; ++l)
@@ -131,6 +131,7 @@ public:
   MC_CELLS_HOT_CODE void render(float* __restrict out, size_t m) {
     std::memset(out, 0, m * sizeof(float));
     if (!ready) return;
+    if (stage.s >= 0) pressNext();
     const uint64_t t0 = clock ? clock() : 0;
     turnKnobs();
     if (clock) turnUs = static_cast<uint32_t>(clock() - t0);
@@ -155,6 +156,25 @@ public:
   mc::cells::render::Synth& synth(int l) { return layer[l]; }
 
 private:
+  // The staged note's next layer pressed, at the time it is now
+  void pressNext() {
+    const uint64_t t0 = clock ? clock() : 0;
+    const int l = stage.layer, s = stage.s;
+    // (the layer's note as pressed in place: a copy is its name and every track's points, dozens of allocations)
+    Pressed& n = note[l];
+    n.at = seconds(), n.freq = stage.freq * (base[l] / base[0]);  // (each layer at its own octave over the first)
+    n.level = stage.level;
+    key[s][l] = layer[l].press(n);
+    if (++stage.layer >= layers) stage.s = -1, presses = presses + 1;
+    if (clock) pressUs = pressUs + static_cast<uint32_t>(clock() - t0);
+  }
+  struct Stage {
+    int s = -1;  // the note being pressed (-1: none)
+    double freq = 0;
+    float level = 0;
+    int layer = 0;  // its next layer
+  } stage;
+
   void turnKnobs() {
     const double at = seconds();
     if (at - lastTurn >= TURN_GAP) {
