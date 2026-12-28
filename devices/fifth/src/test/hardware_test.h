@@ -73,7 +73,7 @@ static const CheckDecl CHECKS[C_COUNT] = {
     {"usb_host", "USB-A host", "devices enumerate, through a hub too; MIDI is read", Verdict::Auto},
     {"usb_device", "USB-C MIDI device", "a computer sees 'fifth' and its Config port and sends to it", Verdict::Auto},
     {"midi_in", "MIDI in (UART)", "MIDI arrives on Port A (Unit MIDI) or the M5-Bus in", Verdict::Auto},
-    {"midi_out", "MIDI out (UART)", "a note leaves on bus A, B and C", Verdict::Yours},
+    {"midi_out", "MIDI out (UART)", "a note leaves on bus A, B, C and D", Verdict::Yours},
     {"timing", "Timing under load", "a 1 ms tick keeps time while the screen redraws", Verdict::Auto},
     {"engine", "Engines' audio", "the test engine plays chords on core 1 for 60 s while the screen redraws, with no gaps", Verdict::Auto},
 };
@@ -338,10 +338,10 @@ static void pollMidiIn() {
 static void sendTestNote() {
   static const uint8_t on[3] = {0x90, 60, 100};
   static const uint8_t off[3] = {0x80, 60, 0};
-  for (HardwareSerial* u : {&uartA, &uartB, &uartC}) u->write(on, 3);
+  for (HardwareSerial* u : {&uartA, &uartB, &uartC, &uartD}) u->write(on, 3);
   delay(250);
-  for (HardwareSerial* u : {&uartA, &uartB, &uartC}) u->write(off, 3);
-  detail(C_MIDI_OUT, "C4 sent on A (G%d), B (G6) and C (G52); did your gear play it?",
+  for (HardwareSerial* u : {&uartA, &uartB, &uartC, &uartD}) u->write(off, 3);
+  detail(C_MIDI_OUT, "C4 sent on A (G%d), B (G6), C (G52) and D (G17); did your gear play it?",
          portASwapped ? board::BUS_A_RX : board::BUS_A_TX);
 }
 
@@ -890,9 +890,11 @@ inline void setup() {
 
   uartB.setTxBufferSize(256);
   uartC.setTxBufferSize(256);
+  uartD.setTxBufferSize(256);
   beginPortA();
   midiInBus.begin(uartB, board::MIDI_IN_RX, board::BUS_B_TX);
   uartC.begin(31250, SERIAL_8N1, -1, board::BUS_C_TX);
+  uartD.begin(31250, SERIAL_8N1, -1, board::BUS_D_TX);
 
   std::snprintf(headline, sizeof(headline), "fifth hardware test %s, board %s", FIFTH_VERSION,
                 M5.getBoard() == m5::board_t::board_M5Tab5X ? "Tab5X" : "Tab5");

@@ -43,7 +43,7 @@ Atom GND ──────────────► Sleeve  (DIN pin 2, shiel
 | **Bus B — L6max** | `G5` | `3V3` | `GND` |
 | **Bus C — Ext** | `G6` | `3V3` | `GND` |
 
-* Do **not** use the 5 V 220 Ω values — at 3.3 V they starve the receiver's opto. ¼ W resistors are fine; a series ferrite bead per line is optional.
+* Do **not** use the 5 V 220 Ω values — at 3.3 V they starve the receiver's opto. The specification has the 33 Ω at ½ W (a mono plug puts 0.33 W through it), the 10 Ω at ¼ W; a series ferrite bead per line is optional.
 * **Type B** gear (older Arturia/Novation) swaps Tip/Ring — use a B adapter. Always use stereo TRS cables (a mono TS plug shorts Ring to Sleeve).
 * For a **DIN-5** variant use the same resistors on pins 4 (33 Ω → 3V3), 5 (10 Ω → TX) and 2 (GND).
 * Bus C shares `Serial` (UART0): never print debug output to `Serial`, it would go out as MIDI. ROM boot logs use GPIO43, not G6.

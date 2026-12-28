@@ -2480,7 +2480,7 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2497,7 +2497,7 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2514,7 +2514,7 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2531,7 +2531,7 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2548,7 +2548,7 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2565,7 +2565,7 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2582,7 +2582,7 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2599,7 +2599,7 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",

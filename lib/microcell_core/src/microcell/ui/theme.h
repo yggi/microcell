@@ -44,9 +44,9 @@ inline uint32_t sunk(uint32_t c, float k) { return mc::color::mix(c, ground(), k
 inline uint32_t note(int n) { return mc::color::note(n); }
 inline uint32_t noteHint(int n) { return mc::color::tone(mc::color::pitchAngle(n), 0.55f, 0.42f); }
 
-// The routes' angles (mc::brain::routes: SAM, L6M, EXT, A+C), and the ports' that carry them (the
-// controller, Bus A, Bus B, Bus C): Bus A carries the SAM, Bus B the L6max, Bus C the outside.
-static constexpr float ROUTE_ANGLES[4] = {210, 300, 60, 150};
-static constexpr float PORT_ANGLES[4] = {150, 210, 300, 60};
+// The routes' angles (mc::brain::routes: SAM, L6M, EXT, A+C, D), and the ports' that carry them (the
+// controller, Bus A, Bus B, Bus C, Bus D): Bus A carries the SAM, Bus B the L6max, Bus C and D the outside.
+static constexpr float ROUTE_ANGLES[5] = {210, 300, 60, 150, 100};
+static constexpr float PORT_ANGLES[5] = {150, 210, 300, 60, 100};
 
 }  // namespace mc::ui::theme

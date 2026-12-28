@@ -19,10 +19,13 @@
 
 namespace mc {
 
+// A loop's bus tag as kept: 0..4, any other its low two bits (as before there was a 4).
+inline constexpr uint8_t loopBus(int32_t b) { return static_cast<uint8_t>(b == 4 ? 4 : b & 0x03); }
+
 // Compact 8-byte timed MIDI event for realized event-loop playback (zero per-tick heap).
 struct LoopEvent {
   uint32_t tick   = 0; // Loop tick offset (0 .. loopTicks-1, 24 PPQN)
-  uint8_t  bus    = 0; // Logical routing bus tag (app-defined, e.g. 0=A, 1=B, 2=C, 3=A+C)
+  uint8_t  bus    = 0; // Logical routing bus tag (app-defined, e.g. 0=A, 1=B, 2=C, 3=A+C, 4=D)
   uint8_t  status = 0; // MIDI Channel Voice status (0x80..0xEF)
   uint8_t  data1  = 0; // 0..127
   uint8_t  data2  = 0; // 0..127
@@ -59,7 +62,7 @@ public:
   static constexpr size_t   MAX_EVENTS     = 4096;
   static constexpr size_t   MAX_INIT_MSGS  = 64;
   static constexpr size_t   NAME_CAP       = 36;
-  static constexpr uint8_t  MAX_BUSES      = 4;
+  static constexpr uint8_t  MAX_BUSES      = 5;
   static constexpr size_t   ACTIVE_NOTE_CAP = 64;
 
   struct LoopBuffer {
@@ -93,7 +96,7 @@ public:
       if (initCount >= MAX_INIT_MSGS) return false;
       if ((status & 0x80) == 0 || status >= 0xF0) return false;
       initMsgs[initCount++] = {
-        static_cast<uint8_t>(bus & 0x03),
+        loopBus(bus),
         status,
         static_cast<uint8_t>(d1 & 0x7F),
         static_cast<uint8_t>(d2 & 0x7F)
@@ -106,7 +109,7 @@ public:
       if ((status & 0x80) == 0 || status >= 0xF0) return false;
       events[eventCount++] = {
         tick,
-        static_cast<uint8_t>(bus & 0x03),
+        loopBus(bus),
         status,
         static_cast<uint8_t>(d1 & 0x7F),
         static_cast<uint8_t>(d2 & 0x7F)
@@ -574,21 +577,21 @@ private:
   }
 
   void setBit(uint8_t bus, uint8_t ch, uint8_t note) {
-    uint8_t b = bus & 0x03;
+    uint8_t b = loopBus(bus);
     uint8_t c = static_cast<uint8_t>((ch - 1) & 0x0F);
     uint8_t n = note & 0x7F;
     noteBitmap[b][c][n >> 5] |= (1UL << (n & 31));
   }
 
   void clearBit(uint8_t bus, uint8_t ch, uint8_t note) {
-    uint8_t b = bus & 0x03;
+    uint8_t b = loopBus(bus);
     uint8_t c = static_cast<uint8_t>((ch - 1) & 0x0F);
     uint8_t n = note & 0x7F;
     noteBitmap[b][c][n >> 5] &= ~(1UL << (n & 31));
   }
 
   bool getBit(uint8_t bus, uint8_t ch, uint8_t note) const {
-    uint8_t b = bus & 0x03;
+    uint8_t b = loopBus(bus);
     uint8_t c = static_cast<uint8_t>((ch - 1) & 0x0F);
     uint8_t n = note & 0x7F;
     return (noteBitmap[b][c][n >> 5] & (1UL << (n & 31))) != 0;
@@ -636,7 +639,7 @@ private:
   }
 
   void emitEventLocked(const LoopEvent& ev) {
-    uint8_t bus = ev.bus & 0x03;
+    uint8_t bus = loopBus(ev.bus);
     uint8_t t = ev.status & 0xF0;
     uint8_t ch = static_cast<uint8_t>((ev.status & 0x0F) + 1);
 

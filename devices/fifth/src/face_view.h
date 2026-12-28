@@ -30,7 +30,7 @@ namespace fifth {
 struct TrackView {
   char label[8] = "";
   char patch[16] = "";   // its program's name on its gear (a GM name, a drum kit), else its label
-  uint8_t route = 0;     // mc::brain::routes: 0 SAM, 1 L6M, 2 EXT, 3 A+C
+  uint8_t route = 0;     // mc::brain::routes: 0 SAM, 1 L6M, 2 EXT, 3 A+C, 4 D
   uint8_t channel = 1, program = 0, bank = 0;
   bool muted = false;    // muted as it sounds (a solo elsewhere mutes it)
   bool solo = false;
@@ -78,7 +78,7 @@ struct FaceState {
   bool playing = false, recording = false;
   uint16_t bpm = 120;
   bool beat = false;                // the first sixth of each quarter note while playing
-  uint8_t ports = 0;                // MIDI just now, a bit each: controller, Bus A, Bus B, Bus C
+  uint8_t ports = 0;                // MIDI just now, a bit each: controller, Bus A, Bus B, Bus C, Bus D
   uint8_t fxOn = 0, fxTargets = 0xFF;  // the performance effects on, and the tracks they reach
   bool cellsLoaded = false, cellsMuted = false;
   char cellsName[16] = "";
@@ -355,7 +355,8 @@ private:
   // a track's block of controls (mc::brain::TRACK_NRPN_STRIDE): a binding that follows the active
   // track is track 1's number plus this times the track
   static constexpr uint16_t TRACK_STRIDE = 0x20;
-  static constexpr const char* ROUTE_SHORT[4] = {"SAM", "L6M", "EXT", "A+C"};
+  static constexpr const char* ROUTE_SHORT[5] = {"SAM", "L6M", "EXT", "A+C", "D"};
+  static const char* routeShort(uint8_t r) { return ROUTE_SHORT[r < 5 ? r : 0]; }
 
   struct PlacedNode {
     const mc::ui::Node* node;
@@ -791,9 +792,9 @@ private:
     d.fillCircle(x + 8, mid, 8, s.beat ? col(face.look.accent) : col(tones::LINE));
     x += 34;
     // the ports
-    static constexpr const char* PORTS[4] = {"U", "A", "B", "C"};
+    static constexpr const char* PORTS[5] = {"U", "A", "B", "C", "D"};
     d.setFont(&fonts::DejaVu18);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
       const bool on = (s.ports >> i) & 1u;
       const uint16_t c = on ? col(tones::port(i)) : col(tones::LINE);
       d.setTextDatum(middle_center);
@@ -814,7 +815,7 @@ private:
     }
     // the active track: its route's colour, its name and its sound
     const auto& t = s.tracks[s.track];
-    const uint16_t rc = col(tones::route(t.route & 3));
+    const uint16_t rc = col(tones::route(t.route));
     d.fillRoundRect(x, top, 6, r.h - 20, 3, rc);
     x += 16;
     d.setFont(&fonts::DejaVu24);
@@ -828,7 +829,7 @@ private:
     d.setTextColor(ink, bg);
     if (isSam(t.route) && !isKit(t)) std::snprintf(buf, sizeof(buf), "%03u %s", t.program, t.patch);
     else if (isKit(t)) std::snprintf(buf, sizeof(buf), "%s", t.patch);
-    else std::snprintf(buf, sizeof(buf), "%s ch %u  prog %u", ROUTE_SHORT[t.route & 3], t.channel, t.program);
+    else std::snprintf(buf, sizeof(buf), "%s ch %u  prog %u", routeShort(t.route), t.channel, t.program);
     fit(buf, x, r.y + r.h - 10, room, 18, 12);
     // the transposition, lit while the keys are set to transpose
     const int tx = r.x + r.w - 300;
@@ -977,7 +978,7 @@ private:
         const float v = norm(i, s);
         const int t = trackOf(*n.node);
         const bool silent = t >= 0 && s.tracks[t].muted;
-        const uint16_t fill = silent ? col(tones::WARN) : t >= 0 ? col(tones::route(s.tracks[t].route & 3)) : acc;
+        const uint16_t fill = silent ? col(tones::WARN) : t >= 0 ? col(tones::route(s.tracks[t].route)) : acc;
         char val[24];
         valueText(*n.node, i, s, val, sizeof(val));
         const mc::ui::Rect tr = faderTrack(r);
@@ -1457,7 +1458,7 @@ private:
       const auto& tv = s.tracks[t];
       const int x = r.x + t * (w + 6);
       const bool on = t == s.track;
-      const uint32_t route = tones::route(tv.route & 3);
+      const uint32_t route = tones::route(tv.route);
       const uint32_t base = on ? accent() : face.look.key;
       const bool sounding = tv.activity > 16;
       const uint16_t fill = sounding && !on ? col(blend(face.look.key, route, tv.activity)) : col(base);
@@ -1634,7 +1635,7 @@ private:
     d.fillRect(r.x, r.y, r.w, r.h, col(face.look.face));
     int w, h, rows;
     stepGrid(r, s.length, w, h, rows);
-    const uint32_t accRgb = s.drums ? drumColour(s.drumLane) : tones::route(s.tracks[s.track].route & 3);
+    const uint32_t accRgb = s.drums ? drumColour(s.drumLane) : tones::route(s.tracks[s.track].route);
     const uint16_t acc = col(accRgb), ink = col(face.look.face);
     for (int i = 0; i < s.length && i < 32; ++i) {
       const int x = r.x + (i % 16) * (w + 6), y = r.y + (i / 16) * (h + 8);
@@ -1866,7 +1867,7 @@ private:
     const auto mode = programMode(t);
     if (mode == ProgramMode::Gm) std::snprintf(buf, sizeof(buf), "%03u  %s", t.program, mc::gm::PATCH_NAMES[t.program & 127]);
     else if (mode == ProgramMode::Kits) std::snprintf(buf, sizeof(buf), "Drum kit: %s", mc::gm::drumKitName(t.program));
-    else std::snprintf(buf, sizeof(buf), "%s  ch %u", ROUTE_SHORT[t.route & 3], t.channel);
+    else std::snprintf(buf, sizeof(buf), "%s  ch %u", routeShort(t.route), t.channel);
     d.drawString(buf, r.x + 4, r.y + PROGRAM_HEAD / 2 - 4);
     d.setFont(&fonts::DejaVu18);
     d.setTextDatum(middle_center);
@@ -1940,7 +1941,7 @@ private:
     for (int p = 0; p < 16; ++p) {
       const auto c = performCell(r, p);
       const bool on = p < 8 ? ((s.fxTargets >> p) & 1u) : ((s.fxOn >> (p - 8)) & 1u);
-      const uint16_t lit = p < 8 ? col(tones::route(s.tracks[p].route & 3)) : col(tones::effect(p - 8));
+      const uint16_t lit = p < 8 ? col(tones::route(s.tracks[p].route)) : col(tones::effect(p - 8));
       d.fillRoundRect(c.x, c.y, c.w, c.h, 8, on ? lit : key);
       d.setTextColor(on ? bg : ink, on ? lit : key);
       if (p < 8) {

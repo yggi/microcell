@@ -82,7 +82,7 @@ The MIDI current loop must not share ground with the sender, so an optocoupler s
 - DIN pin 4 through 220 Ω to the LED anode (6N138 pin 2), DIN pin 5 to the cathode (pin 3).
 - A 1N4148 across the LED, reversed (cathode to pin 2 side), protects it from a reversed cable.
 - 6N138 pin 8 to 3.3 V, pin 5 to ground, pin 7 to ground through 10 kΩ (speeds the output up), pin 6 is the output with a 1 kΩ pull-up to 3.3 V, to MIDI RX.
-- TRS MIDI (type A): tip is DIN pin 4, ring is DIN pin 5.
+- TRS MIDI (type A): tip is DIN pin 5, ring is DIN pin 4.
 
 ### MIDI out, two resistors
 

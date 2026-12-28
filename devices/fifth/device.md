@@ -29,7 +29,7 @@ facts:
   - label: Screen
     value: 5 inch 1280 x 720 touchscreen
   - label: Ports
-    value: three MIDI buses, USB-A host for the Launchkey, USB-C to cell-universe
+    value: four MIDI buses, USB-A host for the Launchkey, USB-C to cell-universe
   - label: Storage
     value: sets and patterns as JSON on the SD card
 links:
@@ -60,7 +60,7 @@ fifth grows out of companion: the Launchkey stays the hands, the Tab5 adds a scr
 
 ## The brain
 
-Companion's engine (clock, eight tracks, keys, the Cells loop, the gear on three buses, the Launchkey's pages) with the screen as its face. The face is data in cell-universe's DeviceFace shape, so cell-universe draws the same pages. A key a page: *Play*, *Sound*, *Tone*, *Steps*, *Euclid*, *Cells*, *Mixer*, *L6max*, *FX*, *Keys* and *Routes*.
+Companion's engine (clock, eight tracks, keys, the Cells loop, the gear on its buses, the Launchkey's pages) with the screen as its face. The face is data in cell-universe's DeviceFace shape, so cell-universe draws the same pages. A key a page: *Play*, *Sound*, *Tone*, *Steps*, *Euclid*, *Cells*, *Mixer*, *L6max*, *FX*, *Keys* and *Routes*.
 
 Each control tells a tap from a hold and a drag. Knobs follow the finger, curves are played by their handles, and a touch helper shows the control large above the finger while it is held. Steps take their gate, tie and note from a drag.
 

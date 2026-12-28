@@ -30,7 +30,7 @@ public:
       if (tr.glideTime == 0) snprintf(out[3], 6, "OFF");
       return;
     }
-    bool ext = (tr.bus == routes::Ext);
+    bool ext = isExtRoute(tr.bus);
     snprintf(out[0], 6, "%d", tr.program);
     if (ext) snprintf(out[1], 6, "%d", tr.bank);
     else if (tr.midiCh == 10) snprintf(out[1], 6, "K%d", mc::gm::drumKitIndex(tr.program));
@@ -97,7 +97,7 @@ public:
 
   void applySoundEncoder(uint8_t enc, int val, bool isRel) {
     Track& tr = ctx.seq.track(ctx.activeTrack);
-    bool ext = (tr.bus == routes::Ext);
+    bool ext = isExtRoute(tr.bus);
     bool kit = !ext && tr.midiCh == 10;
     char vBuf[24];
     switch (enc) {

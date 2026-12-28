@@ -9,29 +9,34 @@
 namespace mc {
 namespace brain {
 
-// Companion's outputs, declared: three UART ports, the gear on them, and the routes a track, a Cells
+// The brain's outputs, declared: three UART ports, a fourth where the device has one (fifth), the gear on them, and the routes a track, a Cells
 // loop's bus or the keys play on. Nothing here sends; mc::voice::Voices does, as each port's gear spells it.
 
 // Ports, in the order they are added (and sent to): A the Unit MIDI's SAM2695 on the Grove port,
-// B the Zoom LiveTrak L6max (TRS), C external gear (TRS).
+// B the Zoom LiveTrak L6max (TRS), C external gear (TRS), D more external gear (TRS, fifth's alone).
 namespace ports {
-enum : uint8_t { A = 0, B = 1, C = 2 };
+enum : uint8_t { A = 0, B = 1, C = 2, D = 3 };
 }
 
-// Routes. Their numbers are kept in NVS (a track's bus) and sent in pushed Cells loops (bus 0..3).
+// Routes. Their numbers are kept in NVS (a track's bus) and sent in pushed Cells loops (bus 0..4).
+// COUNT is what every brain has; ExtD, last so that no number moved, only one with a port D.
 namespace routes {
-enum : uint8_t { Sam = 0, Mixer = 1, Ext = 2, SamAndExt = 3, COUNT = 4 };
+enum : uint8_t { Sam = 0, Mixer = 1, Ext = 2, SamAndExt = 3, COUNT = 4, ExtD = 4, COUNT_WITH_D = 5 };
 }
 
-inline constexpr mc::voice::Route ROUTES[routes::COUNT] = {
+inline constexpr mc::voice::Route ROUTES[routes::COUNT_WITH_D] = {
   {"SAM", "Bus A (SAM)",   1u << ports::A},
   {"L6M", "Bus B (L6max)", 1u << ports::B},
   {"EXT", "Bus C (Ext)",   1u << ports::C},
   {"A+C", "Bus A+C",       (1u << ports::A) | (1u << ports::C)},
+  {"D",   "Bus D (Ext)",   1u << ports::D},
 };
 
-inline const char* routeShortName(uint8_t r) { return ROUTES[r < routes::COUNT ? r : 0].shortName; }
-inline const char* routeName(uint8_t r) { return ROUTES[r < routes::COUNT ? r : 0].name; }
+inline const char* routeShortName(uint8_t r) { return ROUTES[r < routes::COUNT_WITH_D ? r : 0].shortName; }
+inline const char* routeName(uint8_t r) { return ROUTES[r < routes::COUNT_WITH_D ? r : 0].name; }
+
+// External gear, by its channel's own program and bank numbers and macros: on bus C or bus D.
+inline constexpr bool isExtRoute(uint8_t r) { return r == routes::Ext || r == routes::ExtD; }
 
 // What companion plays on, handed to the parts that need more than notes (the surface, the web page,
 // the screen): the voices, and the gear with settings of its own.

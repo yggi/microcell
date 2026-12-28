@@ -29,8 +29,8 @@ inline const uint32_t SOLO = th::category(120);                            // so
 inline const uint32_t GO = th::category(150);                              // play: green
 inline const uint32_t LOOP = th::category(270);                            // Cells, Euclid, the controller: violet
 inline const uint32_t TRANSPOSE = th::category(300);
-inline uint32_t route(uint8_t r) { return th::category(th::ROUTE_ANGLES[r & 3]); }
-inline uint32_t port(uint8_t p) { return th::category(th::PORT_ANGLES[p & 3]); }
+inline uint32_t route(uint8_t r) { return th::category(th::ROUTE_ANGLES[r < 5 ? r : 0]); }
+inline uint32_t port(uint8_t p) { return th::category(th::PORT_ANGLES[p < 5 ? p : 0]); }
 // the performance effects, round the ring in their pads' order
 inline uint32_t effect(int i) { return th::category(mc::color::angleOf(static_cast<float>(i), 8) + 270); }
 }  // namespace tones

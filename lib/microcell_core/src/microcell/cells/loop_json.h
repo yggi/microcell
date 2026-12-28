@@ -16,7 +16,7 @@ namespace mc::cells {
 struct FreeBinding {
   char    targetId[32] = "";   // Non-empty -> existing mc::ParamRegistry ID (e.g. "sam.rev_lvl")
   char    label[24]    = "";   // Label for dynamic MIDI-CC slot (cells.f0..cells.f7)
-  uint8_t bus          = 0;    // 0=A, 1=B, 2=C, 3=A+C
+  uint8_t bus          = 0;    // 0=A, 1=B, 2=C, 3=A+C, 4=D
   uint8_t ch           = 1;    // 1..16
   uint8_t cc           = 74;   // Target outbound MIDI CC
   uint8_t midiCc       = 0xFF; // Optional inbound MIDI CC learn/bind (0..127, 0xFF=unbound)
@@ -336,7 +336,7 @@ private:
           if (!c.readString(fb.label, sizeof(fb.label))) return false;
         } else if (std::strcmp(k, "bus") == 0) {
           if (!c.readInt(iv)) return false;
-          fb.bus = static_cast<uint8_t>(iv & 0x03);
+          fb.bus = loopBus(iv);
         } else if (std::strcmp(k, "ch") == 0) {
           if (!c.readInt(iv)) return false;
           fb.ch = static_cast<uint8_t>(iv < 1 ? 1 : (iv > 16 ? 16 : iv));
