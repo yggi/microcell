@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     mc::brain::Set s;
     s.name = "Night drive";
     s.saved = "2026-12-15T22:41:00";
-    s.firmware = "0.0.0-next.5";
+    s.firmware = "0.0.0-next.7";
     s.controls = {{"clock.bpm", 104}, {"clock.swing", 58}, {"keys.root", 45}, {"keys.scale", 2}, {"t1.program", 4},
                   {"t2.program", 33}, {"t3.program", 89}, {"t4.channel", 10}, {"t4.program", 16}, {"t5.route", 2}};
     for (int t = 0; t < 4; ++t)
@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
   if (own == "@settings") {
     fifth::SettingsView sv;
     sv.setBounds(below);
-    sv.show(true, {"fifth 0.0.0-next.5", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
+    sv.show(true, {"fifth 0.0.0-next.7", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
     sv.draw(M5.Display);
     return 0;
   }

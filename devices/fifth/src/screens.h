@@ -16,6 +16,9 @@ namespace ui {
 
 enum class Look : uint8_t { Plain, Main, Danger, Off };
 
+// Whether a finger at (x, y) means the key: on it, or in its half of the gap beside it.
+inline bool hit(const mc::ui::Rect& r, int x, int y) { return mc::ui::distance2(r, x, y) <= 5 * 5; }
+
 // A key: plain, the main one (cyan), one that cannot be undone (red), one that does nothing now.
 inline void key(lgfx::LovyanGFX& d, const mc::ui::Rect& r, const char* label, Look look = Look::Plain) {
   const uint16_t fill = look == Look::Main ? pal::CYAN : look == Look::Danger ? pal::RED : pal::DIM;
@@ -72,7 +75,7 @@ public:
 
   int tap(int x, int y) const {
     for (size_t i = 0; i < answers_.size(); ++i)
-      if (answer(i).contains(x, y)) return static_cast<int>(i);
+      if (hit(answer(i), x, y)) return static_cast<int>(i);
     return -1;
   }
 
@@ -88,7 +91,7 @@ private:
   }
   mc::ui::Rect answer(size_t i) const {
     const auto p = panel();
-    const int n = static_cast<int>(answers_.size()), gap = 14, w = (p.w - 64 - (n - 1) * gap) / (n ? n : 1), h = 70;
+    const int n = static_cast<int>(answers_.size()), gap = 14, w = (p.w - 64 - (n - 1) * gap) / (n ? n : 1), h = 76;
     return {p.x + 32 + static_cast<int>(i) * (w + gap), p.y + p.h - h - 28, w, h};
   }
 };
@@ -145,15 +148,15 @@ public:
   Ask tap(int x, int y) {
     for (int row = 0; row < ROWS; ++row)
       for (int k = 0; k < static_cast<int>(rowText(row).size()); ++k)
-        if (keyRect(row, k).contains(x, y)) {
+        if (hit(keyRect(row, k), x, y)) {
           type(shown(rowText(row)[k]));
           return Ask::None;
         }
-    if (special(0).contains(x, y)) shift_ = !shift_, dirty_ = true;
-    if (special(1).contains(x, y) && !text_.empty()) type(' ');
-    if (special(2).contains(x, y) && !text_.empty()) text_.pop_back(), dirty_ = true;
-    if (special(3).contains(x, y)) return Ask::Cancel;
-    if (special(4).contains(x, y) && !text_.empty()) {
+    if (hit(special(0), x, y)) shift_ = !shift_, dirty_ = true;
+    if (hit(special(1), x, y) && !text_.empty()) type(' ');
+    if (hit(special(2), x, y) && !text_.empty()) text_.pop_back(), dirty_ = true;
+    if (hit(special(3), x, y)) return Ask::Cancel;
+    if (hit(special(4), x, y) && !text_.empty()) {
       while (!text_.empty() && (text_.back() == ' ' || text_.back() == '.')) text_.pop_back();
       return text_.empty() ? Ask::None : Ask::Done;
     }
@@ -178,13 +181,13 @@ private:
     dirty_ = true;
   }
   mc::ui::Rect keyRect(int row, int k) const {
-    const int gap = 8, w = (bounds_.w - 48 - 9 * gap) / 10, h = 62, top = bounds_.y + 156;
+    const int gap = 8, w = (bounds_.w - 48 - 9 * gap) / 10, h = 68, top = bounds_.y + 156;
     const int indent = row == 3 ? (w + gap) / 2 : 0;
     return {bounds_.x + 24 + indent + k * (w + gap), top + row * (h + gap), w, h};
   }
   // Shift, Space, Delete along the last row's right and a row of their own: Cancel, Done
   mc::ui::Rect special(int i) const {
-    const int gap = 8, w = (bounds_.w - 48 - 9 * gap) / 10, h = 62, top = bounds_.y + 156 + 4 * (h + gap);
+    const int gap = 8, w = (bounds_.w - 48 - 9 * gap) / 10, h = 68, top = bounds_.y + 156 + 4 * (h + gap);
     switch (i) {
       case 0: return {bounds_.x + 24, top, 2 * w + gap, h};
       case 1: return {bounds_.x + 24 + 2 * (w + gap), top, 5 * w + 4 * gap, h};

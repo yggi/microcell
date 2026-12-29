@@ -61,8 +61,8 @@ inline constexpr const char FACE_JSON[] = R"face({
  ],
  "chosen": "play",
  "columns": [
-  3,
-  2
+  4,
+  3
  ],
  "areas": [
   "screen transport",
@@ -188,7 +188,7 @@ inline constexpr const char FACE_JSON[] = R"face({
         }
        ],
        "size": 2,
-       "view": "spinner"
+       "view": "slider"
       },
       {
        "type": "knob",
@@ -205,7 +205,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "size": 2
+       "size": 2,
+       "view": "slider"
       },
       {
        "type": "button",
@@ -682,7 +683,7 @@ inline constexpr const char FACE_JSON[] = R"face({
        "id": "steps",
        "label": "Steps",
        "size": 8,
-       "rows": 3
+       "rows": 2
       },
       {
        "type": "drums",
@@ -886,7 +887,8 @@ inline constexpr const char FACE_JSON[] = R"face({
        "id": "euclid",
        "label": "Lanes",
        "size": 8,
-       "rows": 3
+       "rows": 3,
+       "hold": "mute"
       },
       {
        "type": "encoder",

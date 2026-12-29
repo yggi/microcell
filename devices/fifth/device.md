@@ -43,11 +43,13 @@ screenshots:
   - src: screenshots/steps.png
     caption: Steps. A step's gate, tie and note from a drag.
   - src: screenshots/euclid.png
-    caption: Euclid. Eight lanes of pulses spread over their steps.
+    caption: Euclid. Sixteen drum lanes of pulses, the chosen one's steps under them.
   - src: screenshots/sound.png
     caption: Sound. A track's program, by bank and family.
   - src: screenshots/mixer.png
     caption: Mixer. Eight tracks' levels, pans, mutes and solos.
+  - src: screenshots/magnify.png
+    caption: Magnify. The tempo's slider, large while a finger is on it.
   - src: screenshots/fx.png
     caption: FX. The voice's reverb and chorus, and the effects a touch plays.
   - src: screenshots/cells.png

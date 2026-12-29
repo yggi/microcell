@@ -65,9 +65,9 @@ public:
   const mc::ui::Rect& area() const { return bounds; }
 
   Ask tap(int x, int y) {
-    if (followKey().contains(x, y)) return Ask::Follow;
-    if (testKey().contains(x, y)) return Ask::HardwareTest;
-    if (backKey().contains(x, y)) return Ask::Back;
+    if (ui::hit(followKey(), x, y)) return Ask::Follow;
+    if (ui::hit(testKey(), x, y)) return Ask::HardwareTest;
+    if (ui::hit(backKey(), x, y)) return Ask::Back;
     return Ask::None;
   }
 
@@ -77,8 +77,8 @@ private:
   std::vector<std::string> lines;
 
   mc::ui::Rect followKey() const { return {bounds.x + 24, bounds.y + 84, bounds.w - 48, 100}; }
-  mc::ui::Rect testKey() const { return {bounds.x + 24, bounds.y + 204, 300, 70}; }
-  mc::ui::Rect backKey() const { return {bounds.x + bounds.w - 24 - 240, bounds.y + bounds.h - 16 - 64, 240, 64}; }
+  mc::ui::Rect testKey() const { return {bounds.x + 24, bounds.y + 204, 300, 76}; }
+  mc::ui::Rect backKey() const { return {bounds.x + bounds.w - 24 - 240, bounds.y + bounds.h - 16 - 72, 240, 72}; }
 };
 
 }  // namespace fifth

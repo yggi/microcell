@@ -111,19 +111,19 @@ public:
   const mc::ui::Rect& area() const { return bounds; }
 
   Ask tap(int x, int y) {
-    if (button(2).contains(x, y)) return Ask::Back;
-    if (button(0).contains(x, y)) return chosen >= 0 && shownOk ? Ask::Load : Ask::None;
-    if (button(1).contains(x, y)) return ready ? Ask::SaveNew : Ask::None;
+    if (ui::hit(button(2), x, y)) return Ask::Back;
+    if (ui::hit(button(0), x, y)) return chosen >= 0 && shownOk ? Ask::Load : Ask::None;
+    if (ui::hit(button(1), x, y)) return ready ? Ask::SaveNew : Ask::None;
     for (size_t row = 0; row < PER_PAGE; ++row) {
       const size_t i = page * PER_PAGE + row;
       if (i >= names.size()) break;
-      if (cell(row).contains(x, y)) {
+      if (ui::hit(cell(row), x, y)) {
         chosen = static_cast<int>(i);
         dirty = true;
         return Ask::Choose;
       }
     }
-    if (names.size() > PER_PAGE && pageKey().contains(x, y)) {
+    if (names.size() > PER_PAGE && ui::hit(pageKey(), x, y)) {
       page = (page + 1) * PER_PAGE < names.size() ? page + 1 : 0;
       dirty = true;
     }
@@ -131,7 +131,7 @@ public:
   }
 
 private:
-  static constexpr size_t PER_PAGE = 8;
+  static constexpr size_t PER_PAGE = 6;
   static constexpr int LIST_W = 420, TOP = 84;
   mc::ui::Rect bounds{0, 0, W, H};
   std::vector<std::string> names;
@@ -179,18 +179,18 @@ private:
     }
   }
   mc::ui::Rect cell(size_t row) const {
-    const int gap = 10, h = (bounds.h - TOP - 16 - 70 - static_cast<int>(PER_PAGE) * gap) / static_cast<int>(PER_PAGE);
+    const int gap = 10, h = (bounds.h - TOP - 16 - 78 - static_cast<int>(PER_PAGE) * gap) / static_cast<int>(PER_PAGE);
     return {bounds.x + 24, bounds.y + TOP + static_cast<int>(row) * (h + gap), LIST_W, h};
   }
-  mc::ui::Rect pageKey() const { return {bounds.x + 24, bounds.y + bounds.h - 16 - 64, LIST_W, 64}; }
+  mc::ui::Rect pageKey() const { return {bounds.x + 24, bounds.y + bounds.h - 16 - 72, LIST_W, 72}; }
   mc::ui::Rect detailsArea() const {
     const int x = bounds.x + 24 + LIST_W + 24;
-    return {x, bounds.y + TOP, bounds.x + bounds.w - 24 - x, bounds.h - TOP - 16 - 64 - 14};
+    return {x, bounds.y + TOP, bounds.x + bounds.w - 24 - x, bounds.h - TOP - 16 - 72 - 14};
   }
   mc::ui::Rect button(uint8_t b) const {
     const auto p = detailsArea();
     const int gap = 12, w = (p.w - 2 * gap) / 3;
-    return {p.x + b * (w + gap), bounds.y + bounds.h - 16 - 64, w, 64};
+    return {p.x + b * (w + gap), bounds.y + bounds.h - 16 - 72, w, 72};
   }
 };
 

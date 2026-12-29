@@ -190,7 +190,7 @@ public:
   // A tap: what it asks (Choose: a set was chosen, its details are wanted).
   Ask tap(int x, int y) {
     for (uint8_t b = 0; b < BUTTONS; ++b)
-      if (button(b).contains(x, y)) {
+      if (ui::hit(button(b), x, y)) {
         if (b == 3) return Ask::Back;
         if (!ready) return Ask::None;
         if (b == 2) return Ask::SaveNew;
@@ -200,13 +200,13 @@ public:
     for (size_t row = 0; row < PER_PAGE; ++row) {
       const int i = static_cast<int>(page * PER_PAGE + row) - 1;
       if (i >= static_cast<int>(sets.size())) break;
-      if (cell(row).contains(x, y)) {
+      if (ui::hit(cell(row), x, y)) {
         chosen = i;
         dirty = true;
         return Ask::Choose;
       }
     }
-    if (sets.size() + 1 > PER_PAGE && pageKey().contains(x, y)) {
+    if (sets.size() + 1 > PER_PAGE && ui::hit(pageKey(), x, y)) {
       page = (page + 1) * PER_PAGE < sets.size() + 1 ? page + 1 : 0;
       dirty = true;
     }
@@ -215,7 +215,7 @@ public:
 
 private:
   static constexpr uint8_t BUTTONS = 4;
-  static constexpr size_t PER_PAGE = 7;
+  static constexpr size_t PER_PAGE = 6;
 
   mc::ui::Rect bounds{0, 0, W, H};
   std::vector<std::string> sets, info;
@@ -226,18 +226,18 @@ private:
 
   static constexpr int LIST_W = 470, TOP = 84;
   mc::ui::Rect cell(size_t row) const {
-    const int gap = 10, h = (bounds.h - TOP - 16 - 70 - 7 * gap) / static_cast<int>(PER_PAGE);
+    const int gap = 10, h = (bounds.h - TOP - 16 - 78 - 7 * gap) / static_cast<int>(PER_PAGE);
     return {bounds.x + 24, bounds.y + TOP + static_cast<int>(row) * (h + gap), LIST_W, h};
   }
-  mc::ui::Rect pageKey() const { return {bounds.x + 24, bounds.y + bounds.h - 16 - 64, LIST_W, 64}; }
+  mc::ui::Rect pageKey() const { return {bounds.x + 24, bounds.y + bounds.h - 16 - 72, LIST_W, 72}; }
   mc::ui::Rect detailsArea() const {
     const int x = bounds.x + 24 + LIST_W + 24;
-    return {x, bounds.y + TOP, bounds.x + bounds.w - 24 - x, bounds.h - TOP - 16 - 64 - 14};
+    return {x, bounds.y + TOP, bounds.x + bounds.w - 24 - x, bounds.h - TOP - 16 - 72 - 14};
   }
   mc::ui::Rect button(uint8_t b) const {
     const auto p = detailsArea();
     const int gap = 12, w = (p.w - 3 * gap) / 4;
-    return {p.x + b * (w + gap), bounds.y + bounds.h - 16 - 64, w, 64};
+    return {p.x + b * (w + gap), bounds.y + bounds.h - 16 - 72, w, 72};
   }
 };
 

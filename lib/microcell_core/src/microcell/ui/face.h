@@ -52,12 +52,13 @@ struct Node {
   std::string bank;             // an encoder's bank, by the device's name for it
   uint8_t enc = 0;              // an encoder's number in its bank, from 0
   // How a device draws and plays it, each a device's own, ignored where unknown (cell-universe
-  // draws the webmidi type): `view` a way to draw it ("spinner" or "segments" for a knob; the
+  // draws the webmidi type): `view` a way to draw it ("spinner", "slider" or "segments" for a knob; the
   // shape of a curve: "lowpass", "envelope", "vibrato"), `hold` what holding it does ("reset" its
   // value, "none", "confirm": an action that fires only when held, "mute" a track), `tint` its
   // colour (0xRRGGBB, 0 the page's: "#rrggbb" or a hue's name, hues.h), `format` how its value
-  // reads ("note": a MIDI note's name).
-  std::string view, hold, format;
+  // reads ("note": a MIDI note's name), `magnify` how it is drawn large while a finger works on it
+  // (magnify.h: "ring", "track", "words", "none").
+  std::string view, hold, format, magnify;
   uint32_t tint = 0;
 };
 
@@ -176,6 +177,7 @@ inline void readChildren(const json::Value& kids, Panel& out) {
     n.view = k["view"].str();
     n.hold = k["hold"].str();
     n.format = k["format"].str();
+    n.magnify = k["magnify"].str();
     n.tint = colour(k["tint"], 0);
     for (const auto& b : k["bind"].items) {
       if (b["kind"].str() != "nrpn") continue;
