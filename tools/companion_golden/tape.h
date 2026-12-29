@@ -21,6 +21,8 @@ public:
   void note(const std::string& s) { lines.push_back("# " + s); }
   void print() const { for (auto& l : lines) std::puts(l.c_str()); }
   size_t size() const { return lines.size(); }
+  const std::string& at(size_t i) const { return lines[i]; }
+  const std::string& last() const { return lines.back(); }
 private:
   std::vector<std::string> lines;
 };

@@ -1,6 +1,6 @@
 #pragma once
 // fifth's controls: the brain's (microcell/brain/controls.h, where the NRPN blocks are named). Its own
-// (the screen, the host, the card) come with its pages, in blocks no brain control uses. The
+// (bus D among a track's routes; the screen, the host, the card) come with its pages, in blocks no brain control uses. The
 // manifest and what cell-universe's driver reads come from this table. Pure.
 #include <microcell/brain/controls.h>
 
@@ -14,7 +14,7 @@ namespace fifth {
 
 using namespace mc::brain;
 
-static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS};
+static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABCD)};
 
 static constexpr uint16_t CONTROL_COUNT = sizeof(CONTROLS) / sizeof(CONTROLS[0]);
 

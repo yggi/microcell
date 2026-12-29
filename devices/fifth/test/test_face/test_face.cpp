@@ -121,8 +121,8 @@ void test_every_view_hold_and_role_is_known() {
       }
     }
   TEST_ASSERT_EQUAL_INT(3, curves);       // the filter, the envelope, the vibrato
-  TEST_ASSERT_TRUE(spinners >= 27);       // tempo, length, the routes' 24, the keys' 3
-  TEST_ASSERT_EQUAL_INT(9, segmented);    // the routes' 8, when the keys take effect
+  TEST_ASSERT_TRUE(spinners >= 35);       // tempo, length, the routes' 32, the keys' 3
+  TEST_ASSERT_EQUAL_INT(1, segmented);    // when the keys take effect
 }
 
 // face_json.h is layouts/face.json as tools/fifth_face/embed.py wrote it: one forgotten run is a stale face.

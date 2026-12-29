@@ -14,8 +14,8 @@ namespace {
 struct Rig {
   mc::Storage storage{"fifth.brain"};
   mc::UsbMidiHost usbMidi;
-  golden::TapePort busA{"A"}, busB{"B"}, busC{"C"};
-  mc::brain::Brain brain{storage, busA, busB, busC, usbMidi, fifth::FIFTH};
+  golden::TapePort busA{"A"}, busB{"B"}, busC{"C"}, busD{"D"};
+  mc::brain::Brain brain{storage, busA, busB, busC, usbMidi, fifth::FIFTH, &busD};
   Rig() {
     brain.wire();
     brain.start();
@@ -38,6 +38,24 @@ int main() {
   static Rig r;
   auto& s = r.brain.surface;
   auto& seq = r.brain.sequencer;
+
+  // bus D, fifth's fourth port: offered as a route, played alone, the clock on it
+  {
+    const auto& b = r.brain;
+    const int route = b.controlTable.indexOf("t8.route");
+    check(b.controlTable.at(static_cast<uint16_t>(route)).hi == mc::brain::routes::ExtD, "bus D is among the routes");
+    r.brain.host.set(static_cast<uint16_t>(route), mc::brain::routes::ExtD);
+    check(seq.track(7).bus == mc::brain::routes::ExtD, "a track on bus D");
+    const size_t at = golden::tape().size();
+    r.brain.voices.noteOn(seq.track(7).bus, 5, 60, 100);
+    check(golden::tape().size() == at + 1 && golden::tape().last().find(" D.0 94 3C 64") != std::string::npos, "a note on bus D, and nowhere else");
+    r.brain.voices.noteOff(seq.track(7).bus, 5, 60);
+    const size_t clk = golden::tape().size();
+    r.brain.midiClockOut.onClockTick(0);
+    int ticks = 0;
+    for (size_t i = clk; i < golden::tape().size(); ++i) ticks += golden::tape().at(i).find(" D.0 F8") != std::string::npos;
+    check(ticks == 1, "the clock on bus D");
+  }
 
   // a melodic track: a tap switches a step, a lock turns it on with the track's note
   s.selectTrack(0);

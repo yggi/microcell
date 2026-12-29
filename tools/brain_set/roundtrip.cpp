@@ -13,8 +13,8 @@ namespace {
 struct Rig {
   mc::Storage storage{"fifth.brain"};
   mc::UsbMidiHost usbMidi;
-  golden::TapePort busA{"A"}, busB{"B"}, busC{"C"};
-  mc::brain::Brain brain{storage, busA, busB, busC, usbMidi, fifth::FIFTH};
+  golden::TapePort busA{"A"}, busB{"B"}, busC{"C"}, busD{"D"};
+  mc::brain::Brain brain{storage, busA, busB, busC, usbMidi, fifth::FIFTH, &busD};
   Rig() {
     brain.wire();
     brain.start();
@@ -37,6 +37,7 @@ int main() {
   a.set("t2.length", 12);
   a.set("t3.volume", 80);
   a.set("t5.route", 2);
+  a.set("t8.route", 4);  // bus D
   a.set("sam.reverb_type", 6);
   a.set("l6.ch4.level", 33);
   a.set("t1.glide", 30);

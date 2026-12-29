@@ -54,8 +54,8 @@ public:
     char title[24], vBuf[24];
     snprintf(title, sizeof(title), "T%d Config", tIdx + 1);
     switch (enc) {
-      case 0: { // Target bus A/B/C/A+C
-        uint8_t nb = static_cast<uint8_t>(ctx.turnIdx(static_cast<int>(tr.bus), val, isRel, 0, 3));
+      case 0: { // Target bus A/B/C/A+C, and D where the device has it
+        uint8_t nb = static_cast<uint8_t>(ctx.turnIdx(static_cast<int>(tr.bus), val, isRel, 0, ctx.voices.routeTotal() - 1));
         if (nb != tr.bus) {
           ctx.seq.withLock([&]() { ctx.seq.flushTrackNotes(tIdx); tr.bus = nb; });
           ctx.seq.saveTrackConfigs();

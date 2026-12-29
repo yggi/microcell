@@ -32,11 +32,13 @@ static constexpr uint8_t IOE1_HP_DETECT = 7;  // headphone plugged
 //          cable lands RX on G54 and TX on G53. The check can swap them.
 //   Bus B: M5-Bus Port C TX (G6), a TRS out (L6max on companion).
 //   Bus C: M5-Bus Port B out (G52), a TRS out (external gear).
+//   Bus D: M5-Bus Port B in (G17, free here), a TRS out (more external gear).
 //   In:    M5-Bus Port C RX (G7), a DIN or TRS MIDI in through an opto.
 static constexpr int BUS_A_RX = 54;
 static constexpr int BUS_A_TX = 53;
 static constexpr int BUS_B_TX = 6;
 static constexpr int BUS_C_TX = 52;
+static constexpr int BUS_D_TX = 17;
 static constexpr int MIDI_IN_RX = 7;
 
 // A clock pulse out for a scope or analogue gear: M5-Bus pin 2.

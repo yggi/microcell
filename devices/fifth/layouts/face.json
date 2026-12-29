@@ -2477,7 +2477,7 @@
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2494,7 +2494,7 @@
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2511,7 +2511,7 @@
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2528,7 +2528,7 @@
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2545,7 +2545,7 @@
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2562,7 +2562,7 @@
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2579,7 +2579,7 @@
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",
@@ -2596,7 +2596,7 @@
          "channel": 1
         }
        ],
-       "view": "segments"
+       "view": "spinner"
       },
       {
        "type": "knob",

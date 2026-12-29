@@ -2,6 +2,7 @@
 // fifth as the brain: mc::brain::Brain (companion's engine, microcell/brain/) on the Tab5's ports.
 //   Bus A: Port A, the Unit MIDI (SAM2695, DIN out), the way round the hardware test found it.
 //   Bus B: M5-Bus G6, a TRS out (the L6max on companion). Bus C: M5-Bus G52, a TRS out.
+//   Bus D: M5-Bus G17, a TRS out, fifth's own.
 //   USB-A: the Launchkey, through TinyUSB's host (tiny_midi_link.h).
 //   USB-C: cable 0 "fifth" gets the clock; cable 1 "fifth Config" is the configuration port.
 // The brain runs in its own task on core 0, every millisecond; the screen runs in loop() on core 1
@@ -61,6 +62,7 @@ struct State {
   mc::UartMidiPort busA;
   mc::UartMidiPort busB{mc::UartMidiConfig{&uartB, board::BUS_B_TX, -1, 256, 31250, "BusB"}};
   mc::UartMidiPort busC{mc::UartMidiConfig{&uartC, board::BUS_C_TX, -1, 256, 31250, "BusC"}};
+  mc::UartMidiPort busD{mc::UartMidiConfig{&uartD, board::BUS_D_TX, -1, 256, 31250, "BusD"}};
   mc::UsbDeviceCable usbMusic{usbMidi, 0};
   mc::UsbDeviceCable usbConfig{usbMidi, CONFIG_CABLE};
   mc::brain::Brain brain;
@@ -68,7 +70,7 @@ struct State {
   explicit State(bool portASwapped)
       : busA(mc::UartMidiConfig{&uartA, portASwapped ? board::BUS_A_RX : board::BUS_A_TX,
                                 portASwapped ? board::BUS_A_TX : board::BUS_A_RX, 512, 31250, "BusA"}),
-        brain(storage, busA, busB, busC, link, FIFTH) {}
+        brain(storage, busA, busB, busC, link, FIFTH, &busD) {}
 
   Snapshot snaps[2];
   std::atomic<uint8_t> front{0};
@@ -398,7 +400,8 @@ inline void publish() {
   f.bpm = b.sequencer.bpm();
   f.beat = f.playing && (b.sequencer.tickCount() % 24u) < 6u;
   f.ports = (b.surface.surfaceActive(now) ? 1u : 0u) | (b.voices.portActive(mc::brain::ports::A, now) ? 2u : 0u) |
-            (b.voices.portActive(mc::brain::ports::B, now) ? 4u : 0u) | (b.voices.portActive(mc::brain::ports::C, now) ? 8u : 0u);
+            (b.voices.portActive(mc::brain::ports::B, now) ? 4u : 0u) | (b.voices.portActive(mc::brain::ports::C, now) ? 8u : 0u) |
+            (b.voices.portActive(mc::brain::ports::D, now) ? 16u : 0u);
   f.fxOn = b.surface.fxOnMask();
   f.fxTargets = b.surface.fxTargetMask();
   f.cellsLoaded = b.surface.cellsLoaded();
@@ -1018,6 +1021,7 @@ inline void setup() {
   st->busA.begin();
   st->busB.begin();
   st->busC.begin();
+  st->busD.begin();
   M5.Power.setExtOutput(true, m5::ext_port_mask_t::ext_USB);  // 5 V on the USB-A socket
   b.start();
   b.midiClockOut.addOutput(st->usbMusic);

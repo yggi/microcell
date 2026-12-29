@@ -117,12 +117,23 @@ int main(int argc, char** argv) {
     fg.up();
     check(s.values[prog1] >= 2 && s.values[prog1] <= 4, "spinner: dragging the value steps it");
   }
-  {  // segments: the one touched
+  {  // a route: + goes past A+C to bus D, and no further
     const auto r = where(f, "routes", "t3_route");
+    auto fg = fresh();
+    fg.down(r.x + r.w - 10, r.y + r.h / 2);
+    fg.hold(2000);
+    fg.up();
+    check(s.values[route3] == 4, "route: the last one is bus D");
+  }
+  v.choose("keys");
+  v.draw(s);
+  {  // segments: the one touched
+    const int quantize = table.indexOfNrpn(0x013);
+    const auto r = where(f, "keys", "keys_quantize");
     auto fg = fresh();
     fg.down(r.x + r.w - 12, r.y + r.h - 12);
     fg.up();
-    check(s.values[route3] == 3, "segments: the last one touched is chosen");
+    check(s.values[quantize] == 2, "segments: the last one touched is chosen");
   }
   v.choose("sound");
   v.draw(s);

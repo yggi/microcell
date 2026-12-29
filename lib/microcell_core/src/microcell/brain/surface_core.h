@@ -180,7 +180,7 @@ public:
     const ux::BankDef& d = def();
     for (int i = 0; i < 8; ++i) out[i] = d.knobs[i];
     const Track& tr = seq.track(activeTrack);
-    bool ext = (tr.bus == routes::Ext);
+    bool ext = isExtRoute(tr.bus);
     if (d.bank == Bank::Sound) {
       out[1] = ext ? "Bank" : (tr.midiCh == 10 ? "Kit" : "Fam");
       if (ext) { out[4] = "Mac1"; out[5] = "Mac2"; }
@@ -237,7 +237,7 @@ public:
 
   ux::Rgb trackColor(uint8_t t) const {
     const Track& tr = seq.track(t);
-    return ux::instrumentColor(tr.midiCh == 10, tr.bus == routes::Ext, tr.program);
+    return ux::instrumentColor(tr.midiCh == 10, isExtRoute(tr.bus), tr.program);
   }
 
   uint8_t trackActivity(uint8_t t, uint32_t nowMs) const {

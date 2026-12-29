@@ -24,6 +24,7 @@ inline bool usbDeviceStarted = false;
 inline HardwareSerial uartA(1);  // Bus A: Port A, Unit MIDI (in and out)
 inline HardwareSerial uartB(2);  // Bus B out on G6, the M5-Bus MIDI in on G7
 inline HardwareSerial uartC(3);  // Bus C out on G52
+inline HardwareSerial uartD(4);  // Bus D out on G17 (the P4's last full UART)
 
 inline TinyHostProbe tinyHost;  // the USB-A host on TinyUSB
 

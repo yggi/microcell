@@ -15,7 +15,9 @@ using mc::CtlType;
 using mc::CTL_NO_CC;
 using mc::CTL_PERSIST;
 
-inline constexpr const char* ROUTE_NAMES[] = {"SAM", "L6M", "EXT", "A+C"};
+inline constexpr const char* ROUTE_NAMES[] = {"SAM", "L6M", "EXT", "A+C", "D"};
+// How many of them a device offers: without a port D, or with one.
+static constexpr uint8_t ROUTES_ABC = 4, ROUTES_ABCD = 5;
 inline constexpr const char* SCALES[] = {"Chromatic", "Major", "Minor", "Dorian", "Mixolydian", "Pentatonic"};
 inline constexpr const char* QUANTIZE[] = {"Immediately", "On the beat", "On the bar"};
 inline constexpr const char* RATES[] = {"1/4", "1/8", "1/16", "1/32", "1/8T", "1/16T"};
@@ -39,8 +41,8 @@ enum StripParam : uint8_t { SP_LEVEL, SP_PAN, SP_MUTE, SP_SOLO, SP_COUNT };
 static constexpr uint16_t STRIP_NRPN_BASE = 0x300;
 static constexpr uint16_t STRIP_NRPN_STRIDE = 0x08;
 
-#define MC_BRAIN_TRACK(N, GROUP)                                                                                           \
-  {"t" #N ".route", "Route", GROUP, 0, CtlType::Enum, 0, 3, 0, 0x100 + 0x20 * (N - 1) + TP_ROUTE, CTL_NO_CC, CTL_PERSIST, ROUTE_NAMES, 4, ""}, \
+#define MC_BRAIN_TRACK(N, GROUP, ROUTES)                                                                                      \
+  {"t" #N ".route", "Route", GROUP, 0, CtlType::Enum, 0, (ROUTES) - 1, 0, 0x100 + 0x20 * (N - 1) + TP_ROUTE, CTL_NO_CC, CTL_PERSIST, ROUTE_NAMES, ROUTES, ""}, \
   {"t" #N ".channel", "Channel", GROUP, 0, CtlType::Int, 1, 16, 1, 0x100 + 0x20 * (N - 1) + TP_CHANNEL, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""}, \
   {"t" #N ".program", "Program", GROUP, 0, CtlType::Int, 0, 127, 0, 0x100 + 0x20 * (N - 1) + TP_PROGRAM, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""}, \
   {"t" #N ".bank", "Bank", GROUP, 0, CtlType::Int, 0, 127, 0, 0x100 + 0x20 * (N - 1) + TP_BANK, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""}, \
@@ -88,7 +90,9 @@ enum DeviceNrpn : uint16_t {
 };
 
 // Every row of the brain's controls, for a device's table: `static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS};`
-#define MC_BRAIN_CONTROL_ROWS \
+// (a device with a port D: MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABCD)).
+#define MC_BRAIN_CONTROL_ROWS MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABC)
+#define MC_BRAIN_CONTROL_ROWS_FOR(ROUTES) \
   {"clock.bpm", "Tempo", "Clock", 0, CtlType::Int, 40, 240, 120, N_BPM, CTL_NO_CC, 0, nullptr, 0, "bpm"}, \
   {"clock.play", "Play", "Clock", 0, CtlType::Bool, 0, 1, 0, N_PLAY, CTL_NO_CC, 0, nullptr, 0, ""}, \
   {"clock.swing", "Swing", "Clock", 0, CtlType::Int, 50, 75, 50, N_SWING, CTL_NO_CC, 0, nullptr, 0, "%"}, \
@@ -109,9 +113,9 @@ enum DeviceNrpn : uint16_t {
   {"circuit.master_filter", "Circuit master filter", "Circuit Tracks", 0, CtlType::Int, 0, 127, 64, N_CIRCUIT_FILTER, CTL_NO_CC, 0, nullptr, 0, ""}, \
   {"cells.mute", "Cells loop mute", "Cells", 0, CtlType::Bool, 0, 1, 0, N_CELLS_MUTE, CTL_NO_CC, 0, nullptr, 0, ""}, \
   {"cells.transpose", "Cells loop follows transpose", "Cells", 0, CtlType::Bool, 0, 1, 1, N_CELLS_TRANSPOSE, CTL_NO_CC, 0, nullptr, 0, ""}, \
-  MC_BRAIN_TRACK(1, "Track 1"), MC_BRAIN_TRACK(2, "Track 2"), MC_BRAIN_TRACK(3, "Track 3"), \
-  MC_BRAIN_TRACK(4, "Track 4"), MC_BRAIN_TRACK(5, "Track 5"), MC_BRAIN_TRACK(6, "Track 6"), \
-  MC_BRAIN_TRACK(7, "Track 7"), MC_BRAIN_TRACK(8, "Track 8"), \
+  MC_BRAIN_TRACK(1, "Track 1", ROUTES), MC_BRAIN_TRACK(2, "Track 2", ROUTES), MC_BRAIN_TRACK(3, "Track 3", ROUTES), \
+  MC_BRAIN_TRACK(4, "Track 4", ROUTES), MC_BRAIN_TRACK(5, "Track 5", ROUTES), MC_BRAIN_TRACK(6, "Track 6", ROUTES), \
+  MC_BRAIN_TRACK(7, "Track 7", ROUTES), MC_BRAIN_TRACK(8, "Track 8", ROUTES), \
   {"l6.channel", "L6max MIDI channel", "L6max", 0, CtlType::Int, 1, 16, 1, N_L6_CHANNEL, CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""}, \
   MC_BRAIN_STRIP(1), MC_BRAIN_STRIP(2), MC_BRAIN_STRIP(3), MC_BRAIN_STRIP(4), \
   MC_BRAIN_STRIP(5), MC_BRAIN_STRIP(6), MC_BRAIN_STRIP(7), MC_BRAIN_STRIP(8)
