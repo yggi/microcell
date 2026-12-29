@@ -129,6 +129,9 @@ inline void buildBeside() {
   at.beside.store(got, std::memory_order_release);
 }
 
+// The piece another took the place of, given back
+inline void clear() { places[next].p->clear(); }
+
 // One piece of work, the most urgent first: a part about to run out of notes, then new keys, then the notes to come
 inline bool plan() {
   using mc::cells::live::WINDOW;
@@ -257,6 +260,11 @@ inline bool exchange(int part, uint16_t want, Find&& find) {
 template <typename Wanted, typename Find>
 inline void service(Wanted&& wanted, Find&& find) {
   if (!task || loader::busy()) return;
+  for (Place& at : places) {
+    if (at.state.load(std::memory_order_acquire) != State::Ready || at.beside.load(std::memory_order_acquire) != Beside::None || !at.p->spent()) continue;
+    detail::next = static_cast<int>(&at - places);
+    if (loader::lend(detail::clear)) return;
+  }
   for (int part = 0; part < PARTS; ++part) {
     Place& at = places[part];
     uint16_t want = wanted(part);

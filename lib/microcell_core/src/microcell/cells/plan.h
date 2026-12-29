@@ -775,14 +775,16 @@ class Planner {
   // What is read from the keys held: a cell looked up, or a line, clock or tap kept, notes it in `touched_`, and what
   // is worked out meanwhile is kept as theirs (`keyed_`), for `rekey` to forget.
   void touch(const Cell& c) const {
+    if (touched_) return;
     if (&c == keyCells_[0] || &c == keyCells_[1] || (!keyed_.empty() && keyed_.count(&c))) touched_ = true;
   }
   struct Reading {
     const Planner& p;
     const Cell& c;
     const bool before = p.touched_;
-    Reading(const Planner& planner, const Cell& cell) : p(planner), c(cell) { p.touched_ = false, p.touch(c); }
+    Reading(const Planner& planner, const Cell& cell) : p(planner), c(cell) { p.touched_ = false, p.touch(c), p.reads_++; }
     ~Reading() {
+      p.reads_--;
       if (p.touched_) p.keyed_.insert(&c);
       p.touched_ = p.touched_ || before;
     }
@@ -2301,7 +2303,7 @@ class Planner {
       // (a drawn line restarted would count its laps from the restart: not read yet)
       good = good && !((got.drawn || got.lapped) && c.hasStep && c.step.restart) && restarted(c, got);
       if (good && beatTapped(c)) good = !got.drawn && !got.lapped && onBeats(got);
-      it = lines_.emplace(&c, std::make_pair(good, got)).first;
+      it = lines_.emplace(&c, std::make_pair(good, std::move(got))).first;
     }
     return it->second;
   }
@@ -2706,9 +2708,9 @@ class Planner {
     return false;
   }
 
-  // The steps of a line sounding at time t (a chord's several; none in a rest or while its clock stands).
-  bool stepsAt(const Cell& c, double t, std::vector<Step>* out) const {
-    out->clear();
+  // The step of a line sounding at time t: a chord's first, null in a rest or while its clock stands.
+  bool stepsAt(const Cell& c, double t, const Step** out) const {
+    *out = nullptr;
     // (on a bent meter, the step its bend plays then: bentStepAt)
     const SwungTap* bent = swungTap(c);
     // (on a swung meter whose swing moves its steps: each step where the swing plays it, read on the plain clock,
@@ -2739,7 +2741,7 @@ class Planner {
         a = swungStep(*swung, written, grid) - static_cast<double>(lap) * l.length;
         z = swungStep(*swung, written + x.len, grid) - static_cast<double>(lap) * l.length;
       }
-      if (a <= here + TIME_SLACK && here < z - TIME_SLACK) out->push_back(x);
+      if (a <= here + TIME_SLACK && here < z - TIME_SLACK) return *out = &x, true;
     }
     return true;
   }
@@ -2907,8 +2909,8 @@ class Planner {
   }
   // Does a braid of stacks rest at `at` (helix.ts restsAt)?
   bool restsNow(const Cell& t, double at) const {
-    std::vector<Step> st;
-    return stepsAt(t, at, &st) && st.empty();
+    const Step* st;
+    return stepsAt(t, at, &st) && !st;
   }
 
   // Which entry of the chord in force a figure's step reads (series.ts figureIndex, decision 120): the steps counted since
@@ -3118,14 +3120,24 @@ class Planner {
   }
 
   // A line's value at time t: the step sounding then (0 in a rest; a value sum's, read then).
+  // (what a note reads, every other note of its chord reads there too: kept while the notes of a window are laid, but not
+  // while a line is being read, which is to see each cell it reads: Reading)
   bool valueAt(const Cell& c, double t, double* v, int depth = 0) const {
-    std::vector<Step> st;
+    if (!laying_ || reads_) return valueRead(c, t, v, depth);
+    for (const KeptValue& k : values_)
+      if (k.cell == &c && k.t == t) return *v = k.v, true;
+    if (!valueRead(c, t, v, depth)) return false;
+    values_[valueNext_++ % KEPT] = {&c, t, *v};
+    return true;
+  }
+  bool valueRead(const Cell& c, double t, double* v, int depth) const {
+    const Step* st;
     if (!stepsAt(c, t, &st)) return false;
-    if (!st.empty() && st[0].sum) return exprAt(*st[0].sum, t, v, depth + 1);
-    *v = st.empty() ? 0 : st[0].value + st[0].alter;
+    if (st && st->sum) return exprAt(*st->sum, t, v, depth + 1);
+    *v = !st ? 0 : st->value + st->alter;
     // (a level over a table of levels, `map=amp over=&accents`: the entry its number picks, held at the table's edges,
     // not turned: series.ts throughTable)
-    if (c.map == "amp" && c.hasOver && !st.empty()) {
+    if (c.map == "amp" && c.hasOver && st) {
       const Cell* table = find(c.over.name);
       Line l;
       if (!table || table->hasOver || table->hasStep || !flatten(*table, l, 1, 0)) return false;
@@ -3575,6 +3587,7 @@ class Planner {
   }
 
   void laidNotes(const Track& t, double from, double to, std::vector<Note>& out) const {
+    const Laying laying(*this);
     // (a line on a clock a motor turns: its steps where the clock has come that far, clocking.ts base, physics.ts)
     const Motion* warp = warpOf(*t.line);
     const Clock* ckp = plainClockOf(*t.line);
@@ -3681,8 +3694,8 @@ class Planner {
   // What a stepped cell sounds at time t, false in a rest: an amount read where a step begins (realize.ts amountAt).
   bool sounding(const std::string& name, double t, double* v) const {
     const Cell* c = find(name);
-    std::vector<Step> st;
-    return c && stepsAt(*c, t, &st) && !st.empty() && valueAt(*c, t, v);
+    const Step* st;
+    return c && stepsAt(*c, t, &st) && st && valueAt(*c, t, v);
   }
   // A line of no seed= that leaves steps to chance: what its draws are keyed on, read once (drawkey.ts drawSeedOf).
   bool drawnOn(const Cell& line) {
@@ -4296,6 +4309,15 @@ class Planner {
   // A factor's levels over [from, to) (series.ts levelSeries for a parameter: a value below 0 held at 0): a style's
   // axis, a cell of one value, a ramp (rampedSeries) or a stepped line on one steady clock. `share`: a range reads it.
   bool factorSeries(const Cell& written, const std::string& slot, double from, double to, std::vector<Pt>* out, bool share = false) const {
+    if (!laying_ || reads_) return seriesRead(written, slot, from, to, out, share);  // (as valueAt)
+    for (const KeptSeries& k : series_)
+      if (k.cell == &written && k.from == from && k.to == to && k.share == share && k.slot == slot) return *out = k.points, true;
+    if (!seriesRead(written, slot, from, to, out, share)) return false;
+    KeptSeries& k = series_[seriesNext_++ % KEPT];
+    k.cell = &written, k.slot = slot, k.from = from, k.to = to, k.share = share, k.points = *out;
+    return true;
+  }
+  bool seriesRead(const Cell& written, const std::string& slot, double from, double to, std::vector<Pt>* out, bool share) const {
     out->clear();
     if (written.hasStyleRange) {
       // (between two styles where its curve is: each axis from the first's value to the second's, styles.ts range)
@@ -4370,25 +4392,22 @@ class Planner {
       return out->push_back({from, std::max(0.0, v), false}), true;
     }
     if (!slot.empty() || c.hasOver || !(c.map.empty() || c.map == "lin" || c.map == "amp")) return false;
-    Line l;
     // (a ramp's steps, or a seeded line's, may be left to a choice: drawn below, or by ramp())
-    if (!flatten(c, l, 1, 0, c.map == "lin" || c.hasSeed)) return false;
-    if (c.map == "lin") {
-      const Line* lp = lineOf(c, true);
-      if (!lp) return false;
-      l = *lp;
-    } else if (l.lapped || (l.drawn && !c.hasSeed)) return false;
+    const Line* lp = lineOf(c, c.map == "lin" || c.hasSeed);
+    if (!lp) return false;
+    const Line& l = *lp;
+    if (c.map != "lin" && (l.lapped || (l.drawn && !c.hasSeed))) return false;
     // (a step left to a choice, [a|b]: drawn on each lap as a track's is, realize.ts drawnIn; to chance, not yet)
     const std::string seed = l.drawn ? "0|" + drawkey::base36(static_cast<uint64_t>(c.seed)) : std::string();
     if (c.map != "lin")
       for (const Step& x : l.steps)
         if (x.chance >= 0) return false;
-    std::vector<Step> starts;  // (each step's last event where it starts, series.ts stepIndex)
+    std::vector<const Step*> starts;  // (each step's last event where it starts, series.ts stepIndex)
     for (const Step& x : l.steps) {
       if (x.rest) continue;
       if (x.voice || x.pitched || x.transpose || x.sum) return false;
-      if (!starts.empty() && std::fabs(starts.back().at - x.at) < SERIES_EPS) starts.back() = x;
-      else starts.push_back(x);
+      if (!starts.empty() && std::fabs(starts.back()->at - x.at) < SERIES_EPS) starts.back() = &x;
+      else starts.push_back(&x);
     }
     auto val = [&](const Step& x, double lap = 0) {
       double v = x.value + x.alter;
@@ -4400,7 +4419,7 @@ class Planner {
       return std::max(0.0, v);
     };
     if (starts.empty()) return out->push_back({from, 0, false}), true;
-    if (!c.hasStep) return out->push_back({from, val(starts[0]), false}), true;
+    if (!c.hasStep) return out->push_back({from, val(*starts[0]), false}), true;
     // (on a bent meter, its steps where the bend places them: bentTime, and back)
     const SwungTap* bent = swungTap(c);
     if (bent && !bent->bent) bent = nullptr;
@@ -4478,6 +4497,33 @@ class Planner {
   const Cell* keyCells_[2] = {nullptr, nullptr};  // (the keys held and their level: lay, rekey)
   bool rekeys_ = false;
   mutable bool touched_ = false;
+  // What the notes being laid read of the lines that move them, the last few: valueAt and factorSeries
+  static constexpr size_t KEPT = 8;
+  struct KeptValue {
+    const Cell* cell = nullptr;
+    double t = 0, v = 0;
+  };
+  struct KeptSeries {
+    const Cell* cell = nullptr;
+    std::string slot;
+    double from = 0, to = 0;
+    bool share = false;
+    std::vector<Pt> points;
+  };
+  struct Laying {
+    const Planner& p;
+    explicit Laying(const Planner& planner) : p(planner) {
+      if (p.laying_++) return;
+      for (KeptValue& k : p.values_) k.cell = nullptr;
+      for (KeptSeries& k : p.series_) k.cell = nullptr;
+    }
+    ~Laying() { p.laying_--; }
+  };
+  mutable int laying_ = 0;
+  mutable KeptValue values_[KEPT];
+  mutable KeptSeries series_[KEPT];
+  mutable size_t valueNext_ = 0, seriesNext_ = 0;
+  mutable int reads_ = 0;  // (how many Readings are open)
   mutable std::set<const Cell*> keyed_;  // the cells whose line, clock or tap was worked out from them
   std::vector<Track> tracks_;
   std::map<std::string, int> kit_;  // the piece's voices struck by name, each its number

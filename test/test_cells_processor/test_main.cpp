@@ -894,6 +894,41 @@ void waitsForTheLoop(bool beside) {
 void test_a_piece_that_waits_for_the_loop() { waitsForTheLoop(false); }
 void test_one_built_beside_it_waits_for_the_loop() { waitsForTheLoop(true); }
 
+// A piece warmed plays what a cold one does, over keys and over none, and the keys changed later on
+void test_a_warmed_piece_plays_the_same() {
+  cells::steps::Editor e;
+  cells::steps::Sequence s = rests(16);
+  for (int i = 0; i < 16; ++i) {
+    for (int n : {0, 4, 7}) s.steps[i].add(n + i);
+    s.steps[i].velocity = .3f + .04f * i, s.steps[i].gate = i % 3 ? .5f : 1.5f, s.steps[i].chance = .03f * i, s.steps[i].repeats = static_cast<uint8_t>(1 + i % 3);
+  }
+  const std::vector<uint8_t> code = e.write(STEPS_EMPTY, s);
+  cells::bytecode::Bytecode b;
+  cells::Parser p;
+  TEST_ASSERT_TRUE(b.read(code.data(), code.size()) && p.parse(b));
+  struct Kept {
+    std::vector<double> notes;
+    bool push(const live::Cue& c) {
+      if (c.sends) notes.insert(notes.end(), {c.at, c.dur, static_cast<double>(c.send[0].note), static_cast<double>(c.send[0].velocity)});
+      return true;
+    }
+  };
+  for (const std::vector<int>& first : {std::vector<int>{}, std::vector<int>{57, 64}}) {
+    Kept got[2];
+    for (int warm = 0; warm < 2; ++warm) {
+      live::Score score;
+      TEST_ASSERT_TRUE(score.begin(p.cells, first, std::vector<int>(first.size(), 90), "in", 48000));
+      if (warm) score.warm();
+      for (long w = 0; w < 120; ++w) {
+        if (w == 40) TEST_ASSERT_TRUE(score.hold({62}, {70}, static_cast<double>(w * live::WINDOW) / 48000));
+        score.fill(got[warm], w * live::WINDOW);
+      }
+    }
+    TEST_ASSERT_TRUE(got[0].notes.size() > 100);
+    TEST_ASSERT_TRUE(got[0].notes == got[1].notes);
+  }
+}
+
 // Steps changed again and again as it plays, each piece built beside the one there: not a note missing, late or twice, and
 // the planner never sent back to lay what is long past
 void test_steps_changed_as_it_plays() {
@@ -919,7 +954,12 @@ void test_steps_changed_as_it_plays() {
     while (r.p.ahead() < 2 * live::WINDOW && r.p.lay()) {}
     r.p.adopt();
     TEST_ASSERT_TRUE(r.p.ahead() >= live::WINDOW && r.p.ahead() <= 3 * live::WINDOW);
+    // (the one before is still there, for whoever has the time to give it back: at once, later, or as the next is built)
+    TEST_ASSERT_TRUE(r.p.spent());
+    if (k % 3 == 0) r.p.clear();
     r.run(480);
+    if (k % 3 == 1) r.p.clear();
+    TEST_ASSERT_EQUAL(k % 3 == 2, r.p.spent());
   }
   r.run(step * 20);
   // (each step's own note, there from the start, once and in its place)
@@ -972,6 +1012,7 @@ int main() {
   RUN_TEST(test_a_key_struck_by_hand_is_left_to_it);
   RUN_TEST(test_a_piece_that_waits_for_the_loop);
   RUN_TEST(test_one_built_beside_it_waits_for_the_loop);
+  RUN_TEST(test_a_warmed_piece_plays_the_same);
   RUN_TEST(test_steps_changed_as_it_plays);
   RUN_TEST(test_numbers_as_javascript_writes_them);
   return UNITY_END();
