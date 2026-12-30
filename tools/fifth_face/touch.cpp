@@ -34,6 +34,15 @@ struct Finger {
     x = px, y = py;
     take(v.touch(x, y, true, false, s));
   }
+  // down in the middle of what a finger finds by that name (FaceView::targetAt)
+  void at(const std::string& name) {
+    int x0 = 1280, x1 = -1, y0 = 720, y1 = -1;
+    for (int py = 64; py < 720; py += 4)
+      for (int px = 0; px < 1280; px += 4)
+        if (v.targetAt(px, py, s) == name) x0 = std::min(x0, px), x1 = std::max(x1, px), y0 = std::min(y0, py), y1 = std::max(y1, py);
+    if (x1 < 0) std::fprintf(stderr, "no %s\n", name.c_str()), std::exit(1);
+    down((x0 + x1) / 2, (y0 + y1) / 2);
+  }
   // held for `ms`, a frame every 16 ms, moving to (tx, ty) along the way
   void hold(uint32_t ms, int tx = -1, int ty = -1) {
     const int x0 = x, y0 = y;
@@ -225,21 +234,20 @@ int main(int argc, char** argv) {
     s.stepViews[3].chord = 1, s.stepViews[3].chordNotes[0] = 62;
     v.draw(s);
     const auto r = where(f, "steps", "steps");
-    const int top = r.y + r.h + 8;           // the details, below the steps
-    const int keysY = top + 64 + 50;          // their keys' lower half (white keys)
     auto fg = fresh();
-    fg.down(r.x + 14 + 4, keysY);             // the first white key: C of the step's lowest note's octave
+    fg.at("details key 60");  // the first white key: C of the step's lowest note's octave
     fg.up();
     check(fg.count(Kind::Key, 60) == 2 && fg.count(Kind::SelectStep, 3) == 1, "details: their first key is C4, on and off, and keeps them");
-    const int lockX = r.x + 14 + (r.w - 28) * 56 / 100 + 14 + 20;  // the first lock: Pitch
-    fg.down(lockX, top + 64 + 20);
-    fg.hold(200, lockX, top + 64 + 20 - 3 * 14 - 4);
+    fg.at("details lock 0");  // Pitch
+    fg.hold(200, fg.x, fg.y - 3 * 14 - 2);
+    v.draw(s);
+    check(v.helperShown(), "details: a lock turned is magnified");
     fg.up();
     int turned = 0;
     for (const auto& a : fg.asked)
       if (a.kind == Kind::Turn && a.index == (fifth::ENC_STEP << 8 | 0)) turned += static_cast<int>(a.value);
     check(turned == 3, "details: the pitch lock dragged up three detents");
-    fg.down(r.x + r.w - 14 - 50, top + 8 + 20);  // Done
+    fg.at("details button 0");  // Done
     fg.up();
     check(fg.count(Kind::SelectStep, 0xFF) == 1, "details: Done lets the step go");
     s.step = 0xFF;
@@ -316,6 +324,81 @@ int main(int argc, char** argv) {
     v.draw(s);
     check(!v.helperShown(), "helper: gone when the finger lifts");
   }
+  v.choose("euclid");
+  s.drums = true, s.laneCount = 16, s.laneLen = 16;
+  v.draw(s);
+  {  // Euclid's sixteen lanes: a tap chooses one, a hold mutes it; its steps flip
+    auto fg = fresh();
+    fg.at("euclid 10");
+    fg.up();
+    check(fg.count(Kind::EuclidLane, 10) == 1 && fg.count(Kind::EuclidMute) == 0, "euclid: a tap on a lane chooses it");
+    fg.at("euclid 10");
+    fg.hold(700);
+    fg.up();
+    check(fg.count(Kind::EuclidMute, 10) == 1, "euclid: a hold on a lane mutes it");
+    fg.at("euclid 115");
+    fg.hold(700);
+    fg.up();
+    check(fg.count(Kind::EuclidFlip, 15) == 1 && fg.count(Kind::EuclidMute) == 1, "euclid: a step flips, mutes nothing");
+  }
+  {  // an encoder at the very bottom of the screen: down goes on turning at the edge, and so does left
+    const auto r = where(f, "euclid", "lanes_1");
+    auto turned = [](const Finger& fg) {
+      int n = 0;
+      for (const auto& a : fg.asked)
+        if (a.kind == Kind::Turn) n += static_cast<int>(a.value);
+      return n;
+    };
+    auto fg = fresh();
+    fg.down(r.x + r.w / 2, r.y + r.h - 20);
+    fg.hold(200, r.x + r.w / 2, 718);
+    fg.hold(2000);
+    v.draw(s);
+    check(v.helperShown(), "encoder: turned, it is magnified");
+    fg.up();
+    check(turned(fg) <= -20, "encoder: held at the bottom edge it keeps turning down");
+    auto across = fresh();
+    across.down(r.x + r.w / 2, r.y + r.h / 2);
+    across.hold(300, r.x + r.w / 2 + 14 * 14, r.y + r.h / 2);
+    across.up();
+    check(turned(across) >= 12, "encoder: a finger to the right turns it up");
+  }
+  s.drums = false, s.laneCount = 8;
+  v.choose("mixer");
+  v.draw(s);
+  {  // a fader: a touch moves nothing, a tap goes there, a drag slides it from where it is to both ends
+    const int vol1 = table.indexOfNrpn(0x104);
+    const auto r = where(f, "mixer", "t1_volume");
+    s.values[vol1] = 100;
+    auto fg = fresh();
+    fg.down(r.x + r.w / 2, r.y + r.h - 40);
+    check(s.values[vol1] == 100, "fader: a finger down moves nothing");
+    fg.hold(200, r.x + r.w / 2, r.y + r.h - 50);
+    check(s.values[vol1] >= 98 && s.values[vol1] <= 106, "fader: a drag begins where it was");
+    fg.hold(400, r.x + r.w / 2, 80);
+    check(s.values[vol1] == 127, "fader: up to its top");
+    fg.hold(400, r.x + r.w / 2, 712);
+    fg.up();
+    check(s.values[vol1] == 0, "fader: and down to its bottom");
+    fg.down(r.x + r.w / 2, r.y + 40);
+    fg.up();
+    check(s.values[vol1] > 118, "fader: a tap goes there");
+  }
+  {  // a knob in the bottom row's corner and one in the top row, each to both ends without lifting
+    v.choose("steps");
+    v.draw(s);
+    const int gate = table.indexOfNrpn(0x11B);
+    const auto r = where(f, "steps", "gate");
+    auto fg = fresh();
+    fg.down(r.x + r.w / 2, r.y + r.h / 2);
+    fg.hold(300, r.x + r.w / 2, 716);
+    fg.hold(1600);
+    check(s.values[gate] == table.at(gate).lo, "knob: down to its least at the bottom edge");
+    fg.hold(500, r.x + r.w / 2, 70);
+    fg.hold(1600);
+    fg.up();
+    check(s.values[gate] == table.at(gate).hi, "knob: and up to its most");
+  }
   v.choose("play");
   v.draw(s);
   {  // the transport: Play is the light and the key
@@ -328,6 +411,36 @@ int main(int argc, char** argv) {
     fg.down(r.x + r.w / 2, r.y + r.h / 2);
     fg.up();
     check(s.values[play] == 0, "transport: a tap on it playing stops");
+  }
+  {  // the tempo's slider: a tap is one step, a drag reaches both ends though it sits near the corner
+    const int bpm = table.indexOfNrpn(0);
+    const auto r = where(f, "play", "bpm");
+    auto fg = fresh();
+    fg.down(r.x + r.w - 20, r.y + r.h / 2);
+    fg.up();
+    check(s.values[bpm] == 121, "tempo: a tap on its right half is one more");
+    fg.down(r.x + 20, r.y + r.h / 2);
+    fg.up();
+    check(s.values[bpm] == 120, "tempo: on its left half one less");
+    fg.down(r.x + r.w / 2, r.y + r.h / 2);
+    fg.hold(900);
+    v.draw(s);
+    check(s.values[bpm] == 120 && v.helperShown(), "tempo: held still it is magnified and stays");
+    fg.hold(400, 1262, r.y + r.h / 2);
+    fg.hold(100);
+    check(s.values[bpm] == 240, "tempo: to its most at the screen's right edge");
+    fg.hold(900, 26, r.y + r.h / 2);
+    fg.hold(1500);
+    fg.up();
+    check(s.values[bpm] == 40, "tempo: and to its least at the left");
+    s.values[bpm] = 120;
+  }
+  {  // a finger beside a control finds it: between two keys, on the frame round them
+    const auto r = where(f, "play", "panic");
+    auto fg = fresh();
+    fg.down(r.x + r.w + 8, r.y - 8);
+    fg.up();
+    check(fg.count(Kind::Set, table.indexOfNrpn(4)) == 1, "reach: the frame beside Panic is Panic's");
   }
   {  // the keys: an octave up, then a key; two fingers, two keys, each let go by its own
     const auto r = where(f, "play", "keys");

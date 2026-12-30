@@ -3,6 +3,7 @@
 // colour wheel (microcell/ui/theme.h): a dark ground, bright things on it, colour where a thing belongs.
 #include <M5Unified.h>
 #include <cstdint>
+#include <microcell/ui/finger.h>
 #include <microcell/ui/theme.h>
 
 namespace fifth {
@@ -45,5 +46,8 @@ inline const uint16_t BG = col(th::ground()), SURFACE = col(th::well()), BORDER 
 
 // landscape: the panel is portrait, turned by main.cpp
 inline constexpr int W = 1280, H = 720;
+// 5" across (docs.m5stack.com/en/core/Tab5): 11.56 pixels a millimetre; a finger needs FINGER of them each way
+inline constexpr float DIAGONAL_IN = 5.0f;
+inline const int FINGER = static_cast<int>(mc::ui::FINGER_MM * mc::ui::pxPerMm(W, H, DIAGONAL_IN));
 
 }  // namespace fifth

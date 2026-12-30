@@ -872,11 +872,11 @@ inline void drawHeader(const Snapshot& s) {
     d.drawString("changed", 752 + d.textWidth(set.c_str()), HEAD_H / 2);
   }
   const bool setsOn = screen == Screen::Sets, settingsOn = screen == Screen::Settings;
-  d.fillRoundRect(SETS_X, 8, SETS_W, HEAD_H - 16, 8, setsOn ? pal::CYAN : pal::DIM);
+  d.fillRoundRect(SETS_X, 4, SETS_W, HEAD_H - 8, 8, setsOn ? pal::CYAN : pal::DIM);
   d.setTextDatum(middle_center);
   d.setTextColor(setsOn ? pal::BG : pal::TEXT, setsOn ? pal::CYAN : pal::DIM);
   d.drawString("Sets", SETS_X + SETS_W / 2, HEAD_H / 2);
-  d.fillRoundRect(W - SETTINGS_W - 8, 8, SETTINGS_W, HEAD_H - 16, 8, settingsOn ? pal::CYAN : pal::DIM);
+  d.fillRoundRect(W - SETTINGS_W - 8, 4, SETTINGS_W, HEAD_H - 8, 8, settingsOn ? pal::CYAN : pal::DIM);
   d.setTextColor(settingsOn ? pal::BG : pal::TEXT, settingsOn ? pal::CYAN : pal::DIM);
   d.drawString("Settings", W - SETTINGS_W / 2 - 8, HEAD_H / 2);
 }
@@ -921,7 +921,7 @@ inline void handleTouch(const Snapshot& s) {
     const auto& t = M5.Touch.getDetail(i);
     const int id = t.id;
     if (id < 6) seen[id] = true;
-    if (t.wasPressed() && t.y < HEAD_H) {
+    if (t.wasPressed() && t.y < HEAD_H + 4) {
       headerTap(t.x, s);
       continue;
     }

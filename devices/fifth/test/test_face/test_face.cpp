@@ -6,6 +6,7 @@
 #include <string>
 
 #include <microcell/ui/face.h>
+#include <microcell/ui/magnify.h>
 
 #include "../../src/controls.h"
 #include "../../src/face_names.h"
@@ -88,11 +89,12 @@ void test_every_view_hold_and_role_is_known() {
       if (v == o) return true;
     return false;
   };
-  int curves = 0, spinners = 0, segmented = 0;
+  int curves = 0, spinners = 0, sliders = 0, segmented = 0;
   for (const auto& p : f.parts)
     for (const auto& n : p.second.nodes) {
       TEST_ASSERT_TRUE_MESSAGE(in(n.hold, {"", "reset", "none", "confirm", "mute", "solo"}), n.id.c_str());
       TEST_ASSERT_TRUE_MESSAGE(in(n.format, {"", "note"}), n.id.c_str());
+      TEST_ASSERT_TRUE_MESSAGE(mc::ui::magnifyOf(n) != mc::ui::Magnify::Unknown, n.id.c_str());
       if (n.type == mc::ui::NodeType::Curve) {
         ++curves;
         TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"lowpass", "envelope", "vibrato"}), n.id.c_str());
@@ -103,7 +105,7 @@ void test_every_view_hold_and_role_is_known() {
         }
         continue;
       }
-      TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"", "spinner", "segments", "bipolar", "play", "record"}), n.id.c_str());
+      TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"", "spinner", "slider", "segments", "bipolar", "play", "record"}), n.id.c_str());
       if (n.view.empty()) continue;
       if (n.view == "play" || n.view == "record") {
         // the transport's keys: a switch bound to clock.play or seq.record
@@ -113,6 +115,7 @@ void test_every_view_hold_and_role_is_known() {
       }
       TEST_ASSERT_TRUE_MESSAGE(n.type == mc::ui::NodeType::Knob, n.id.c_str());
       if (n.view == "spinner") ++spinners;
+      if (n.view == "slider") ++sliders;
       if (n.view == "segments") {
         // a few options, each wide enough to touch
         ++segmented;
@@ -121,7 +124,8 @@ void test_every_view_hold_and_role_is_known() {
       }
     }
   TEST_ASSERT_EQUAL_INT(3, curves);       // the filter, the envelope, the vibrato
-  TEST_ASSERT_TRUE(spinners >= 35);       // tempo, length, the routes' 32, the keys' 3
+  TEST_ASSERT_EQUAL_INT(2, sliders);      // tempo and swing
+  TEST_ASSERT_TRUE(spinners >= 34);       // length, the routes' 32, the keys' 3
   TEST_ASSERT_EQUAL_INT(1, segmented);    // when the keys take effect
 }
 

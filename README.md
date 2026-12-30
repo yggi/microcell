@@ -73,6 +73,7 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `screen/dream.h` | `mc::screen::dream::Dream`: an endless zoom into patterned tiles whose pixels become tiles again, for an idle screen; pure, deterministic from its seed |
 | `ui/face.h`, `ui/json.h` | a face as data in cell-universe's DeviceFace shape (areas, keys, parts as panels bound by NRPN), read from JSON, checked as cell-universe checks it, laid out into rectangles; a small JSON reader; pure, they allocate (boot, not the real-time path) |
 | `ui/gesture.h`, `ui/curves.h`, `ui/text.h`, `ui/hues.h` | `mc::ui`: a finger told apart (tap, hold, repeat, drag), the shapes of a filter, an envelope and a vibrato to draw, text fitted to its room, colours by name from the picture chip's palette; shared by fifth's face and cell-phone's shell; pure |
+| `ui/magnify.h`, `ui/slide.h`, `ui/finger.h` | a control drawn large while a finger works on it, by its node's `magnify`; a value slid by a finger so that both its ends are in reach at a screen's edge too; a touch target's size in millimetres, and the control a finger beside it means; pure |
 | `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks (the companion) |
 | `controls.h` | `mc::Control`, `mc::ControlTable`: a device's controls declared once, its manifest |
 | `control_protocol.h` | `mc::ControlProtocol`: NRPN, Bank Select + Program Change and SysEx on a config port or management channel ([docs/control-protocol.md](docs/control-protocol.md)) |

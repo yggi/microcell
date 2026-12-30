@@ -58,8 +58,8 @@
  ],
  "chosen": "play",
  "columns": [
-  3,
-  2
+  4,
+  3
  ],
  "areas": [
   "screen transport",
@@ -185,7 +185,7 @@
         }
        ],
        "size": 2,
-       "view": "spinner"
+       "view": "slider"
       },
       {
        "type": "knob",
@@ -202,7 +202,8 @@
          "channel": 1
         }
        ],
-       "size": 2
+       "size": 2,
+       "view": "slider"
       },
       {
        "type": "button",
@@ -679,7 +680,7 @@
        "id": "steps",
        "label": "Steps",
        "size": 8,
-       "rows": 3
+       "rows": 2
       },
       {
        "type": "drums",
@@ -883,7 +884,8 @@
        "id": "euclid",
        "label": "Lanes",
        "size": 8,
-       "rows": 3
+       "rows": 3,
+       "hold": "mute"
       },
       {
        "type": "encoder",

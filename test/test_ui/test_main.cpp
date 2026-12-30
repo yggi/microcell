@@ -9,7 +9,10 @@
 
 #include <microcell/ui/curves.h>
 #include <microcell/ui/face.h>
+#include <microcell/ui/finger.h>
 #include <microcell/ui/gesture.h>
+#include <microcell/ui/magnify.h>
+#include <microcell/ui/slide.h>
 #include <microcell/ui/hues.h>
 #include <microcell/ui/text.h>
 #include <microcell/ui/theme.h>
@@ -448,8 +451,99 @@ void test_the_face_contract_v1() {
   TEST_ASSERT_EQUAL_INT(0, missed);
 }
 
+// A finger that comes down anywhere on a 1280 px wide screen, with the value anywhere, slides it to
+// both its ends and lands on every whole value where there is room.
+void test_a_slide_reaches_both_ends_from_anywhere() {
+  for (bool across : {true, false})
+    for (int at = 0; at < 1280; at += 40)
+      for (float v : {40.0f, 41.0f, 120.0f, 239.0f, 240.0f}) {
+        Slide sl;
+        Slide::Way w;
+        w.lo = 40, w.hi = 240, w.pxPer = 4.5f, w.perS = 200, w.from = 0, w.to = 1280, w.across = across;
+        uint32_t ms = 0;
+        const int more = across ? 1279 : 0, less = across ? 0 : 1279;
+        sl.begin(w, at, v, ms);
+        TEST_ASSERT_EQUAL_FLOAT(v, sl.move(at, ms += 16));  // nothing moved, nothing changed
+        auto drag = [&](int from, int to) {
+          for (int i = 1; i <= 20; ++i) sl.move(from + (to - from) * i / 20, ms += 16);
+          for (int i = 0; i < 150; ++i) sl.move(to, ms += 16);  // held there
+          return sl.value();
+        };
+        if (std::abs(more - at) >= Slide::MOVED) TEST_ASSERT_EQUAL_FLOAT(240, drag(at, more));
+        TEST_ASSERT_EQUAL_FLOAT(40, drag(more, less));
+        if (std::abs(more - at) >= Slide::MOVED) TEST_ASSERT_EQUAL_FLOAT(240, drag(less, more));
+      }
+}
+
+// Its ends are drawn where the finger finds them: on the screen when there is room for them, shortened
+// to it, and the value under the finger.
+void test_a_slides_track_is_where_the_finger_goes() {
+  Slide sl;
+  Slide::Way w;
+  w.lo = 0, w.hi = 100, w.pxPer = 9, w.from = 0, w.to = 1280, w.across = true;
+  sl.begin(w, 1000, 50, 0);
+  TEST_ASSERT_EQUAL_INT(1000, sl.where(50));
+  TEST_ASSERT_EQUAL_INT(1279 - Slide::EDGE, sl.where(100));  // shortened: 450 px would leave the screen
+  TEST_ASSERT_EQUAL_INT(550, sl.where(0));                   // 450 px, as there is room
+  sl.move(1100, 16);
+  TEST_ASSERT_INT_WITHIN(1, 1100, sl.where(sl.value()));
+}
+
+// Detents have no end: they go on at the edge while the finger stays, and stop when it leaves it.
+void test_a_slide_without_ends_runs_at_the_edge() {
+  Slide sl;
+  Slide::Way w;
+  w.from = 64, w.to = 720;
+  sl.begin(w, 690, 0, 0);
+  TEST_ASSERT_EQUAL_FLOAT(0, sl.move(690, 1000));  // down near the edge, not moved: nothing runs
+  sl.move(715, 1016);
+  const float a = sl.value();
+  sl.move(715, 2016);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, a - 12, sl.value());
+  const float b = sl.move(600, 2032);
+  TEST_ASSERT_EQUAL_FLOAT(b, sl.move(600, 5000));
+}
+
+void test_a_finger_means_the_nearest() {
+  const Rect r[2] = {{0, 0, 50, 50}, {58, 0, 50, 50}};
+  auto at = [&](int i) { return r[i]; };
+  TEST_ASSERT_EQUAL_INT(0, nearest(2, at, 52, 10, 8));
+  TEST_ASSERT_EQUAL_INT(1, nearest(2, at, 55, 10, 8));
+  TEST_ASSERT_EQUAL_INT(1, nearest(2, at, 60, 57, 8));
+  TEST_ASSERT_EQUAL_INT(-1, nearest(2, at, 60, 70, 8));
+  int x = 120, y = -4;
+  onto(r[1], x, y);
+  TEST_ASSERT_TRUE(r[1].contains(x, y));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 11.56f, pxPerMm(1280, 720, 5));
+}
+
+void test_magnify_by_kind_and_by_name() {
+  Node n;
+  n.type = NodeType::Knob;
+  TEST_ASSERT_TRUE(magnifyOf(n) == Magnify::Ring);
+  n.view = "slider";
+  TEST_ASSERT_TRUE(magnifyOf(n) == Magnify::Track);
+  n.view = "spinner";
+  TEST_ASSERT_TRUE(magnifyOf(n) == Magnify::Words);
+  n.magnify = "none";
+  TEST_ASSERT_TRUE(magnifyOf(n) == Magnify::None);
+  n.magnify = "big";
+  TEST_ASSERT_TRUE(magnifyOf(n) == Magnify::Unknown);
+  // words clear of the finger, on the screen
+  const Rect screen{0, 64, 1280, 656};
+  for (int y : {70, 400, 715}) {
+    const auto r = clearOf(1270, y, 360, 180, screen);
+    TEST_ASSERT_TRUE(!r.contains(1270, y) && r.x + r.w <= 1280 && r.y >= 64 && r.y + r.h <= 720);
+  }
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_a_slide_reaches_both_ends_from_anywhere);
+  RUN_TEST(test_a_slides_track_is_where_the_finger_goes);
+  RUN_TEST(test_a_slide_without_ends_runs_at_the_edge);
+  RUN_TEST(test_a_finger_means_the_nearest);
+  RUN_TEST(test_magnify_by_kind_and_by_name);
   RUN_TEST(test_json_reads_what_a_face_holds);
   RUN_TEST(test_json_says_where_it_fails);
   RUN_TEST(test_a_face_reads_in_devicefaces_shape);
