@@ -183,8 +183,25 @@ int main(int argc, char** argv) {
     check(fg.count(Kind::SelectTrack, 4) == 1 && s.values[mute5] == 0, "tracks: a tap chooses, mutes nothing");
     fg.down(x5, r.y + r.h / 2);
     fg.hold(700);
+    v.draw(s);
+    check(s.values[mute5] == 0 && v.helperShown(), "tracks: held, its volume shows, nothing muted yet");
     fg.up();
-    check(s.values[mute5] == 1, "tracks: a hold mutes it");
+    check(s.values[mute5] == 1 && fg.count(Kind::SelectTrack) == 1, "tracks: let go where it was, it is muted, not chosen");
+    // held then slid, and slid at once: its volume, to both ends
+    const int vol5 = table.indexOfNrpn(0x104 + 4 * 0x20);
+    for (uint32_t wait : {700u, 0u}) {
+      s.values[vol5] = 100;
+      auto sl = fresh();
+      sl.down(x5, r.y + r.h / 2);
+      sl.hold(wait);
+      check(s.values[vol5] == 100, "tracks: a finger down moves no volume");
+      sl.hold(400, x5, 716);
+      check(s.values[vol5] == 0, "tracks: slid down, its volume at its least");
+      sl.hold(600, x5, 70);
+      check(s.values[vol5] == 127, "tracks: slid up, at its most");
+      sl.up();
+      check(s.values[mute5] == 1 && sl.count(Kind::SelectTrack) == 0, "tracks: slid, it is neither muted nor chosen");
+    }
   }
   v.choose("steps");
   v.draw(s);
@@ -247,6 +264,30 @@ int main(int argc, char** argv) {
     for (const auto& a : fg.asked)
       if (a.kind == Kind::Turn && a.index == (fifth::ENC_STEP << 8 | 0)) turned += static_cast<int>(a.value);
     check(turned == 3, "details: the pitch lock dragged up three detents");
+    // while they show: a tap on another step opens it, on this one switches it, as its name does
+    auto tap = [&](int i) {
+      auto t = fresh();
+      t.down(stepX(r, i), r.y + 20);
+      t.up();
+      check(t.count(Kind::ToggleStep) == 0, "details: a tap on a step toggles nothing");
+      return t.asked.back();
+    };
+    const auto other = tap(9), same = tap(3);
+    check(other.kind == Kind::SelectStep && other.index == 9 && other.value == FaceAction::STEP_OPEN, "details: a tap on another step opens it");
+    check(same.kind == Kind::StepOn && same.index == 3 && same.value == 0, "details: a tap on their step switches it off");
+    s.stepViews[3].flags = 0;  // off, its note kept
+    v.draw(s);
+    auto sw = fresh();
+    sw.at("details button 3");
+    sw.up();
+    check(sw.count(Kind::StepOn, 3) == 1 && sw.asked.back().value == 1, "details: its name switches it on again");
+    auto slid = fresh();
+    s.stepViews[9].flags = fifth::StepView::ACTIVE;
+    slid.down(stepX(r, 9), r.y + r.h / 2);
+    slid.hold(200, stepX(r, 9) + 60, r.y + r.h / 2);
+    slid.up();
+    check(slid.count(Kind::SelectStep, 9) == 1 && slid.count(Kind::StepLock, 2 << 8 | 9) > 0, "details: a step slid is opened and slides");
+    s.stepViews[9] = fifth::StepView{};
     fg.at("details button 0");  // Done
     fg.up();
     check(fg.count(Kind::SelectStep, 0xFF) == 1, "details: Done lets the step go");

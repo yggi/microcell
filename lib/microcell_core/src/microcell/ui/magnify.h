@@ -22,6 +22,7 @@ inline Magnify magnifyNamed(const std::string& s) {
 inline Magnify magnifyOf(const Node& n) {
   if (!n.magnify.empty()) return magnifyNamed(n.magnify);
   switch (n.type) {
+    case NodeType::Tracks:  // a track's key slid: its volume
     case NodeType::Fader: return Magnify::Track;
     case NodeType::Knob: return n.view == "slider" ? Magnify::Track : n.view == "spinner" || n.view == "segments" ? Magnify::Words : Magnify::Ring;
     case NodeType::Encoder:

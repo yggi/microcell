@@ -778,18 +778,27 @@ public:
 
   // Steps by touch: a step toggled as a tap on its pad (a drum track's selected lane), a step's
   // lock turned (Pitch, Vel, Gate, Prob, Cut, Res, FX, Ratchet, as when it is held), its locks or
-  // the whole step cleared, a drum lane chosen, and the pattern's tools.
+  // the whole step cleared, a drum lane chosen, and the pattern's tools. A screen shows what a step
+  // switched off keeps, so nothing here loses it: switched on again, the step is as it was.
   void touchStep(uint8_t step) {
     char title[22];
     if (isDrumSeqTrack()) {
-      const bool on = seq.toggleStepNote(activeTrack, step, selectedDrumNote(), 105);
+      const bool back = !seq.track(activeTrack).steps[step & 0x1F].active && seq.stepKeepsNote(activeTrack, step, selectedDrumNote());
+      if (back) seq.setStepOn(activeTrack, step, true, selectedDrumNote());
+      const bool on = back || seq.editStepNote(activeTrack, step, selectedDrumNote(), 105);
       snprintf(title, sizeof(title), "S%02d %s", step + 1, selectedDrumName());
       showPopup(title, on ? "ON" : "OFF");
     } else {
-      const bool on = seq.toggleStep(activeTrack, step);
-      snprintf(title, sizeof(title), "Step %d", step + 1);
-      showPopup(title, on ? "Active" : "Off");
+      touchStepOn(step, !seq.track(activeTrack).steps[step & 0x1F].active);
     }
+    padsDirty = statDirty = true;
+  }
+  // A step on or off as a whole (a drum step with all its drums), keeping what it holds.
+  void touchStepOn(uint8_t step, bool on) {
+    char title[22];
+    seq.setStepOn(activeTrack, step, on, isDrumSeqTrack() ? selectedDrumNote() : seq.track(activeTrack).defaultNote);
+    snprintf(title, sizeof(title), "Step %d", step + 1);
+    showPopup(title, on ? "Active" : "Off");
     padsDirty = statDirty = true;
   }
   // A step whose notes the keys toggle instead of playing them (a screen holds the step or shows its
@@ -803,8 +812,11 @@ public:
   int8_t editingStep() const { return editStep; }
   uint8_t editToggleCount() const { return editToggles; }
 
+  // A lock on a rest makes it a step; a step switched off that keeps its notes stays off, its locks
+  // set for when it is on.
   void touchStepLock(uint8_t step, uint8_t enc, int delta) {
-    for (int i = 0; i < std::abs(delta); ++i) steps.applyStepPLockEncoder(step & 0x1F, enc & 7, delta > 0 ? 1 : -1, true);
+    const bool wake = seq.stepNoteCount(activeTrack, step) == 0;
+    for (int i = 0; i < std::abs(delta); ++i) steps.applyStepPLockEncoder(step & 0x1F, enc & 7, delta > 0 ? 1 : -1, true, wake);
   }
   // A step's notes moved a semitone at a time (a chord as a whole), as a touch screen drags it.
   void touchStepNote(uint8_t step, int delta) {
@@ -901,7 +913,7 @@ private:
     const uint8_t step = static_cast<uint8_t>(editStep), key = ev.data1 & 0x7F, vel = ev.data2 & 0x7F;
     const int stored = drums ? key : key - tr.steps[step].pitchOff;
     if (stored < 0 || stored > 127) return true;
-    const bool on = seq.toggleStepNote(activeTrack, step, static_cast<uint8_t>(stored), vel);
+    const bool on = seq.editStepNote(activeTrack, step, static_cast<uint8_t>(stored), vel);
     ++editToggles;
     char title[20], val[24], nb[8];
     mc::music::formatNote(key, nb, sizeof(nb));
