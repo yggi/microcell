@@ -19,7 +19,9 @@
 #include "host.h"
 #include "routes.h"
 #include "surface.h"
+#include "touch_gear.h"
 #include "touch_notes.h"
+#include "touch_shape.h"
 #include "tracks.h"
 
 namespace mc {
@@ -35,7 +37,7 @@ public:
         l6Device(portB, st), circuit(portC), outputs{voices, samDevice, l6Device, circuit}, launchkey(usbLink),
         sequencer(masterClock, voices, transposeEngine, st, TRACK_DEFAULTS),
         cellsBridge(masterClock, voices, transposeEngine, params), surface(outputs, sequencer, launchkey),
-        touch(sequencer, voices, transposeEngine), controlTable(decl), host(controlTable, outputs, sequencer, transposeEngine, cellsBridge),
+        touchGear(sequencer, outputs), shape(sequencer, touchGear), touch(sequencer, touchGear, shape, transposeEngine), controlTable(decl), host(controlTable, outputs, sequencer, transposeEngine, cellsBridge),
         protocol(controlTable, host) {}
 
   // Ports and routes into the voices, the keys' saved state, the Cells loop onto the surface, and a
@@ -54,7 +56,19 @@ public:
         static_cast<Brain*>(self)->surface.onLk4KeybedMsg(vel ? mc::MidiMsg::noteOn(ch, note, vel) : mc::MidiMsg::noteOff(ch, note));
       },
       [](void* self) { return static_cast<Brain*>(self)->surface.activeTrackIdx(); }, this);
-    host.attachTouch(&touch);
+    shape.wire({[](void* self) { return static_cast<Brain*>(self)->surface.activeTrackIdx(); },
+                [](void* self) { return static_cast<Brain*>(self)->surface.fxTargetMask(); },
+                [](void* self) { return static_cast<Brain*>(self)->surface.activeL6StripIdx(); },
+                [](void* self, TouchAxis a, uint8_t track) {
+                  const auto& s = static_cast<Brain*>(self)->surface;
+                  return a == TouchAxis::Reverb     ? s.fxHolds(ux::pad::FX_REVERB, track)
+                         : a == TouchAxis::Chorus   ? s.fxHolds(ux::pad::FX_CHORUS, track)
+                         : a == TouchAxis::Cutoff   ? s.fxHolds(ux::pad::FX_DARK, track)
+                         : a == TouchAxis::VibDepth ? s.fxHolds(ux::pad::FX_VIBRATO, track)
+                                                    : -1;
+                },
+                [](void* self) { static_cast<Brain*>(self)->surface.fxRollAgain(); }, this});
+    host.attachTouch(&touch, &shape);
     transposeEngine.load();
     surface.attachCells(&cellsBridge.loopPlayer(), &params);
   }
@@ -82,6 +96,7 @@ public:
     launchkey.task(surface);
     char name[mc::EventLoopPlayer::NAME_CAP];
     if (cellsBridge.consumePushPopup(name, sizeof(name))) surface.notifyCellsPushed(name);
+    shape.task(nowMs);
     touch.task(nowMs);
     surface.updateUi(nowMs);
   }
@@ -109,7 +124,9 @@ public:
   Sequencer sequencer;
   mc::cells::Bridge cellsBridge;
   Surface surface;
-  TouchNotes touch;  // a touch surface's notes, where a device has one
+  TouchGear touchGear;  // a touch surface, where a device has one: what its fingers set, its shape, its notes
+  TouchShape shape;
+  TouchNotes touch;
   mc::ControlTable controlTable;
   Host host;
   mc::ControlProtocol protocol;

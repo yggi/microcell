@@ -8,14 +8,14 @@
 #include "face_json.h"
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.0-next.9"  // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.0-next.10"  // a release sets it (docs/releases.md)
 #endif
 
 namespace fifth {
 
 using namespace mc::brain;
 
-static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABCD), MC_BRAIN_TOUCH_ROWS};
+static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABCD), MC_BRAIN_TOUCH_ROWS, MC_BRAIN_AUX_ROWS};
 
 static constexpr uint16_t CONTROL_COUNT = sizeof(CONTROLS) / sizeof(CONTROLS[0]);
 

@@ -61,6 +61,12 @@ public:
   uint8_t onMask() const { return fxOn; }
   uint8_t targetMask() const { return fxTargets; }
 
+  int holds(uint8_t fx, uint8_t t) const { return ((fxOn >> fx) & 1U) && ((fxTargets >> t) & 1U) ? throwTo(fx) : -1; }
+  void rollAgain() {
+    appliedRoll = appliedRollMask = 0;
+    refreshFxMasks();
+  }
+
   bool isRollFx(uint8_t fx) const { return fx >= ux::pad::FX_ROLL4 && fx <= ux::pad::FX_ROLL1; }
 
   void setFx(uint8_t fx, bool on) {
@@ -95,14 +101,15 @@ public:
     if (kill != ctx.seq.currentKillMask()) ctx.seq.setKillMask(kill);
   }
 
+  static uint8_t throwTo(uint8_t fx) { return fx == ux::pad::FX_DARK ? 12 : 127; }
   // Throw FX override a track's stored value while on and restore it when off.
   void applyFxToTrack(uint8_t fx, uint8_t t, bool on) {
     const Track& tr = ctx.seq.track(t);
     switch (fx) {
-      case ux::pad::FX_REVERB:  ctx.voices.cc(tr.bus, tr.midiCh, 91, on ? 127 : tr.reverb); break;
-      case ux::pad::FX_CHORUS:  ctx.voices.cc(tr.bus, tr.midiCh, 93, on ? 127 : tr.chorus); break;
-      case ux::pad::FX_DARK:    ctx.voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Cutoff, on ? 12 : tr.cutoff); break;
-      case ux::pad::FX_VIBRATO: ctx.voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::VibDepth, on ? 127 : tr.vibDepth); break;
+      case ux::pad::FX_REVERB:  ctx.voices.cc(tr.bus, tr.midiCh, 91, on ? throwTo(fx) : tr.reverb); break;
+      case ux::pad::FX_CHORUS:  ctx.voices.cc(tr.bus, tr.midiCh, 93, on ? throwTo(fx) : tr.chorus); break;
+      case ux::pad::FX_DARK:    ctx.voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::Cutoff, on ? throwTo(fx) : tr.cutoff); break;
+      case ux::pad::FX_VIBRATO: ctx.voices.tone(tr.bus, tr.midiCh, mc::voice::Tone::VibDepth, on ? throwTo(fx) : tr.vibDepth); break;
       default: break;
     }
   }

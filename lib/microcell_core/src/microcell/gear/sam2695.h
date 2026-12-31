@@ -182,6 +182,10 @@ public:
     sendGsParam(0x3C, global.chorusDepth);
   }
 
+  // Said to the chip and not kept: laid over the value kept, which its setter says again.
+  void layReverbTime(uint8_t val) { sendGsParam(0x34, val & 0x7F); }
+  void layChorusDepth(uint8_t val) { sendGsParam(0x3C, val & 0x7F); }
+
 private:
   mc::MidiOut& out;
   GlobalState global;

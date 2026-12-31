@@ -23,6 +23,7 @@ for line in open(sys.argv[1]):
     elif k=='tri': d.polygon([(a[0],a[1]),(a[2],a[3]),(a[4],a[5])],fill=rgb(a[6]))
     elif k=='wline': d.line([(a[0],a[1]),(a[2],a[3])],fill=rgb(a[5]),width=max(1,int(round(a[4]*2))))
     elif k=='circle': d.ellipse([a[0]-a[2],a[1]-a[2],a[0]+a[2],a[1]+a[2]],fill=rgb(a[3]))
+    elif k=='ocircle': d.ellipse([a[0]-a[2],a[1]-a[2],a[0]+a[2],a[1]+a[2]],outline=rgb(a[3]))
     elif k=='arc':
         x,y,r0,r1,a0,a1,c=a; d.arc([x-r0,y-r0,x+r0,y+r0],a0,a1,fill=rgb(c),width=int(r0-r1))
     elif k=='text':

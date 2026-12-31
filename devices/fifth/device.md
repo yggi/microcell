@@ -42,6 +42,8 @@ screenshots:
     caption: Play. The track's keys and its steps, the transport along the top.
   - src: screenshots/touch.png
     caption: Touch. A scale's notes under the fingers, how high they lie the cutoff.
+  - src: screenshots/shape.png
+    caption: Touch, shaping. Cutoff across and resonance up, sprung back when the finger lifts.
   - src: screenshots/steps.png
     caption: Steps. A step's gate, tie and note from a drag.
   - src: screenshots/euclid.png
@@ -73,6 +75,8 @@ Each control tells a tap from a hold and a drag. Knobs follow the finger, curves
 ## Touch
 
 A surface that plays a scale's notes, left to right, while up and down sets one of the track's sounds. The notes can repeat on the beat, stay when the fingers lift, and be recorded into the track's steps.
+
+Turned to Shape, it is a Kaoss Pad for the gear: one finger sets two values, on a track, the effects' tracks or all, and they spring back when it lifts unless Hold keeps them. Eight pairs have a key each, from the filter to the mixer's sends.
 
 ## Sets
 

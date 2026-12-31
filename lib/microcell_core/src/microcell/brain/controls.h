@@ -37,7 +37,8 @@ static constexpr uint16_t TRACK_NRPN_BASE = 0x100;
 static constexpr uint16_t TRACK_NRPN_STRIDE = 0x20;
 
 // An L6max strip's controls, at 0x300 + 0x08 x (channel - 1) + offset.
-enum StripParam : uint8_t { SP_LEVEL, SP_PAN, SP_MUTE, SP_SOLO, SP_COUNT };
+// SP_COUNT of them on every brain, then its auxes where a table lists them (MC_BRAIN_AUX_ROWS).
+enum StripParam : uint8_t { SP_LEVEL, SP_PAN, SP_MUTE, SP_SOLO, SP_COUNT, SP_AUX1 = SP_COUNT, SP_AUX2, SP_END };
 static constexpr uint16_t STRIP_NRPN_BASE = 0x300;
 static constexpr uint16_t STRIP_NRPN_STRIDE = 0x08;
 
@@ -92,6 +93,13 @@ enum DeviceNrpn : uint16_t {
 // Every row of the brain's controls, for a device's table: `static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS};`
 // (a device with a port D: MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABCD)).
 #define MC_BRAIN_CONTROL_ROWS MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABC)
+// A strip's sends to the mixer's Aux 1 and 2, listed after the brain's rows by a device whose table has room.
+#define MC_BRAIN_AUX(N) \
+  {"l6.ch" #N ".aux1", "Ch " #N " aux 1", "L6max", 0, CtlType::Int, 0, 127, 0, 0x300 + 0x08 * (N - 1) + SP_AUX1, CTL_NO_CC, 0, nullptr, 0, ""}, \
+  {"l6.ch" #N ".aux2", "Ch " #N " aux 2", "L6max", 0, CtlType::Int, 0, 127, 0, 0x300 + 0x08 * (N - 1) + SP_AUX2, CTL_NO_CC, 0, nullptr, 0, ""}
+#define MC_BRAIN_AUX_ROWS \
+  MC_BRAIN_AUX(1), MC_BRAIN_AUX(2), MC_BRAIN_AUX(3), MC_BRAIN_AUX(4), MC_BRAIN_AUX(5), MC_BRAIN_AUX(6), MC_BRAIN_AUX(7), MC_BRAIN_AUX(8)
+
 #define MC_BRAIN_CONTROL_ROWS_FOR(ROUTES) \
   {"clock.bpm", "Tempo", "Clock", 0, CtlType::Int, 40, 240, 120, N_BPM, CTL_NO_CC, 0, nullptr, 0, "bpm"}, \
   {"clock.play", "Play", "Clock", 0, CtlType::Bool, 0, 1, 0, N_PLAY, CTL_NO_CC, 0, nullptr, 0, ""}, \

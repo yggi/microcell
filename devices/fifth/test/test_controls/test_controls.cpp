@@ -26,6 +26,8 @@ void test_the_brains_controls_at_their_nrpn() {
   TEST_ASSERT_TRUE(table.indexOfNrpn(N_PLAY) >= 0);
   TEST_ASSERT_TRUE(table.indexOfNrpn(TRACK_NRPN_BASE + 7 * TRACK_NRPN_STRIDE + TP_SWING) >= 0);
   TEST_ASSERT_TRUE(table.indexOfNrpn(N_L6_CHANNEL) >= 0);
+  for (uint8_t s = 0; s < 8; ++s)  // and the L6max strips with their auxes
+    for (uint8_t p = 0; p < SP_END; ++p) TEST_ASSERT_TRUE(table.indexOfNrpn(static_cast<uint16_t>(STRIP_NRPN_BASE + STRIP_NRPN_STRIDE * s + p)) >= 0);
 }
 
 void test_identity_is_model_6() { TEST_ASSERT_EQUAL_UINT8(0x06, FIFTH.identityModel); }

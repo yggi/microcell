@@ -19,6 +19,7 @@ struct Gfx {
   void drawRect(int x, int y, int w, int h, uint16_t c) { printf("orect %d %d %d %d %u\n", x, y, w, h, c); }
   void fillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) { printf("tri %d %d %d %d %d %d %u\n", x0, y0, x1, y1, x2, y2, c); }
   void fillCircle(int x, int y, int r, uint16_t c) { printf("circle %d %d %d %u\n", x, y, r, c); }
+  void drawCircle(int x, int y, int r, uint16_t c) { printf("ocircle %d %d %d %u\n", x, y, r, c); }
   void drawWideLine(int x0, int y0, int x1, int y1, float r, uint16_t c) { printf("wline %d %d %d %d %f %u\n", x0, y0, x1, y1, r, c); }
   void fillArc(int x, int y, int r0, int r1, float a0, float a1, uint16_t c) { printf("arc %d %d %d %d %f %f %u\n", x, y, r0, r1, a0, a1, c); }
   void drawString(const char* s, int x, int y) { printf("text %d %d %d %d %u\t%s\n", x, y, font, datum, fg, s); }

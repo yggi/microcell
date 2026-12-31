@@ -106,6 +106,8 @@ inline void takeSet(Brain& b, const char* device, const char* firmware, std::str
 // The set, played from now on: every track's steps and lanes replaced, then every control the set
 // names set (length last, so the set's length stands). A control the set does not name keeps its value.
 inline void giveSet(Brain& b, const Set& s) {
+  b.shape.release();  // laid over the sound that goes
+  const uint8_t channel = b.shape.channel();
   auto& seq = b.sequencer;
   for (uint8_t t = 0; t < SET_TRACKS; ++t) {
     giveSteps(b, t, s.tracks[t].steps);
@@ -122,6 +124,7 @@ inline void giveSet(Brain& b, const Set& s) {
     const int i = b.controlTable.indexOf(c.first.c_str());
     if (i >= 0 && inSet(b.controlTable.at(static_cast<uint16_t>(i)))) b.host.set(static_cast<uint16_t>(i), c.second);
   }
+  b.shape.setChannel(channel);  // every strip was just set: none of them by hand
   b.surface.notifyExternalConfigChanged();
 }
 

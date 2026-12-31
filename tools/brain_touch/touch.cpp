@@ -347,6 +347,227 @@ int main() {
     check(top.count > 1 && top.notes[top.count - 1] <= 127, "columns: none past the last note");
   }
 
+  {  // the shape: two values where one finger lies, over the track's own, which come back when it lifts
+    auto& b = r.brain;
+    auto& sh = b.shape;
+    auto& tape = golden::tape();
+    auto index = [&](const char* id) { return static_cast<uint16_t>(b.controlTable.indexOf(id)); };
+    auto put = [&](const char* id, float v) { b.host.set(index(id), v); };
+    auto is = [&](const char* id) { return static_cast<int>(b.host.get(index(id))); };
+    int toTick = 0;
+    auto run = [&](int ms) {
+      for (int i = 0; i < ms; ++i) {
+        if (seq.isPlaying() && toTick-- == 0) b.masterClock.dispatchTick(), toTick = 19;
+        delay(1);
+        b.task(millis());
+      }
+    };
+    auto sent = [&](size_t from, const char* what) {
+      int n = 0;
+      for (size_t i = from; i < tape.size(); ++i) n += tape.at(i).find(what) != std::string::npos;
+      return n;
+    };
+    auto cc = [](int ch, int num, int v) {
+      static char s[4][12];
+      static int k = 0;
+      k = (k + 1) & 3;
+      std::snprintf(s[k], sizeof(s[k]), "%02X %02X %02X", 0xB0 | (ch - 1), num, v);
+      return static_cast<const char*>(s[k]);
+    };
+    auto cut = [&](int ch, int v) { return cc(ch, 0x4A, v); };
+    if (seq.isPlaying()) seq.stop();
+    b.surface.selectTrack(0);
+    const int ch = 1;
+    for (int t = 0; t < 8; ++t) {
+      put(("t" + std::to_string(t + 1) + ".route").c_str(), t < 4 ? 2 : 0);  // four outside, four on the SAM2695
+      put(("t" + std::to_string(t + 1) + ".channel").c_str(), t + 1);
+    }
+    put("t1.cutoff", 70), put("t1.resonance", 60);
+    put("touch.mode", 1), put("touch.pair", 0);
+    run(50);
+
+    size_t at = tape.size();
+    sh.at(20, 100);
+    run(20);
+    check(sent(at, cut(ch, 20)) == 1 && sent(at, cc(ch, 0x47, 100)) == 1, "shape: a finger sets the cutoff across and the resonance up");
+    check(is("t1.cutoff") == 70 && sh.home(0) == 70 && sh.home(1) == 60 && sh.active(), "shape: the track's own stay, to go back to");
+    at = tape.size();
+    sh.lift();
+    run(20);
+    check(sent(at, cut(ch, 70)) == 1 && sent(at, cc(ch, 0x47, 60)) == 1 && !sh.active(), "shape: lifted, both spring back");
+    at = tape.size();
+    run(200);
+    check(tape.size() == at, "shape: and then nothing is sent");
+
+    put("touch.shape_hold", 1);
+    sh.at(30, 90);
+    run(20);
+    at = tape.size();
+    sh.lift();
+    run(50);
+    check(tape.size() == at && sh.active() && !sh.touched(), "hold: the shape stays when the finger lifts");
+    b.surface.selectTrack(1);
+    run(50);
+    check(sent(at, " 4A ") == 0, "hold: on the track it was laid on, another chosen or not");
+    at = tape.size();
+    sh.at(40, 90);
+    run(30);
+    check(sent(at, cut(ch, 70)) == 1 && sent(at, cut(seq.track(1).midiCh, 40)) == 1, "hold: a touch anew goes to the chosen track, the first one's back");
+    sh.lift();
+    at = tape.size();
+    put("touch.shape_hold", 0);
+    run(30);
+    check(sent(at, " 4A ") == 1 && !sh.active(), "hold: off, it springs back");
+    b.surface.selectTrack(0);
+
+    // a port keeps half its room for the clock and the notes, however fast the finger and however many tracks
+    put("touch.reach", 2);
+    at = tape.size();
+    for (int i = 0; i < 400; ++i) sh.at(static_cast<uint8_t>(i % 128), static_cast<uint8_t>(127 - i % 128)), run(1);
+    size_t bytes = 0;
+    int per[8] = {};
+    for (size_t i = at; i < tape.size(); ++i) {
+      const std::string& l = tape.at(i);
+      if (l.find(" A.0 ") == std::string::npos) continue;
+      bytes += (l.size() - l.find(" A.0 ") - 4) / 3;
+      for (int t = 4; t < 8; ++t) {
+        char head[16];
+        std::snprintf(head, sizeof(head), " B%X 10", t);
+        per[t] += l.find(head) != std::string::npos;
+      }
+    }
+    check(bytes > 300 && bytes <= 400 * 3 / 2 + 60, "all: a finger never still takes at most half of the port");
+    check(per[4] >= 3 && per[7] >= 3 && std::abs(per[4] - per[7]) <= 1, "all: and every track gets its turn");
+    sh.at(1, 2);
+    run(150);
+    at = tape.size();
+    run(50);
+    check(tape.size() == at, "all: still, it is sent once");
+    sh.lift();
+    run(150);
+    at = tape.size();
+    run(50);
+    check(tape.size() == at, "all: and all go back");
+
+    // the FX page's tracks; a throw of theirs held there is what comes back
+    put("touch.reach", 1);
+    s.touchPad(Bank::FxMaster, 0, true), s.touchPad(Bank::FxMaster, 0, false);  // track 1 out
+    s.touchPad(Bank::FxMaster, 8 + 2, true), s.touchPad(Bank::FxMaster, 8 + 2, false);  // Dark, latched
+    run(20);
+    at = tape.size();
+    sh.at(99, 99);
+    run(150);
+    check(sent(at, cut(ch, 99)) == 0 && sent(at, cut(seq.track(1).midiCh, 99)) == 1, "FX tracks: those the performance effects reach");
+    at = tape.size();
+    sh.lift();
+    run(150);
+    check(sent(at, cut(seq.track(1).midiCh, 12)) == 1, "FX tracks: a throw under it comes back, not the track's own");
+    s.touchPad(Bank::FxMaster, 8 + 2, true), s.touchPad(Bank::FxMaster, 8 + 2, false);
+    s.touchPad(Bank::FxMaster, 0, true), s.touchPad(Bank::FxMaster, 0, false);
+    put("touch.reach", 0);
+
+    // the SAM2695's own, kept as it was
+    put("touch.pair", 1), put("sam.reverb_time", 64);
+    at = tape.size();
+    sh.at(10, 111);
+    run(20);
+    check(sent(at, "34 6F") == 1 && is("sam.reverb_time") == 64, "space: the reverb's time, its own kept");
+    at = tape.size();
+    sh.lift();
+    run(20);
+    check(sent(at, "34 40") == 1, "space: and back");
+
+    // the macros are an external track's
+    put("touch.pair", 6);
+    b.surface.selectTrack(4);
+    at = tape.size();
+    sh.at(5, 6);
+    run(20);
+    check(tape.size() == at && !sh.reaches(0), "macros: nothing on the SAM2695, whose effects' types those CCs are");
+    sh.lift();
+    b.surface.selectTrack(0);
+    sh.at(5, 6);
+    run(20);
+    check(sent(at, cc(ch, 80, 5)) == 1 && sent(at, cc(ch, 81, 6)) == 1 && sh.reaches(0), "macros: on an external track");
+    sh.lift();
+    run(20);
+
+    // the mixer's sends: controls of their own, and shaped on the channel used last
+    put("l6.ch3.aux1", 33);
+    check(is("l6.ch3.aux1") == 33 && is("l6.ch3.aux2") == 0 && sh.channel() == 2, "sends: a strip's aux is a control, its channel the one used last");
+    put("touch.pair", 7);
+    at = tape.size();
+    sh.at(77, 88);
+    run(20);
+    const auto& map = b.outputs.l6.ccMap();
+    check(sent(at, cc(map.midiCh, map.of(mc::gear::L6Param::Aux1, 2), 77)) == 1 && sent(at, cc(map.midiCh, map.of(mc::gear::L6Param::Aux2, 2), 88)) == 1, "sends: both on that channel");
+    at = tape.size();
+    sh.lift();
+    run(20);
+    check(sent(at, cc(map.midiCh, map.of(mc::gear::L6Param::Aux1, 2), 33)) == 1 && is("l6.ch3.aux1") == 33, "sends: and back to what they were");
+
+    // the roll: none in the first quarter; a step of its own once it is over the line
+    put("touch.pair", 5);
+    check(is("touch.x") == 15 && is("touch.y") == 1, "pair: its two are the pickers'");
+    seq.start();
+    sh.at(10, 64);
+    run(20);
+    const int len = seq.track(0).length;
+    sh.at(120, 64);  // 1/16: the step it stands on, again and again
+    run(300);
+    int moved = 0;
+    for (int i = 0, was = seq.track(0).curStep; i < 1000; ++i) run(1), moved += seq.track(0).curStep != was, was = seq.track(0).curStep;
+    check(moved == 0, "roll: 1/16 repeats one step");
+    sh.lift();
+    run(20);
+    for (int i = 0, was = seq.track(0).curStep; i < 1000; ++i) run(1), moved += seq.track(0).curStep != was, was = seq.track(0).curStep;
+    check(moved >= 7 && len > 1, "roll: let go, the pattern goes on");
+
+    // a step's lock taken off would leave the track's own: the shape is said again after it
+    put("touch.pair", 0);
+    for (int i = 0; i < 16; ++i) s.touchStepOn(static_cast<uint8_t>(i), i % 2 == 0), seq.track(0).steps[i].cutLock = i % 4 == 0 ? 5 : 0xFF;
+    sh.at(101, 50);
+    at = tape.size();
+    run(1000);
+    check(sent(at, cut(ch, 5)) >= 1, "locks: a step's lock is still played");
+    std::string lastCut;
+    int asked = 0;
+    for (size_t i = tape.size(); i-- > 0 && asked < 1;)
+      if (tape.at(i).find(std::string("B0 4A")) != std::string::npos) lastCut = tape.at(i), ++asked;
+    check(lastCut.find(cut(ch, 101)) != std::string::npos, "locks: the finger's value is the last one said");
+    for (auto& st : seq.track(0).steps) st.cutLock = 0xFF, st.active = false;
+    sh.lift();
+    run(50);
+    seq.stop();
+
+    // with the notes Hold keeps: their height's cutoff under the shape's, and back after it
+    put("touch.mode", 0), put("touch.hold", 1), put("touch.sound", 1);
+    b.touch.finger(0, 60, 45, false);
+    put("touch.mode", 1);
+    check(s.keyHeld(60), "both: a note Hold keeps plays on under the shape");
+    run(30);
+    at = tape.size();
+    sh.at(90, 60);
+    run(30);
+    check(sent(at, cut(ch, 90)) == 1 && sent(at, cut(ch, 45)) == 0, "both: the shape's cutoff is the one heard");
+    sh.lift();
+    run(50);
+    size_t last = tape.size();
+    while (last > at && tape.at(--last).find(std::string("B0 4A")) == std::string::npos) {}
+    check(tape.at(last).find(cut(ch, 45)) != std::string::npos, "both: lifted, the note's again");
+    put("touch.hold", 0);
+    put("touch.shape_hold", 1);
+    sh.at(1, 1), sh.lift();
+    run(20);
+    put("play.panic", 1);
+    check(!sh.active() && !s.keyHeld(60), "panic: lets go of the shape too");
+    put("touch.shape_hold", 0), put("touch.mode", 0);
+    put("touch.x", 1), put("touch.y", 3);
+    check(is("touch.pair") == 8, "pair: two of one's own are none of them");
+    put("touch.pair", 8);
+    check(is("touch.x") == 1 && is("touch.y") == 3, "pair: Own changes nothing");
+  }
+
   if (failures) return 1;
   std::printf("touch: every check passed\n");
   return 0;

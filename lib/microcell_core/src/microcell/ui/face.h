@@ -25,7 +25,7 @@ struct Rect {
 };
 
 // What a panel's control is. Knob, Fader, Button, Switch, Xy, Pads, Keyboard and Label are webmidi's;
-// Touchpad (a surface of a scale's notes side by side), Steps (the active track's steps), Tracks (a key per track, choosing the active one), Program (the
+// Touchpad (a surface of a scale's notes side by side, or with `view` "shape" of two values), Steps (the active track's steps), Tracks (a key per track, choosing the active one), Program (the
 // active track's sound, picked from its gear's list), Perform (the performance effects, held or
 // latched), Encoder (an encoder of one of the controller's banks, `bank` and `enc`, turned as the
 // controller's), Drums (the drum lanes to choose from), Euclid (the Euclidean lanes and the chosen
@@ -52,7 +52,7 @@ struct Node {
   std::string bank;             // an encoder's bank, by the device's name for it
   uint8_t enc = 0;              // an encoder's number in its bank, from 0
   // How a device draws and plays it, each a device's own, ignored where unknown (cell-universe
-  // draws the webmidi type): `view` a way to draw it ("spinner", "slider" or "segments" for a knob; the
+  // draws the webmidi type): `view` a way to draw it ("spinner", "slider", "segments" or "pairs" for a knob; the
   // shape of a curve: "lowpass", "envelope", "vibrato"), `hold` what holding it does ("reset" its
   // value, "none", "confirm": an action that fires only when held, "mute" a track), `tint` its
   // colour (0xRRGGBB, 0 the page's: "#rrggbb" or a hue's name, hues.h), `format` how its value
@@ -67,6 +67,14 @@ struct Panel {
   uint8_t channel = 1;
   uint8_t columns = 0;  // 0: all in one row
   std::vector<Node> nodes;
+  // Parts shown instead of it while a control has a value (`"instead": [{ "number": nrpn, "value": 1,
+  // "part": "name" }]`), a brain's own: a page with two faces, chosen by a control on both.
+  struct Instead {
+    uint16_t nrpn = 0;
+    int value = 0;
+    std::string part;
+  };
+  std::vector<Instead> instead;
 };
 
 struct FaceKey {
@@ -246,6 +254,8 @@ inline bool readFace(const json::Value& v, Face& out, std::string& error) {
     detail::readChildren(m.second["children"], p);
     // the panel's own columns before a group's (the hub's face contract)
     if (m.second["columns"].isNumber() && detail::small(m.second["columns"], 0) > 0) p.columns = detail::small(m.second["columns"], 0);
+    for (const auto& i : m.second["instead"].items)
+      p.instead.push_back({static_cast<uint16_t>(i["number"].num(0)), static_cast<int>(i["value"].num(0)), i["part"].str()});
     out.parts.emplace_back(m.first, std::move(p));
   }
   const auto& look = v["look"];
@@ -305,6 +315,9 @@ inline std::vector<std::string> faceProblems(const Face& f) {
       for (const auto& k : c.second.keys)
         if (!k.choice.empty() && !isChoice(k.choice)) problems.push_back("area " + c.first + ": no choice " + k.choice);
   }
+  for (const auto& p : f.parts)
+    for (const auto& i : p.second.instead)
+      if (!f.part(i.part)) problems.push_back("part " + p.first + ": no part " + i.part);
   // each area a rectangle: every grid cell inside its bounds names it
   for (const auto& c : f.cells) {
     int r0 = -1, r1 = -1, c0 = 1 << 30, c1 = -1;

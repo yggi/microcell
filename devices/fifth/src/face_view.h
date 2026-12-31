@@ -74,7 +74,7 @@ struct LaneView {
 
 
 struct FaceState {
-  static constexpr uint16_t MAX_CONTROLS = 320;
+  static constexpr uint16_t MAX_CONTROLS = 352;
   float values[MAX_CONTROLS] = {};  // by control index
   uint8_t track = 0;                // the active track
   TrackView tracks[8];
@@ -116,6 +116,12 @@ struct FaceState {
     int8_t note = -1;
     uint8_t y = 0;
   } latched[6];
+  // the shape laid over the sound (touch_shape.h): on, by a finger; where; where each value goes back
+  // to and whether it does anything there; the L6max channel its sends work
+  struct Shape {
+    bool on = false, down = false, reaches[2] = {true, true};
+    uint8_t at[2] = {0, 0}, home[2] = {0, 0}, channel = 0;
+  } shape;
   bool keyHeld(int note) const { return note >= 0 && note < 128 && ((keysHeld[note >> 5] >> (note & 31)) & 1u); }
 };
 
@@ -134,11 +140,12 @@ struct FaceAction {
   // (index the step, value semitones). Open: a screen of the device's own (index a SCREEN_IDS entry),
   // never sent to the brain. Touch: a finger on the touch surface (index = finger << 8 | note, a drum with
   // TOUCH_DRUM; value its height, 0 to 127), TouchEnd: it lifted (index the finger).
+  // Shape: the finger that shapes (index = across << 7 | up, 0 to 127 each), ShapeEnd: it lifted.
   static constexpr uint16_t KEY_DRUM = 0x100, TOUCH_DRUM = 0x80;
   enum : uint8_t { STEP_HOLD = 1, STEP_LET_GO = 2, STEP_STAY = 3, STEP_OPEN = 4 };
   enum class Kind : uint8_t {
     None, Set, ToggleStep, SelectTrack, Pad, Key, Turn, SelectStep, ClearStep, DrumLane, Tool, EuclidLane, EuclidFlip, EuclidMute, CellsBar,
-    StepLock, StepNote, StepOn, Open, Touch, TouchEnd
+    StepLock, StepNote, StepOn, Open, Touch, TouchEnd, Shape, ShapeEnd
   } kind = Kind::None;
   uint16_t index = 0;
   float value = 0;
@@ -146,7 +153,11 @@ struct FaceAction {
 
 class FaceView {
 public:
-  FaceView(const mc::ControlTable& t, mc::ui::Face f) : table(t), face(std::move(f)) { choose(face.chosen); }
+  FaceView(const mc::ControlTable& t, mc::ui::Face f) : table(t), face(std::move(f)) {
+    for (const auto& p : face.parts)
+      for (const auto& i : p.second.instead) switches.emplace_back(i.nrpn, 0.0f);
+    choose(face.chosen);
+  }
 
   void choose(const std::string& id) {
     chosen = id;
@@ -167,6 +178,12 @@ public:
       Area area{a.name, a.r, c, nullptr, {}, ~0u, false};
       if (c && c->kind == mc::ui::Cell::Kind::Part) {
         area.panel = face.part(mc::ui::partFor(c->part, chosen));
+        if (area.panel)
+          for (const auto& i : area.panel->instead)
+            if (switched(i.nrpn) == i.value) {
+              area.panel = face.part(i.part);
+              break;
+            }
         if (area.panel) {
           const mc::ui::Rect inner{a.r.x + PAD, a.r.y + TITLE_H, a.r.w - 2 * PAD, a.r.h - TITLE_H - PAD};
           for (const auto& pn : mc::ui::layoutPanel(*area.panel, inner, GAP)) area.nodes.push_back({pn.node, pn.r, ~0u});
@@ -182,8 +199,19 @@ public:
     choose(chosen);
   }
 
+  // The parts as the controls that switch them say (a page with two faces): laid out again when one did.
+  void settle(const FaceState& s) {
+    bool other = false;
+    for (auto& w : switches) {
+      const float v = valueOf(w.first, s);
+      if (v != w.second) w.second = v, other = true;
+    }
+    if (other) choose(chosen);
+  }
+
   void draw(const FaceState& s) {
     auto& d = gfx();
+    settle(s);
     dirty.clear();
     // a step's details over the controls below its steps: everything drawn again when they come or go
     const bool details = detailsWanted(s);
@@ -226,7 +254,7 @@ public:
           for (auto& n : a.nodes) {
             if (details && overlaps(n.r, detailsRect)) continue;  // under the details
             if (n.node->type == mc::ui::NodeType::Touchpad) {  // a column at a time
-              if (drawPad(n, s)) under = under || overlaps(n.r, want.r);
+              if (n.node->view == "shape" ? drawShape(n, s) : drawPad(n, s)) under = under || overlaps(n.r, want.r);
               continue;
             }
             const uint32_t k = keyOf(n, s);
@@ -477,6 +505,7 @@ private:
       case mc::ui::NodeType::Knob:
         if (n.node->view == "spinner") return 1 + spinSide(r, x);
         if (n.node->view == "slider") return x < r.x + r.w / 2 ? 0 : 1;
+        if (n.node->view == "pairs") return pairAt(r, x);
         if (n.node->view == "segments") {
           const int i = indexOf(*n.node, s);
           return i < 0 ? -1 : static_cast<int>(segmentAt(n, table.at(static_cast<uint16_t>(i)), x));
@@ -618,12 +647,24 @@ private:
   struct PadFinger {
     int id = -1;
     mc::ui::Rect r;  // the surface it came down on
-    int note = -1, y = 0;
-    bool drum = false;
+    int note = -1, x = -1, y = 0;  // on the shape no note, and how far across
+    bool drum = false, shape = false;
   };
   PadFinger pfingers[6];
   uint32_t padDrawn[mc::keys::COLUMNS_MAX] = {};  // what each column showed
   uint32_t padShape = 0;                          // and how they lay
+  // the shape's surface: what it showed, and where its lines, rings and words were drawn
+  uint32_t shapeDrawn = 0;
+  static constexpr int SHAPE_OVER = 8;
+  mc::ui::Rect shapeOver[SHAPE_OVER];
+  int shapeOverN = 0;
+  // the controls that switch parts, and their values as laid out
+  std::vector<std::pair<uint16_t, float>> switches;
+  int switched(uint16_t nrpn) const {
+    for (const auto& w : switches)
+      if (w.first == nrpn) return static_cast<int>(w.second);
+    return -1;
+  }
   // the value slid by the finger, and the detents of it already sent (an encoder's, a step's)
   mc::ui::Slide slide;
   int slideSent = 0;
@@ -1067,6 +1108,7 @@ private:
       case mc::ui::NodeType::Knob: {
         if (n.node->view == "spinner") return drawSpinner(n, s);
         if (n.node->view == "segments") return drawSegments(n, s);
+        if (n.node->view == "pairs") return drawPairs(n, s);
         if (n.node->view == "slider") return drawSlider(n, s);
         const int i = indexOf(*n.node, s);
         const float v = norm(i, s);
@@ -1351,6 +1393,30 @@ private:
       if (c.type == mc::CtlType::Enum && c.options && k < c.optionCount) std::snprintf(word, sizeof(word), "%s", c.options[k]);
       else std::snprintf(word, sizeof(word), "%d", static_cast<int>(c.lo) + k);
       fit(word, (x0 + x1) / 2, a.y + a.h / 2, x1 - x0 - 2, 18, 12);
+    }
+  }
+
+  // The shape's pairs, a key each: its name over the two it sets.
+  static int pairAt(const mc::ui::Rect& r, int x) {
+    const int n = mc::brain::TOUCH_PAIR_COUNT;
+    return std::max(0, std::min(n - 1, (x - r.x) * n / std::max(1, r.w)));
+  }
+  void drawPairs(const PlacedNode& n, const FaceState& s) {
+    auto& d = gfx();
+    const auto& r = n.r;
+    const int count = mc::brain::TOUCH_PAIR_COUNT, cur = static_cast<int>(valueOf(mc::brain::N_TOUCH_PAIR, s));
+    const uint32_t tint = tintOf(*n.node);
+    d.fillRect(r.x, r.y, r.w, r.h, col(face.look.face));
+    d.setTextDatum(middle_center);
+    for (int k = 0; k < count; ++k) {
+      const int x0 = r.x + k * (r.w + GAP) / count, w = r.x + (k + 1) * (r.w + GAP) / count - GAP - x0;
+      const bool on = k == cur;
+      const uint16_t fill = on ? col(tint) : col(face.look.key);
+      d.fillRoundRect(x0, r.y, w, r.h, 8, fill);
+      d.setTextColor(on ? col(face.look.face) : col(face.look.ink), fill);
+      fit(mc::brain::TOUCH_PAIRS[k].name, x0 + w / 2, r.y + r.h / 2 - 12, w - 12, 24, 18);
+      if (!on) d.setTextColor(col(tones::SOFT), fill);
+      fit(mc::brain::TOUCH_PAIRS[k].legend, x0 + w / 2, r.y + r.h / 2 + 16, w - 8, 18, 12);
     }
   }
 
@@ -2397,8 +2463,19 @@ private:
       if (f.id == id) return &f;
     return nullptr;
   }
+  static int padAcross(const mc::ui::Rect& r, int x) {
+    const int room = std::max(1, r.w - 2 * PAD_EDGE);
+    return std::max(0, std::min(127, ((x - r.x - PAD_EDGE) * 127 + room / 2) / room));
+  }
+  static int padX(const mc::ui::Rect& r, int v) { return r.x + PAD_EDGE + v * (r.w - 2 * PAD_EDGE) / 127; }
   void padAsk(PadFinger& f, int x, int y, const FaceState& s) {
     mc::ui::onto(f.r, x, y);  // slid off the surface: its nearest edge
+    if (f.shape) {
+      const int across = padAcross(f.r, x), up = padLevel(f.r, y);
+      if (across == f.x && up == f.y) return;
+      f.x = across, f.y = up;
+      return emit({FaceAction::Kind::Shape, static_cast<uint16_t>(across << 7 | up), 0});
+    }
     const int c = padColumn(f.r, s, x);
     if (c < 0) return;
     const int note = padColumns(s).notes[c], level = padLevel(f.r, y);
@@ -2411,26 +2488,37 @@ private:
     PadFinger* f = padFinger(-1);
     const PlacedNode* n = nodeAt(x, y);
     if (!f || !n) return;
+    const bool shape = n->node->view == "shape";
+    if (shape && shaper()) return;  // one finger shapes
     f->id = id;
     f->r = n->r;
+    f->shape = shape;
     padAsk(*f, x, y, s);
   }
   void padMove(int id, int x, int y, const FaceState& s) {
     PadFinger* f = padFinger(id);
-    // on another page now: it holds what it held
-    if (f && chosenHasPad()) padAsk(*f, x, y, s);
+    const PlacedNode* pad = chosenPad();
+    if (!f || !pad) return;  // on another page now: it holds what it held
+    if (f->shape != (pad->node->view == "shape")) return padUp(id);  // the page's other face
+    padAsk(*f, x, y, s);
   }
   void padUp(int id) {
     PadFinger* f = padFinger(id);
     if (!f) return;
-    emit({FaceAction::Kind::TouchEnd, static_cast<uint16_t>(f - pfingers), 0});
+    if (f->shape) emit({FaceAction::Kind::ShapeEnd, 0, 0});
+    else emit({FaceAction::Kind::TouchEnd, static_cast<uint16_t>(f - pfingers), 0});
     *f = PadFinger{};
   }
-  bool chosenHasPad() const {
+  const PlacedNode* chosenPad() const {
     for (const auto& a : placed)
       for (const auto& n : a.nodes)
-        if (n.node->type == mc::ui::NodeType::Touchpad) return true;
-    return false;
+        if (n.node->type == mc::ui::NodeType::Touchpad) return &n;
+    return nullptr;
+  }
+  const PadFinger* shaper() const {
+    for (const auto& f : pfingers)
+      if (f.id >= 0 && f.shape) return &f;
+    return nullptr;
   }
 
   // Each column drawn when what it shows changed: its note's colour, low; brighter while its note sounds;
@@ -2455,7 +2543,7 @@ private:
       const int note = cols.notes[i];
       int level = -1, kept = -1;
       for (const auto& f : pfingers)
-        if (f.id >= 0 && f.note == note) level = f.y;
+        if (f.id >= 0 && !f.shape && f.note == note) level = f.y;
       for (const auto& l : s.latched)
         if (l.note == note) kept = l.y;
       const bool plays = s.keyHeld(note) || (lit && (lit->flags & StepView::ACTIVE) && lit->sounds(note));
@@ -2497,6 +2585,129 @@ private:
       if (!all) dirty.push_back(c);
     }
     return any;
+  }
+
+  // The shape: a ground that warms upwards and cools to the right, lines through the finger with both
+  // values clear of it, and a small ring where they go back to. Only what lay on the ground where it moved
+  // is drawn again. True when anything was.
+  bool drawShape(PlacedNode& n, const FaceState& s) {
+    using namespace mc::brain;
+    auto& d = gfx();
+    const auto& r = n.r;
+    const TouchAxis axes[2] = {static_cast<TouchAxis>(static_cast<int>(valueOf(N_TOUCH_X, s))), static_cast<TouchAxis>(static_cast<int>(valueOf(N_TOUCH_Y, s)))};
+    const PadFinger* f = shaper();
+    const bool on = f || s.shape.on;
+    const int at[2] = {f ? f->x : s.shape.at[0], f ? f->y : s.shape.at[1]};
+    const bool holds = valueOf(N_TOUCH_SHAPE_HOLD, s) > 0;
+    uint32_t k = mix(mix(mix(2166136261u, static_cast<uint32_t>(axes[0]) | static_cast<uint32_t>(axes[1]) << 8), on | (f != nullptr) << 1 | holds << 2), s.shape.channel);
+    if (on) k = mix(mix(k, at[0] + 1), at[1] + 1);
+    for (int i = 0; i < 2; ++i) k = mix(mix(k, s.shape.home[i]), s.shape.reaches[i]);
+    const bool all = full || n.drawn != 0;  // `drawn` changed under it (uncover)
+    if (!all && k == shapeDrawn) return false;
+    shapeDrawn = k;
+    n.drawn = 0;
+    if (all) {
+      shapeGroundIn(r, r);
+      if (!full) dirty.push_back(r);
+    } else {
+      for (int i = 0; i < shapeOverN; ++i) {
+        shapeGroundIn(r, shapeOver[i]);
+        dirty.push_back(shapeOver[i]);
+      }
+    }
+    shapeOverN = 0;
+    auto over = [&](mc::ui::Rect a) {
+      const int x1 = std::min(a.x + a.w, r.x + r.w), y1 = std::min(a.y + a.h, r.y + r.h);
+      a.x = std::max(a.x, r.x), a.y = std::max(a.y, r.y);
+      a.w = x1 - a.x, a.h = y1 - a.y;
+      if (a.w <= 0 || a.h <= 0 || shapeOverN >= SHAPE_OVER) return;
+      shapeOver[shapeOverN++] = a;
+      if (!all) dirty.push_back(a);
+    };
+    const uint16_t ink = col(face.look.ink), soft = col(tones::SOFT), quiet = col(tones::QUIET);
+    // what each way sets, at the end where it is most; a roll's quarters by name
+    d.setTextColor(soft, soft);
+    for (int i = 0; i < 2; ++i) {
+      if (axes[i] == TouchAxis::Off || (i && axes[1] == axes[0])) continue;
+      if (axes[i] == TouchAxis::Roll) {
+        for (int q = 0; q < 4; ++q) {
+          const int mid = q * 32 + 16;
+          d.setTextDatum(i ? middle_left : bottom_center);
+          fit(TOUCH_ROLLS[q], i ? r.x + 14 : padX(r, mid), i ? padHeight(r, mid) : r.y + r.h - 10, 120, 18);
+        }
+        over(i ? mc::ui::Rect{r.x + 10, r.y, 80, r.h} : mc::ui::Rect{r.x, r.y + r.h - 34, r.w, 28});
+        continue;
+      }
+      const char* name = TOUCH_AXES[static_cast<int>(axes[i])];
+      if (i) {
+        d.fillTriangle(r.x + 14, r.y + 26, r.x + 30, r.y + 26, r.x + 22, r.y + 12, soft);
+        d.setTextDatum(middle_left);
+        fit(name, r.x + 40, r.y + 20, 190, 18);
+        over({r.x + 10, r.y + 6, 226, 28});
+      } else {
+        const int x1 = r.x + r.w, y1 = r.y + r.h;
+        d.fillTriangle(x1 - 26, y1 - 28, x1 - 26, y1 - 12, x1 - 12, y1 - 20, soft);
+        d.setTextDatum(middle_right);
+        fit(name, x1 - 38, y1 - 20, 190, 18);
+        over({x1 - 236, y1 - 34, 226, 28});
+      }
+    }
+    // where it goes back to
+    const int hx = padX(r, s.shape.home[0]), hy = padHeight(r, s.shape.home[1]);
+    for (int w = 0; w < 3; ++w) d.drawCircle(hx, hy, 10 + w, on ? soft : quiet);
+    over({hx - 13, hy - 13, 27, 27});
+    if (!on) return true;
+    const int x = padX(r, at[0]), y = padHeight(r, at[1]);
+    const uint16_t line = f ? ink : quiet;
+    d.fillRect(x - 1, r.y, 2, r.h, line);
+    d.fillRect(r.x, y - 1, r.w, 2, line);
+    over({x - 1, r.y, 2, r.h});
+    over({r.x, y - 1, r.w, 2});
+    const int cx = std::max(r.x + 30, std::min(r.x + r.w - 31, x)), cy = std::max(r.y + 30, std::min(r.y + r.h - 31, y));
+    for (int w = 0; w < 4; ++w) d.drawCircle(cx, cy, 24 + w, line);
+    d.fillCircle(cx, cy, 6, line);
+    over({cx - 28, cy - 28, 57, 57});
+    // both values, clear of the finger
+    auto b = mc::ui::inside({cx - 125, cy - 44 - 72, 250, 72}, r);
+    if (cy - 44 - 72 < r.y) b.x = cx - 44 - 250 >= r.x ? cx - 44 - 250 : cx + 44, b.y = std::max(r.y + 40, cy - 36);  // no room above: beside it
+    const uint16_t well = col(mc::ui::theme::well());
+    d.fillRoundRect(b.x, b.y, b.w, b.h, 8, well);
+    d.drawRoundRect(b.x, b.y, b.w, b.h, 8, col(face.look.line));
+    d.setTextDatum(middle_center);
+    for (int i = 0; i < 2; ++i) {
+      char words[48];
+      shapeText(axes[i], at[i], s, i, words, sizeof(words));
+      d.setTextColor(s.shape.reaches[i] ? ink : soft, well);
+      fit(words, b.x + b.w / 2, b.y + 20 + i * 32, b.w - 16, 24, 12);
+    }
+    over(b);
+    return true;
+  }
+  static void shapeText(mc::brain::TouchAxis a, int v, const FaceState& s, int i, char* out, size_t n) {
+    using mc::brain::TouchAxis;
+    const char* name = mc::brain::TOUCH_AXES[static_cast<int>(a)];
+    if (a == TouchAxis::Off) std::snprintf(out, n, "-");
+    else if (a == TouchAxis::Roll) std::snprintf(out, n, "Roll %s", mc::brain::TOUCH_ROLLS[mc::brain::touchRoll(static_cast<uint8_t>(v))]);
+    else if (!s.shape.reaches[i]) std::snprintf(out, n, a == TouchAxis::Macro1 || a == TouchAxis::Macro2 ? "%s: external tracks only" : a == TouchAxis::Volume ? "%s: muted" : "%s: no FX track", name);
+    else if (a == TouchAxis::Aux1 || a == TouchAxis::Aux2) std::snprintf(out, n, "Ch %u %s %d", s.shape.channel + 1u, name, v);
+    else if (a == TouchAxis::Pan && v != 64) std::snprintf(out, n, "Pan %c%d", v < 64 ? 'L' : 'R', v < 64 ? 64 - v : v - 64);
+    else if (a == TouchAxis::Pan) std::snprintf(out, n, "Pan C");
+    else std::snprintf(out, n, "%s %d", name, v);
+  }
+  // The shape's ground inside `in`: tiles, each a step of the way.
+  static constexpr int SHAPE_COLS = 32, SHAPE_ROWS = 8;
+  void shapeGroundIn(const mc::ui::Rect& r, const mc::ui::Rect& in) {
+    auto& d = gfx();
+    const uint32_t warm = pageTint ? pageTint : face.look.accent, cool = mc::ui::theme::category(200);
+    for (int j = 0; j < SHAPE_ROWS; ++j) {
+      const int y0 = std::max(in.y, r.y + r.h * j / SHAPE_ROWS), y1 = std::min(in.y + in.h, r.y + r.h * (j + 1) / SHAPE_ROWS);
+      if (y1 <= y0) continue;
+      const uint32_t row = mc::color::mix(mc::ui::theme::well(), warm, 0.42f * (SHAPE_ROWS - 1 - j) / (SHAPE_ROWS - 1));
+      for (int i = 0; i < SHAPE_COLS; ++i) {
+        const int x0 = std::max(in.x, r.x + r.w * i / SHAPE_COLS), x1 = std::min(in.x + in.w, r.x + r.w * (i + 1) / SHAPE_COLS);
+        if (x1 > x0) d.fillRect(x0, y0, x1 - x0, y1 - y0, col(mc::color::mix(row, cool, 0.5f * i / (SHAPE_COLS - 1))));
+      }
+    }
   }
 
   // ---- magnify: the control a finger works on, large while it does (how, by its node: magnify.h), and
@@ -3282,6 +3493,10 @@ private:
       case mc::ui::NodeType::Knob: {
         const int i = indexOf(*n.node, s);
         if (i < 0) return;
+        if (n.node->view == "pairs") {
+          if (cell != static_cast<int>(s.values[i])) set(i, static_cast<float>(cell));
+          return;
+        }
         startDrag(n, i, x, y, s);
         if (n.node->view == "spinner") {
           // a tap on the minus steps down, on the plus up (held: again and again, faster); a drag from

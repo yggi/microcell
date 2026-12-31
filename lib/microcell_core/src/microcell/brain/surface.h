@@ -744,6 +744,10 @@ public:
   }
   uint8_t fxOnMask() const { return fx.onMask(); }
   uint8_t fxTargetMask() const { return fx.targetMask(); }
+  // The value a performance effect holds a track's sound at (-1 it doesn't), and its roll taken up again
+  // after another's.
+  int fxHolds(uint8_t f, uint8_t track) const { return fx.holds(f, track); }
+  void fxRollAgain() { fx.rollAgain(); }
 
   // A bank's encoder turned by `delta` detents, one relative turn each as the Launchkey sends them
   // (many of the pages step by one whatever a turn's size), the bank shown unchanged. The
