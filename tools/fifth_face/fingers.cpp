@@ -56,6 +56,13 @@ int main() {
     // a melodic track, 16 steps and 8 lanes; a drum track, 32 and 16 (its program the kits); an external one
     s.drums = false, s.length = 16, s.laneCount = 8, s.laneLen = 16, s.tracks[0].route = 0, s.tracks[0].channel = 1;
     measure(v, s, c.id.c_str());
+    if (c.id == "touch") {  // its other face
+      s.values[table.indexOfNrpn(mc::brain::N_TOUCH_MODE)] = 1;
+      v.draw(s);
+      measure(v, s, "touch, shape");
+      s.values[table.indexOfNrpn(mc::brain::N_TOUCH_MODE)] = 0;
+      v.draw(s);
+    }
     if (c.id == "sound") {
       s.tracks[0].route = 2;
       measure(v, s, "sound, external");

@@ -241,6 +241,8 @@ inline void apply(const FaceAction& a) {
       b.touch.finger(static_cast<uint8_t>(a.index >> 8), static_cast<uint8_t>(a.index & 0x7F), static_cast<uint8_t>(a.value), a.index & FaceAction::TOUCH_DRUM);
       break;
     case FaceAction::Kind::TouchEnd: b.touch.lift(static_cast<uint8_t>(a.index)); break;
+    case FaceAction::Kind::Shape: b.shape.at(static_cast<uint8_t>(a.index >> 7), static_cast<uint8_t>(a.index & 0x7F)); break;
+    case FaceAction::Kind::ShapeEnd: b.shape.lift(); break;
     default: break;
   }
 }
@@ -412,6 +414,14 @@ inline void publish() {
   for (uint8_t i = 0; i < 6; ++i) {
     uint8_t note = 0;
     f.latched[i].note = b.touch.latched(i, note, f.latched[i].y) ? static_cast<int8_t>(note) : -1;
+  }
+  f.shape.on = b.shape.active();
+  f.shape.down = b.shape.touched();
+  f.shape.channel = b.shape.channel();
+  for (uint8_t i = 0; i < 2; ++i) {
+    f.shape.at[i] = b.shape.value(i);
+    f.shape.home[i] = b.shape.home(i);
+    f.shape.reaches[i] = b.shape.reaches(i);
   }
   const auto& tr = b.sequencer.track(f.track);
   f.length = tr.length;

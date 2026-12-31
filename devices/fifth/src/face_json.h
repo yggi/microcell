@@ -281,21 +281,41 @@ inline constexpr const char FACE_JSON[] = R"face({
     {
      "group": "touch",
      "label": "Touch",
-     "columns": 8,
+     "columns": 24,
      "children": [
       {
        "type": "tracks",
        "id": "tracks",
        "label": "Tracks",
-       "size": 8,
+       "size": 24,
        "hold": "mute"
       },
       {
        "type": "touchpad",
        "id": "pad",
        "label": "Touch",
-       "size": 8,
+       "size": 24,
        "rows": 4
+      },
+      {
+       "type": "knob",
+       "id": "touch_mode",
+       "label": "Touch plays",
+       "size": 4,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 87,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "segments",
+       "hold": "none",
+       "magnify": "none"
       },
       {
        "type": "knob",
@@ -312,7 +332,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "size": 3
       },
       {
        "type": "knob",
@@ -329,7 +350,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "size": 3
       },
       {
        "type": "knob",
@@ -346,7 +368,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "size": 3
       },
       {
        "type": "knob",
@@ -363,7 +386,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "size": 3
       },
       {
        "type": "knob",
@@ -380,7 +404,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "size": 3
       },
       {
        "type": "knob",
@@ -397,7 +422,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "size": 3
       },
       {
        "type": "switch",
@@ -417,6 +443,13 @@ inline constexpr const char FACE_JSON[] = R"face({
        ]
       }
      ]
+    }
+   ],
+   "instead": [
+    {
+     "number": 87,
+     "value": 1,
+     "part": "touch-shape"
     }
    ]
   },
@@ -3403,6 +3436,141 @@ inline constexpr const char FACE_JSON[] = R"face({
         {
          "kind": "nrpn",
          "number": 496,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "touch-shape": {
+   "id": "fifth-touch-shape",
+   "name": "Touch",
+   "channel": 1,
+   "children": [
+    {
+     "group": "touch",
+     "label": "Touch",
+     "columns": 24,
+     "children": [
+      {
+       "type": "knob",
+       "id": "touch_pair",
+       "label": "Pair",
+       "size": 24,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 88,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "pairs",
+       "hold": "none",
+       "magnify": "none"
+      },
+      {
+       "type": "touchpad",
+       "id": "shape",
+       "label": "Shape",
+       "size": 24,
+       "rows": 4,
+       "view": "shape"
+      },
+      {
+       "type": "knob",
+       "id": "touch_mode",
+       "label": "Touch plays",
+       "size": 4,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 87,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "segments",
+       "hold": "none",
+       "magnify": "none"
+      },
+      {
+       "type": "knob",
+       "id": "touch_x",
+       "label": "Left and right",
+       "size": 5,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 89,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner"
+      },
+      {
+       "type": "knob",
+       "id": "touch_y",
+       "label": "Up and down",
+       "size": 5,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 90,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner"
+      },
+      {
+       "type": "knob",
+       "id": "touch_reach",
+       "label": "Reaches",
+       "size": 8,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 91,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "segments",
+       "hold": "none",
+       "magnify": "none"
+      },
+      {
+       "type": "switch",
+       "id": "touch_shape_hold",
+       "label": "Hold",
+       "size": 2,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 92,
          "range": [
           0,
           16383

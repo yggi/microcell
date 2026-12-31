@@ -13,9 +13,9 @@
 #include "../keys/columns.h"
 #include "../seq/euclid.h"
 #include <microcell/scales.h>
-#include <microcell/voice/voices.h>
-#include "routes.h"
+#include "touch_gear.h"
 #include "touch_rows.h"
+#include "touch_shape.h"
 #include "tracks.h"
 
 namespace mc {
@@ -30,7 +30,7 @@ public:
   using Keys = void (*)(void* ctx, uint8_t note, uint8_t vel, bool drum);
   using Active = uint8_t (*)(void* ctx);
 
-  TouchNotes(Sequencer& s, mc::voice::Voices& v, mc::TransposeEngine& t) : seq(s), voices(v), transpose(t) {}
+  TouchNotes(Sequencer& s, TouchGear& g, const TouchShape& o, mc::TransposeEngine& t) : seq(s), gear(g), over(o), transpose(t) {}
   void wire(Keys k, Active a, void* c) { keys = k, active = a, ctx = c; }
 
   float get(uint16_t n) const {
@@ -103,6 +103,9 @@ public:
     if (!hold) letGo(fingers[id]);
     rest();
   }
+  void liftAll() {
+    for (uint8_t i = 0; i < FINGERS; ++i) lift(i);
+  }
   // Everything let go, held or not.
   void release() {
     silence();
@@ -116,6 +119,10 @@ public:
     if (!anyOn()) return;
     follow();
     if (!anyOn()) return;
+    if (over.letGo() != overSeen) {  // a shape gone puts the track's own value back: the finger's again
+      overSeen = over.letGo();
+      if (laid) owed = true;
+    }
     if (owed && nowMs - sentMs >= SEND_MS) send(nowMs);
     const bool playing = seq.isPlaying();
     if (playing != wasPlaying) {
@@ -257,36 +264,10 @@ private:
   void springBack() {
     if (!laid) return;
     laid = owed = false;
-    const Track& t = seq.track(track);
-    switch (sound) {
-      case TouchSound::Cutoff: out(t.cutoff); break;
-      case TouchSound::Resonance: out(t.resonance); break;
-      case TouchSound::Reverb: out(t.reverb); break;
-      case TouchSound::Chorus: out(t.chorus); break;
-      case TouchSound::Vibrato: out(t.vibDepth); break;
-      case TouchSound::Expression: out(t.expr); break;
-      case TouchSound::Volume: out(t.volume); break;
-      case TouchSound::Macro1: out(t.macro1); break;
-      case TouchSound::Macro2: out(t.macro2); break;
-      default: break;
-    }
+    out(gear.own(axisOf(sound), track));
   }
-  void out(uint8_t v) {
-    using mc::voice::Tone;
-    const Track& t = seq.track(track);
-    switch (sound) {
-      case TouchSound::Cutoff: voices.tone(t.bus, t.midiCh, Tone::Cutoff, v); break;
-      case TouchSound::Resonance: voices.tone(t.bus, t.midiCh, Tone::Resonance, v); break;
-      case TouchSound::Reverb: voices.cc(t.bus, t.midiCh, 91, v); break;
-      case TouchSound::Chorus: voices.cc(t.bus, t.midiCh, 93, v); break;
-      case TouchSound::Vibrato: voices.tone(t.bus, t.midiCh, Tone::VibDepth, v); break;
-      case TouchSound::Expression: voices.cc(t.bus, t.midiCh, 11, v); break;
-      case TouchSound::Volume: if (!seq.isTrackEffectivelyMuted(track)) voices.cc(t.bus, t.midiCh, 7, v); break;
-      // CC 80 and 81 are an external track's macros; the SAM2695 reads them as its effects' types
-      case TouchSound::Macro1: if (isExtRoute(t.bus)) voices.cc(t.bus, t.midiCh, 80, v); break;
-      case TouchSound::Macro2: if (isExtRoute(t.bus)) voices.cc(t.bus, t.midiCh, 81, v); break;
-      default: break;
-    }
+  void out(uint8_t v) {  // under a shape's, where it lies on the same sound
+    if (!over.covers(axisOf(sound), track)) gear.send(axisOf(sound), track, v);
   }
   // A note just recorded takes the finger's sound along, where a step has a lock for it.
   void recordLock() {
@@ -300,7 +281,8 @@ private:
   }
 
   Sequencer& seq;
-  mc::voice::Voices& voices;
+  TouchGear& gear;
+  const TouchShape& over;
   mc::TransposeEngine& transpose;
   Keys keys = nullptr;
   Active active = nullptr;
@@ -320,6 +302,7 @@ private:
   uint8_t value = 0;
   bool laid = false, owed = false;  // over the track's own value; not sent yet
   uint32_t sentMs = 0;
+  uint8_t overSeen = 0;
 };
 
 }  // namespace brain

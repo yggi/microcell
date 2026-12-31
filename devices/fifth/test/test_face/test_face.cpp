@@ -105,12 +105,16 @@ void test_every_view_hold_and_role_is_known() {
         }
         continue;
       }
-      TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"", "spinner", "slider", "segments", "bipolar", "play", "record"}), n.id.c_str());
+      TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"", "spinner", "slider", "segments", "pairs", "shape", "bipolar", "play", "record"}), n.id.c_str());
       if (n.view.empty()) continue;
       if (n.view == "play" || n.view == "record") {
         // the transport's keys: a switch bound to clock.play or seq.record
         TEST_ASSERT_TRUE_MESSAGE(n.type == mc::ui::NodeType::Switch, n.id.c_str());
         TEST_ASSERT_EQUAL_INT_MESSAGE(n.view == "play" ? 1 : 3, n.bind[0].nrpn, n.id.c_str());
+        continue;
+      }
+      if (n.view == "shape") {
+        TEST_ASSERT_TRUE_MESSAGE(n.type == mc::ui::NodeType::Touchpad, n.id.c_str());
         continue;
       }
       TEST_ASSERT_TRUE_MESSAGE(n.type == mc::ui::NodeType::Knob, n.id.c_str());
@@ -126,7 +130,7 @@ void test_every_view_hold_and_role_is_known() {
   TEST_ASSERT_EQUAL_INT(3, curves);       // the filter, the envelope, the vibrato
   TEST_ASSERT_EQUAL_INT(2, sliders);      // tempo and swing
   TEST_ASSERT_TRUE(spinners >= 34);       // length, the routes' 32, the keys' 3
-  TEST_ASSERT_EQUAL_INT(1, segmented);    // when the keys take effect
+  TEST_ASSERT_EQUAL_INT(4, segmented);    // when the keys take effect; Notes or Shape on both faces of Touch, how far Shape reaches
 }
 
 // face_json.h is layouts/face.json as tools/fifth_face/embed.py wrote it: one forgotten run is a stale face.

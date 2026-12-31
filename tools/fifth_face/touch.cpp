@@ -549,5 +549,43 @@ int main(int argc, char** argv) {
     check(a.kind == Kind::TouchEnd && a.index == 1, "touch: and the other");
     s.values[beat] = 0;
   }
+  {  // the page's other face, the shape: one finger, two values
+    const int mode = table.indexOfNrpn(0x57), pair = table.indexOfNrpn(0x58);
+    v.choose("touch");
+    v.draw(s);
+    auto say = [&](int n) { return n == 1 ? v.action(0) : FaceAction{}; };
+    const auto pad = where(f, "touch", "pad");
+    auto a = say(v.touchKey(2, pad.x + 40, pad.y + 50, true, false, s));
+    check(a.kind == Kind::Touch, "shape: a finger on the notes");
+    auto fg = Finger{v, s};
+    const auto m = where(f, "touch", "touch_mode");
+    fg.down(m.x + m.w - 30, m.y + m.h / 2);
+    fg.up();
+    check(s.values[mode] == 1, "shape: another finger turns the page to Shape");
+    v.draw(s);
+    check(v.targetAt(pad.x + 40, pad.y + 50, s).rfind("shape", 0) == 0, "shape: its own surface and controls are there");
+    a = say(v.touchKey(2, pad.x + 60, pad.y + 50, false, false, s));
+    check(a.kind == Kind::TouchEnd && !v.playsKey(2), "shape: the finger that played lets go");
+    a = say(v.touchKey(3, pad.x, pad.y + pad.h - 1, true, false, s));
+    check(a.kind == Kind::Shape && a.index == 0, "shape: the bottom left corner is none of either");
+    a = say(v.touchKey(3, pad.x + pad.w + 60, pad.y - 30, false, false, s));
+    check(a.kind == Kind::Shape && a.index == (127 << 7 | 127), "shape: past the top right corner, all of both");
+    check(v.touchKey(4, pad.x + 100, pad.y + 60, true, false, s) == 0 && !v.playsKey(4), "shape: a second finger does nothing");
+    v.draw(s);
+    v.touchKey(3, pad.x + pad.w / 2, pad.y + pad.h / 2, false, false, s);
+    a = v.action(0);
+    check(std::abs((a.index >> 7) - 63) <= 1 && std::abs((a.index & 127) - 63) <= 1, "shape: the middle is half of both");
+    v.draw(s);
+    const auto t = where(f, "touch", "tracks");  // the pairs lie where the tracks do
+    fg.down(t.x + t.w * 5 / 8 + 30, t.y + t.h / 2);
+    fg.up();
+    check(s.values[pair] == 5, "shape: another finger picks a pair meanwhile");
+    a = say(v.touchKey(3, 0, 0, false, true, s));
+    check(a.kind == Kind::ShapeEnd, "shape: lifted, it lets go");
+    fg.down(m.x + 30, m.y + m.h / 2);
+    fg.up();
+    v.draw(s);
+    check(s.values[mode] == 0 && v.targetAt(pad.x + 40, pad.y + 50, s).rfind("pad", 0) == 0, "shape: and back to the notes");
+  }
   return failures ? 1 : 0;
 }

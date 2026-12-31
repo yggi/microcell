@@ -158,6 +158,10 @@ public:
     send(L6Param::Efx, idx, strips[idx].efx);
   }
 
+  // Said to the mixer and not kept: laid over the value kept.
+  void layAux1(uint8_t idx, uint8_t val) { send(L6Param::Aux1, idx & 0x07, val); }
+  void layAux2(uint8_t idx, uint8_t val) { send(L6Param::Aux2, idx & 0x07, val); }
+
 private:
   static constexpr const char* MAP_KEY = "l6map2"; // v2: per-channel CCs (v1 used invented bases)
 
