@@ -75,7 +75,15 @@ Not yet: the DIN ins (Port A RX, M5-Bus G7) and the music cable's input do nothi
 
 ## Engines
 
-fifth's own sound will come from engines it runs, chip and the cells interpreter, reached by route as the gear on its cables is ([plan](https://claude.ai/artifact/D5VUxiGTG6FwKNf6GAPoGX)). The library's `engine/` holds what they share: an engine's interface, a port the voices send to (each message stamped with the frame it is due at and queued for the audio task), and the stage that renders up to four engines, applies each message at its frame and mixes them to stereo. `src/audio.h` runs the stage on core 1 and streams it through M5Unified's speaker. Only the hardware test plays it so far; the brain's routes to chip and cells come next.
+fifth's own sound will come from engines it runs, chip and the cells interpreter, reached by route as the gear on its cables is ([plan](https://claude.ai/artifact/D5VUxiGTG6FwKNf6GAPoGX)). The library's `engine/` holds what they share: an engine's interface, a port the voices send to (each message stamped with the frame it is due at and queued for the audio task), and the stage that renders up to four engines, applies each message at its frame and mixes them to stereo. `src/audio.h` runs the stage on core 1 and streams it through M5Unified's speaker. The brain's Cells route (`CEL`, route 5) plays fifth's own cells instruments on it ([plan](https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj), step 2):
+
+- A track on the Cells route sends to port E (`src/cells/parts.h`), which gives each MIDI channel a part of its own, up to 8; a channel past them is refused.
+- The track's program picks the instrument: the 52 standalone seed instruments of cells at microcell's pin, in the order of their ids (`src/cells/instruments.h`, written by `tools/cells_instruments.py`; program 0 accordion, 16 ensemble_keys, 41 synthlead).
+- Each part is a `mc::cells::Engine` in the stage's slot of the same number, all of them one group sharing 16 keys at once; its instrument is built on core 0 by a task of its own, in PSRAM (`src/cells/sound.h`).
+- A block that takes more than 85 % of its time lets the oldest key of the group go, and a second of blocks in time gives it back, so a busy part loses a note, never the sound.
+- Volume and pan set the part's place in the mix; the speaker starts with the first message a track sends on the route.
+
+The cells bench on a Tab5 (2026-12-31, `tools/cells_bench`, env `p4`): a note costs 1.5 % of core 1 (a kit's 3.7 %), a voice 2 to 9 % more, PSRAM as fast as internal RAM; 20 to 32 notes of one instrument fit half the core. Slots sent from cell-universe, the manifest's `cells` block and the knobs come next; chip after them.
 
 ## Build and flash
 
