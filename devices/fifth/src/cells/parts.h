@@ -15,7 +15,10 @@ namespace fifth::cells {
 
 static constexpr int PARTS = 8;     // one for each track: the bench on the Tab5 (2026-12-31) found a part costs nothing silent
 static constexpr int NONE = -1;     // no part, no program
-static constexpr int KEYS = 16;     // keys at once over all the parts: the budget, until the face's share of core 1 is measured
+static constexpr int KEYS = 16;     // keys at once over all the parts (the Engines' audio check, 2026-12-31: 18 % of core 1 at worst with the face)
+static constexpr uint8_t BANK = 1;              // the Cells route's programs, as the manifest's "cells" says
+static constexpr uint8_t SLOT_FIRST = 64, PROGRAM_LAST = 127;  // a host's slots (cells/slots.h), past the built-in ones (instruments.h)
+static constexpr uint8_t INSTRUMENT_VOICES = 16;  // the cells library's (sound.h holds it to that)
 
 // How a part is mixed: its level and pan as the stage takes them (0 to 1, pan .5 the middle)
 struct Mix {

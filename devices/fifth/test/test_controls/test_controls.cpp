@@ -30,12 +30,24 @@ void test_the_brains_controls_at_their_nrpn() {
     for (uint8_t p = 0; p < SP_END; ++p) TEST_ASSERT_TRUE(table.indexOfNrpn(static_cast<uint16_t>(STRIP_NRPN_BASE + STRIP_NRPN_STRIDE * s + p)) >= 0);
 }
 
+// The Cells route's instruments: the built-in ones as an engine, and slots a host may send into, as cell-universe reads them
+// (its microcell driver sends to any unit whose manifest has "cells").
+void test_the_manifest_offers_cells_slots() {
+  std::string m;
+  table.appendManifest(m);
+  TEST_ASSERT_TRUE(m.find("\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":2,") != std::string::npos);
+  TEST_ASSERT_TRUE(m.find("\"bank\":1,\"first\":64,\"last\":127") != std::string::npos);
+  TEST_ASSERT_TRUE(m.find("\"accordion\"") != std::string::npos);
+  TEST_ASSERT_TRUE(m.find("\"processors\"") == std::string::npos);
+}
+
 void test_identity_is_model_6() { TEST_ASSERT_EQUAL_UINT8(0x06, FIFTH.identityModel); }
 
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_table_is_sound);
   RUN_TEST(test_the_brains_controls_at_their_nrpn);
+  RUN_TEST(test_the_manifest_offers_cells_slots);
   RUN_TEST(test_identity_is_model_6);
   return UNITY_END();
 }

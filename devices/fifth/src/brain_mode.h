@@ -32,6 +32,7 @@
 
 #include "audio.h"
 #include "board_tab5.h"
+#include "cells/slots.h"
 #include "cells/sound.h"
 #include "common.h"
 #include "controls.h"
@@ -394,7 +395,7 @@ inline void publish() {
     const auto& tr = b.sequencer.track(t);
     auto& v = f.tracks[t];
     std::snprintf(v.label, sizeof(v.label), "%s", tr.label);
-    if (tr.bus == mc::brain::routes::Cells) std::snprintf(v.patch, sizeof(v.patch), "%s", cells::nameOf(tr.program));
+    if (tr.bus == mc::brain::routes::Cells) std::snprintf(v.patch, sizeof(v.patch), "%s", cells::slots::nameOf(tr.program).c_str());
     else std::snprintf(v.patch, sizeof(v.patch), "%s", b.surface.trackPatchName(t));
     v.route = tr.bus;
     v.channel = tr.midiCh;
@@ -474,6 +475,8 @@ inline void brainTask(void*) {
   for (;;) {
     const uint32_t now = millis();
     b.task(now);
+    cells::slots::library.tick(now);
+    if (cellsPort && audio::isRunning()) cells::service(*cellsPort, cells::slots::find);  // (here, where the slots are written)
     mc::MidiMsg m;
     while (usbMidi.poll(m)) {
       if (m.port == CONFIG_CABLE) {
@@ -1198,6 +1201,8 @@ inline void setup() {
   b.wire();
   mc::brain::programsBringDefaults(b);
   b.protocol.setConfigPort(CONFIG_CABLE);
+  cells::slots::player.router = cellsPort;
+  b.protocol.addExtension(&cells::slots::library);  // (SysEx 70 to 7D: instruments sent into slots)
   usbMidi.onSysEx(
       [](void*, const uint8_t* d, size_t n, uint8_t port) {
         if (port == CONFIG_CABLE) st->brain.configSysEx(d, n, st->usbConfig, port);
@@ -1219,6 +1224,7 @@ inline void setup() {
   rtc::ensure();
   follow = prefs.getBool("follow", true);
   if (sets::begin()) {
+    if (!cells::slots::begin()) mc::logPrintf("fifth: the card's /cells could not be read; no instrument can be sent");
     std::string text, err;
     mc::brain::Set playing;
     const bool havePlaying = sets::readFile(sets::PLAYING, text) && mc::brain::readSet(text, playing, err);
@@ -1266,7 +1272,8 @@ inline void setup() {
   mc::logPrintf("fifth %s: brain up", FIFTH_VERSION);
 }
 
-// fifth's own sound, from the first message a track sends on the Cells route; then the parts' instruments built as asked
+// fifth's own sound, from the first message a track sends on the Cells route (the brain's task then has the parts'
+// instruments built as asked)
 inline void cellsLoop() {
   if (!cellsPort) return;
   if (!audio::isRunning()) {
@@ -1274,7 +1281,6 @@ inline void cellsLoop() {
     if (failed || !cellsPort->isActive(0, 0)) return;
     if (!audio::start()) return failed = true, mc::logPrintf("fifth: the speaker did not start; the Cells route stays silent");
   }
-  cells::service(*cellsPort);
 }
 
 inline void loop() {

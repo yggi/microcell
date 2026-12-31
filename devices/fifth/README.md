@@ -83,7 +83,9 @@ fifth's own sound will come from engines it runs, chip and the cells interpreter
 - A block that takes more than 85 % of its time lets the oldest key of the group go, and a second of blocks in time gives it back, so a busy part loses a note, never the sound.
 - Volume and pan set the part's place in the mix; the speaker starts with the first message a track sends on the route.
 
-The cells bench on a Tab5 (2026-12-31, `tools/cells_bench`, env `p4`): a note costs 1.5 % of core 1 (a kit's 3.7 %), a voice 2 to 9 % more, PSRAM as fast as internal RAM; 20 to 32 notes of one instrument fit half the core. Slots sent from cell-universe, the manifest's `cells` block and the knobs come next; chip after them.
+The cells bench on a Tab5 (2026-12-31, `tools/cells_bench`, env `p4`): a note costs 1.5 % of core 1 (a kit's 3.7 %), a voice 2 to 9 % more, PSRAM as fast as internal RAM; 20 to 32 notes of one instrument fit half the core. - Programs 64 to 127 are slots a host fills over SysEx 70 to 7D on the Config port (lib `cells/library.h`, `src/cells/slots.h`), kept on the card as `/cells/<slot>.celb`; the manifest's `cells` block says so (bytecode, dictionary, profile 4, 16 voices, bank 1, slots 64 to 127) and its `engines` names the built-in ones, so cell-universe's Slots and "Send to a device" reach fifth as they reach protocell. A slot written anew is built again on every part that plays it. Without a card nothing can be sent, and the built-in ones still play.
+
+The knobs come next; chip after them.
 
 ## Build and flash
 
