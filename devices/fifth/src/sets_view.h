@@ -39,14 +39,14 @@ inline std::vector<std::string> describeSet(const mc::brain::Set& s) {
   std::snprintf(line, sizeof(line), "%d bpm   swing %d%%   %s %s", static_cast<int>(ctl("clock.bpm", 120)),
                 static_cast<int>(ctl("clock.swing", 50)), NOTES[((root % 12) + 12) % 12], SCALES[scale >= 0 && scale < 6 ? scale : 1]);
   out.push_back(line);
-  static constexpr const char* ROUTES[6] = {"SAM", "L6M", "EXT", "A+C", "D", "CEL"};
+  static constexpr const char* ROUTES[7] = {"SAM", "L6M", "EXT", "A+C", "D", "CEL", "CHP"};
   for (int t = 0; t < 8; ++t) {
     char id[24];
     auto tc = [&](const char* what, float none) {
       std::snprintf(id, sizeof(id), "t%d.%s", t + 1, what);
       return static_cast<int>(ctl(id, none));
     };
-    const int kept = tc("route", t < 4 ? 0 : 2), route = kept >= 0 && kept < 6 ? kept : 0, ch = tc("channel", t + 1), prog = tc("program", 0) & 127;
+    const int kept = tc("route", t < 4 ? 0 : 2), route = kept >= 0 && kept < 7 ? kept : 0, ch = tc("channel", t + 1), prog = tc("program", 0) & 127;
     char sound[40];
     if ((route == 0 || route == 3) && ch == 10) std::snprintf(sound, sizeof(sound), "%s", mc::gm::drumKitName(static_cast<uint8_t>(prog)));
     else if (route == 0 || route == 3) std::snprintf(sound, sizeof(sound), "%03d %s", prog, mc::gm::PATCH_NAMES[prog]);

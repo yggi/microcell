@@ -435,8 +435,8 @@ private:
   // a track's block of controls (mc::brain::TRACK_NRPN_STRIDE): a binding that follows the active
   // track is track 1's number plus this times the track
   static constexpr uint16_t TRACK_STRIDE = 0x20;
-  static constexpr const char* ROUTE_SHORT[6] = {"SAM", "L6M", "EXT", "A+C", "D", "CEL"};
-  static const char* routeShort(uint8_t r) { return ROUTE_SHORT[r < 6 ? r : 0]; }
+  static constexpr const char* ROUTE_SHORT[7] = {"SAM", "L6M", "EXT", "A+C", "D", "CEL", "CHP"};
+  static const char* routeShort(uint8_t r) { return ROUTE_SHORT[r < 7 ? r : 0]; }
 
   struct PlacedNode {
     const mc::ui::Node* node;
@@ -1014,7 +1014,7 @@ private:
     d.setFont(&fonts::DejaVu18);
     d.setTextDatum(bottom_left);
     d.setTextColor(ink, bg);
-    if ((isSam(t.route) && !isKit(t)) || (t.route == 5 && t.patch[0])) std::snprintf(buf, sizeof(buf), "%03u %s", t.program, t.patch);
+    if ((isSam(t.route) && !isKit(t)) || (t.route >= 5 && t.patch[0])) std::snprintf(buf, sizeof(buf), "%03u %s", t.program, t.patch);
     else if (isKit(t)) std::snprintf(buf, sizeof(buf), "%s", t.patch);
     else std::snprintf(buf, sizeof(buf), "%s ch %u  prog %u", routeShort(t.route), t.channel, t.program);
     fit(buf, x, r.y + r.h - 10, room, 18, 12);

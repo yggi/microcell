@@ -62,6 +62,7 @@ jobs:
           key: pio-native-${{ hashFiles('platformio.ini') }}
       - run: pip install platformio
       - run: pio test -e native
+      - run: pio test -e native-chip48  # the chip's tests again at fifth's 48 kHz
 
   cells-vectors:
     # yggi/cells' native vectors at the tag in tools/cells_vectors/pin.txt against the cells interpreter

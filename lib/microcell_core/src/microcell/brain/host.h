@@ -20,14 +20,14 @@ namespace brain {
 // The lists the controls index are the firmware's own: same count, same order.
 constexpr bool sameName(const char* a, const char* b) { return *a == *b && (*a == 0 || sameName(a + 1, b + 1)); }
 constexpr bool namesMatch() {
-  for (uint8_t r = 0; r < routes::COUNT_WITH_CELLS; ++r)
+  for (uint8_t r = 0; r < routes::ALL; ++r)
     if (!sameName(ROUTES[r].shortName, ROUTE_NAMES[r])) return false;
   for (uint8_t i = 0; i < 6; ++i)
     if (!sameName(Sequencer::DIV_NAMES[i], RATES[i])) return false;
   return true;
 }
-static_assert(sizeof(ROUTE_NAMES) / sizeof(ROUTE_NAMES[0]) == routes::COUNT_WITH_CELLS, "a route without its name");
-static_assert(ROUTES_ABC == routes::COUNT && ROUTES_ABCD == routes::COUNT_WITH_D && ROUTES_ABCDE == routes::COUNT_WITH_CELLS, "route counts differ");
+static_assert(sizeof(ROUTE_NAMES) / sizeof(ROUTE_NAMES[0]) == routes::ALL, "a route without its name");
+static_assert(ROUTES_ABC == routes::COUNT && ROUTES_ABCD == routes::COUNT_WITH_D && ROUTES_ABCDE == routes::COUNT_WITH_CELLS && ROUTES_ABCDEF == routes::COUNT_WITH_CHIP, "route counts differ");
 static_assert(sizeof(SCALES) / sizeof(SCALES[0]) == static_cast<size_t>(mc::ScaleType::Count), "scales differ");
 static_assert(sizeof(QUANTIZE) / sizeof(QUANTIZE[0]) == static_cast<size_t>(mc::QuantizeMode::Count), "quantize modes differ");
 static_assert(sizeof(RATES) / sizeof(RATES[0]) == 6, "rates differ");

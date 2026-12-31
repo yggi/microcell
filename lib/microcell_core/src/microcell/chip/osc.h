@@ -10,7 +10,12 @@ namespace mc::chip {
 // on edge samples only; triangle and wavetable stay stepped (4 bits) because that is their sound.
 // ============================================================================
 
-static constexpr uint32_t SAMPLE_RATE = 32000;
+// The chip's rate, a build's constant: 32 kHz where it is heard alone (ChipCell's PDM), else the rate of the stage it
+// plays on (fifth's 48 kHz, MC_CHIP_RATE=48000). Everything that moves is worked out from it.
+#ifndef MC_CHIP_RATE
+#define MC_CHIP_RATE 32000
+#endif
+static constexpr uint32_t SAMPLE_RATE = MC_CHIP_RATE;
 
 enum Wave : uint8_t { PULSE = 0, TRIANGLE, SAW, WAVETABLE, NOISE, NOISE_SHORT, WAVE_COUNT };
 enum ModMode : uint8_t { MOD_OFF = 0, MOD_RING, MOD_SYNC, MOD_XOR, MOD_COUNT };

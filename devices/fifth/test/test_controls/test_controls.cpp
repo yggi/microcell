@@ -41,6 +41,14 @@ void test_the_manifest_offers_cells_slots() {
   TEST_ASSERT_TRUE(m.find("\"processors\"") == std::string::npos);
 }
 
+// The Chip route's two engines, as ChipCell names them, each on a bank of its own in this manifest.
+void test_the_manifest_names_the_chip() {
+  std::string m;
+  table.appendManifest(m);
+  TEST_ASSERT_TRUE(m.find("{\"id\":\"chip_melody\",\"label\":\"Chip melody\",\"bank\":2,") != std::string::npos);
+  TEST_ASSERT_TRUE(m.find("{\"id\":\"chip_rhythm\",\"label\":\"Chip rhythm\",\"bank\":3,") != std::string::npos);
+}
+
 void test_identity_is_model_6() { TEST_ASSERT_EQUAL_UINT8(0x06, FIFTH.identityModel); }
 
 int main() {
@@ -48,6 +56,7 @@ int main() {
   RUN_TEST(test_table_is_sound);
   RUN_TEST(test_the_brains_controls_at_their_nrpn);
   RUN_TEST(test_the_manifest_offers_cells_slots);
+  RUN_TEST(test_the_manifest_names_the_chip);
   RUN_TEST(test_identity_is_model_6);
   return UNITY_END();
 }

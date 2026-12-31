@@ -21,7 +21,7 @@ static constexpr uint8_t CHANNEL = 0;  // M5's speaker channel the stage plays o
 static constexpr uint8_t CORE = 1;     // beside the face, above it
 static constexpr UBaseType_t PRIORITY = 5;
 
-static constexpr size_t SLOTS = 8;  // the cells parts' (cells/sound.h), or the hardware test's engine in the first
+static constexpr size_t SLOTS = 9;  // the cells parts' (cells/sound.h) and the chip last (chip_sound.h), or the hardware test's engine in the first
 
 inline mc::engine::Stage<SLOTS, BLOCK> stage;
 // Told each block's render time on the audio task, where an engine sheds load (cells/sound.h); null: nobody
