@@ -6,6 +6,7 @@
 #include <string>
 
 #include "../cells/instrument.h"
+#include "../cells/processor.h"
 #include "../files/files.h"
 #include "../ui/face.h"
 #include "card_folders.h"
@@ -55,7 +56,7 @@ inline bool touch(const std::string& name, const std::string& text, std::string&
   auto all = std::make_unique<TouchPreset[]>(TOUCH_PRESET_COUNT);
   return only(name, "presets.json", why) && readTouchPresets(text, all.get(), why);
 }
-// "<song>/song.json", and beside it its clips and the instruments it brings
+// "<song>/song.json", and beside it its clips and the instruments and processors it brings
 inline bool song(const std::string& name, const std::string& text, std::string& why) {
   const size_t slash = name.find('/');
   const std::string in = slash == std::string::npos ? "" : name.substr(slash + 1);
@@ -69,11 +70,15 @@ inline bool song(const std::string& name, const std::string& text, std::string& 
     return readPattern(text, *std::make_unique<Pattern>(), why) || readNotes(text, *std::make_unique<NotesClip>(), other) ||
            (why = "neither steps (" + why + ") nor notes (" + other + ")", false);
   }
-  if (in.compare(0, 12, "instruments/") == 0 && in.find('/', 12) == std::string::npos && in.size() > 17 && in.compare(in.size() - 5, 5, ".celb") == 0) {
+  const auto piece = [&](const std::string& of) {
+    return in.compare(0, of.size(), of) == 0 && in.find('/', of.size()) == std::string::npos && in.size() > of.size() + 5 && in.compare(in.size() - 5, 5, ".celb") == 0;
+  };
+  if (piece("processors/")) return cells::Processor::check(reinterpret_cast<const uint8_t*>(text.data()), text.size(), why);
+  if (piece("instruments/")) {
     auto one = std::make_unique<cells::Instrument>();
     return one->check(reinterpret_cast<const uint8_t*>(text.data()), text.size()) || (why = one->why(), false);
   }
-  return why = "a song's folder keeps song.json, clips/<name>.json and instruments/<name>.celb", false;
+  return why = "a song's folder keeps song.json, clips/<name>.json, instruments/<name>.celb and processors/<name>.celb", false;
 }
 inline bool layout(const std::string& name, const std::string& text, std::string& why) {
   ui::Face face;

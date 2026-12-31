@@ -1,6 +1,6 @@
 #pragma once
 // A song: clips put together as scenes, the scenes in an order, as one folder on the card
-// (/songs/<name>/song.json, clips/<clip>.json, instruments/<name>.celb). Its shape, what is wrong with one and what
+// (/songs/<name>/song.json, clips/<clip>.json, instruments/<name>.celb, processors/<name>.celb). Its shape, what is wrong with one and what
 // plays are yggi/music-commons contracts/song, version 1, whose vectors test/test_song holds this to; conductor.h plays
 // it. Read whole into indexes here, so that the conductor looks nothing up by name while it plays. Pure.
 //
@@ -54,6 +54,7 @@ struct Song {
   uint8_t laps = 0;  // 0: round and round
   std::vector<std::pair<std::string, float>> controls;
   std::vector<std::pair<std::string, std::string>> instruments;  // by track name
+  std::vector<std::pair<std::string, std::vector<std::string>>> processors;  // likewise: what its notes pass, "" a link its controls say
   std::vector<SongClip> clips;
   std::vector<std::string> tracks;  // those a scene plays, as the device calls them
   std::vector<SongScene> scenes;
@@ -163,6 +164,11 @@ inline bool readSong(const std::string& text, Song& s, std::string& err, std::in
   s.laps = static_cast<uint8_t>(v["laps"].num(0));
   for (const auto& [id, value] : v["controls"].members) s.controls.emplace_back(id, static_cast<float>(value.num()));
   for (const auto& [track, name] : v["instruments"].members) s.instruments.emplace_back(track, name.str());
+  for (const auto& [track, links] : v["processors"].members) {
+    std::vector<std::string> names;
+    for (const auto& one : links.items) names.push_back(one.str());  // (null: "")
+    if (!names.empty()) s.processors.emplace_back(track, std::move(names));
+  }
   for (const auto& [id, clip] : v["clips"].members) {
     SongClip c;
     c.id = id;
@@ -231,6 +237,15 @@ inline std::string writeSong(const Song& s) {
   };
   object(",\n\"controls\":", s.controls, [&](const auto& c) { esc(out, c.first), out += ':', num(out, c.second); });
   object(",\n\"instruments\":", s.instruments, [&](const auto& i) { esc(out, i.first), out += ':', esc(out, i.second); });
+  object(",\n\"processors\":", s.processors, [&](const auto& p) {
+    esc(out, p.first);
+    for (size_t k = 0; k < p.second.size(); ++k) {
+      out += k ? "," : ":[";
+      if (p.second[k].empty()) out += "null";
+      else esc(out, p.second[k]);
+    }
+    out += ']';
+  });
   object(",\n\"clips\":", s.clips, [&](const SongClip& c) {
     esc(out, c.id);
     out += ":{\"kind\":";
