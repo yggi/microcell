@@ -679,6 +679,213 @@
       }
      ]
     }
+   ],
+   "instead": [
+    {
+     "number": 256,
+     "value": 5,
+     "part": "sound-cells",
+     "follow": "track"
+    }
+   ]
+  },
+  "sound-cells": {
+   "id": "fifth-sound-cells",
+   "name": "Sound",
+   "channel": 1,
+   "children": [
+    {
+     "group": "sound",
+     "label": "Sound",
+     "columns": 8,
+     "children": [
+      {
+       "type": "tracks",
+       "id": "tracks",
+       "label": "Tracks",
+       "size": 8,
+       "hold": "mute"
+      },
+      {
+       "type": "program",
+       "id": "program",
+       "label": "Program",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 258,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "size": 5,
+       "rows": 4
+      },
+      {
+       "type": "knob",
+       "id": "volume",
+       "label": "Volume",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 260,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "pan",
+       "label": "Pan",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 261,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "k1",
+       "label": "Knob 1",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 512,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "k2",
+       "label": "Knob 2",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 513,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "k3",
+       "label": "Knob 3",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 514,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "k4",
+       "label": "Knob 4",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 515,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "transpose_follow",
+       "label": "Transposes",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 271,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "action",
+       "id": "patches",
+       "label": "Patches",
+       "tint": "@30/62/56"
+      },
+      {
+       "type": "switch",
+       "id": "mute",
+       "label": "Mute",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 269,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 270,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      }
+     ]
+    }
    ]
   },
   "tone-main": {
@@ -820,6 +1027,120 @@
          "follow": "track"
         }
        ],
+       "rows": 2
+      },
+      {
+       "type": "keyboard",
+       "id": "keys",
+       "label": "Keys",
+       "size": 8,
+       "rows": 2,
+       "low": 48,
+       "high": 72
+      }
+     ]
+    }
+   ],
+   "instead": [
+    {
+     "number": 256,
+     "value": 5,
+     "part": "tone-cells",
+     "follow": "track"
+    }
+   ]
+  },
+  "tone-cells": {
+   "id": "fifth-tone-cells",
+   "name": "Tone",
+   "channel": 1,
+   "children": [
+    {
+     "group": "tone",
+     "label": "Tone",
+     "columns": 8,
+     "children": [
+      {
+       "type": "tracks",
+       "id": "tracks",
+       "label": "Tracks",
+       "size": 8,
+       "hold": "mute"
+      },
+      {
+       "type": "knob",
+       "id": "k5",
+       "label": "Knob 5",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 516,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "size": 2,
+       "rows": 2
+      },
+      {
+       "type": "knob",
+       "id": "k6",
+       "label": "Knob 6",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 517,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "size": 2,
+       "rows": 2
+      },
+      {
+       "type": "knob",
+       "id": "k7",
+       "label": "Knob 7",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 518,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "size": 2,
+       "rows": 2
+      },
+      {
+       "type": "knob",
+       "id": "k8",
+       "label": "Knob 8",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 519,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ],
+       "size": 2,
        "rows": 2
       },
       {

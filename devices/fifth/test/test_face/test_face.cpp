@@ -1,3 +1,4 @@
+#include <set>
 #include <unity.h>
 
 #include <fstream>
@@ -61,6 +62,7 @@ void test_every_encoder_and_action_is_known() {
   std::string err;
   mc::ui::readFace(faceText(), f, err);
   int encoders = 0, actions = 0;
+  std::set<std::string> actionIds;
   for (const auto& p : f.parts)
     for (const auto& n : p.second.nodes) {
       if (n.type == mc::ui::NodeType::Encoder) {
@@ -68,7 +70,7 @@ void test_every_encoder_and_action_is_known() {
         TEST_ASSERT_TRUE_MESSAGE(encBankOf(n.bank.c_str()) >= 0, n.id.c_str());
         TEST_ASSERT_TRUE_MESSAGE(n.enc < 8, n.id.c_str());
       }
-      if (n.type == mc::ui::NodeType::Action) {
+      if (n.type == mc::ui::NodeType::Action && actionIds.insert(n.id).second) {  // (a page's other face repeats its own)
         ++actions;
         TEST_ASSERT_TRUE_MESSAGE(toolOf(n.id.c_str()) >= 0 || isStepTool(n.id.c_str()) || screenOf(n.id.c_str()) >= 0, n.id.c_str());
       }
