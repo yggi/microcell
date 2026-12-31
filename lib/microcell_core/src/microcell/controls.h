@@ -81,6 +81,9 @@ struct CellsDecl {
   uint16_t          playOf = 0;
   uint8_t           plays = 0, playParts = 0;
   const char*       playControl = nullptr;
+  // A chain of processors before each track's gear, whatever it is (lib cells/places.h): how many links one has, each
+  // chosen by the control `t<track>.p<link>` as the slot of a piece sent (0: none). 0: no chains.
+  uint8_t           chain = 0;
 };
 
 // A device's inside as a stage (cell-universe's decision 196): where notes come from, its parts and what sets each, what
@@ -349,7 +352,8 @@ public:
       const CellsDecl& c = *dev.cells;
       char hash[12];
       std::snprintf(hash, sizeof(hash), "%08lx", static_cast<unsigned long>(c.dictionary));
-      out += ",\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":"; num(out, c.bytecode);
+      out += c.chain ? ",\"cells\":{\"plays\":[\"instrument\",\"processor\"],\"bytecode\":" : ",\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":";
+      num(out, c.bytecode);
       out += ",\"dictionary\":\""; out += hash;
       out += "\",\"profile\":"; num(out, c.profile);
       out += ",\"voices\":"; num(out, c.voices);
@@ -371,6 +375,10 @@ public:
         out += ",\"parts\":"; num(out, c.playParts);
         out += ",\"control\":\""; out += c.playControl;
         out += "\"}";
+      }
+      if (c.chain) {
+        out += ",\"chains\":{\"links\":"; num(out, c.chain);
+        out += ",\"control\":\"t{track}.p{link}\"}";
       }
       out += '}';
     }

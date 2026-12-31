@@ -119,6 +119,32 @@ void test_note_activity_by_route_and_channel() {
   TEST_ASSERT_EQUAL_UINT8(0, r.v.noteActivity(0, 4, 1050, level));
 }
 
+// A route's notes, where a device has processors before its gear, go to them first; what they take goes no further,
+// what they play comes back past them, and anything but notes is never theirs
+void test_notes_pass_what_comes_before_the_gear() {
+  Rig r;
+  struct Seen {
+    std::string s;
+  } seen;
+  r.v.before(
+      [](void* ctx, uint8_t route, const mc::MidiMsg& m) {
+        char b[24];
+        std::snprintf(b, sizeof b, "%u:%02X %02X ", route, m.status, m.data1);
+        static_cast<Seen*>(ctx)->s += b;
+        return route == 1;  // (route 1's are the processors')
+      },
+      &seen);
+  r.v.noteOn(1, 1, 60, 100);
+  r.v.noteOff(1, 1, 60);
+  r.v.cc(1, 1, 7, 100);
+  r.v.noteOn(0, 2, 62, 90);
+  TEST_ASSERT_EQUAL_STRING("1:90 3C 1:80 3C 0:91 3E ", seen.s.c_str());
+  TEST_ASSERT_EQUAL_STRING("B0 07 64 ", r.c.s.c_str());
+  TEST_ASSERT_EQUAL_STRING("91 3E 5A ", r.a.s.c_str());
+  r.v.past(1, mc::MidiMsg::noteOn(1, 64, 80));
+  TEST_ASSERT_EQUAL_STRING("B0 07 64 90 40 50 ", r.c.s.c_str());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_routes_fan_out_in_port_order);
@@ -127,5 +153,6 @@ int main(int, char**) {
   RUN_TEST(test_play_maps_note_on_zero_and_program);
   RUN_TEST(test_glide_and_panic);
   RUN_TEST(test_note_activity_by_route_and_channel);
+  RUN_TEST(test_notes_pass_what_comes_before_the_gear);
   return UNITY_END();
 }

@@ -61,6 +61,7 @@ public:
       return 0;
     }
     if (isKnob(n)) return knobs[(n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE][(n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE];
+    if (isLink(n)) return chain[(n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE][(n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE - TRACK_CHAIN_AT];
     if (n >= TRACK_NRPN_BASE && n < TRACK_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_NRPN_STRIDE) {
       const Track& t = seq.track(static_cast<uint8_t>((n - TRACK_NRPN_BASE) / TRACK_NRPN_STRIDE));
       switch ((n - TRACK_NRPN_BASE) % TRACK_NRPN_STRIDE) {
@@ -139,6 +140,7 @@ public:
     const uint8_t v = static_cast<uint8_t>(value + 0.5f);
     const bool on = v != 0;
     if (n >= STRIP_NRPN_BASE && n < STRIP_NRPN_BASE + 8 * STRIP_NRPN_STRIDE) setStrip(static_cast<uint8_t>((n - STRIP_NRPN_BASE) / STRIP_NRPN_STRIDE), (n - STRIP_NRPN_BASE) % STRIP_NRPN_STRIDE, v);
+    else if (isLink(n)) chain[(n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE][(n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE - TRACK_CHAIN_AT] = v;
     else if (isKnob(n)) setKnob(static_cast<uint8_t>((n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE), (n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE, v);
     else if (n >= TRACK_NRPN_BASE && n < TRACK_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_NRPN_STRIDE) setTrack(static_cast<uint8_t>((n - TRACK_NRPN_BASE) / TRACK_NRPN_STRIDE), (n - TRACK_NRPN_BASE) % TRACK_NRPN_STRIDE, v);
     else if (touch && n >= N_TOUCH_OCTAVE && n < N_TOUCH_END) touch->set(n, v);
@@ -191,7 +193,16 @@ public:
     if (changedFn) changedFn(changedCtx);
   }
 
+  // The slot of the processor at link `k` of track `t`'s chain, 0 for none (the device runs them: MC_BRAIN_CHAIN_ROWS)
+  uint8_t link(uint8_t t, uint8_t k) const { return t < Sequencer::NUM_TRACKS && k < TRACK_CHAIN ? chain[t][k] : 0; }
+
 private:
+  uint8_t chain[Sequencer::NUM_TRACKS][TRACK_CHAIN] = {};
+  static bool isLink(uint16_t n) {
+    if (n < TRACK_KNOB_NRPN_BASE || n >= TRACK_KNOB_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_KNOB_NRPN_STRIDE) return false;
+    const uint16_t at = (n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE;
+    return at >= TRACK_CHAIN_AT && at < TRACK_CHAIN_AT + TRACK_CHAIN;
+  }
   uint8_t knobs[Sequencer::NUM_TRACKS][TRACK_KNOBS] = {{64, 64, 64, 64, 64, 64, 64, 64}, {64, 64, 64, 64, 64, 64, 64, 64},
                                                        {64, 64, 64, 64, 64, 64, 64, 64}, {64, 64, 64, 64, 64, 64, 64, 64},
                                                        {64, 64, 64, 64, 64, 64, 64, 64}, {64, 64, 64, 64, 64, 64, 64, 64},
