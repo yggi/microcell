@@ -4,8 +4,9 @@
 // built-in ones, and played without the host. cell-universe's Slots and "Send to a device" reach them, as protocell's,
 // from the manifest's "cells" (controls.h). The protocol is the library's alone, so cell-universe's transcript
 // (test/test_cells_library) is what fifth answers too.
-// Written on the brain's task, where the configuration cable is read: a piece of 16 KB at most, a write of tens of ms on
-// a card, while the brain's clock waits. A card writes nothing a sound waits for: the parts play on meanwhile.
+// A piece is kept by the card's task (card_task.h): a write takes a card tens of ms, and the brain's task, which reads
+// the configuration cable, reads the controller and the screen too. Its slot is noted on the brain's task, which alone
+// reads what the slots are.
 // Lifted from devices/protocell/src/slots.h @ f291246 (its Player), without its processors, patterns and whole plays.
 // Plan: https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj, step 2.
 #include <microcell/cells/instrument.h>
@@ -37,6 +38,7 @@ public:
   bool read(uint16_t, std::vector<uint8_t>&) override { return false; }
   bool write(uint16_t, const std::string&, const std::vector<uint8_t>&) override { return false; }
   bool erase(uint16_t) override { return false; }
+  bool put(uint16_t, const std::string&, const std::vector<uint8_t>&) override { return false; }
   uint32_t freeBytes() override { return 0; }
 };
 
@@ -53,6 +55,8 @@ public:
   const mc::cells::library::Entry* from(uint16_t s) const override { return at().from(s); }
   bool read(uint16_t s, std::vector<uint8_t>& code) override { return at().read(s, code); }
   bool write(uint16_t s, const std::string& name, const std::vector<uint8_t>& code) override { return at().write(s, name, code); }
+  bool put(uint16_t s, const std::string& name, const std::vector<uint8_t>& code) override { return at().put(s, name, code); }
+  bool note(uint16_t s, const std::string& name, const std::vector<uint8_t>& code) override { return at().note(s, name, code); }
   bool erase(uint16_t s) override { return at().erase(s); }
   uint32_t freeBytes() override { return at().freeBytes(); }
 };

@@ -236,6 +236,44 @@ void test_a_failed_transfer_leaves_the_slot_as_it_was() {
   TEST_ASSERT_EQUAL_size_t(1, r.player.written.size());
 }
 
+// A shelf in halves and a worker: the end is answered once the file is kept, and the slot is what it was until then
+void test_a_worker_keeps_the_piece() {
+  struct Halves : MemoryShelf {
+    bool keeps = true;
+    int puts = 0;
+    bool put(uint16_t, const std::string&, const Bytes&) override { return ++puts, keeps; }
+  };
+  struct Later : mc::files::Worker {
+    mc::files::Job* job = nullptr;
+    void give(mc::files::Job& j) override { job = &j; }
+  };
+  Halves shelf;
+  Later later;
+  TestPlayer player;
+  Library lib{shelf, player, bytecode::VERSION, bytecode::DICTIONARY_HASH};
+  lib.setWorker(&later);
+  Out out;
+  auto say = [&](uint8_t c, const Bytes& b = {}) { out.sent.clear(), lib.handle(c, b.data(), b.size(), out, true); };
+  const Bytes code = seed("synthbass");
+  for (const bool keeps : {true, false}) {
+    shelf.keeps = keeps;
+    say(cmd::BEGIN, u14(20) + u21(code.size()) + u32(hashOf(code.data(), code.size())) + text(keeps ? "bass" : "other"));
+    for (size_t k = 0; k * CHUNK < code.size(); ++k) say(cmd::DATA, u21(k) + pack(chunk(code, k)));
+    say(cmd::END);
+    TEST_ASSERT_EQUAL_size_t(0, out.sent.size());
+    say(cmd::ERASE, u14(20));
+    same({0xF0, 0x7D, 0x6D, 0x63, 0x7E, cmd::ERASE, R_STATE, 0xF7}, out.sent[0]);
+    out.sent.clear();
+    later.job->run();
+    TEST_ASSERT_EQUAL_INT(keeps ? 1 : 2, shelf.puts);
+    TEST_ASSERT_EQUAL_INT(keeps ? 0 : 1, static_cast<int>(player.written.size()));
+    lib.tick(1);
+    TEST_ASSERT_EQUAL_size_t(1, out.sent.size());
+    TEST_ASSERT_EQUAL_UINT8(keeps ? 0x7F : 0x7E, out.sent[0][4]);
+    TEST_ASSERT_EQUAL_STRING("bass", shelf.find(20)->name.c_str());
+  }
+}
+
 void test_a_quiet_transfer_is_dropped() {
   Rig r;
   r.ask(cmd::BEGIN, u14(9) + u21(50) + u32(0) + text("a"));
@@ -384,6 +422,7 @@ int main() {
   RUN_TEST(test_a_lost_chunk_is_asked_for_again);
   RUN_TEST(test_the_same_slot_is_begun_again);
   RUN_TEST(test_a_failed_transfer_leaves_the_slot_as_it_was);
+  RUN_TEST(test_a_worker_keeps_the_piece);
   RUN_TEST(test_a_quiet_transfer_is_dropped);
   RUN_TEST(test_what_is_refused_before_a_byte_is_sent);
   RUN_TEST(test_a_slot_is_erased_and_the_firmwares_own_are_not);

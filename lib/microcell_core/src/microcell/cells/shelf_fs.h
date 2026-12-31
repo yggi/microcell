@@ -64,7 +64,8 @@ public:
     const Entry* was = find(slot);
     return was && slurp(path(slot), f) && fromFile(f, e, &code) && e.hash == was->hash;
   }
-  bool write(uint16_t slot, const std::string& name, const std::vector<uint8_t>& code) override {
+  bool write(uint16_t slot, const std::string& name, const std::vector<uint8_t>& code) override { return put(slot, name, code) && note(slot, name, code); }
+  bool put(uint16_t slot, const std::string& name, const std::vector<uint8_t>& code) override {
     if (!ready || slot < lo || slot > hi) return false;
     const std::vector<uint8_t> f = toFile(name, code);
     {
@@ -79,6 +80,9 @@ public:
     if (!fs.rename(temporary().c_str(), path(slot).c_str()) &&
         !(fs.remove(path(slot).c_str()) && fs.rename(temporary().c_str(), path(slot).c_str())))
       return false;
+    return true;
+  }
+  bool note(uint16_t slot, const std::string& name, const std::vector<uint8_t>& code) override {
     Entry& e = entries[slot];
     e.slot = slot, e.name = name, e.size = static_cast<uint32_t>(code.size()), e.hash = hashOf(code.data(), code.size());
     return true;
