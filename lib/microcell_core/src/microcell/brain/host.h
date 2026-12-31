@@ -60,6 +60,7 @@ public:
       }
       return 0;
     }
+    if (isKnob(n)) return knobs[(n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE][(n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE];
     if (n >= TRACK_NRPN_BASE && n < TRACK_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_NRPN_STRIDE) {
       const Track& t = seq.track(static_cast<uint8_t>((n - TRACK_NRPN_BASE) / TRACK_NRPN_STRIDE));
       switch ((n - TRACK_NRPN_BASE) % TRACK_NRPN_STRIDE) {
@@ -138,6 +139,7 @@ public:
     const uint8_t v = static_cast<uint8_t>(value + 0.5f);
     const bool on = v != 0;
     if (n >= STRIP_NRPN_BASE && n < STRIP_NRPN_BASE + 8 * STRIP_NRPN_STRIDE) setStrip(static_cast<uint8_t>((n - STRIP_NRPN_BASE) / STRIP_NRPN_STRIDE), (n - STRIP_NRPN_BASE) % STRIP_NRPN_STRIDE, v);
+    else if (isKnob(n)) setKnob(static_cast<uint8_t>((n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE), (n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE, v);
     else if (n >= TRACK_NRPN_BASE && n < TRACK_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_NRPN_STRIDE) setTrack(static_cast<uint8_t>((n - TRACK_NRPN_BASE) / TRACK_NRPN_STRIDE), (n - TRACK_NRPN_BASE) % TRACK_NRPN_STRIDE, v);
     else if (touch && n >= N_TOUCH_OCTAVE && n < N_TOUCH_END) touch->set(n, v);
     else {
@@ -182,7 +184,30 @@ public:
     b[3] = 0;
   }
 
+  // Knob `k` of track `t` as its instrument has it, once built (sent nowhere: it is where the instrument already is).
+  void knobHeard(uint8_t t, uint8_t k, uint8_t v) {
+    if (t >= Sequencer::NUM_TRACKS || k >= TRACK_KNOBS || knobs[t][k] == v) return;
+    knobs[t][k] = v;
+    if (changedFn) changedFn(changedCtx);
+  }
+
 private:
+  uint8_t knobs[Sequencer::NUM_TRACKS][TRACK_KNOBS] = {{64, 64, 64, 64, 64, 64, 64, 64}, {64, 64, 64, 64, 64, 64, 64, 64},
+                                                       {64, 64, 64, 64, 64, 64, 64, 64}, {64, 64, 64, 64, 64, 64, 64, 64},
+                                                       {64, 64, 64, 64, 64, 64, 64, 64}, {64, 64, 64, 64, 64, 64, 64, 64},
+                                                       {64, 64, 64, 64, 64, 64, 64, 64}, {64, 64, 64, 64, 64, 64, 64, 64}};
+  static bool isKnob(uint16_t n) {
+    return n >= TRACK_KNOB_NRPN_BASE && n < TRACK_KNOB_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_KNOB_NRPN_STRIDE &&
+           (n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE < TRACK_KNOBS;
+  }
+  // A track's knob, kept, and turned where it plays on the device's own engines (CC 70 + k there; other gear reads
+  // those CCs as its own sound controllers, so nothing goes to it)
+  void setKnob(uint8_t i, uint8_t k, uint8_t v) {
+    knobs[i][k] = v;
+    const Track& t = seq.track(i);
+    if (t.bus == routes::Cells) out.voices.cc(t.bus, t.midiCh, static_cast<uint8_t>(CC_KNOB + k), v);
+  }
+
   // As the Sound, Tone, Mixer and Track config encoders do it.
   void setTrack(uint8_t i, uint8_t p, uint8_t v) {
     Track& t = seq.track(i);

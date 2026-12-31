@@ -76,8 +76,21 @@ void test_volume_and_pan_mix_the_part() {
   TEST_ASSERT_EQUAL_FLOAT(1.0f, levels[0]);
   TEST_ASSERT_EQUAL_FLOAT(0.0f, pans[0]);
   TEST_ASSERT_EQUAL_INT(0, queued(0));
-  r.cc(2, 74, 64);  // (a filter's knob: the engine's)
+  r.cc(2, 1, 64);  // (the modulation wheel: the engine's)
   TEST_ASSERT_EQUAL_INT(1, queued(0));
+}
+
+// CC 70 to 77 turn the part's knobs, kept until its next program asks again.
+void test_the_knobs_are_kept_until_the_next_program() {
+  drain();
+  Router r(QUEUES, clock, mixer());
+  r.send(mc::MidiMsg::programChange(3, 4));
+  TEST_ASSERT_EQUAL_INT(NONE, r.knobAsked(0, 2));
+  r.cc(3, 72, 100);
+  TEST_ASSERT_EQUAL_INT(100, r.knobAsked(0, 2));
+  TEST_ASSERT_EQUAL_INT(0, queued(0));  // (turned, not queued)
+  r.send(mc::MidiMsg::programChange(3, 5));
+  TEST_ASSERT_EQUAL_INT(NONE, r.knobAsked(0, 2));
 }
 
 // Past the last part a channel is refused and counted; no other channel loses its part to it.
@@ -109,6 +122,7 @@ int main() {
   RUN_TEST(test_a_program_gives_a_channel_its_part);
   RUN_TEST(test_a_first_note_asks_for_program_0);
   RUN_TEST(test_volume_and_pan_mix_the_part);
+  RUN_TEST(test_the_knobs_are_kept_until_the_next_program);
   RUN_TEST(test_a_channel_past_the_parts_is_refused);
   RUN_TEST(test_stamped_and_parsed);
   return UNITY_END();

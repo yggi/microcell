@@ -36,6 +36,13 @@ enum TrackParam : uint8_t {
 static constexpr uint16_t TRACK_NRPN_BASE = 0x100;
 static constexpr uint16_t TRACK_NRPN_STRIDE = 0x20;
 
+// A track's knobs: the eight of the instrument it plays on a device's own engines (fifth's Cells route), at 0x200 +
+// 0x20 x (track - 1) + knob, listed after the brain's rows by a device that has such engines (MC_BRAIN_KNOB_ROWS).
+// A turn goes out as CC 70 + knob on the track's channel; the device writes back what its instrument has once built.
+static constexpr uint16_t TRACK_KNOB_NRPN_BASE = 0x200;
+static constexpr uint16_t TRACK_KNOB_NRPN_STRIDE = 0x20;  // (as a track's own: a face follows the track by one stride)
+static constexpr uint8_t TRACK_KNOBS = 8, CC_KNOB = 70;
+
 // An L6max strip's controls, at 0x300 + 0x08 x (channel - 1) + offset.
 // SP_COUNT of them on every brain, then its auxes where a table lists them (MC_BRAIN_AUX_ROWS).
 enum StripParam : uint8_t { SP_LEVEL, SP_PAN, SP_MUTE, SP_SOLO, SP_COUNT, SP_AUX1 = SP_COUNT, SP_AUX2, SP_END };
@@ -72,6 +79,15 @@ static constexpr uint16_t STRIP_NRPN_STRIDE = 0x08;
   {"t" #N ".macro2", "Macro 2", GROUP, 0, CtlType::Int, 0, 127, 64, 0x100 + 0x20 * (N - 1) + TP_MACRO2, CTL_NO_CC, 0, nullptr, 0, ""}, \
   {"t" #N ".gate", "Gate", GROUP, 0, CtlType::Int, 5, 100, 75, 0x100 + 0x20 * (N - 1) + TP_GATE, CTL_NO_CC, 0, nullptr, 0, "%"}, \
   {"t" #N ".prob_bias", "Probability bias", GROUP, 0, CtlType::Int, -50, 50, 0, 0x100 + 0x20 * (N - 1) + TP_PROB_BIAS, CTL_NO_CC, 0, nullptr, 0, "%"}
+
+#define MC_BRAIN_KNOB(N, K) \
+  {"t" #N ".k" #K, "Knob " #K, "Track " #N, 0, CtlType::Int, 0, 127, 64, 0x200 + 0x20 * (N - 1) + (K - 1), CTL_NO_CC, 0, nullptr, 0, ""}
+#define MC_BRAIN_KNOBS(N) \
+  MC_BRAIN_KNOB(N, 1), MC_BRAIN_KNOB(N, 2), MC_BRAIN_KNOB(N, 3), MC_BRAIN_KNOB(N, 4), \
+  MC_BRAIN_KNOB(N, 5), MC_BRAIN_KNOB(N, 6), MC_BRAIN_KNOB(N, 7), MC_BRAIN_KNOB(N, 8)
+#define MC_BRAIN_KNOB_ROWS \
+  MC_BRAIN_KNOBS(1), MC_BRAIN_KNOBS(2), MC_BRAIN_KNOBS(3), MC_BRAIN_KNOBS(4), \
+  MC_BRAIN_KNOBS(5), MC_BRAIN_KNOBS(6), MC_BRAIN_KNOBS(7), MC_BRAIN_KNOBS(8)
 
 #define MC_BRAIN_STRIP(N)                                                                                              \
   {"l6.ch" #N ".level", "Ch " #N " level", "L6max", 0, CtlType::Int, 0, 127, 100, 0x300 + 0x08 * (N - 1) + SP_LEVEL, CTL_NO_CC, 0, nullptr, 0, ""}, \

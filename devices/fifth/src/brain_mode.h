@@ -397,6 +397,15 @@ inline void publish() {
   const uint16_t n = std::min<uint16_t>(b.controlTable.size(), FaceState::MAX_CONTROLS);
   for (uint16_t i = 0; i < n; ++i) f.values[i] = b.host.get(i);
   f.track = b.surface.activeTrackIdx();
+  {  // the active track's instrument's knobs, by name (a part being built has none yet)
+    for (auto& k : f.knobNames) k[0] = 0;
+    const auto& at = b.sequencer.track(f.track);
+    const int part = cellsPort && at.bus == mc::brain::routes::Cells ? cellsPort->partOf(at.midiCh) : cells::NONE;
+    if (part != cells::NONE && cells::building.load(std::memory_order_acquire) != part) {
+      const auto& names = cells::loaded[part].knobs;
+      for (size_t k = 0; k < names.size() && k < 8; ++k) std::snprintf(f.knobNames[k], sizeof(f.knobNames[k]), "%s", names[k].c_str());
+    }
+  }
   for (uint8_t t = 0; t < 8; ++t) {
     const auto& tr = b.sequencer.track(t);
     auto& v = f.tracks[t];
@@ -479,6 +488,25 @@ inline void publish() {
   st->front.store(back);
 }
 
+// A part's instrument built: its knobs, where it set them (and where a track turned them since), written back to the
+// tracks that play it, so the screen, a set and a patch say what is heard. On the brain's task.
+inline void cellsKnobsHeard() {
+  static uint32_t seen[cells::PARTS] = {};
+  if (!cellsPort || cells::busy()) return;
+  auto& b = st->brain;
+  for (int p = 0; p < cells::PARTS; ++p) {
+    if (cells::loaded[p].built == seen[p]) continue;
+    seen[p] = cells::loaded[p].built;
+    const int ch = cellsPort->channelOf(p);
+    for (uint8_t t = 0; t < 8; ++t) {
+      const auto& tr = b.sequencer.track(t);
+      if (tr.bus != mc::brain::routes::Cells || tr.midiCh != ch) continue;
+      for (int k = 0; k < cells::KNOBS; ++k)
+        b.host.knobHeard(t, static_cast<uint8_t>(k), static_cast<uint8_t>(cells::engines[p].knob(k) * 127.0f + 0.5f));
+    }
+  }
+}
+
 // The brain's task: the controller, the configuration cable, the screen's writes, every millisecond.
 inline void brainTask(void*) {
   auto& b = st->brain;
@@ -488,6 +516,7 @@ inline void brainTask(void*) {
     b.task(now);
     cells::slots::library.tick(now);
     if (cellsPort && audio::isRunning()) cells::service(*cellsPort, cells::slots::find);  // (here, where the slots are written)
+    cellsKnobsHeard();
     mc::MidiMsg m;
     while (usbMidi.poll(m)) {
       if (m.port == CONFIG_CABLE) {
@@ -1282,6 +1311,11 @@ inline void setup() {
   mc::brain::programsBringDefaults(b);
   b.protocol.setConfigPort(CONFIG_CABLE);
   cells::slots::player.router = cellsPort;
+  cells::slots::player.trackOf = [](int ch) {
+    for (uint8_t t = 0; t < 8; ++t)
+      if (st->brain.sequencer.track(t).bus == mc::brain::routes::Cells && st->brain.sequencer.track(t).midiCh == ch) return static_cast<int>(t);
+    return -1;
+  };
   b.protocol.addExtension(&cells::slots::library);  // (SysEx 70 to 7D: instruments sent into slots)
   usbMidi.onSysEx(
       [](void*, const uint8_t* d, size_t n, uint8_t port) {

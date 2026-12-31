@@ -94,7 +94,15 @@ The brain's Chip route (`CHP`, route 6) plays the chip, as ChipCell has it, on t
 - The chip runs at the stage's 48 kHz (`MC_CHIP_RATE`, lib `chip/osc.h`); ChipCell keeps 32 kHz, and the chip's tests run at both.
 - The manifest's `engines` names chip_melody and chip_rhythm beside cells, on banks 2 and 3 of their own (the route, not the bank, chooses the engine on fifth).
 
-The knobs come next, for cells instruments and the chip on the Sound and Tone pages (step 4).
+Knobs ([plan](https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj), step 4):
+
+- A track has eight knobs of its own, `t<n>.k1` to `t<n>.k8` (NRPN 0x200 + 0x20 x track + knob, lib `brain/controls.h`). On the Cells route a turn is CC 70 + knob on the track's channel, and its part turns its instrument's knob; on any other route it sends nothing.
+- A turn before the instrument is built is kept until the track's next program, so a set or a patch that sets the program and then the knobs is heard as it says (`src/cells/parts.h`). Once built, where its knobs are is written back to the track, so the screen and a saved set say what is heard.
+- On a track on the Cells route the Sound page shows the instrument's knobs 1 to 4 in place of reverb, chorus, the filter and the macros, and the Tone page knobs 5 to 8 in place of the envelope, vibrato, glide and expression, each named as the instrument names it (`layouts/face.json`, `sound-cells` and `tone-cells`, an `instead` that follows the track's route). The `7D` answer gives cell-universe the same knobs on the same controls.
+- Port E reads no GM sound controller (its gear is `tonelessGear`), so a track's cutoff or attack never turns a knob there.
+- The chip reads the GM sound controllers as the SAM does: the Sound and Tone pages' cutoff, resonance, envelope, vibrato and glide move chip_melody's preset about its own values, 64 being the preset's.
+
+Patches of a cells or a chip track come next.
 
 ## Build and flash
 

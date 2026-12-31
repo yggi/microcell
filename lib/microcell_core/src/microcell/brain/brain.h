@@ -50,7 +50,7 @@ public:
     voices.addPort(busB);
     voices.addPort(busC);
     if (busD) voices.addPort(*busD);
-    if (busE) voices.addPort(*busE);
+    if (busE) voices.addPort(*busE, &mc::voice::tonelessGear());  // (its instruments' knobs are CC 70 to 77)
     if (busF) voices.addPort(*busF);
     voices.setRoutes(ROUTES, busF ? routes::COUNT_WITH_CHIP : busE ? routes::COUNT_WITH_CELLS : busD ? routes::COUNT_WITH_D : routes::COUNT);
     voices.setClock(millis);

@@ -76,6 +76,20 @@ int main() {
     bool onE = false;
     for (size_t i = clk; i < golden::tape().size(); ++i) onE = onE || golden::tape().at(i).find(" E.") != std::string::npos;
     check(!onE, "no clock on port E");
+    // its knobs: a turn is CC 70 + k on the track's channel there; the GM sound controllers go nowhere near them
+    const int knob3 = r.brain.controlTable.indexOf("t7.k3");
+    check(knob3 >= 0, "a track's knobs among the controls");
+    const size_t k0 = golden::tape().size();
+    r.brain.host.set(static_cast<uint16_t>(knob3), 99);
+    check(golden::tape().size() == k0 + 1 && golden::tape().last().find(" E.0 B") != std::string::npos && golden::tape().last().find(" 48 63") != std::string::npos, "a knob turned: CC 72 on port E");
+    check(r.brain.host.get(static_cast<uint16_t>(knob3)) == 99, "a knob keeps where it was turned");
+    const size_t c0 = golden::tape().size();
+    r.brain.host.set(static_cast<uint16_t>(r.brain.controlTable.indexOf("t7.cutoff")), 20);
+    bool toneOnE = false;
+    for (size_t i = c0; i < golden::tape().size(); ++i) toneOnE = toneOnE || golden::tape().at(i).find(" E.") != std::string::npos;
+    check(!toneOnE, "no GM sound controller on port E");
+    r.brain.host.knobHeard(6, 2, 40);
+    check(r.brain.host.get(static_cast<uint16_t>(knob3)) == 40, "a knob as its instrument has it, once built");
   }
 
   // the Chip route, fifth's chip: a track's notes on port F alone, and no clock there
@@ -92,6 +106,14 @@ int main() {
     bool onF = false;
     for (size_t i = clk; i < golden::tape().size(); ++i) onF = onF || golden::tape().at(i).find(" F.") != std::string::npos;
     check(!onF, "no clock on port F");
+    // the chip's sound moves by the Tone page's own controls, as the SAM's does
+    const size_t c0 = golden::tape().size();
+    r.brain.host.set(static_cast<uint16_t>(r.brain.controlTable.indexOf("t6.cutoff")), 20);
+    check(golden::tape().size() == c0 + 1 && golden::tape().last().find(" F.0 B") != std::string::npos && golden::tape().last().find(" 4A 14") != std::string::npos, "cutoff on the Chip route: CC 74 on port F");
+    const int knob1 = r.brain.controlTable.indexOf("t6.k1");
+    const size_t k0 = golden::tape().size();
+    r.brain.host.set(static_cast<uint16_t>(knob1), 10);
+    check(golden::tape().size() == k0, "a knob on a track that plays no cells instrument sends nothing");
   }
 
   // a melodic track: a tap switches a step, a lock turns it on with the track's note

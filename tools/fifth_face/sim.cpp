@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
     mc::brain::Set s;
     s.name = "Night drive";
     s.saved = "2026-12-15T22:41:00";
-    s.firmware = "0.0.0-next.15";
+    s.firmware = "0.0.0-next.16";
     s.controls = {{"clock.bpm", 104}, {"clock.swing", 58}, {"keys.root", 45}, {"keys.scale", 2}, {"t1.program", 4},
                   {"t2.program", 33}, {"t3.program", 89}, {"t4.channel", 10}, {"t4.program", 16}, {"t5.route", 2}};
     for (int t = 0; t < 4; ++t)
@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
   if (own == "@settings") {
     fifth::SettingsView sv;
     sv.setBounds(below);
-    sv.show(true, {"fifth 0.0.0-next.15", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
+    sv.show(true, {"fifth 0.0.0-next.16", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
     sv.draw(M5.Display);
     return 0;
   }
@@ -95,15 +95,16 @@ int main(int argc, char** argv) {
   for (uint16_t i = 0; i < table.size(); ++i) s.values[i] = table.at(i).def;
   s.values[table.indexOfNrpn(1)] = 1; s.playing = true; s.curStep = 5; s.steps = 0x9191; s.track = 0;
   s.values[table.indexOfNrpn(0x100 + 0x20 * 2 + 13)] = 1;
-  const char* labels[8] = {"SAM 1","SAM 2","SAM 3","DRUMS","EXT 1","EXT 2","EXT 3","EXT 4"};
-  const char* patches[8] = {"E.Piano 1","Fingered Bs","Warm Pad","Standard Kit","EXT 1","EXT 2","EXT 3","EXT 4"};
-  const uint8_t programs[8] = {4, 33, 89, 0, 0, 0, 0, 0};
+  const char* labels[8] = {"SAM 1","SAM 2","SAM 3","DRUMS","EXT 1","EXT 2","EXT 3","CELLS"};
+  const char* patches[8] = {"E.Piano 1","Fingered Bs","Warm Pad","Standard Kit","EXT 1","EXT 2","EXT 3","electric_piano"};
+  const uint8_t programs[8] = {4, 33, 89, 0, 0, 0, 0, 14};
   for (int t = 0; t < 8; ++t) {
     auto& v = s.tracks[t];
     snprintf(v.label, sizeof(v.label), "%s", labels[t]);
     snprintf(v.patch, sizeof(v.patch), "%s", patches[t]);
-    v.route = t < 4 ? 0 : 2; v.channel = t == 3 ? 10 : t + 1; v.program = programs[t];
+    v.route = t < 4 ? 0 : t < 7 ? 2 : 5; v.channel = t == 3 ? 10 : t + 1; v.program = programs[t];
     s.values[table.indexOfNrpn(0x100 + 0x20 * t + 2)] = programs[t];
+    s.values[table.indexOfNrpn(0x100 + 0x20 * t)] = v.route;
   }
   s.tracks[2].muted = true; s.tracks[1].activity = 110; s.tracks[3].activity = 70;
   s.bpm = 120; s.beat = true; s.ports = 0b0011; s.fxOn = 0b00000101; s.fxTargets = 0b00001111;
@@ -111,6 +112,12 @@ int main(int argc, char** argv) {
   snprintf(s.transpose, sizeof(s.transpose), "+3"); snprintf(s.lastLabel, sizeof(s.lastLabel), "Cutoff");
   snprintf(s.lastValue, sizeof(s.lastValue), "72"); s.controller = true;
   if (argc > 3) s.track = atoi(argv[3]);
+  if (s.tracks[s.track].route == 5) {  // a cells instrument's knobs, by its names, some turned
+    const char* knobs[8] = {"brightness", "bark", "tine", "release", "tremolo", "rate", "drive", "room"};
+    for (int k = 0; k < 8; ++k) snprintf(s.knobNames[k], sizeof(s.knobNames[k]), "%s", knobs[k]);
+    const int at[8] = {80, 40, 64, 30, 0, 70, 20, 50};
+    for (int k = 0; k < 8; ++k) s.values[table.indexOfNrpn(static_cast<uint16_t>(0x200 + 0x20 * s.track + k))] = at[k];
+  }
   // the pattern in detail: a few steps, one with locks, a tie, step 5 chosen; a drum track's kick lane
   s.drums = s.track == 3;
   for (int i = 0; i < 32; ++i) {

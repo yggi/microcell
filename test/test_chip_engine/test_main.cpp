@@ -54,6 +54,24 @@ void test_a_program_is_a_preset() {
   for (uint8_t i = 0; i < mc::chip::RP_COUNT; ++i) TEST_ASSERT_EQUAL_FLOAT(mc::chip::rhythmPresetValue(2, i), e.chip.rhythmParam(i));
 }
 
+// The GM sound controllers move a melody preset's sound about its own values: 64 is the preset's, 0 and 127 the ends.
+void test_the_sound_controllers_move_the_preset() {
+  static Engine e;
+  e.begin(mc::chip::SAMPLE_RATE);
+  e.midi(MidiMsg::programChange(1, 2));
+  const auto& r = mc::chip::MELODY_RANGES[mc::chip::MP_CUTOFF];
+  e.midi(MidiMsg::cc(1, 74, 127));
+  TEST_ASSERT_EQUAL_FLOAT(r.hi, e.chip.melodyParam(mc::chip::MP_CUTOFF));
+  e.midi(MidiMsg::cc(1, 74, 0));
+  TEST_ASSERT_EQUAL_FLOAT(r.lo, e.chip.melodyParam(mc::chip::MP_CUTOFF));
+  e.midi(MidiMsg::cc(1, 74, 64));
+  TEST_ASSERT_EQUAL_FLOAT(mc::chip::melodyPresetValue(2, mc::chip::MP_CUTOFF), e.chip.melodyParam(mc::chip::MP_CUTOFF));
+  e.midi(MidiMsg::cc(1, 73, 127));
+  TEST_ASSERT_EQUAL_FLOAT(mc::chip::MELODY_RANGES[mc::chip::MP_ATTACK].hi, e.chip.melodyParam(mc::chip::MP_ATTACK));
+  e.midi(MidiMsg::cc(10, 74, 0));  // (channel 10 is the kit's: no melody sound moves)
+  TEST_ASSERT_EQUAL_FLOAT(mc::chip::melodyPresetValue(2, mc::chip::MP_CUTOFF), e.chip.melodyParam(mc::chip::MP_CUTOFF));
+}
+
 // Begun at a rate the build isn't for, it plays nothing rather than out of tune.
 void test_another_rate_is_refused() {
   static Engine e;
@@ -68,6 +86,7 @@ int main() {
   RUN_TEST(test_a_note_plays_the_melody);
   RUN_TEST(test_channel_10_hits_the_kit);
   RUN_TEST(test_a_program_is_a_preset);
+  RUN_TEST(test_the_sound_controllers_move_the_preset);
   RUN_TEST(test_another_rate_is_refused);
   return UNITY_END();
 }

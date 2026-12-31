@@ -33,6 +33,7 @@
 namespace fifth::cells {
 
 static_assert(PARTS <= mc::cells::EngineGroup::MOST, "every part in the group");
+static_assert(KNOBS == mc::cells::Instrument::KNOBS, "a part's knobs, its instrument's");
 static constexpr float LATE = 0.85f;               // of a block's time: past it, a key fewer
 static constexpr uint32_t CALM_BLOCKS = 375;        // a second of blocks in time gives one back
 static constexpr size_t SPARE = 2 * 1024 * 1024;    // PSRAM left for the notes an instrument plays and the rest of fifth
@@ -46,6 +47,8 @@ struct Loaded {
   std::string name;
   std::string error;  // why it can't be played
   uint32_t buildMs = 0;
+  std::vector<std::string> knobs;  // its knobs' names, in order
+  uint32_t built = 0;              // counts its builds, so the brain sees one finished
 };
 inline Loaded loaded[PARTS];
 inline std::atomic<int> building{NONE};  // the part being exchanged
@@ -58,6 +61,7 @@ inline std::vector<uint8_t> code;  // its bytecode, read on the loop (service())
 inline std::string name;
 inline int stale = NONE;  // a program whose slot was written anew
 inline uint32_t calm = 0;
+inline const Router* router = nullptr;
 
 inline uint64_t nowUs() { return static_cast<uint64_t>(esp_timer_get_time()); }
 
@@ -70,7 +74,9 @@ inline void load() {
   while (!engine.take(&old)) vTaskDelay(1);
   delete old;
   const uint32_t t0 = millis();
+  const uint32_t builds = l.built;
   l = Loaded{};
+  l.built = builds + 1;
   l.program = next, l.name = name;
   if (next >= 0 && code.empty()) {
     l.error = "no instrument at this program";
@@ -80,7 +86,13 @@ inline void load() {
       auto in = std::make_unique<mc::cells::Instrument>();
       if (!in->begin(code.data(), code.size(), audio::RATE)) l.error = in->why();
       else if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < SPARE) l.error = "it needs more memory than there is";
-      else engine.offer(in.release());
+      else {
+        for (int k = 0; k < in->knobs(); ++k) l.knobs.emplace_back(in->knobName(k));
+        engine.offer(in.release());
+        // (the knobs turned since its program was asked, over what it writes)
+        for (int k = 0; k < KNOBS && router; ++k)
+          if (const int v = router->knobAsked(part, k); v != NONE) engine.turn(k, static_cast<float>(v) / 127.0f);
+      }
     } catch (const std::bad_alloc&) {
       l.error = "it needs more memory than there is";
     }
@@ -126,7 +138,9 @@ inline Router* begin() {
   Mix mix;
   mix.level = [](void*, int p, float v) { audio::stage.setLevel(static_cast<size_t>(p), v * v); };  // (as a fader is heard)
   mix.pan = [](void*, int p, float v) { audio::stage.setPan(static_cast<size_t>(p), v); };
+  mix.knob = [](void*, int p, int k, float v) { engines[p].turn(k, v); };
   static Router router(queues, audio::stage.clock(), mix);
+  detail::router = &router;
   if (xTaskCreatePinnedToCore(detail::run, "cells", 16 * 1024, nullptr, 1, &detail::task, 0) != pdPASS) return nullptr;
   return &router;
 }

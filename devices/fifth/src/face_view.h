@@ -74,7 +74,7 @@ struct LaneView {
 
 
 struct FaceState {
-  static constexpr uint16_t MAX_CONTROLS = 352;
+  static constexpr uint16_t MAX_CONTROLS = 416;
   float values[MAX_CONTROLS] = {};  // by control index
   uint8_t track = 0;                // the active track
   TrackView tracks[8];
@@ -88,6 +88,7 @@ struct FaceState {
   uint8_t fxOn = 0, fxTargets = 0xFF;  // the performance effects on, and the tracks they reach
   bool cellsLoaded = false, cellsMuted = false;
   char cellsName[16] = "";
+  char knobNames[8][16] = {};  // the active track's instrument's knobs (the Cells route's), "" past its last
   char transpose[8] = "";
   bool transposeArmed = false;
   char lastLabel[24] = "", lastValue[24] = "";  // what was changed last, as the controller's screen says it
@@ -160,8 +161,11 @@ class FaceView {
 public:
   FaceView(const mc::ControlTable& t, mc::ui::Face f) : table(t), face(std::move(f)) {
     for (const auto& p : face.parts)
+    {
       for (const auto& n : p.second.nodes)
-        for (const auto& w : n.when) switches.emplace_back(w.nrpn, 0.0f);
+        for (const auto& w : n.when) switches.push_back({w.nrpn, false, 0.0f});
+      for (const auto& i : p.second.instead) switches.push_back({i.nrpn, i.follow, 0.0f});
+    }
     choose(face.chosen);
   }
 
@@ -190,6 +194,7 @@ private:
       Area area{a.name, a.r, c, nullptr, {}, ~0u, false};
       if (c && c->kind == mc::ui::Cell::Kind::Part) {
         area.panel = face.part(mc::ui::partFor(c->part, chosen));
+        if (area.panel) area.panel = faceOf(area.panel);
         if (area.panel) {
           const mc::ui::Rect inner{a.r.x + PAD, a.r.y + TITLE_H, a.r.w - 2 * PAD, a.r.h - TITLE_H - PAD};
           for (const auto& pn : mc::ui::layoutPanel(*area.panel, inner, GAP, [this](const mc::ui::Node& k) { return shown(k); })) area.nodes.push_back({pn.node, pn.r, ~0u});
@@ -213,12 +218,14 @@ public:
     for (const auto& a : placed)
       if (a.panel)
         for (const auto& n : a.panel->nodes) was.push_back(shown(n));
-    for (auto& w : switches) w.second = valueOf(w.first, s);
+    for (auto& w : switches) w.value = valueOf(static_cast<uint16_t>(w.nrpn + (w.follow ? s.track * TRACK_STRIDE : 0)), s);
     size_t i = 0;
     bool other = false, ways = false;
     for (const auto& a : placed)
-      if (a.panel)
+      if (a.panel) {
+        other = other || faceOf(face.part(mc::ui::partFor(a.cell->part, chosen))) != a.panel;
         for (const auto& n : a.panel->nodes) other = other || was[i] != shown(n), ways = ways || n.way, ++i;
+      }
     for (int k = 0; k < 2; ++k) {
       const uint32_t t = axisTint(axisOf(k, s));
       if (t != wayTint[k]) wayTint[k] = t, full = full || ways;
@@ -464,6 +471,7 @@ private:
   // a track's block of controls (mc::brain::TRACK_NRPN_STRIDE): a binding that follows the active
   // track is track 1's number plus this times the track
   static constexpr uint16_t TRACK_STRIDE = 0x20;
+  static constexpr uint16_t KNOB_NRPN = 0x200;  // the first track's first knob (mc::brain::TRACK_KNOB_NRPN_BASE)
   static constexpr const char* ROUTE_SHORT[7] = {"SAM", "L6M", "EXT", "A+C", "D", "CEL", "CHP"};
   static const char* routeShort(uint8_t r) { return ROUTE_SHORT[r < 7 ? r : 0]; }
 
@@ -699,12 +707,28 @@ private:
   mc::ui::Rect overs[OVER_MAX];
   int overN = 0;
   // the controls that show and hide parts, and their values as laid out
-  std::vector<std::pair<uint16_t, float>> switches;
+  struct Switch {
+    uint16_t nrpn;
+    bool follow;  // the active track's
+    float value;
+  };
+  std::vector<Switch> switches;
+  int switched(uint16_t nrpn, bool follow) const {
+    for (const auto& w : switches)
+      if (w.nrpn == nrpn && w.follow == follow) return static_cast<int>(w.value);
+    return -1;
+  }
+  // The part shown in a part's place, itself unless one of its `instead` says so.
+  const mc::ui::Panel* faceOf(const mc::ui::Panel* p) const {
+    if (p)
+      for (const auto& i : p->instead)
+        if (switched(i.nrpn, i.follow) == i.value) return face.part(i.part);
+    return p;
+  }
   bool shown(const mc::ui::Node& n) const {
     if (n.when.empty()) return true;
     for (const auto& w : n.when)
-      for (const auto& k : switches)
-        if (k.first == w.nrpn && std::count(w.values.begin(), w.values.end(), static_cast<int>(k.second))) return true;
+      if (std::count(w.values.begin(), w.values.end(), switched(w.nrpn, false))) return true;
     return false;
   }
   // the touch surface's two ways in the colours of what they set
@@ -928,6 +952,7 @@ private:
           h = mix(h, s.pad.changed);
           for (int k = 0; k < mc::brain::TOUCH_PRESET_COUNT; ++k) h = mixText(mix(h, s.pad.ways[k][0] | s.pad.ways[k][1] << 8), s.pad.presets[k]);
         }
+        for (const char* c = labelOf(*n.node, s); *c; ++c) h = mix(h, static_cast<uint8_t>(*c));
         for (const auto& b : n.node->bind) {
           const int i = table.indexOfNrpn(static_cast<uint16_t>(b.nrpn + (b.follow ? s.track * TRACK_STRIDE : 0)));
           h = mixValue(h, i >= 0 ? s.values[i] : 0);
@@ -1184,7 +1209,7 @@ private:
           d.drawString(val, r.x + r.w - 10, r.y + (r.h - 8) / 2);
           d.setTextColor(ink, bg);
           d.setTextDatum(middle_left);
-          fit(n.node->label.c_str(), r.x + 10, r.y + (r.h - 8) / 2, r.w - 30 - vw, 18);
+          fit(labelOf(*n.node, s), r.x + 10, r.y + (r.h - 8) / 2, r.w - 30 - vw, 18);
           const int bw = r.w - 20, bx = r.x + 10, by = r.y + r.h - 12;
           d.fillRect(bx, by, bw, 4, col(face.look.line));
           if (bi) {
@@ -1210,7 +1235,7 @@ private:
         if (d.textWidth(val) > 2 * (rad - 10)) fit(val, cx, cy + rad - 4, r.w - 12, 18);  // a word too wide goes under it
         else fit(val, cx, cy, 2 * (rad - 10), 24, 18);
         d.setTextDatum(bottom_center);
-        fit(n.node->label.c_str(), cx, r.y + r.h - 6, r.w - 12, 18);
+        fit(labelOf(*n.node, s), cx, r.y + r.h - 6, r.w - 12, 18);
         break;
       }
       case mc::ui::NodeType::Fader: {
@@ -1230,7 +1255,7 @@ private:
         d.setTextDatum(top_center);
         fit(val, r.x + r.w / 2, r.y + 6, r.w - 8, 18);
         d.setTextDatum(bottom_center);
-        fit(n.node->label.c_str(), r.x + r.w / 2, r.y + r.h - 6, r.w - 8, 18);
+        fit(labelOf(*n.node, s), r.x + r.w / 2, r.y + r.h - 6, r.w - 8, 18);
         break;
       }
       case mc::ui::NodeType::Switch:
@@ -1254,7 +1279,7 @@ private:
           d.setTextColor(on ? ink : col(tones::SOFT), fill);
         }
         d.setTextDatum(middle_center);
-        fit(n.node->label.c_str(), r.x + r.w / 2, r.y + r.h / 2 + 3, r.w - 12, 18);
+        fit(labelOf(*n.node, s), r.x + r.w / 2, r.y + r.h / 2 + 3, r.w - 12, 18);
         // a track muted by another's solo: an outline
         const int t = trackOf(*n.node);
         if (mute && !on && t >= 0 && s.tracks[t].muted) d.drawRoundRect(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 7, col(tones::WARN));
@@ -1267,10 +1292,10 @@ private:
         const char* value = b >= 0 && !off ? s.enc[b][n.node->enc & 7] : "-";
         // side by side when both fit, else the label above and the value below
         const int vw = d.textWidth(value);
-        const bool fits = d.textWidth(n.node->label.c_str()) + vw + 36 <= r.w || r.h < 56;
+        const bool fits = d.textWidth(labelOf(*n.node, s)) + vw + 36 <= r.w || r.h < 56;
         d.setTextColor(off ? col(tones::DIM) : ink, bg);
         d.setTextDatum(fits ? middle_left : top_left);
-        fit(n.node->label.c_str(), r.x + 10, fits ? r.y + r.h / 2 : r.y + 8, fits ? r.w - 40 - vw : r.w - 30, 18);
+        fit(labelOf(*n.node, s), r.x + 10, fits ? r.y + r.h / 2 : r.y + 8, fits ? r.w - 40 - vw : r.w - 30, 18);
         d.setTextDatum(fits ? middle_right : bottom_right);
         d.setTextColor(off ? col(tones::DIM) : acc, bg);
         fit(value, r.x + r.w - 18, fits ? r.y + r.h / 2 : r.y + r.h - 8, r.w - 30, 18);
@@ -1292,7 +1317,7 @@ private:
           d.setTextColor(col(lit), bg);
           fit("Hold to do it", r.x + r.w / 2, r.y + r.h / 2, r.w - 12, 18);
         } else {
-          fit(n.node->label.c_str(), r.x + r.w / 2, r.y + r.h / 2, r.w - 12, 18);
+          fit(labelOf(*n.node, s), r.x + r.w / 2, r.y + r.h / 2, r.w - 12, 18);
         }
         break;
       }
@@ -1373,7 +1398,7 @@ private:
     if (tall) {
       d.setTextDatum(top_center);
       d.setTextColor(col(tones::SOFT), col(face.look.key));
-      fit(n.node->label.c_str(), r.x + r.w / 2, r.y + 6, r.w - 12, 18);
+      fit(labelOf(*n.node, s), r.x + r.w / 2, r.y + 6, r.w - 12, 18);
     }
     for (int side = -1; side <= 1; side += 2) {
       const bool pressed = target == &n && spin == side;
@@ -1393,7 +1418,7 @@ private:
       // short: the value over its label in the middle
       fit(val, r.x + r.w / 2, top + h / 2 - 9, mid - 4, 18, 12);
       d.setTextColor(col(tones::SOFT), col(face.look.key));
-      fit(n.node->label.c_str(), r.x + r.w / 2, top + h / 2 + 12, mid - 4, 12);
+      fit(labelOf(*n.node, s), r.x + r.w / 2, top + h / 2 + 12, mid - 4, 12);
     }
   }
 
@@ -1413,7 +1438,7 @@ private:
     fit(val, cx, r.y + top / 2 - (top >= 40 ? 7 : 0), r.w - 72, 24, 18);
     if (top >= 40) {
       d.setTextColor(col(tones::SOFT), bg);
-      fit(n.node->label.c_str(), cx, r.y + top - 7, r.w - 16, 12);
+      fit(labelOf(*n.node, s), cx, r.y + top - 7, r.w - 16, 12);
     }
     const uint16_t sign = col(tones::QUIET);
     const int sy = r.y + top / 2 - 3;
@@ -1440,7 +1465,7 @@ private:
     const uint32_t tint = tintOf(*n.node);
     d.setTextDatum(top_left);
     d.setTextColor(col(tones::SOFT), col(face.look.key));
-    fit(n.node->label.c_str(), r.x + 10, r.y + 5, r.w - 20, 18, 12);
+    fit(labelOf(*n.node, s), r.x + 10, r.y + 5, r.w - 20, 18, 12);
     if (i < 0) return;
     const auto& c = table.at(static_cast<uint16_t>(i));
     const int count = static_cast<int>(c.hi - c.lo) + 1, cur = static_cast<int>(std::lround(s.values[i] - c.lo));
@@ -1653,8 +1678,8 @@ private:
     d.setTextDatum(top_left);
     d.setTextColor(col(face.look.ink), bg);
     d.setFont(&fonts::DejaVu18);
-    const int lw = std::min<int>(d.textWidth(n.node->label.c_str()), r.w / 3);
-    fit(n.node->label.c_str(), r.x + 12, r.y + 8, r.w / 3, 18);
+    const int lw = std::min<int>(d.textWidth(labelOf(*n.node, s)), r.w / 3);
+    fit(labelOf(*n.node, s), r.x + 12, r.y + 8, r.w / 3, 18);
     char line[64] = "", one[24];
     for (const auto& b : n.node->bind) {
       const int i = table.indexOfNrpn(static_cast<uint16_t>(b.nrpn + (b.follow ? s.track * TRACK_STRIDE : 0)));
@@ -2560,6 +2585,13 @@ private:
   PlacedNode* keyboardAt(int x, int y) {
     PlacedNode* n = nodeAt(x, y);
     return n && n->node->type == mc::ui::NodeType::Keyboard ? n : nullptr;
+  }
+
+  // A node's label: a track knob's the name its instrument gives it, where it has one
+  static const char* labelOf(const mc::ui::Node& n, const FaceState& s) {
+    if (n.bind.size() == 1 && n.bind[0].nrpn >= KNOB_NRPN && n.bind[0].nrpn < KNOB_NRPN + 8 && s.knobNames[n.bind[0].nrpn - KNOB_NRPN][0])
+      return s.knobNames[n.bind[0].nrpn - KNOB_NRPN];
+    return n.label.c_str();
   }
 
   // ---- the touch surface: what its two ways set (mc::brain::TouchMap) is its ground, a colour for each.
