@@ -30,6 +30,8 @@ The workflow is `.github/workflows/firmware.yml`.
 
 The version is compiled in through each device's version macro (`CHIPCELL_VERSION`, `CHROMAFIELD_VERSION`, `SOUNDPAL_VERSION`, `COMPANION_VERSION`, `FIFTH_VERSION`, `PROTOCELL_VERSION`), so the manifest and `/api/manifest` say it. The manifest's hash therefore changes with every version.
 
+A device's own default (`0.0.0-dev` on fifth) is never bumped by hand in a pull request: the build sets the real one, and a hand bump only makes two pull requests conflict.
+
 ## The checks
 
 `tools/release/release.py collect` refuses a build:

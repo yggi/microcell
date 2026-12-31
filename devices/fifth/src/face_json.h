@@ -1136,13 +1136,13 @@ inline constexpr const char FACE_JSON[] = R"face({
        ]
       },
       {
-       "type": "switch",
-       "id": "solo",
-       "label": "Solo",
+       "type": "knob",
+       "id": "engine",
+       "label": "Engine",
        "bind": [
         {
          "kind": "nrpn",
-         "number": 270,
+         "number": 256,
          "range": [
           0,
           16383
@@ -1150,7 +1150,10 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1,
          "follow": "track"
         }
-       ]
+       ],
+       "view": "cycle",
+       "hold": "none",
+       "magnify": "none"
       }
      ]
     }
@@ -1304,6 +1307,23 @@ inline constexpr const char FACE_JSON[] = R"face({
       },
       {
        "type": "switch",
+       "id": "solo",
+       "label": "Solo",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 270,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1,
+         "follow": "track"
+        }
+       ]
+      },
+      {
+       "type": "switch",
        "id": "transpose_follow",
        "label": "Transposes",
        "bind": [
@@ -1317,7 +1337,8 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1,
          "follow": "track"
         }
-       ]
+       ],
+       "size": 2
       },
       {
        "type": "action",
@@ -1343,13 +1364,13 @@ inline constexpr const char FACE_JSON[] = R"face({
        ]
       },
       {
-       "type": "switch",
-       "id": "solo",
-       "label": "Solo",
+       "type": "knob",
+       "id": "engine",
+       "label": "Engine",
        "bind": [
         {
          "kind": "nrpn",
-         "number": 270,
+         "number": 256,
          "range": [
           0,
           16383
@@ -1357,7 +1378,10 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1,
          "follow": "track"
         }
-       ]
+       ],
+       "view": "cycle",
+       "hold": "none",
+       "magnify": "none"
       }
      ]
     }

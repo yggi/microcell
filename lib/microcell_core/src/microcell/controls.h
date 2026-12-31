@@ -84,6 +84,8 @@ struct CellsDecl {
   // A chain of processors before each track's gear, whatever it is (lib cells/places.h): how many links one has, each
   // chosen by the control `t<track>.p<link>` as the slot of a piece sent (0: none). 0: no chains.
   uint8_t           chain = 0;
+  // The value of such a control that plays the track's own steps in cells' Sequencer, not a slot's piece (0: none)
+  uint8_t           chainSteps = 0;
 };
 
 // The files a host may list, read, write and erase over SysEx 52 to 5F (files/files.h): the folders they are in, and the
@@ -388,7 +390,9 @@ public:
       }
       if (c.chain) {
         out += ",\"chains\":{\"links\":"; num(out, c.chain);
-        out += ",\"control\":\"t{track}.p{link}\"}";
+        out += ",\"control\":\"t{track}.p{link}\"";
+        if (c.chainSteps) { out += ",\"steps\":"; num(out, c.chainSteps); }
+        out += '}';
       }
       out += '}';
     }

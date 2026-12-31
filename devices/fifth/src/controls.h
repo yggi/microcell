@@ -14,7 +14,7 @@
 #include "face_json.h"
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.0-next.23"  // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.0-dev"  // never bumped by hand: the build of a push or a tag sets it (docs/releases.md)
 #endif
 
 namespace fifth {
@@ -41,7 +41,7 @@ static_assert(cells::instruments::COUNT <= cells::SLOT_FIRST, "the built-in inst
 // a track. No whole plays.
 static const mc::CellsDecl CELLS_DECL = {
   mc::cells::bytecode::VERSION, mc::cells::bytecode::DICTIONARY_HASH, 4, cells::INSTRUMENT_VOICES, cells::BANK, cells::SLOT_FIRST, cells::PROGRAM_LAST,
-  0, 0, 0, 0, 0, 0, 0, nullptr, mc::brain::TRACK_CHAIN,  // (no processors by channel, no patterns, no whole plays: chains)
+  0, 0, 0, 0, 0, 0, 0, nullptr, mc::brain::TRACK_CHAIN, mc::brain::TRACK_CHAIN_STEPS,  // (no processors by channel, no patterns, no whole plays: chains)
 };
 
 // What a host reaches on its card by path (card_folders.h)

@@ -44,9 +44,9 @@ static constexpr uint16_t TRACK_KNOB_NRPN_STRIDE = 0x20;  // (as a track's own: 
 static constexpr uint8_t TRACK_KNOBS = 8, CC_KNOB = 70;
 
 // A track's chain: the cells processors its notes pass, in order, before its route's gear (lib cells/places.h), each the
-// slot of one a host sent (0: none), at 0x200 + 0x20 x (track - 1) + 8 + link, listed by a device that runs them
-// (MC_BRAIN_CHAIN_ROWS).
-static constexpr uint8_t TRACK_CHAIN_AT = 8, TRACK_CHAIN = 3;
+// slot of one a host sent (0: none; TRACK_CHAIN_STEPS: the track's own steps in cells' Sequencer, brain/track_cells.h),
+// at 0x200 + 0x20 x (track - 1) + 8 + link, listed by a device that runs them (MC_BRAIN_CHAIN_ROWS).
+static constexpr uint8_t TRACK_CHAIN_AT = 8, TRACK_CHAIN = 3, TRACK_CHAIN_STEPS = 1;
 
 // An L6max strip's controls, at 0x300 + 0x08 x (channel - 1) + offset.
 // SP_COUNT of them on every brain, then its auxes where a table lists them (MC_BRAIN_AUX_ROWS).

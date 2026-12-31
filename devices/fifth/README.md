@@ -144,6 +144,9 @@ Knobs ([plan](https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj), step 4):
 
 - A track has eight knobs of its own, `t<n>.k1` to `t<n>.k8` (NRPN 0x200 + 0x20 x track + knob, lib `brain/controls.h`). On the Cells route a turn is CC 70 + knob on the track's channel, and its part turns its instrument's knob; on any other route it sends nothing.
 - A turn before the instrument is built is kept until the track's next program, so a set or a patch that sets the program and then the knobs is heard as it says (`src/cells/parts.h`). Once built, where its knobs are is written back to the track, so the screen and a saved set say what is heard.
+- The Sound page's *Engine* key shows the current track's route (SAM, L6M, EXT, A+C, D, CEL, CHP), and a tap moves it to the next one. Solo, which it replaced, is still on the Mixer.
+- On a Cells track the Sound page picks the instrument by family (Keys, Bass, Lead, Pad, Stab, Pluck, FX, Kits: `src/cells/families.h`) and name. *Card* lists the slots that hold an instrument, eight at a time, with *More* when there are more. On a Chip track it lists the chip's twelve melody presets, or its six kits on channel 10, by name.
+- Cells parts are mixed 12 dB above their fader (`GAIN` in `src/cells/sound.h`), since the seed instruments peak at .12 to .2 of full scale. The stage bends the mix above .6 of full scale instead of cutting it there (`Stage::setSoft`).
 - On a track on the Cells route the Sound page shows the instrument's knobs 1 to 4 in place of reverb, chorus, the filter and the macros, and the Tone page knobs 5 to 8 in place of the envelope, vibrato, glide and expression, each named as the instrument names it (`layouts/face.json`, `sound-cells` and `tone-cells`, an `instead` that follows the track's route). The `7D` answer gives cell-universe the same knobs on the same controls.
 - Port E reads no GM sound controller (its gear is `tonelessGear`), so a track's cutoff or attack never turns a knob there.
 - The chip reads the GM sound controllers as the SAM does: the Sound and Tone pages' cutoff, resonance, envelope, vibrato and glide move chip_melody's preset about its own values, 64 being the preset's.
@@ -155,7 +158,10 @@ Processors (step 5):
 - Links `t<n>.p1` to `t<n>.p3` (NRPN 0x200 + 0x20 x track + 8 + link) are each the slot of a processor a host sent, 64 to 127 among the instruments' slots; 0 is none, and a track whose chain is empty plays as before. They are kept in sets.
 - The manifest says so: `"plays":["instrument","processor"]` and `"chains":{"links":3,"control":"t{track}.p{link}"}`.
 - The cells loader's task builds them in PSRAM, a planner task on core 0 lays their notes ahead, and the brain's task plays them every millisecond, timed to the clock's ticks.
-- There is no face for them yet. cell-universe sets them.
+- A link of value 1 plays the track's own steps in cells' Sequencer instead of a slot's piece (step 6, lib `brain/track_cells.h`). It plays them by the clock, over no key, so fifth's sequencer's notes for the track become its keys and no longer sound. Its notes are transposed, scale-locked and muted as the sequencer's are. Every 50 ms the steps are checked for a change, made by hand, by a set or by a song, and the piece is rebuilt beside the one playing.
+- It carries each step's notes, velocity (of its first note), gate, tie, probability and ratchets, and the track's length, rate and swing. It does not carry step locks (the sequencer still sends them) or the track's probability bias (cells#1315). The sequencer swings pairs of its own steps, cells its sixteenths, so a swing matches only at 1/16.
+- `tools/brain_steps/run.sh` plays nine patterns by both and finds each note's pitch and velocity the same, its start within a tick (cells times to the frame, the sequencer to its tick) and its length within a step.
+- There is no face for them yet. cell-universe sets them, and the manifest's `"chains"` says `"steps":1`.
 
 ### The built-in cells instruments
 

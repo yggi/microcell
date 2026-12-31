@@ -46,7 +46,7 @@ void test_the_manifest_offers_cells_slots() {
 void test_the_manifest_offers_chains() {
   std::string m;
   table.appendManifest(m);
-  TEST_ASSERT_TRUE(m.find("\"chains\":{\"links\":3,\"control\":\"t{track}.p{link}\"}") != std::string::npos);
+  TEST_ASSERT_TRUE(m.find("\"chains\":{\"links\":3,\"control\":\"t{track}.p{link}\",\"steps\":1}") != std::string::npos);
   for (uint8_t t = 0; t < 8; ++t)
     for (uint8_t k = 0; k < TRACK_CHAIN; ++k) {
       const int i = table.indexOfNrpn(static_cast<uint16_t>(TRACK_KNOB_NRPN_BASE + TRACK_KNOB_NRPN_STRIDE * t + TRACK_CHAIN_AT + k));

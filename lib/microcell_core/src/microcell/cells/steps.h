@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,7 @@ struct Sequence {
   Step steps[MOST];
   double rate = 4;       // steps a beat
   double transpose = 0;  // semitones the whole is moved by at a control of its own
+  double swing = .5;     // where the second of two eighths falls, .5 straight to 1 (its bar's `swing`)
 };
 
 class Editor {
@@ -95,6 +97,8 @@ public:
     for (const Cell& c : p.cells)
       for (const Free& f : c.frees)
         if (f.key == "value" && f.lo < 0 && f.hi > 0) out.transpose = f.value;
+    for (const bytecode::Control& c : b.controls)
+      if (ends(c.address.str(), "/param:swing")) out.swing = c.value;
     return true;
   }
 
@@ -129,6 +133,18 @@ public:
     if (!put(code, b, r.notes->name, text, s.size, splices) || !lane(r.gate, [](const Step& x) { return x.gate; }) || !lane(r.chance, [](const Step& x) { return x.chance; }) ||
         !lane(r.strikes, [](const Step& x) { return x.repeats; }) || !lane(r.velocity, [](const Step& x) { return x.velocity; }))
       return {};
+    // (its rate, where the cell that times its steps has one, its swing, where its bar has one, and its transposition:
+    // their values as a host's controls read them and as the body plays them)
+    const std::string driver = r.notes->step.driver.name;
+    for (const bytecode::Control& c : b.controls) {
+      const std::string at = c.address.str();
+      const bool rate = !driver.empty() && at == driver + "/param:by", swung = ends(at, "/param:swing");
+      const bool moved = ends(at, "/param:value") && c.lo < 0 && c.hi > 0;  // (its transposition, as read() finds it)
+      if (!rate && !swung && !moved) continue;
+      const double v = rate ? s.rate : swung ? s.swing : s.transpose;
+      if (v < c.lo || v > c.hi) return no("a rate, swing or transposition past what the piece takes"), std::vector<uint8_t>{};
+      if (!number(code, b, c, at.substr(0, at.find('/')), v, splices)) return {};
+    }
     std::sort(splices.begin(), splices.end(), [](const Splice& x, const Splice& y) { return x.from < y.from; });
     std::vector<uint8_t> out;
     out.reserve(code.size() + 512);
@@ -157,6 +173,38 @@ private:
   std::string error_;
 
   bool no(const char* why) { return error_ = why, false; }
+  static bool ends(const std::string& s, const char* tail) {
+    const size_t n = std::strlen(tail);
+    return s.size() >= n && s.compare(s.size() - n, n, tail) == 0;
+  }
+
+  // A number control's value written anew: in its table, and as the first argument of the `free(` on its cell's line
+  bool number(const std::vector<uint8_t>& code, const bytecode::Bytecode& b, const bytecode::Control& c, const std::string& name, double v, std::vector<Splice>& out) {
+    const long k = std::lround(v * 1000);
+    int digits = k % 1000 == 0 ? 0 : k % 100 == 0 ? 1 : k % 10 == 0 ? 2 : 3;
+    long mantissa = k;
+    for (int d = digits; d < 3; ++d) mantissa /= 10;
+    Splice table{c.valueAt, c.valueEnd, {static_cast<uint8_t>(digits)}};
+    varint(table.bytes, (static_cast<uint64_t>(mantissa) << 1) ^ static_cast<uint64_t>(mantissa >> 63));
+    out.push_back(std::move(table));
+    using bytecode::Token;
+    bool starts = true, here = false;
+    for (size_t t = 0; t + 2 < b.tokens.size(); ++t) {
+      const Token& x = b.tokens[t];
+      if (starts) here = x.kind == Token::Name && b.names[x.index] == name.c_str();
+      starts = x.op == bytecode::Op::Line;
+      if (!here || (x.kind != Token::Word && x.kind != Token::PoolWord) || b.spell(x) != "free" || b.tokens[t + 1].op != bytecode::Op::CallOpen) continue;
+      // (a number, or a minus and a number)
+      const size_t n = b.tokens[t + 2].op == bytecode::Op::Neg ? t + 3 : t + 2;
+      if (n + 1 >= b.tokens.size() || b.tokens[n].kind != Token::Number) break;
+      Splice body{b.tokens[t + 2].at, b.tokens[n + 1].at, {}};
+      spell(b, number(v), body.bytes);
+      out.push_back(std::move(body));
+      return true;
+    }
+    (void)code;
+    return no("a number left free isn't in the body");
+  }
 
   static const Cell* cell(const Parser& p, const std::string& name) {
     for (const Cell& c : p.cells)
