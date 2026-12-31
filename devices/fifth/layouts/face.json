@@ -278,31 +278,26 @@
     {
      "group": "touch",
      "label": "Touch",
-     "columns": 24,
+     "columns": 60,
      "children": [
       {
        "type": "tracks",
-       "id": "tracks",
-       "label": "Tracks",
-       "size": 24,
-       "hold": "mute"
-      },
-      {
-       "type": "touchpad",
-       "id": "pad",
-       "label": "Touch",
-       "size": 24,
-       "rows": 4
+       "id": "track",
+       "label": "Track",
+       "size": 8,
+       "view": "one",
+       "hold": "none",
+       "magnify": "none"
       },
       {
        "type": "knob",
-       "id": "touch_mode",
-       "label": "Touch plays",
-       "size": 4,
+       "id": "touch_preset",
+       "label": "Presets",
+       "size": 52,
        "bind": [
         {
          "kind": "nrpn",
-         "number": 87,
+         "number": 97,
          "range": [
           0,
           16383
@@ -310,14 +305,226 @@
          "channel": 1
         }
        ],
-       "view": "segments",
+       "view": "presets",
        "hold": "none",
        "magnify": "none"
       },
       {
        "type": "knob",
+       "id": "touch_y",
+       "label": "Up",
+       "size": 4,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 90,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "upright",
+       "rows": 2,
+       "way": "y"
+      },
+      {
+       "type": "touchpad",
+       "id": "pad",
+       "label": "Touch",
+       "size": 56,
+       "rows": 4
+      },
+      {
+       "type": "knob",
+       "id": "touch_octave_y",
+       "label": "Octave",
+       "size": 4,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 80,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "upright",
+       "rows": 2,
+       "way": "y",
+       "when": [
+        {
+         "number": 90,
+         "values": [
+          20
+         ]
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "touch_chords_y",
+       "label": "Chords",
+       "size": 4,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 95,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "upright",
+       "rows": 2,
+       "way": "y",
+       "when": [
+        {
+         "number": 90,
+         "values": [
+          21
+         ]
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "touch_reach_y",
+       "label": "Reaches",
+       "size": 4,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 96,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "upright",
+       "rows": 2,
+       "way": "y",
+       "when": [
+        {
+         "number": 90,
+         "values": [
+          1,
+          2,
+          3,
+          5,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+         ]
+        }
+       ]
+      },
+      {
+       "type": "label",
+       "id": "touch_sam_y",
+       "label": "all the SAM2695",
+       "size": 4,
+       "rows": 2,
+       "way": "y",
+       "when": [
+        {
+         "number": 90,
+         "values": [
+          4,
+          6
+         ]
+        }
+       ]
+      },
+      {
+       "type": "label",
+       "id": "touch_mixer_y",
+       "label": "mixer channel",
+       "size": 4,
+       "rows": 2,
+       "way": "y",
+       "when": [
+        {
+         "number": 90,
+         "values": [
+          18,
+          19
+         ]
+        }
+       ]
+      },
+      {
+       "type": "label",
+       "id": "touch_none_y",
+       "label": "nothing",
+       "size": 4,
+       "rows": 2,
+       "way": "y",
+       "when": [
+        {
+         "number": 90,
+         "values": [
+          0
+         ]
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "touch_hold",
+       "label": "Hold",
+       "size": 4,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 86,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "touch_x",
+       "label": "Across",
+       "size": 8,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 89,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner",
+       "way": "x"
+      },
+      {
+       "type": "knob",
        "id": "touch_octave",
        "label": "Octave",
+       "size": 8,
        "bind": [
         {
          "kind": "nrpn",
@@ -330,12 +537,21 @@
         }
        ],
        "view": "spinner",
-       "size": 3
+       "way": "x",
+       "when": [
+        {
+         "number": 89,
+         "values": [
+          20
+         ]
+        }
+       ]
       },
       {
        "type": "knob",
        "id": "touch_range",
        "label": "Range",
+       "size": 8,
        "bind": [
         {
          "kind": "nrpn",
@@ -348,16 +564,25 @@
         }
        ],
        "view": "spinner",
-       "size": 3
+       "way": "x",
+       "when": [
+        {
+         "number": 89,
+         "values": [
+          20
+         ]
+        }
+       ]
       },
       {
        "type": "knob",
-       "id": "touch_sound",
-       "label": "Height",
+       "id": "touch_chords",
+       "label": "Chords",
+       "size": 16,
        "bind": [
         {
          "kind": "nrpn",
-         "number": 82,
+         "number": 95,
          "range": [
           0,
           16383
@@ -365,13 +590,151 @@
          "channel": 1
         }
        ],
-       "view": "spinner",
-       "size": 3
+       "view": "segments",
+       "way": "x",
+       "when": [
+        {
+         "number": 89,
+         "values": [
+          21
+         ]
+        }
+       ],
+       "hold": "none",
+       "magnify": "none"
+      },
+      {
+       "type": "knob",
+       "id": "touch_reach",
+       "label": "Reaches",
+       "size": 16,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 91,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "segments",
+       "way": "x",
+       "when": [
+        {
+         "number": 89,
+         "values": [
+          1,
+          2,
+          3,
+          5,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17
+         ]
+        }
+       ],
+       "hold": "none",
+       "magnify": "none"
+      },
+      {
+       "type": "label",
+       "id": "touch_sam",
+       "label": "The whole SAM2695",
+       "size": 16,
+       "way": "x",
+       "when": [
+        {
+         "number": 89,
+         "values": [
+          4,
+          6
+         ]
+        }
+       ]
+      },
+      {
+       "type": "label",
+       "id": "touch_mixer",
+       "label": "The mixer channel used last",
+       "size": 16,
+       "way": "x",
+       "when": [
+        {
+         "number": 89,
+         "values": [
+          18,
+          19
+         ]
+        }
+       ]
+      },
+      {
+       "type": "label",
+       "id": "touch_none",
+       "label": "Nothing",
+       "size": 16,
+       "way": "x",
+       "when": [
+        {
+         "number": 89,
+         "values": [
+          0
+         ]
+        }
+       ]
+      },
+      {
+       "type": "switch",
+       "id": "touch_motion",
+       "label": "Motion",
+       "size": 4,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 93,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "touch_bars",
+       "label": "Loop",
+       "size": 4,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 94,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "cycle",
+       "hold": "none",
+       "magnify": "none"
       },
       {
        "type": "knob",
        "id": "touch_beat",
        "label": "Beat",
+       "size": 8,
        "bind": [
         {
          "kind": "nrpn",
@@ -384,12 +747,28 @@
         }
        ],
        "view": "spinner",
-       "size": 3
+       "when": [
+        {
+         "number": 89,
+         "values": [
+          20,
+          21
+         ]
+        },
+        {
+         "number": 90,
+         "values": [
+          20,
+          21
+         ]
+        }
+       ]
       },
       {
        "type": "knob",
        "id": "touch_hits",
        "label": "Hits of 16",
+       "size": 8,
        "bind": [
         {
          "kind": "nrpn",
@@ -402,12 +781,28 @@
         }
        ],
        "view": "spinner",
-       "size": 3
+       "when": [
+        {
+         "number": 89,
+         "values": [
+          20,
+          21
+         ]
+        },
+        {
+         "number": 90,
+         "values": [
+          20,
+          21
+         ]
+        }
+       ]
       },
       {
        "type": "knob",
        "id": "touch_length",
        "label": "Length",
+       "size": 8,
        "bind": [
         {
          "kind": "nrpn",
@@ -420,33 +815,24 @@
         }
        ],
        "view": "spinner",
-       "size": 3
-      },
-      {
-       "type": "switch",
-       "id": "touch_hold",
-       "label": "Hold",
-       "size": 2,
-       "bind": [
+       "when": [
         {
-         "kind": "nrpn",
-         "number": 86,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
+         "number": 89,
+         "values": [
+          20,
+          21
+         ]
+        },
+        {
+         "number": 90,
+         "values": [
+          20,
+          21
+         ]
         }
        ]
       }
      ]
-    }
-   ],
-   "instead": [
-    {
-     "number": 87,
-     "value": 1,
-     "part": "touch-shape"
     }
    ]
   },
@@ -3754,176 +4140,6 @@
         {
          "kind": "nrpn",
          "number": 496,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      }
-     ]
-    }
-   ]
-  },
-  "touch-shape": {
-   "id": "fifth-touch-shape",
-   "name": "Touch",
-   "channel": 1,
-   "children": [
-    {
-     "group": "touch",
-     "label": "Touch",
-     "columns": 24,
-     "children": [
-      {
-       "type": "knob",
-       "id": "touch_pair",
-       "label": "Pair",
-       "size": 24,
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 88,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ],
-       "view": "pairs",
-       "hold": "none",
-       "magnify": "none"
-      },
-      {
-       "type": "touchpad",
-       "id": "shape",
-       "label": "Shape",
-       "size": 24,
-       "rows": 4,
-       "view": "shape"
-      },
-      {
-       "type": "knob",
-       "id": "touch_mode",
-       "label": "Touch plays",
-       "size": 4,
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 87,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ],
-       "view": "segments",
-       "hold": "none",
-       "magnify": "none"
-      },
-      {
-       "type": "knob",
-       "id": "touch_x",
-       "label": "Left and right",
-       "size": 4,
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 89,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ],
-       "view": "spinner"
-      },
-      {
-       "type": "knob",
-       "id": "touch_y",
-       "label": "Up and down",
-       "size": 4,
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 90,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ],
-       "view": "spinner"
-      },
-      {
-       "type": "knob",
-       "id": "touch_reach",
-       "label": "Reaches",
-       "size": 5,
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 91,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ],
-       "view": "segments",
-       "hold": "none",
-       "magnify": "none"
-      },
-      {
-       "type": "switch",
-       "id": "touch_motion",
-       "label": "Motion",
-       "size": 2,
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 93,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "knob",
-       "id": "touch_bars",
-       "label": "Length",
-       "size": 3,
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 94,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ],
-       "view": "spinner"
-      },
-      {
-       "type": "switch",
-       "id": "touch_shape_hold",
-       "label": "Hold",
-       "size": 2,
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 92,
          "range": [
           0,
           16383

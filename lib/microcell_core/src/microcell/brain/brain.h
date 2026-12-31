@@ -19,6 +19,7 @@
 #include "host.h"
 #include "routes.h"
 #include "surface.h"
+#include "touch.h"
 #include "touch_gear.h"
 #include "touch_notes.h"
 #include "touch_shape.h"
@@ -39,7 +40,7 @@ public:
         l6Device(portB, st), circuit(portC), outputs{voices, samDevice, l6Device, circuit}, launchkey(usbLink),
         sequencer(masterClock, voices, transposeEngine, st, TRACK_DEFAULTS),
         cellsBridge(masterClock, voices, transposeEngine, params), surface(outputs, sequencer, launchkey),
-        touchGear(sequencer, outputs), shape(sequencer, touchGear), touch(sequencer, touchGear, shape, transposeEngine), controlTable(decl), host(controlTable, outputs, sequencer, transposeEngine, cellsBridge),
+        touchGear(sequencer, outputs), shape(sequencer, touchGear), touchNotes(sequencer, shape), touch(sequencer, transposeEngine, touchNotes, shape), controlTable(decl), host(controlTable, outputs, sequencer, transposeEngine, cellsBridge),
         protocol(controlTable, host) {}
 
   // Ports and routes into the voices, the keys' saved state, the Cells loop onto the surface, and a
@@ -54,12 +55,14 @@ public:
     voices.setRoutes(ROUTES, busF ? routes::COUNT_WITH_CHIP : busE ? routes::COUNT_WITH_CELLS : busD ? routes::COUNT_WITH_D : routes::COUNT);
     voices.setClock(millis);
     host.onChanged([](void* self) { static_cast<Brain*>(self)->surface.notifyExternalConfigChanged(); }, this);
-    touch.wire(
+    touchNotes.wire(
       [](void* self, uint8_t note, uint8_t vel, bool drum) {
         const uint8_t ch = drum ? 10 : 1;  // as the Launchkey's keys and its drum pads
         static_cast<Brain*>(self)->surface.onLk4KeybedMsg(vel ? mc::MidiMsg::noteOn(ch, note, vel) : mc::MidiMsg::noteOff(ch, note));
       },
       [](void* self) { return static_cast<Brain*>(self)->surface.activeTrackIdx(); }, this);
+    touch.wire([](void* self) { return static_cast<Brain*>(self)->surface.activeTrackIdx(); },
+               [](void* self) { return static_cast<Brain*>(self)->surface.isDrumSeqTrack(); }, this);
     shape.wire({[](void* self) { return static_cast<Brain*>(self)->surface.activeTrackIdx(); },
                 [](void* self) { return static_cast<Brain*>(self)->surface.fxTargetMask(); },
                 [](void* self) { return static_cast<Brain*>(self)->surface.activeL6StripIdx(); },
@@ -100,7 +103,6 @@ public:
     launchkey.task(surface);
     char name[mc::EventLoopPlayer::NAME_CAP];
     if (cellsBridge.consumePushPopup(name, sizeof(name))) surface.notifyCellsPushed(name);
-    shape.task(nowMs);
     touch.task(nowMs);
     surface.updateUi(nowMs);
   }
@@ -130,9 +132,10 @@ public:
   Sequencer sequencer;
   mc::cells::Bridge cellsBridge;
   Surface surface;
-  TouchGear touchGear;  // a touch surface, where a device has one: what its fingers set, its shape, its notes
+  TouchGear touchGear;  // a touch surface, where a device has one: what its values go to, the values, the notes, the fingers
   TouchShape shape;
-  TouchNotes touch;
+  TouchNotes touchNotes;
+  Touch touch;
   mc::ControlTable controlTable;
   Host host;
   mc::ControlProtocol protocol;

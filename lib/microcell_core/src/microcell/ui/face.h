@@ -25,7 +25,7 @@ struct Rect {
 };
 
 // What a panel's control is. Knob, Fader, Button, Switch, Xy, Pads, Keyboard and Label are webmidi's;
-// Touchpad (a surface of a scale's notes side by side, or with `view` "shape" of two values), Steps (the active track's steps), Tracks (a key per track, choosing the active one), Program (the
+// Touchpad (a surface whose two ways each set something: notes, chords, values), Steps (the active track's steps), Tracks (a key per track, choosing the active one), Program (the
 // active track's sound, picked from its gear's list), Perform (the performance effects, held or
 // latched), Encoder (an encoder of one of the controller's banks, `bank` and `enc`, turned as the
 // controller's), Drums (the drum lanes to choose from), Euclid (the Euclidean lanes and the chosen
@@ -52,7 +52,8 @@ struct Node {
   std::string bank;             // an encoder's bank, by the device's name for it
   uint8_t enc = 0;              // an encoder's number in its bank, from 0
   // How a device draws and plays it, each a device's own, ignored where unknown (cell-universe
-  // draws the webmidi type): `view` a way to draw it ("spinner", "slider", "segments" or "pairs" for a knob; the
+  // draws the webmidi type): `view` a way to draw it ("spinner", "upright" (one that goes up and down), "slider",
+  // "segments", "cycle" (a tap is the next) or "presets" for a knob, "one" (the active one alone) for the tracks; the
   // shape of a curve: "lowpass", "envelope", "vibrato"), `hold` what holding it does ("reset" its
   // value, "none", "confirm": an action that fires only when held, "mute" a track), `tint` its
   // colour (0xRRGGBB, 0 the page's: "#rrggbb" or a hue's name, hues.h), `format` how its value
@@ -60,6 +61,15 @@ struct Node {
   // (magnify.h: "ring", "track", "words", "none").
   std::string view, hold, format, magnify;
   uint32_t tint = 0;
+  // A brain's own too. `way` ("x" or "y"): it sets that way of the touchpad beside it, and is drawn as its.
+  // `when`: shown only while one of these controls has one of its values (`"when": [{ "number": nrpn,
+  // "values": [1, 2] }]`); the others keep their places, so what takes turns in one place has one size.
+  char way = 0;
+  struct When {
+    uint16_t nrpn = 0;
+    std::vector<int> values;
+  };
+  std::vector<When> when;
 };
 
 struct Panel {
@@ -190,6 +200,14 @@ inline void readChildren(const json::Value& kids, Panel& out) {
     n.format = k["format"].str();
     n.magnify = k["magnify"].str();
     n.tint = colour(k["tint"], 0);
+    const std::string& way = k["way"].str();
+    n.way = way.empty() ? 0 : way[0];
+    for (const auto& w : k["when"].items) {
+      Node::When c;
+      c.nrpn = static_cast<uint16_t>(w["number"].num(0));
+      for (const auto& v : w["values"].items) c.values.push_back(static_cast<int>(v.num(0)));
+      n.when.push_back(std::move(c));
+    }
     for (const auto& b : k["bind"].items) {
       if (b["kind"].str() != "nrpn") continue;
       Binding bd;
@@ -317,9 +335,6 @@ inline std::vector<std::string> faceProblems(const Face& f) {
       for (const auto& k : c.second.keys)
         if (!k.choice.empty() && !isChoice(k.choice)) problems.push_back("area " + c.first + ": no choice " + k.choice);
   }
-  for (const auto& p : f.parts)
-    for (const auto& i : p.second.instead)
-      if (!f.part(i.part)) problems.push_back("part " + p.first + ": no part " + i.part);
   // each area a rectangle: every grid cell inside its bounds names it
   for (const auto& c : f.cells) {
     int r0 = -1, r1 = -1, c0 = 1 << 30, c1 = -1;
@@ -415,17 +430,22 @@ struct PlacedNode {
 
 // A panel's controls in its rectangle: a grid `columns` wide (all in one row when 0), each control
 // taking the first place its size (columns) and rows fit, left to right, top to bottom; rows of equal height.
-inline std::vector<PlacedNode> layoutPanel(const Panel& p, Rect bounds, int gap) {
+// `shown` says which of them are there now (Node::when).
+template <typename Shown>
+std::vector<PlacedNode> layoutPanel(const Panel& p, Rect bounds, int gap, Shown shown) {
   std::vector<PlacedNode> out;
+  std::vector<const Node*> nodes;
+  for (const auto& n : p.nodes)
+    if (shown(n)) nodes.push_back(&n);
   int cols = p.columns;
   if (cols == 0)
-    for (const auto& n : p.nodes) cols += n.size;
+    for (const auto* n : nodes) cols += n->size;
   if (cols <= 0) return out;
   std::vector<std::vector<bool>> used;
   struct Spot { int col, row; };
   std::vector<Spot> spots;
-  for (const auto& n : p.nodes) {
-    const int w = std::min<int>(n.size, cols), h = n.rows;
+  for (const auto* n : nodes) {
+    const int w = std::min<int>(n->size, cols), h = n->rows;
     for (int row = 0;; ++row) {
       bool placed = false;
       for (int col = 0; col + w <= cols && !placed; ++col) {
@@ -445,8 +465,8 @@ inline std::vector<PlacedNode> layoutPanel(const Panel& p, Rect bounds, int gap)
   const int rows = static_cast<int>(used.size());
   if (rows == 0) return out;
   const int cw = (bounds.w - gap * (cols - 1)) / cols, rh = (bounds.h - gap * (rows - 1)) / rows;
-  for (size_t i = 0; i < p.nodes.size(); ++i) {
-    const Node& n = p.nodes[i];
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    const Node& n = *nodes[i];
     const int w = std::min<int>(n.size, cols);
     Rect r;
     r.x = bounds.x + spots[i].col * (cw + gap);
@@ -456,6 +476,9 @@ inline std::vector<PlacedNode> layoutPanel(const Panel& p, Rect bounds, int gap)
     out.push_back({&n, r});
   }
   return out;
+}
+inline std::vector<PlacedNode> layoutPanel(const Panel& p, Rect bounds, int gap) {
+  return layoutPanel(p, bounds, gap, [](const Node&) { return true; });
 }
 
 }  // namespace mc::ui
