@@ -86,6 +86,14 @@ struct CellsDecl {
   uint8_t           chain = 0;
 };
 
+// The files a host may list, read, write and erase over SysEx 52 to 5F (files/files.h): the folders they are in, and the
+// largest one's bytes.
+struct FilesDecl {
+  const char* const* folders;
+  uint8_t           count;
+  uint32_t          largest;
+};
+
 // A device's inside as a stage (cell-universe's decision 196): where notes come from, its parts and what sets each, what
 // the whole mix passes, and the jacks it leaves by. Controls by id; streams by cell-universe's key (`usb.midi.in`).
 struct StageSourceDecl {
@@ -151,6 +159,8 @@ struct DeviceDecl {
   const CellsDecl*  cells = nullptr;
   // Optional: its inside as a stage, the manifest's "stage".
   const StageDecl*  stage = nullptr;
+  // Optional: the files a host may reach, the manifest's "files".
+  const FilesDecl*  files = nullptr;
 };
 
 static constexpr uint16_t WIRE_MAX = 16383;
@@ -383,6 +393,16 @@ public:
       out += '}';
     }
     if (dev.stage) appendStage(out, *dev.stage);
+    if (dev.files) {
+      out += ",\"files\":{\"folders\":[";
+      for (uint8_t i = 0; i < dev.files->count; ++i) {
+        out += i ? ",\"" : "\"";
+        out += dev.files->folders[i];
+        out += '"';
+      }
+      out += "],\"largest\":"; num(out, dev.files->largest);
+      out += '}';
+    }
     out += '}';
   }
 

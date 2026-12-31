@@ -5,7 +5,8 @@
 // /patches/<what plays them>/<name>.json (microcell/brain/patch.h); the Touch page's
 // presets in /touch/presets.json (microcell/brain/touch_presets.h); and a layout on
 // the card that overrides the built-in one (/layouts/face.json), so a face can be tried without a
-// flash. The card is read and written on core 1, never by the brain's task.
+// flash. These are read and written on core 1, never by the brain's task; a host reaches the same files by
+// path through the card's task (card_files.h).
 #include <Arduino.h>
 #include <FS.h>
 #include <algorithm>
