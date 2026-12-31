@@ -80,7 +80,7 @@ Not yet: the DIN ins (Port A RX, M5-Bus G7) and the music cable's input do nothi
 fifth's own sound will come from engines it runs, chip and the cells interpreter, reached by route as the gear on its cables is ([plan](https://claude.ai/artifact/D5VUxiGTG6FwKNf6GAPoGX)). The library's `engine/` holds what they share: an engine's interface, a port the voices send to (each message stamped with the frame it is due at and queued for the audio task), and the stage that renders its engines, applies each message at its frame and mixes them to stereo. `src/audio.h` runs the stage on core 1 and streams it through M5Unified's speaker. The brain's Cells route (`CEL`, route 5) plays fifth's own cells instruments on it ([plan](https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj), step 2):
 
 - A track on the Cells route sends to port E (`src/cells/parts.h`), which gives each MIDI channel a part of its own, up to 8; a channel past them is refused.
-- The track's program picks the instrument: the 52 standalone seed instruments of cells at microcell's pin, in the order of their ids (`src/cells/instruments.h`, written by `tools/cells_instruments.py`; program 0 accordion, 16 ensemble_keys, 41 synthlead).
+- The track's program picks the instrument: the 32 built-in ones first ([below](#the-built-in-cells-instruments); `src/cells/instruments.h`, written by `tools/cells_instruments.sh`).
 - Each part is a `mc::cells::Engine` in the stage's slot of the same number, all of them one group sharing 16 keys at once; its instrument is built on core 0 by a task of its own, in PSRAM (`src/cells/sound.h`).
 - A block that takes more than 85 % of its time lets the oldest key of the group go, and a second of blocks in time gives it back, so a busy part loses a note, never the sound.
 - Volume and pan set the part's place in the mix; the speaker starts with the first message a track sends on the route.
@@ -103,6 +103,48 @@ Knobs ([plan](https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj), step 4):
 - The chip reads the GM sound controllers as the SAM does: the Sound and Tone pages' cutoff, resonance, envelope, vibrato and glide move chip_melody's preset about its own values, 64 being the preset's.
 
 Patches (step 4): a track on the Cells route keeps its sound as a patch for `cells`, its program and knobs `k1` to `k8`, with the instrument its program played named beside them (`"instrument":"electric_piano"`); a load finds the program that plays that instrument now, the built-in ones first, then the slots, and refuses with its name where none does. A chip track's patch is for `chip`: its preset and the Sound and Tone pages' tone, which a preset chosen by hand puts back where the preset has it. Their folders are `/patches/cells/` and `/patches/chip/`. `test/test_set/patches.txt` holds one patch of each kind, as fifth writes it; cell-universe's translation to layers is held to the same file.
+
+### The built-in cells instruments
+
+Programs 0 to 31, by family. Each is written for fifth in `instruments/<name>.cells`, but for the three from cells' own seed: `acidbass`, `synthlead` and `synthpad`.
+
+| Programs | | Knobs, in order |
+|---|---|---|
+| 0 to 3, keys | `tine_piano` | bright, bite, space |
+| | `soft_keys` | bright, bite, space |
+| | `drawbars` | bright, space |
+| | `clav` | bright, bite, thin |
+| 4 to 8, basses | `saw_bass`, `reese` | cutoff, res |
+| | `finger_bass` | bright, bite |
+| | `sub_bass` | bright |
+| | `acidbass` | cutoff, accent, res |
+| 9 to 12, leads | `synthlead` | cutoff, echo, space |
+| | `super_lead`, `square_lead` | cutoff, res, echo |
+| | `whistle` | bright, space |
+| 13 to 16, pads | `synthpad` | cutoff, space |
+| | `strings` | cutoff, res, space, thin |
+| | `choir` | vowel, focus, space |
+| | `glass_pad` | bright, space, thin |
+| 17 to 19, stabs | `poly_stab`, `brass` | cutoff, res, space, thin |
+| | `drive_stab` | cutoff, res, echo, thin |
+| 20 to 25, plucked and struck | `pluck` | cutoff, res, echo |
+| | `koto` | bright, bite, space |
+| | `marimba`, `music_box`, `bell`, `gong` | bright, space |
+| 26 and 27, effects | `siren` | cutoff, res, echo |
+| | `wind` (the same on every key) | pitch, focus, space |
+| 28 to 31, kits | `kit_808` | boom, snap, hats, space |
+| | `kit_909` | punch, snap, hats, space |
+| | `kit_room` | skin, snap, hats, space |
+| | `kit_dust` | punch, snap, hats, echo |
+
+What they were chosen by (`test/test_cells_instruments` holds them to it):
+
+- **Every one has knobs**, at most four, so all of them are on the Sound page. 28 of cells' 52 standalone seed instruments have none: they are written for a piece's style, not for a panel.
+- **A kit answers all sixteen drum lanes.** The seed's drum kits answer six at most, and its General MIDI kit has 47 voices, where a cells instrument plays 16.
+- **Alike in loudness**: rendered with one phrase by the board's code, the ones written here sit within 1.5 LU of each other, the kits 1 to 2 above; the seed's 52 spread over 29 LU, two of them past full scale.
+- **Cheap.** By the Tab5 bench (2026-12-31) a note costs 1.5 % of core 1 for each oscillator, a filter 1 %, an echo 1.7 % and a room 3 %, so none written here has both an echo and a room and none more than two oscillators a key. None uses FM: a board plays it frame by frame in double precision, some 40 times a plain note's cost on the computer. A dense arrangement still fills the core (kit, bass, chords, lead, strings and arpeggio together, estimated from the computer, not yet run on a Tab5): there the oldest key goes first, as above, and `strings`, `super_lead` and the kits are the dear ones.
+
+A sound of cells that isn't here is sent from cell-universe to a slot. The order is what sets and patches count on: add at the end.
 
 ## Build and flash
 

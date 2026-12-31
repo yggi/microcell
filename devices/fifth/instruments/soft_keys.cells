@@ -1,0 +1,6 @@
+&keys from (&bright, &bite, &space)
+&keys gain=1.1 s=tri..saw * &reed loop=C4 range=C2..C6 lpf=250..5000 * &bright lpq=.7..7 * &bite room=0..1 * &space env=&(map=adsr .008 .5 .45 .3)
+&reed .3
+&bright .3
+&bite .15
+&space .3

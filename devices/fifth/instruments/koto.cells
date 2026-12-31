@@ -1,0 +1,5 @@
+&koto from (&bright, &bite, &space)
+&koto gain=1.5 s=saw loop=C4 range=C2..C6 lpf=250..9000 * &bright * &(map=adsr .001 .3 .12 .2) lpq=.7..7 * &bite room=0..1 * &space pitch=0..1.2 * &(map=adsr 0 .04 0 0) env=&(map=adsr .001 .9 0 .35)
+&bright .5
+&bite .25
+&space .2

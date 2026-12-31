@@ -1,0 +1,6 @@
+&stab from (&cutoff, &res, &space, &thin)
+&stab gain=1.5 s=square loop=C4 range=C3..C6 lpf=300..8000 * &cutoff * &(map=adsr .001 .18 .3 .1) lpq=.7..12 * &res room=0..1 * &space hpf=40..900 * &thin env=&(map=adsr .002 .22 .12 .12)
+&cutoff .55
+&res .2
+&space .3
+&thin .15

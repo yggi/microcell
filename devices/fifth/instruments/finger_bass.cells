@@ -1,0 +1,4 @@
+&bass from (&bright, &bite)
+&bass gain=1.6 s=saw loop=C2 range=E1..G3 lpf=150..4000 * &bright * &(map=adsr .002 .22 .3 .08) lpq=.7..7 * &bite env=&(map=adsr .003 .7 .35 .08)
+&bright .35
+&bite .15

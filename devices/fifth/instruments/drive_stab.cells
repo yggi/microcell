@@ -1,0 +1,6 @@
+&stab from (&cutoff, &res, &echo, &thin)
+&stab gain=.27 s=saw loop=C4 range=C2..C6 distort=.9 lpf=300..8000 * &cutoff lpq=.7..10 * &res delay=0..1 * &echo delaytime=.1875 delayfeedback=.4 hpf=40..900 * &thin env=&(map=adsr .003 .22 .25 .1)
+&cutoff .4
+&res .15
+&echo .15
+&thin .15

@@ -1,0 +1,6 @@
+&brass from (&cutoff, &res, &space, &thin)
+&brass gain=.87 s=saw loop=C4 range=C2..C6 lpf=300..8000 * &cutoff * &(map=adsr .07 .25 .6 .12) lpq=.7..6 * &res room=0..1 * &space hpf=40..900 * &thin env=&(map=adsr .03 .2 .8 .13)
+&cutoff .5
+&res .15
+&space .25
+&thin .1

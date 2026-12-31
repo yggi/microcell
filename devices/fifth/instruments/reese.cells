@@ -1,0 +1,6 @@
+&bass from (&cutoff, &res)
+&bass [&left * .17, &right * .17]
+&left s=saw loop=65.4064 range=C1..C4 distort=.3 lpf=80..4000 * &cutoff lpq=.7..10 * &res env=&(map=adsr .006 .2 .9 .1)
+&right s=saw loop=66.15 distort=.3 lpf=80..4000 * &cutoff lpq=.7..10 * &res env=&(map=adsr .006 .2 .9 .1)
+&cutoff .2
+&res .2

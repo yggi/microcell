@@ -1,0 +1,21 @@
+&bd, &sd, &hh, &oh, &cp, &rim, &lt, &cr, &mt, &ht, &rd, &tb, &cb, &hibongo, &lowconga, &claves from (&punch, &snap, &hats, &space)
+&bd note=36 gain=.79 oneshot=1 s=sine loop=52 distort=.5 lpf=80..6000 * &punch pitch=0..38 * &(map=adsr 0 .045 0 0) env=&(map=adsr 0 .32 0 .05)
+&sd seed=0 note=38 gain=.77 oneshot=1 s=white hpf=200..3500 * &snap env=&(map=adsr 0 .15 0 .05)
+&hh seed=1 note=42 gain=.41 oneshot=1 s=white hpf=3000..12000 * &hats env=&(map=adsr 0 .05 0 .02)
+&oh seed=1 note=46 gain=.38 oneshot=1 s=white hpf=3000..12000 * &hats env=&(map=adsr 0 .28 0 .06)
+&cp seed=3 note=39 gain=1.9 oneshot=1 s=white bpf=1500 bpq=1.2 room=0..1 * &space env=&(map=adsr .008 .18 0 .06)
+&rim note=37 gain=3.7 oneshot=1 s=square loop=820 bpf=2400 bpq=2 env=&(map=adsr 0 .03 0 .01)
+&lt note=45 gain=1.5 oneshot=1 s=tri loop=92 pitch=0..14 * &(map=adsr 0 .07 0 0) env=&(map=adsr 0 .3 0 .06)
+&mt note=48 gain=1.5 oneshot=1 s=tri loop=130 pitch=0..14 * &(map=adsr 0 .07 0 0) env=&(map=adsr 0 .26 0 .06)
+&ht note=50 gain=1.5 oneshot=1 s=tri loop=175 pitch=0..14 * &(map=adsr 0 .06 0 0) env=&(map=adsr 0 .22 0 .06)
+&cr seed=2 note=49 gain=.31 oneshot=1 s=white hpf=2500..9000 * &hats env=&(map=adsr 0 1.4 0 .3)
+&rd seed=6 note=51 gain=.51 oneshot=1 s=white bpf=9500 bpq=2.5 env=&(map=adsr 0 .55 0 .2)
+&tb seed=4 note=54 gain=.59 oneshot=1 s=white bpf=8000 bpq=2 env=&(map=adsr .006 .12 0 .04)
+&cb note=56 gain=1.4 oneshot=1 s=square loop=587 bpf=1700 bpq=1 env=&(map=adsr 0 .18 0 .05)
+&hibongo note=60 gain=1.1 oneshot=1 s=sine loop=392 pitch=0..7 * &(map=adsr 0 .02 0 0) env=&(map=adsr 0 .12 0 .04)
+&lowconga note=64 gain=.98 oneshot=1 s=sine loop=208 pitch=0..5 * &(map=adsr 0 .03 0 0) env=&(map=adsr 0 .22 0 .05)
+&claves note=75 gain=1.1 oneshot=1 s=sine loop=2350 env=&(map=adsr 0 .05 0 .02)
+&punch .5
+&snap .3
+&hats .5
+&space .1

@@ -1,0 +1,7 @@
+&piano from (&bright, &bite, &space)
+&piano [&body * 1.2, &tine * .24]
+&body s=tri loop=261.6256 range=C2..C7 lpf=250..4000 * &bright lpq=.7..5 * &bite room=0..1 * &space env=&(map=adsr .002 1.4 .15 .25)
+&tine s=sine loop=1831.4 lpf=300..6000 * &bright env=&(map=adsr .001 .3 0 .1)
+&bright .35
+&bite .1
+&space .2

@@ -1,0 +1,6 @@
+&marimba from (&bright, &space)
+&marimba [&bar * 1.4, &mallet * .55]
+&bar s=sine loop=261.6256 range=C2..C7 lpf=250..4000 * &bright room=0..1 * &space env=&(map=adsr .001 .4 0 .2)
+&mallet s=sine loop=1028.2 lpf=250..4000 * &bright env=&(map=adsr 0 .07 0 .05)
+&bright .5
+&space .2

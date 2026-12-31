@@ -1,0 +1,4 @@
+&bass from (&cutoff, &res)
+&bass gain=1.7 s=saw loop=C2 range=E1..G3 lpf=60..5000 * &cutoff lpq=.7..14 * &res env=&(map=adsr .004 .15 .6 .06)
+&cutoff .16
+&res .2

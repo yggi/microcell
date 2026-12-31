@@ -1,0 +1,8 @@
+&strings from (&cutoff, &res, &space, &thin)
+&strings [&bow * .64, &section * .64]
+&bow s=saw loop=261.6256 range=C2..C6 lpf=300..8000 * &cutoff lpq=.7..5 * &res room=0..1 * &space hpf=40..900 * &thin env=&(map=adsr .22 .6 .8 .7) pitch=&(ramp loop=5.3 0 .06 0 -.06 0)
+&section s=saw loop=262.9 lpf=300..8000 * &cutoff lpq=.7..5 * &res env=&(map=adsr .32 .6 .8 .7) pitch=&(ramp loop=4.1 0 -.07 0 .07 0)
+&cutoff .3
+&res 0
+&space .5
+&thin .2

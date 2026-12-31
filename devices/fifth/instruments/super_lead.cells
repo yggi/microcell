@@ -1,0 +1,7 @@
+&lead from (&cutoff, &res, &echo)
+&lead [&left * .62, &right * .62]
+&left s=saw loop=261.6256 range=C3..C7 lpf=300..11000 * &cutoff lpq=.7..9 * &res delay=0..1 * &echo delaytime=.375 delayfeedback=.35 env=&(map=adsr .006 .3 .75 .16)
+&right s=saw loop=263.9 lpf=300..11000 * &cutoff lpq=.7..9 * &res env=&(map=adsr .006 .3 .75 .16)
+&cutoff .45
+&res .1
+&echo .25
