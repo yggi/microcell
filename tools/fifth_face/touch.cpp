@@ -126,13 +126,13 @@ int main(int argc, char** argv) {
     fg.up();
     check(s.values[prog1] >= 2 && s.values[prog1] <= 4, "spinner: dragging the value steps it");
   }
-  {  // a route: + goes past A+C to bus D, and no further
+  {  // a route: + goes past A+C and bus D to the Cells route, and no further
     const auto r = where(f, "routes", "t3_route");
     auto fg = fresh();
     fg.down(r.x + r.w - 10, r.y + r.h / 2);
     fg.hold(2000);
     fg.up();
-    check(s.values[route3] == 4, "route: the last one is bus D");
+    check(s.values[route3] == 5, "route: the last one is the Cells route");
   }
   v.choose("keys");
   v.draw(s);
