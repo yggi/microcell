@@ -217,10 +217,17 @@ private:
       case TP_VIB_DELAY: t.vibDelay = v; voices.tone(t.bus, t.midiCh, mc::voice::Tone::VibDelay, v); break;
       case TP_EXPRESSION: t.expr = v; voices.cc(t.bus, t.midiCh, 11, v); break;
       // an external track's macros, CC 80 and 81 (the Sound bank's encoders 5 and 6 on Ext)
-      case TP_MACRO1: t.macro1 = v; voices.cc(t.bus, t.midiCh, 80, v); break;
-      case TP_MACRO2: t.macro2 = v; voices.cc(t.bus, t.midiCh, 81, v); break;
+      case TP_MACRO1: t.macro1 = v; sendMacro(t, 80, v); break;
+      case TP_MACRO2: t.macro2 = v; sendMacro(t, 81, v); break;
       case TP_GATE: t.defaultGate = v; break;
     }
+  }
+
+  // A macro goes to external gear alone: on the SAM2695, CC 80 and 81 choose the reverb's and the
+  // chorus's type, so a set's macros would replace the types it just set.
+  void sendMacro(const Track& t, uint8_t cc, uint8_t v) {
+    if (t.bus == routes::Sam) return;
+    out.voices.cc(t.bus == routes::SamAndExt ? static_cast<uint8_t>(routes::Ext) : t.bus, t.midiCh, cc, v);
   }
 
   // As the L6max mixer's encoders and pads do it.
