@@ -1,4 +1,4 @@
-// fifth's own sequencer against cells' Sequencer playing the same steps (lib brain/track_cells.h): each pattern played
+// fifth's own sequencer against cells' Lanes playing the same steps and Euclidean lanes (lib brain/track_cells.h): each pattern played
 // for four bars by both, every note's start and pitch the same, its start within a tick of the sequencer's (cells
 // times a note to the frame, the sequencer to its 24 PPQN tick) and its length within one step. The brain runs natively
 // on tools/companion_golden's stubs; cells' piece by the library's Processor, as a track's chain plays it.
@@ -66,11 +66,11 @@ std::vector<Note> bySequencer(Rig& r) {
 }
 
 std::vector<Note> byCells(Rig& r, uint8_t track, std::string& why) {
-  mc::cells::steps::Sequence s;
-  if (!mc::brain::trackSequence(r.brain.sequencer, track, s)) return why = "a step the Sequencer can't hold", std::vector<Note>{};
+  std::vector<mc::cells::steps::Sequence> lanes;
+  if (!mc::brain::trackLanes(r.brain.sequencer, track, lanes)) return why = "a step or a lane cells' lanes can't hold", std::vector<Note>{};
   mc::cells::steps::Editor e;
-  const std::vector<uint8_t> seed(fifth::cells::instruments::SEQUENCER, fifth::cells::instruments::SEQUENCER + sizeof(fifth::cells::instruments::SEQUENCER));
-  const std::vector<uint8_t> code = e.write(seed, s);
+  const std::vector<uint8_t> seed(fifth::cells::instruments::LANES, fifth::cells::instruments::LANES + sizeof(fifth::cells::instruments::LANES));
+  const std::vector<uint8_t> code = e.writeLanes(seed, lanes, lanes[0].swing);
   if (code.empty()) return why = e.error(), std::vector<Note>{};
   auto own = std::make_unique<mc::cells::Processor>();  // (a fresh one each time, as a chain's link is begun)
   mc::cells::Processor& p = *own;
@@ -95,6 +95,20 @@ std::vector<Note> byCells(Rig& r, uint8_t track, std::string& why) {
   }
   p.end();
   return out;
+}
+
+// A lane of track 1's: `pulses` over `steps`, turned by `rotation`, at RATE_TICKS[rate]
+void lane(mc::seq::Sequencer& q, uint8_t li, uint8_t pulses, uint8_t steps, uint8_t rotation, uint8_t rate, void (*more)(mc::seq::EuclidLane&) = nullptr) {
+  q.withLock([&] {
+    mc::seq::EuclidLane& l = q.euclidLane(0, li);
+    l.touch(q.euclidGlobals());
+    l.steps = steps, l.pulses = pulses, l.rotation = rotation, l.rate = rate;
+    if (more) more(l);
+  });
+}
+// Track 1 a melodic one (its channel not 10)
+void melodic(mc::seq::Sequencer& q) {
+  q.withLock([&] { q.track(0).midiCh = 1; });
 }
 
 struct Pattern {
@@ -147,6 +161,30 @@ int main() {
          for (uint8_t s = 0; s < 16; ++s) q.setStepOn(0, s, true, 60);
          q.withLock([&] { q.track(0).swing = 66; });
        }},
+      // the Euclidean lanes (a drum track's, its pads' notes; a melodic track's, its notes)
+      {"euclid: a kick", [](Sequencer& q) { lane(q, 0, 4, 16, 0, 5); }},
+      {"euclid: lanes of their own", [](Sequencer& q) {
+         lane(q, 0, 3, 8, 0, 3);
+         lane(q, 2, 5, 13, 2, 5);
+         lane(q, 9, 2, 5, 1, 4, [](mc::seq::EuclidLane& l) { l.vel = 70, l.flips = 0b101; });
+       }},
+      {"euclid: ratchets, gates", [](Sequencer& q) {
+         lane(q, 1, 3, 16, 0, 5, [](mc::seq::EuclidLane& l) { l.gate = 300; });
+         lane(q, 4, 4, 8, 1, 3, [](mc::seq::EuclidLane& l) { l.gate = 20; });
+       }},
+      {"euclid: steps and lanes", [](Sequencer& q) {
+         for (uint8_t s : {0, 6, 8, 14}) q.setStepOn(0, s, true, 36);
+         lane(q, 2, 7, 16, 0, 5);
+       }},
+      {"euclid: a chord", [](Sequencer& q) {
+         melodic(q), lane(q, 0, 5, 16, 0, 5, [](mc::seq::EuclidLane& l) { l.addNote(60), l.addNote(64), l.addNote(67); });
+       }},
+      {"euclid: arpeggios", [](Sequencer& q) {
+         melodic(q);
+         lane(q, 0, 6, 16, 0, 5, [](mc::seq::EuclidLane& l) { l.addNote(60), l.addNote(64), l.addNote(67), l.arp = mc::seq::Arp::Up; });  // (6 hits, 3 notes: one lap)
+         lane(q, 2, 2, 8, 3, 3, [](mc::seq::EuclidLane& l) { l.addNote(72), l.addNote(76), l.addNote(79), l.arp = mc::seq::Arp::Down; });  // (three laps)
+         lane(q, 1, 3, 12, 0, 3, [](mc::seq::EuclidLane& l) { l.addNote(48), l.addNote(55), l.addNote(58), l.addNote(62), l.arp = mc::seq::Arp::UpDown, l.gate = 150; });
+       }},
   };
   int failed = 0;
   for (const Pattern& p : patterns) {
@@ -155,6 +193,8 @@ int main() {
         for (uint8_t s = 0; s < 32; ++s) seq.track(t).steps[s].clearLocks(), seq.track(t).steps[s].active = false;
         seq.track(t).length = 16, seq.track(t).clockDivIdx = 2, seq.track(t).swing = 50;
         seq.track(t).transposeFollow = false, seq.track(t).scaleLock = false;
+        seq.track(t).midiCh = 10;  // (a drum track: its lanes the pads')
+        for (auto& l : seq.track(t).euclid.lanes) l.reset();
       }
       seq.track(0).bus = mc::brain::routes::Sam;
     });

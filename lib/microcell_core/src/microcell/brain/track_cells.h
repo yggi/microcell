@@ -15,6 +15,9 @@
 #include <microcell/seq/sequencer.h>
 
 #include <algorithm>
+#include <vector>
+
+#include <microcell/gear/gm.h>
 
 namespace mc::brain {
 
@@ -54,6 +57,64 @@ inline bool trackSequence(const mc::seq::Sequencer& seq, uint8_t t, mc::cells::s
   return fits;
 }
 
+// A track's Euclidean lanes (lib seq/euclid.h) as lanes of cells' Lanes, each on a clock of its own: lane `li` its hits
+// over its length at its rate, each hit's velocity (the lap's first accented), gate (a drum's ratchets struck in the
+// step), chance and notes (a drum lane its pad's; a melodic lane's all of them, or the next of its arpeggio, over as
+// many laps as it takes to come round, as many as 32 steps hold). One unused, muted or without hits rests. Not
+// carried: the lanes' drift at the lap (cells' lap_walk), a random arpeggio's draw (a fixed one here). False where a
+// lane holds what a lane of steps can't (a note too far from C4, an arpeggio longer than 32 steps).
+inline bool euclidLane(const mc::seq::Sequencer& seq, uint8_t t, uint8_t li, mc::cells::steps::Sequence& out) {
+  using mc::seq::Arp;
+  const mc::seq::Track& tr = seq.track(t);
+  const mc::seq::EuclidLane& l = seq.euclidLane(t, li);
+  const mc::seq::EuclidGlobals& g = seq.euclidGlobals();
+  const bool drums = tr.midiCh == 10;
+  out = mc::cells::steps::Sequence{};
+  out.size = 1;
+  out.rate = 24.0 / l.rateTicks();
+  out.swing = .5;
+  if (!l.used || l.muted || !l.hits() || (!drums && !l.noteCount)) return true;
+  const int len = l.len(), hits = __builtin_popcount(l.hits());
+  int laps = 1;
+  if (!drums && l.arp != Arp::Chord && l.noteCount > 1) {
+    const int period = l.arp == Arp::UpDown ? 2 * (l.noteCount - 1) : l.noteCount;
+    int a = hits, b = period;
+    while (b) a %= b, std::swap(a, b);
+    laps = period / a;
+  }
+  bool fits = true;
+  if (len * laps > mc::cells::steps::MOST) fits = false, laps = std::max(1, mc::cells::steps::MOST / len);
+  out.size = len * laps;
+  uint32_t rng = 0x5EED0000u + t * 16u + li, ordinal = 0;
+  const int prob = mc::seq::hitProbability(l, g);
+  for (int i = 0; i < out.size; ++i) {
+    const uint8_t pos = static_cast<uint8_t>(i % len);
+    if (!l.hitAt(pos)) continue;
+    mc::cells::steps::Step& s = out.steps[i];
+    uint8_t notes[mc::seq::EuclidLane::MAX_NOTES];
+    const uint8_t n = drums ? (notes[0] = mc::gm::DRUM_PAD_NOTES[li], 1) : mc::seq::arpNotes(l, ordinal++, rng, notes);
+    for (uint8_t k = 0; k < n; ++k)
+      if (const int x = notes[k] - TRACK_CELLS_KEY; !s.has(x) && !s.add(x)) fits = false;
+    const float v = mc::seq::hitVelocity(l, pos, g) / KEY_VELOCITY;
+    s.velocity = v * v;
+    s.repeats = drums ? l.ratchets() : 1;
+    s.gate = drums && s.repeats > 1 ? .5f : std::max(1, static_cast<int>(l.gate)) / 100.0f;
+    s.chance = 1.0f - std::clamp(prob, 0, 100) / 100.0f;
+  }
+  return fits;
+}
+
+// A track's whole sequencing for cells' Lanes: its own steps the first lane, its Euclidean lanes the ones after
+inline bool trackLanes(const mc::seq::Sequencer& seq, uint8_t t, std::vector<mc::cells::steps::Sequence>& out) {
+  out.assign(1 + mc::seq::EuclidRig::LANES, mc::cells::steps::Sequence{});
+  bool fits = trackSequence(seq, t, out[0]);
+  for (uint8_t li = 0; li < mc::seq::EuclidRig::LANES; ++li) {
+    if (li < mc::seq::Sequencer::euclidLaneCount(seq.track(t))) fits = euclidLane(seq, t, li, out[1 + li]) && fits;
+    else out[1 + li].size = 1;
+  }
+  return fits;
+}
+
 // A fingerprint of what trackSequence() reads, to know when it changed
 inline uint32_t trackStepsHash(const mc::seq::Sequencer& seq, uint8_t t) {
   const mc::seq::Track& tr = seq.track(t);
@@ -65,6 +126,15 @@ inline uint32_t trackStepsHash(const mc::seq::Sequencer& seq, uint8_t t) {
     seq.copyStep(t, i, c);
     mix(c.active), mix(static_cast<uint8_t>(c.pitchOff)), mix(c.vel), mix(c.gatePct), mix(c.tieSteps), mix(c.prob), mix(c.ratchet);
     for (uint8_t k = 0; k < c.noteCount; ++k) mix(c.notes[k] | c.vels[k] << 8);
+  }
+  // (and what euclidLane() reads)
+  const mc::seq::EuclidGlobals& g = seq.euclidGlobals();
+  mix(g.prob), mix(g.accent), mix(tr.midiCh);
+  for (uint8_t li = 0; li < mc::seq::EuclidRig::LANES; ++li) {
+    const mc::seq::EuclidLane& l = seq.euclidLane(t, li);
+    mix(l.used | l.muted << 1), mix(l.steps), mix(l.pulses), mix(l.rotation), mix(l.vel), mix(l.gate), mix(l.prob), mix(l.rate);
+    mix(static_cast<uint8_t>(l.arp)), mix(l.flips);
+    for (uint8_t k = 0; k < l.noteCount; ++k) mix(l.notes[k]);
   }
   return h;
 }

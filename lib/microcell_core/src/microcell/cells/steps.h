@@ -110,52 +110,40 @@ public:
     if (s.size < 1 || s.size > MOST) return no("it has no steps, or too many"), std::vector<uint8_t>{};
     if (!find(code, b, p, r)) return {};
     std::vector<Splice> splices;
-    const std::string hit = r.strikes ? "*&" + r.strikes->name + "?" : "?";
-    std::string text;
-    for (int i = 0; i < s.size; ++i) {
-      const Step& x = s.steps[i];
-      if (i) text += ' ';
-      if (!x.count) {
-        text += '~';
-        continue;
-      }
-      if (x.count > 1) text += '[';
-      for (int k = 0; k < x.count; ++k) text += (k ? "," : "") + number(x.notes[k]);
-      if (x.count > 1) text += ']';
-      text += hit;
+    if (!lane(code, b, r, s, splices) || !numbers(code, b, {&r}, {&s}, s.swing, s.transpose, splices)) return {};
+    return spliced(code, splices);
+  }
+
+  // A piece of several lines of notes, each its own lane on a clock of its own (cells' Lanes): each written from
+  // `lanes` in the order the piece has them, one past them left with a rest; its swing and every lane's transposition
+  // one for all. Empty and `error()` where it can't be
+  std::vector<uint8_t> writeLanes(const std::vector<uint8_t>& code, const std::vector<Sequence>& lanes, double swing, double transpose = 0) {
+    bytecode::Bytecode b;
+    Parser p;
+    std::vector<Roles> all;
+    if (!findAll(code, b, p, all)) return {};
+    if (lanes.size() > all.size()) return no("it has fewer lanes than it is given"), std::vector<uint8_t>{};
+    static Sequence rest;  // (a step, a rest)
+    if (!rest.size) rest.size = 1;
+    std::vector<Splice> splices;
+    std::vector<const Roles*> roles;
+    std::vector<const Sequence*> of;
+    for (size_t k = 0; k < all.size(); ++k) {
+      const Sequence& s = k < lanes.size() ? lanes[k] : rest;
+      if (s.size < 1 || s.size > MOST) return no("a lane has no steps, or too many"), std::vector<uint8_t>{};
+      if (!lane(code, b, all[k], s, splices)) return {};
+      roles.push_back(&all[k]), of.push_back(&s);
     }
-    const auto lane = [&](const Cell* c, auto&& of) {
-      if (!c) return true;
-      std::string t;
-      for (int i = 0; i < s.size; ++i) t += (i ? " " : "") + number(of(s.steps[i]));
-      return put(code, b, c->name, t, s.size, splices);
-    };
-    if (!put(code, b, r.notes->name, text, s.size, splices) || !lane(r.gate, [](const Step& x) { return x.gate; }) || !lane(r.chance, [](const Step& x) { return x.chance; }) ||
-        !lane(r.strikes, [](const Step& x) { return x.repeats; }) || !lane(r.velocity, [](const Step& x) { return x.velocity; }))
-      return {};
-    // (its rate, where the cell that times its steps has one, its swing, where its bar has one, and its transposition:
-    // their values as a host's controls read them and as the body plays them)
-    const std::string driver = r.notes->step.driver.name;
-    for (const bytecode::Control& c : b.controls) {
-      const std::string at = c.address.str();
-      const bool rate = !driver.empty() && at == driver + "/param:by", swung = ends(at, "/param:swing");
-      const bool moved = ends(at, "/param:value") && c.lo < 0 && c.hi > 0;  // (its transposition, as read() finds it)
-      if (!rate && !swung && !moved) continue;
-      const double v = rate ? s.rate : swung ? s.swing : s.transpose;
-      if (v < c.lo || v > c.hi) return no("a rate, swing or transposition past what the piece takes"), std::vector<uint8_t>{};
-      if (!number(code, b, c, at.substr(0, at.find('/')), v, splices)) return {};
-    }
-    std::sort(splices.begin(), splices.end(), [](const Splice& x, const Splice& y) { return x.from < y.from; });
-    std::vector<uint8_t> out;
-    out.reserve(code.size() + 512);
-    size_t at = 0;
-    for (const Splice& x : splices) {
-      out.insert(out.end(), code.begin() + static_cast<long>(at), code.begin() + static_cast<long>(x.from));
-      out.insert(out.end(), x.bytes.begin(), x.bytes.end());
-      at = x.to;
-    }
-    out.insert(out.end(), code.begin() + static_cast<long>(at), code.end());
-    return out;
+    if (!numbers(code, b, roles, of, swing, transpose, splices)) return {};
+    return spliced(code, splices);
+  }
+
+  // How many lanes a piece has (its lines of notes left free); 0 and `error()` where it has none to show
+  int lanesOf(const std::vector<uint8_t>& code) {
+    bytecode::Bytecode b;
+    Parser p;
+    std::vector<Roles> all;
+    return findAll(code, b, p, all) ? static_cast<int>(all.size()) : 0;
   }
 
   const std::string& error() const { return error_; }
@@ -171,6 +159,65 @@ private:
     std::vector<uint8_t> bytes;
   };
   std::string error_;
+
+  // One lane's braids written anew
+  bool lane(const std::vector<uint8_t>& code, const bytecode::Bytecode& b, const Roles& r, const Sequence& s, std::vector<Splice>& splices) {
+    const std::string hit = r.strikes ? "*&" + r.strikes->name + "?" : "?";
+    std::string text;
+    for (int i = 0; i < s.size; ++i) {
+      const Step& x = s.steps[i];
+      if (i) text += ' ';
+      if (!x.count) {
+        text += '~';
+        continue;
+      }
+      if (x.count > 1) text += '[';
+      for (int k = 0; k < x.count; ++k) text += (k ? "," : "") + number(x.notes[k]);
+      if (x.count > 1) text += ']';
+      text += hit;
+    }
+    const auto line = [&](const Cell* c, auto&& of) {
+      if (!c) return true;
+      std::string t;
+      for (int i = 0; i < s.size; ++i) t += (i ? " " : "") + number(of(s.steps[i]));
+      return put(code, b, c->name, t, s.size, splices);
+    };
+    return put(code, b, r.notes->name, text, s.size, splices) && line(r.gate, [](const Step& x) { return x.gate; }) && line(r.chance, [](const Step& x) { return x.chance; }) &&
+           line(r.strikes, [](const Step& x) { return x.repeats; }) && line(r.velocity, [](const Step& x) { return x.velocity; });
+  }
+
+  // Each lane's rate, where the cell that times its steps has one, the swing, where its bar has one, and the
+  // transposition: their values as a host's controls read them and as the body plays them
+  bool numbers(const std::vector<uint8_t>& code, const bytecode::Bytecode& b, const std::vector<const Roles*>& roles, const std::vector<const Sequence*>& lanes, double swing, double transpose,
+               std::vector<Splice>& splices) {
+    for (const bytecode::Control& c : b.controls) {
+      const std::string at = c.address.str();
+      const Sequence* by = nullptr;
+      for (size_t k = 0; k < roles.size() && !by; ++k)
+        if (const std::string& d = roles[k]->notes->step.driver.name; !d.empty() && at == d + "/param:by") by = lanes[k];
+      const bool swung = ends(at, "/param:swing");
+      const bool moved = ends(at, "/param:value") && c.lo < 0 && c.hi > 0;  // (its transposition, as read() finds it)
+      if (!by && !swung && !moved) continue;
+      const double v = by ? by->rate : swung ? swing : transpose;
+      if (v < c.lo || v > c.hi) return no("a rate, swing or transposition past what the piece takes");
+      if (!number(code, b, c, at.substr(0, at.find('/')), v, splices)) return false;
+    }
+    return true;
+  }
+
+  std::vector<uint8_t> spliced(const std::vector<uint8_t>& code, std::vector<Splice>& splices) {
+    std::sort(splices.begin(), splices.end(), [](const Splice& x, const Splice& y) { return x.from < y.from; });
+    std::vector<uint8_t> out;
+    out.reserve(code.size() + 512);
+    size_t at = 0;
+    for (const Splice& x : splices) {
+      out.insert(out.end(), code.begin() + static_cast<long>(at), code.begin() + static_cast<long>(x.from));
+      out.insert(out.end(), x.bytes.begin(), x.bytes.end());
+      at = x.to;
+    }
+    out.insert(out.end(), code.begin() + static_cast<long>(at), code.end());
+    return out;
+  }
 
   bool no(const char* why) { return error_ = why, false; }
   static bool ends(const std::string& s, const char* tail) {
@@ -226,14 +273,25 @@ private:
   }
 
   bool find(const std::vector<uint8_t>& code, bytecode::Bytecode& b, Parser& p, Roles& r) {
+    std::vector<Roles> all;
+    if (!findAll(code, b, p, all)) return false;
+    if (all.size() > 1) return no("it has more than one line of notes");
+    return r = all[0], true;
+  }
+  // Every line of notes the piece leaves free, in its order, each with its lanes
+  bool findAll(const std::vector<uint8_t>& code, bytecode::Bytecode& b, Parser& p, std::vector<Roles>& all) {
     error_.clear();
     if (!b.read(code.data(), code.size()) || !p.parse(b)) return no("it can't be read");
     for (const Cell& c : p.cells)
       if (isFree(&c) && (!c.chanceBy.empty() || c.paramCell("legato") || strikesOf(c))) {
-        if (r.notes) return no("it has more than one line of notes");
+        Roles r;
         r.notes = &c;
+        if (!roles(p, r)) return false;
+        all.push_back(r);
       }
-    if (!r.notes) return no("it has no steps left free");
+    return !all.empty() || no("it has no steps left free");
+  }
+  bool roles(const Parser& p, Roles& r) {
     const Cell& line = *r.notes;
     const std::string* by = strikesOf(line);
     for (const Atom& a : line.braid) {
