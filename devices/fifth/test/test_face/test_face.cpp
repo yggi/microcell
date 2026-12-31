@@ -145,7 +145,7 @@ void test_the_manifest_carries_the_face() {
   mc::ui::Face f;
   std::string err;
   TEST_ASSERT_TRUE_MESSAGE(mc::ui::readFace(m.substr(start, m.size() - start - 2), f, err), err.c_str());
-  TEST_ASSERT_EQUAL_INT(11, static_cast<int>(f.choices.size()));
+  TEST_ASSERT_EQUAL_INT(12, static_cast<int>(f.choices.size()));
 }
 
 void test_it_fills_the_screen() {

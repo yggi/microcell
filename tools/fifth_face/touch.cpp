@@ -520,5 +520,34 @@ int main(int argc, char** argv) {
     check(fg.count(Kind::Key, FaceAction::KEY_DRUM | 36) == 2, "pads: a drum track's first bottom pad is the kick, on channel 10");
     s.drums = false;
   }
+  {  // the touch surface: each finger a column and a height, another finger on the controls meanwhile
+    const auto r = where(f, "touch", "pad");
+    v.choose("touch");
+    v.draw(s);
+    check(v.onPad(r.x + 5, r.y + 5), "touch: the surface knows a finger on it");
+    auto say = [&](int n) { return n == 1 ? v.action(0) : FaceAction{}; };
+    const int w = r.w / 15;  // C major, two octaves
+    auto a = say(v.touchKey(2, r.x + w / 2, r.y + r.h - 1, true, false, s));
+    check(a.kind == Kind::Touch && a.index == 48 && a.value == 0, "touch: the bottom left corner is C3 at 0");
+    a = say(v.touchKey(4, r.x + r.w - w / 2, r.y + 1, true, false, s));
+    check(a.kind == Kind::Touch && a.index == ((1 << 8) | 72) && a.value == 127, "touch: a second finger at the top right, C5 at 127");
+    check(v.touchKey(2, r.x + w / 2 + 3, r.y + r.h - 1, false, false, s) == 0, "touch: a finger moved within its column asks nothing");
+    a = say(v.touchKey(2, r.x + w + w / 2, r.y + r.h / 2, false, false, s));
+    check(a.index == 50 && a.value >= 62 && a.value <= 65, "touch: slid on, the next note, half way up");
+    a = say(v.touchKey(2, r.x + w + w / 2, r.y + r.h + 200, false, false, s));
+    check(a.index == 50 && a.value == 0, "touch: slid off the surface it stays at its edge");
+    auto fg = Finger{v, s};
+    const int beat = table.indexOfNrpn(0x53);
+    const auto k = where(f, "touch", "touch_beat");
+    fg.down(k.x + k.w - 15, k.y + k.h / 2);
+    fg.up();
+    check(s.values[beat] == 1, "touch: another finger works a control meanwhile");
+    v.choose("play");
+    a = say(v.touchKey(2, 0, 0, false, true, s));
+    check(a.kind == Kind::TouchEnd && a.index == 0 && !v.playsKey(2), "touch: a finger lifted on another page still lets go");
+    a = say(v.touchKey(4, 0, 0, false, true, s));
+    check(a.kind == Kind::TouchEnd && a.index == 1, "touch: and the other");
+    s.values[beat] = 0;
+  }
   return failures ? 1 : 0;
 }

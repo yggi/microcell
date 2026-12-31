@@ -199,6 +199,154 @@ int main() {
   s.bankValues(Bank::Steps, out);
   check(std::string(out[2]) == std::to_string(seq.track(3).length), "steps values: the length");
 
+  // the touch surface's notes: each finger's, with its height as a sound of the track
+  {
+    auto& b = r.brain;
+    auto& tn = b.touch;
+    auto& tape = golden::tape();
+    uint32_t now = millis();
+    s.selectTrack(0);
+    seq.setBpm(125);  // 20 ms a tick
+    const uint8_t route = seq.track(0).bus;
+    seq.withLock([&]() { seq.track(0).bus = mc::brain::routes::ExtD; });  // bus D, where nothing else plays
+    auto put = [&](const char* id, float v) { b.host.set(static_cast<uint16_t>(b.controlTable.indexOf(id)), v); };
+    // what bus D was sent from `from` on: how many messages hold `what` ("90 3C 64": a note's)
+    auto sent = [&](size_t from, const std::string& what) {
+      int n = 0;
+      for (size_t i = from; i < tape.size(); ++i) n += tape.at(i).find(" D.0 " + what) != std::string::npos;
+      return n;
+    };
+    // `ms` go by, a millisecond at a time; the clock's ticks among them while it plays
+    int toTick = 0;
+    auto run = [&](int ms) {
+      for (int i = 0; i < ms; ++i) {
+        if (seq.isPlaying() && toTick-- == 0) b.masterClock.dispatchTick(), toTick = 19;
+        tn.task(++now);
+      }
+    };
+    run(30);
+
+    size_t at = tape.size();
+    tn.finger(0, 60, 80, false);
+    check(sent(at, "B0 4A 50") == 1 && sent(at, "90 3C 64") == 1, "touch: a finger plays its note, its height the cutoff");
+    check(s.keyHeld(60), "touch: the note lights as a key");
+    tn.finger(1, 64, 90, false);
+    at = tape.size();
+    tn.finger(0, 62, 80, false);
+    check(sent(at, "80 3C") == 1 && sent(at, "90 3E 64") == 1 && sent(at, "80 40") == 0, "touch: a finger slid on plays the next note, the other finger's stays");
+    tn.finger(0, 64, 80, false);
+    at = tape.size();
+    tn.lift(1);
+    check(sent(at, "80 40") == 0, "touch: a note two fingers hold stays with one of them");
+    for (int i = 0; i < 10; ++i) tn.finger(0, 64, static_cast<uint8_t>(20 + i), false), run(2);
+    check(sent(at, "B0 4A") <= 2, "touch: a height swept is sent every 20 ms at most");
+    run(30);
+    check(sent(at, "B0 4A 1D") == 1, "touch: and its last value is sent");
+    at = tape.size();
+    tn.lift(0);
+    char own[12];
+    std::snprintf(own, sizeof(own), "B0 4A %02X", seq.track(0).cutoff);
+    check(sent(at, "80 40") == 1 && sent(at, own) == 1, "touch: let go, the note ends and the cutoff springs back");
+
+    // the beat with the clock standing: a hit at once, then every 1/16 (6 ticks, 120 ms), each half as long
+    put("touch.beat", 3);
+    at = tape.size();
+    tn.finger(0, 60, 64, false);
+    run(2);
+    check(sent(at, "90 3C 64") == 1, "beat: the first hit at the touch");
+    run(70);
+    check(sent(at, "80 3C") == 1, "beat: half a step long");
+    run(410);
+    check(sent(at, "90 3C 64") == 5, "beat: a hit every sixteenth");
+    put("touch.hits", 4);
+    at = tape.size();
+    run(1920);
+    check(sent(at, "90 3C 64") == 4, "beat: four hits of sixteen");
+    put("touch.hits", 16);
+    put("touch.length", 100);
+    run(200);
+    at = tape.size();
+    tn.lift(0);
+    check(sent(at, "80 3C") == 1, "beat: a lift ends a legato note");
+    run(300);
+    check(sent(at, "90 3C") == 0, "beat: and no more hits");
+    put("touch.length", 50);
+
+    // Hold: the notes stay, a new touch takes their place, Hold off ends them
+    put("touch.beat", 0);
+    put("touch.hold", 1);
+    at = tape.size();
+    tn.finger(0, 60, 64, false);
+    tn.finger(1, 67, 64, false);
+    tn.lift(0);
+    tn.lift(1);
+    uint8_t note = 0, y = 0;
+    check(sent(at, "80") == 0 && tn.latched(1, note, y) && note == 67, "hold: lifted, both notes stay");
+    tn.finger(2, 62, 64, false);
+    check(sent(at, "80 3C") == 1 && sent(at, "80 43") == 1 && sent(at, "90 3E 64") == 1, "hold: the next touch takes their place");
+    tn.lift(2);
+    put("touch.hold", 0);
+    check(sent(at, "80 3E") == 1, "hold: off, it ends");
+    put("touch.hold", 1);
+    tn.finger(0, 60, 64, false);
+    tn.lift(0);
+    at = tape.size();
+    s.selectTrack(1);
+    run(2);
+    check(sent(at, "80 3C") == 1, "hold: another track chosen, it ends where it played");
+    s.selectTrack(0);
+    tn.finger(0, 60, 64, false);
+    at = tape.size();
+    put("play.panic", 1);
+    check(sent(at, "80 3C") >= 1 && !tn.latched(0, note, y), "hold: panic ends it");
+    tn.lift(0);
+    put("touch.hold", 0);
+
+    // recording: a hit goes into the step playing, with its cutoff
+    s.touchTool(Surface::Tool::ClearPattern);
+    put("touch.beat", 3);
+    seq.start();
+    toTick = 0;
+    if (!seq.isRecording()) seq.toggleRecord();
+    run(125);  // into step 2
+    tn.finger(0, 64, 100, false);
+    run(240);
+    tn.lift(0);
+    const auto& tr = seq.track(0);
+    check(!tr.steps[1].active && tr.steps[2].active && tr.steps[3].active && !tr.steps[4].active, "record: the steps the finger's hits fell on");
+    check(seq.stepHasNote(0, 2, 64) && tr.steps[2].cutLock == 100, "record: its note and its cutoff");
+    seq.stop();
+    s.touchTool(Surface::Tool::ClearPattern);
+    put("touch.beat", 0);
+
+    // an external track's macros; on the SAM2695 those messages choose its effects, so none
+    put("touch.sound", 8);
+    at = tape.size();
+    tn.finger(0, 60, 77, false);
+    check(sent(at, "B0 50 4D") == 1, "macro 1 on an external track");
+    tn.lift(0);
+    seq.withLock([&]() { seq.track(0).bus = route; });
+    at = tape.size();
+    tn.finger(0, 60, 77, false);
+    tn.lift(0);
+    int macros = 0;
+    for (size_t i = at; i < tape.size(); ++i) macros += tape.at(i).find("B0 50") != std::string::npos;
+    check(route != mc::brain::routes::Sam || macros == 0, "and none on the SAM2695");
+    put("touch.sound", 1);
+
+    // the range is what fits the scale
+    put("touch.range", 3);
+    put("keys.scale", 0);
+    check(tn.get(mc::brain::N_TOUCH_RANGE) == 1, "range: one octave chromatic");
+    put("keys.scale", 5);
+    check(tn.get(mc::brain::N_TOUCH_RANGE) == 3, "range: three pentatonic");
+    put("keys.scale", 1);
+    const auto cols = mc::keys::scaleColumns(3, 48, mc::ScaleType::Major, 2);
+    check(cols.count == 15 && cols.notes[0] == 48 && cols.notes[1] == 50 && cols.notes[14] == 72, "columns: C major, C3 to C5");
+    const auto top = mc::keys::scaleColumns(7, 59, mc::ScaleType::Major, 3);
+    check(top.count > 1 && top.notes[top.count - 1] <= 127, "columns: none past the last note");
+  }
+
   if (failures) return 1;
   std::printf("touch: every check passed\n");
   return 0;

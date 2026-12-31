@@ -3,18 +3,19 @@
 // (bus D among a track's routes; the screen, the host, the card) come with its pages, in blocks no brain control uses. The
 // manifest and what cell-universe's driver reads come from this table. Pure.
 #include <microcell/brain/controls.h>
+#include <microcell/brain/touch_rows.h>
 
 #include "face_json.h"
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.0-next.8"  // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.0-next.9"  // a release sets it (docs/releases.md)
 #endif
 
 namespace fifth {
 
 using namespace mc::brain;
 
-static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABCD)};
+static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABCD), MC_BRAIN_TOUCH_ROWS};
 
 static constexpr uint16_t CONTROL_COUNT = sizeof(CONTROLS) / sizeof(CONTROLS[0]);
 

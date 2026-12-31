@@ -6,6 +6,11 @@
    "tint": "#C8908D"
   },
   {
+   "id": "touch",
+   "label": "Touch",
+   "tint": "#CC9C90"
+  },
+  {
    "id": "sound",
    "label": "Sound",
    "tint": "#D1A792"
@@ -85,6 +90,9 @@
      "choice": "play"
     },
     {
+     "choice": "touch"
+    },
+    {
      "choice": "sound"
     },
     {
@@ -115,7 +123,7 @@
      "choice": "routes"
     }
    ],
-   "columns": 11
+   "columns": 12
   },
   "main": {
    "kind": "part",
@@ -257,6 +265,153 @@
        "rows": 2,
        "low": 48,
        "high": 72
+      }
+     ]
+    }
+   ]
+  },
+  "touch-main": {
+   "id": "fifth-touch",
+   "name": "Touch",
+   "channel": 1,
+   "children": [
+    {
+     "group": "touch",
+     "label": "Touch",
+     "columns": 8,
+     "children": [
+      {
+       "type": "tracks",
+       "id": "tracks",
+       "label": "Tracks",
+       "size": 8,
+       "hold": "mute"
+      },
+      {
+       "type": "touchpad",
+       "id": "pad",
+       "label": "Touch",
+       "size": 8,
+       "rows": 4
+      },
+      {
+       "type": "knob",
+       "id": "touch_octave",
+       "label": "Octave",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 80,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner"
+      },
+      {
+       "type": "knob",
+       "id": "touch_range",
+       "label": "Range",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 81,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner"
+      },
+      {
+       "type": "knob",
+       "id": "touch_sound",
+       "label": "Height",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 82,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner"
+      },
+      {
+       "type": "knob",
+       "id": "touch_beat",
+       "label": "Beat",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 83,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner"
+      },
+      {
+       "type": "knob",
+       "id": "touch_hits",
+       "label": "Hits of 16",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 84,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner"
+      },
+      {
+       "type": "knob",
+       "id": "touch_length",
+       "label": "Length",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 85,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner"
+      },
+      {
+       "type": "switch",
+       "id": "touch_hold",
+       "label": "Hold",
+       "size": 2,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 86,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
       }
      ]
     }

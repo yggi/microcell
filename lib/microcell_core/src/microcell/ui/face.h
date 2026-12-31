@@ -25,14 +25,14 @@ struct Rect {
 };
 
 // What a panel's control is. Knob, Fader, Button, Switch, Xy, Pads, Keyboard and Label are webmidi's;
-// Steps (the active track's steps), Tracks (a key per track, choosing the active one), Program (the
+// Touchpad (a surface of a scale's notes side by side), Steps (the active track's steps), Tracks (a key per track, choosing the active one), Program (the
 // active track's sound, picked from its gear's list), Perform (the performance effects, held or
 // latched), Encoder (an encoder of one of the controller's banks, `bank` and `enc`, turned as the
 // controller's), Drums (the drum lanes to choose from), Euclid (the Euclidean lanes and the chosen
 // one's steps), Cells (the Cells piece's bars), Action (a tool, by its id) and Curve (a shape drawn
 // from several controls, each binding's `role` saying which, dragged by its handles) are a
 // brain's, and a face that cell-universe draws shows them as it shows any type it doesn't know.
-enum class NodeType : uint8_t { Knob, Fader, Button, Switch, Xy, Pads, Keyboard, Steps, Tracks, Program, Perform, Encoder, Drums, Euclid, Cells, Action, Curve, Label, Unknown };
+enum class NodeType : uint8_t { Knob, Fader, Button, Switch, Xy, Pads, Keyboard, Touchpad, Steps, Tracks, Program, Perform, Encoder, Drums, Euclid, Cells, Action, Curve, Label, Unknown };
 
 struct Binding {
   uint16_t nrpn = 0;
@@ -144,6 +144,7 @@ inline NodeType typeOf(const std::string& t) {
   if (t == "xy") return NodeType::Xy;
   if (t == "pads") return NodeType::Pads;
   if (t == "keyboard") return NodeType::Keyboard;
+  if (t == "touchpad") return NodeType::Touchpad;
   if (t == "steps") return NodeType::Steps;
   if (t == "tracks") return NodeType::Tracks;
   if (t == "label") return NodeType::Label;

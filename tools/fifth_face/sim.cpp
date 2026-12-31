@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
     mc::brain::Set s;
     s.name = "Night drive";
     s.saved = "2026-12-15T22:41:00";
-    s.firmware = "0.0.0-next.8";
+    s.firmware = "0.0.0-next.9";
     s.controls = {{"clock.bpm", 104}, {"clock.swing", 58}, {"keys.root", 45}, {"keys.scale", 2}, {"t1.program", 4},
                   {"t2.program", 33}, {"t3.program", 89}, {"t4.channel", 10}, {"t4.program", 16}, {"t5.route", 2}};
     for (int t = 0; t < 4; ++t)
@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
   if (own == "@settings") {
     fifth::SettingsView sv;
     sv.setBounds(below);
-    sv.show(true, {"fifth 0.0.0-next.8", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
+    sv.show(true, {"fifth 0.0.0-next.9", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
     sv.draw(M5.Display);
     return 0;
   }
@@ -179,6 +179,15 @@ int main(int argc, char** argv) {
   if (argc > 4) {
     int x = 0, y = 0, tx = -1, ty = -1;
     std::sscanf(argv[4], "%d,%d,%d,%d", &x, &y, &tx, &ty);
+    if (v.onPad(x, y)) {  // the touch surface: a finger at each point given, their notes sounding
+      for (int k = 0; k < (tx < 0 ? 1 : 2); ++k)
+        if (v.touchKey(k, k ? tx : x, k ? ty : y, true, false, s)) {
+          const int note = v.action(0).index & 0x7F;
+          s.keysHeld[note >> 5] |= 1u << (note & 31);
+        }
+      v.draw(s);
+      return 0;
+    }
     v.touch(x, y, true, false, s);
     for (int t = 1; t <= 20; ++t) {
       stubMillis += 16;
