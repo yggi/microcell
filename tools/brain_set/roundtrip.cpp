@@ -14,8 +14,8 @@ namespace {
 struct Rig {
   mc::Storage storage{"fifth.brain"};
   mc::UsbMidiHost usbMidi;
-  golden::TapePort busA{"A"}, busB{"B"}, busC{"C"}, busD{"D"};
-  mc::brain::Brain brain{storage, busA, busB, busC, usbMidi, fifth::FIFTH, &busD};
+  golden::TapePort busA{"A"}, busB{"B"}, busC{"C"}, busD{"D"}, busE{"E"}, busF{"F"};
+  mc::brain::Brain brain{storage, busA, busB, busC, usbMidi, fifth::FIFTH, &busD, &busE, &busF};
   Rig() {
     brain.wire();
     brain.start();
@@ -139,6 +139,26 @@ int main() {
   const size_t sent = golden::tape().size();
   if (givePatch(b.brain, 3, ptRead) || givePatch(b.brain, 5, ptRead) || golden::tape().size() != sent)
     return fail("a SAM patch on the drums or on external gear");
+
+  // a cells patch: its instrument named, its knobs by their place, given to another track on the Cells route
+  a.set("t3.route", 5);
+  a.set("t3.program", 14);
+  a.set("t3.k1", 80);
+  a.set("t3.k8", 3);
+  a.set("t3.cutoff", 9);  // (a cells instrument's sound has no cutoff: no patch of it holds one)
+  b.set("t4.route", 5);
+  Patch pc, pcRead, pcAgain;
+  takePatch(a.brain, 2, "glass", pc);
+  pc.instrument = "electric_piano";  // (fifth names it: brain_mode.h)
+  if (pc.what != PatchFor::Cells) return fail("a track on the Cells route takes a cells patch");
+  if (!readPatch(writePatch(pc), pcRead, err)) return fail(err.c_str());
+  if (pcRead.instrument != "electric_piano") return fail("a cells patch names its instrument");
+  if (writePatch(pc).find("cutoff") != std::string::npos) return fail("a cells patch holds a cutoff");
+  if (!givePatch(b.brain, 3, pcRead)) return fail("a cells patch refused by a cells track");
+  takePatch(b.brain, 3, "glass", pcAgain);
+  pcAgain.instrument = pc.instrument;
+  if (writePatch(pcAgain) != writePatch(pc)) return fail("the cells patch given back differs");
+  if (givePatch(b.brain, 1, pcRead)) return fail("a cells patch on a SAM track");
 
   // fifth takes each into the one that carries its name (and a set its time): they stay
   Set own;

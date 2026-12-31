@@ -104,6 +104,7 @@ struct State {
   std::string touchName;
   mc::brain::TouchPreset touchPresets[mc::brain::TOUCH_PRESET_COUNT];
   bool patchFits = false;  // the last PATCH_GIVE's: the track plays what the patch is for
+  std::string patchWhy;    // and where it doesn't, why ("": another track or route by now)
 
   // the step the screen edits (0xFF none), the brain task's alone; let go when the track changes.
   // Held: a finger holds it (the keys toggle its notes); else its details show until stepUntil.
@@ -530,8 +531,25 @@ inline void brainTask(void*) {
         case State::SET_GIVE: mc::brain::giveSet(b, st->set); break;
         case State::PATTERN_TAKE: mc::brain::takePattern(b, st->patternTrack, st->pattern.name, st->pattern); break;
         case State::PATTERN_GIVE: mc::brain::givePattern(b, st->patternTrack, st->pattern); break;
-        case State::PATCH_TAKE: mc::brain::takePatch(b, st->patchTrack, st->patch.name, st->patch); break;
-        case State::PATCH_GIVE: st->patchFits = mc::brain::givePatch(b, st->patchTrack, st->patch); break;
+        case State::PATCH_TAKE:
+          mc::brain::takePatch(b, st->patchTrack, st->patch.name, st->patch);
+          if (st->patch.what == mc::brain::PatchFor::Cells) st->patch.instrument = cells::slots::nameOf(st->patch.program());
+          break;
+        case State::PATCH_GIVE: {
+          // a cells patch plays its instrument wherever that is now, or nothing
+          st->patchWhy.clear();
+          mc::brain::Patch& p = st->patch;
+          if (p.what == mc::brain::PatchFor::Cells) {
+            const int n = cells::slots::programOf(p.instrument, p.program());
+            if (n < 0) {
+              st->patchFits = false, st->patchWhy = "No program plays " + p.instrument + "; send it from cell-universe";
+              break;
+            }
+            p.values[mc::brain::PATCH_PROGRAM] = static_cast<int16_t>(n);
+          }
+          st->patchFits = mc::brain::givePatch(b, st->patchTrack, p);
+          break;
+        }
         case State::TOUCH_KEEP:
         case State::TOUCH_BACK:
           if (ask == State::TOUCH_KEEP) b.touch.keep(st->touchSlot, st->touchName.c_str());
@@ -841,6 +859,8 @@ static mc::brain::Patch patchChosen;
 
 inline mc::brain::PatchFor patchKind(const TrackView& t) {
   using mc::brain::PatchFor;
+  if (t.route == mc::brain::routes::Cells) return PatchFor::Cells;
+  if (t.route == mc::brain::routes::Chip) return PatchFor::Chip;
   const bool sam = t.route == mc::brain::routes::Sam || t.route == mc::brain::routes::SamAndExt;
   return !sam ? PatchFor::External : t.channel == 10 ? PatchFor::SamDrums : PatchFor::Sam;
 }
@@ -865,8 +885,9 @@ inline void showPatches(const FaceState& f, const std::string& note) {
   const auto what = patchKind(t);
   auto saved = sets::list(sets::patchDir(what).c_str());
   std::reverse(saved.begin(), saved.end());  // by the alphabet
+  const bool rom = what == mc::brain::PatchFor::Sam || what == mc::brain::PatchFor::SamDrums;  // (the others have no default)
   const std::string builtin =
-      what == mc::brain::PatchFor::External ? "" : mc::brain::defaultPatch(t.program, what == mc::brain::PatchFor::SamDrums).name;
+      !rom ? "" : mc::brain::defaultPatch(t.program, what == mc::brain::PatchFor::SamDrums).name;
   patchesView->show(builtin, std::move(saved), trackWords(f), sets::ready(), sets::ready() ? note : card::notMountedWhy());
   patchesKey = patchesKeyOf(f);
   previewPatch(f);
@@ -886,7 +907,7 @@ inline bool givePatch(const FaceState& f, const mc::brain::Patch& p) {
   st->patch = p;
   st->patchTrack = f.track;
   if (!onBrain(State::PATCH_GIVE)) return patchesView->say("The brain did not answer"), false;
-  if (!st->patchFits) return patchesView->say("Another track or route by now; not loaded"), false;
+  if (!st->patchFits) return patchesView->say(st->patchWhy.empty() ? "Another track or route by now; not loaded" : st->patchWhy), false;
   return true;
 }
 

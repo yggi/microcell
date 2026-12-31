@@ -9,12 +9,16 @@ namespace mc {
 namespace brain {
 
 inline PatchFor patchForTrack(const Track& t) {
+  if (t.bus == routes::Cells) return PatchFor::Cells;
+  if (t.bus == routes::Chip) return PatchFor::Chip;
   if (t.bus != routes::Sam && t.bus != routes::SamAndExt) return PatchFor::External;
   return t.midiCh == 10 ? PatchFor::SamDrums : PatchFor::Sam;
 }
 
 // The control of a patch's value on track `t`, -1 for none.
 inline int patchControl(const Brain& b, uint8_t t, uint8_t param) {
+  const uint8_t at = PATCH_PARAMS[param].track;
+  if (at >= PATCH_KNOB) return b.controlTable.indexOfNrpn(static_cast<uint16_t>(TRACK_KNOB_NRPN_BASE + t * TRACK_KNOB_NRPN_STRIDE + at - PATCH_KNOB));
   return b.controlTable.indexOfNrpn(static_cast<uint16_t>(TRACK_NRPN_BASE + t * TRACK_NRPN_STRIDE + PATCH_PARAMS[param].track));
 }
 
@@ -45,7 +49,15 @@ inline bool givePatch(Brain& b, uint8_t t, const Patch& p) {
 inline void giveDefault(Brain& b, uint8_t t) {
   const Track& tr = b.sequencer.track(t);
   const PatchFor what = patchForTrack(tr);
-  if (what == PatchFor::External) return;
+  if (what == PatchFor::External || what == PatchFor::Cells) return;  // (a cells instrument writes its own knobs back)
+  if (what == PatchFor::Chip) {  // a preset's own sound: every tone where it leaves the preset as it is
+    for (uint8_t i = 0; i < PATCH_PARAM_COUNT; ++i) {
+      if (i == PATCH_BANK || i == PATCH_PROGRAM || !patchHolds(what, i)) continue;
+      const int c = patchControl(b, t, i);
+      if (c >= 0 && b.host.get(static_cast<uint16_t>(c)) != PATCH_PARAMS[i].neutral) b.host.set(static_cast<uint16_t>(c), PATCH_PARAMS[i].neutral);
+    }
+    return;
+  }
   const Patch d = defaultPatch(tr.program, what == PatchFor::SamDrums);
   for (uint8_t i = 0; i < PATCH_PARAM_COUNT; ++i) {
     if (i == PATCH_BANK || i == PATCH_PROGRAM || d.values[i] < 0) continue;

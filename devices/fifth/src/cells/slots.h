@@ -78,6 +78,18 @@ inline std::string nameOf(int n) {
   return e ? e->name : "";
 }
 
+// The program that plays instrument `name` now, `hint` first (where a patch had it), then the built-in ones, then the
+// slots; -1 where none does
+inline int programOf(const std::string& name, int hint) {
+  if (name.empty()) return hint;
+  if (nameOf(hint) == name) return hint;
+  for (int n = 0; n < instruments::COUNT; ++n)
+    if (name == instruments::SEEDS[n].id) return n;
+  for (int n = SLOT_FIRST; n <= PROGRAM_LAST; ++n)
+    if (const auto* e = shelves.find(static_cast<uint16_t>(n)); e && e->name == name) return n;
+  return -1;
+}
+
 // Program `n`'s bytecode and name, for the loader (sound.h); false where there is none
 inline bool find(int n, std::vector<uint8_t>& code, std::string& name) {
   code.clear();

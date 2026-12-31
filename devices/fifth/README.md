@@ -102,7 +102,7 @@ Knobs ([plan](https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj), step 4):
 - Port E reads no GM sound controller (its gear is `tonelessGear`), so a track's cutoff or attack never turns a knob there.
 - The chip reads the GM sound controllers as the SAM does: the Sound and Tone pages' cutoff, resonance, envelope, vibrato and glide move chip_melody's preset about its own values, 64 being the preset's.
 
-Patches of a cells or a chip track come next.
+Patches (step 4): a track on the Cells route keeps its sound as a patch for `cells`, its program and knobs `k1` to `k8`, with the instrument its program played named beside them (`"instrument":"electric_piano"`); a load finds the program that plays that instrument now, the built-in ones first, then the slots, and refuses with its name where none does. A chip track's patch is for `chip`: its preset and the Sound and Tone pages' tone, which a preset chosen by hand puts back where the preset has it. Their folders are `/patches/cells/` and `/patches/chip/`. `test/test_set/patches.txt` holds one patch of each kind, as fifth writes it; cell-universe's translation to layers is held to the same file.
 
 ## Build and flash
 

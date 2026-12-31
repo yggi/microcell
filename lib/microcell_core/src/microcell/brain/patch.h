@@ -9,7 +9,13 @@
 // `set` says values by their place in a track, a track's control id without the track ("t3.cutoff" is
 // "cutoff"): a cell-universe layer's `set` (its decision 210) without the page and the track, so that
 // `[[devices/fifth]].t3.` before each key makes the one the other. `for` says what plays it: the
-// SAM2695's melodic parts, its drum part, or external gear.
+// SAM2695's melodic parts, its drum part, external gear, or a device's own engines: a cells instrument
+// (fifth's Cells route, its knobs "k1" to "k8" as the track's knob controls are) or the chip.
+// A cells patch names its instrument too ("instrument":"electric_piano"): slots are filled anew, so a
+// load finds the program that plays that instrument now, and refuses where none does (patch_io.h).
+//
+//   {"format":"microcell-patch","version":1,"name":"Glass keys","for":"cells","instrument":"electric_piano",
+//    "set":{"program":14,"k1":80,"k2":40}}
 // A patch holds the sound alone: level, pan and expression are the mix's and the hands', the route and
 // the channel the rig's, gate, swing and the rest the pattern's. Written whole, so it sounds the same
 // after a firmware whose defaults differ; read forgivingly: a value not said is the built-in's default.
@@ -30,34 +36,47 @@ namespace brain {
 static constexpr int PATCH_FORMAT_VERSION = 1;
 
 // What plays a patch; also the name of its folder on the card.
-enum class PatchFor : uint8_t { Sam, SamDrums, External, COUNT };
-inline constexpr const char* PATCH_FOR[] = {"sam2695", "sam2695-drums", "external"};
+enum class PatchFor : uint8_t { Sam, SamDrums, External, Cells, Chip, COUNT };
+inline constexpr const char* PATCH_FOR[] = {"sam2695", "sam2695-drums", "external", "cells", "chip"};
 
 // The values a patch may hold, in the order they are given to a track.
+static constexpr uint8_t PATCH_KNOB = 0x80;  // a PatchParam's `track` past it: the track's knob (track - PATCH_KNOB)
 struct PatchParam {
-  uint8_t track;      // its TrackParam
+  uint8_t track;      // its TrackParam, or PATCH_KNOB + its knob
   const char* id;     // its place: the track's control id without the track
   const char* label;
   uint8_t neutral;    // the value that leaves the instrument as it is
   bool sam, external; // whether a patch for one holds it
+  bool cells = false, chip = false;
 };
 inline constexpr PatchParam PATCH_PARAMS[] = {
   {TP_BANK, "bank", "Bank", 0, true, true},
-  {TP_PROGRAM, "program", "Program", 0, true, true},
+  {TP_PROGRAM, "program", "Program", 0, true, true, true, true},
   {TP_REVERB, "reverb", "Reverb", 40, true, true},
   {TP_CHORUS, "chorus", "Chorus", 0, true, true},
-  {TP_CUTOFF, "cutoff", "Cutoff", 64, true, true},
-  {TP_RESONANCE, "resonance", "Resonance", 64, true, true},
-  {TP_ATTACK, "attack", "Attack", 64, true, true},
-  {TP_DECAY, "decay", "Decay", 64, true, true},
-  {TP_RELEASE, "release", "Release", 64, true, true},
-  {TP_GLIDE, "glide", "Glide", 0, true, true},
-  {TP_VIB_RATE, "vib_rate", "Vibrato rate", 64, true, true},
-  {TP_VIB_DEPTH, "vib_depth", "Vibrato depth", 64, true, true},
-  {TP_VIB_DELAY, "vib_delay", "Vibrato delay", 64, true, true},
+  // (the chip reads these as the SAM2695 does, about its preset's own: lib chip/engine.h)
+  {TP_CUTOFF, "cutoff", "Cutoff", 64, true, true, false, true},
+  {TP_RESONANCE, "resonance", "Resonance", 64, true, true, false, true},
+  {TP_ATTACK, "attack", "Attack", 64, true, true, false, true},
+  {TP_DECAY, "decay", "Decay", 64, true, true, false, true},
+  {TP_RELEASE, "release", "Release", 64, true, true, false, true},
+  {TP_GLIDE, "glide", "Glide", 0, true, true, false, true},
+  {TP_VIB_RATE, "vib_rate", "Vibrato rate", 64, true, true, false, true},
+  {TP_VIB_DEPTH, "vib_depth", "Vibrato depth", 64, true, true, false, true},
+  {TP_VIB_DELAY, "vib_delay", "Vibrato delay", 64, true, true, false, true},
   // CC 80 and 81, which choose the reverb's and the chorus's type on the SAM2695: external gear's alone
   {TP_MACRO1, "macro1", "Macro 1", 64, false, true},
   {TP_MACRO2, "macro2", "Macro 2", 64, false, true},
+  // a cells instrument's knobs, by their place (the instrument named beside them says what each turns);
+  // unsaid, a knob stays where its instrument writes it
+  {PATCH_KNOB + 0, "k1", "Knob 1", 64, false, false, true},
+  {PATCH_KNOB + 1, "k2", "Knob 2", 64, false, false, true},
+  {PATCH_KNOB + 2, "k3", "Knob 3", 64, false, false, true},
+  {PATCH_KNOB + 3, "k4", "Knob 4", 64, false, false, true},
+  {PATCH_KNOB + 4, "k5", "Knob 5", 64, false, false, true},
+  {PATCH_KNOB + 5, "k6", "Knob 6", 64, false, false, true},
+  {PATCH_KNOB + 6, "k7", "Knob 7", 64, false, false, true},
+  {PATCH_KNOB + 7, "k8", "Knob 8", 64, false, false, true},
 };
 static constexpr uint8_t PATCH_PARAM_COUNT = sizeof(PATCH_PARAMS) / sizeof(PATCH_PARAMS[0]);
 static constexpr uint8_t PATCH_BANK = 0, PATCH_PROGRAM = 1, PATCH_REVERB = 2, PATCH_CHORUS = 3;
@@ -66,6 +85,8 @@ static constexpr uint8_t PATCH_BANK = 0, PATCH_PROGRAM = 1, PATCH_REVERB = 2, PA
 inline bool patchHolds(PatchFor what, uint8_t param) {
   const PatchParam& p = PATCH_PARAMS[param];
   if (what == PatchFor::External) return p.external;
+  if (what == PatchFor::Cells) return p.cells;
+  if (what == PatchFor::Chip) return p.chip;
   return p.sam && !(what == PatchFor::SamDrums && p.track == TP_BANK);
 }
 
@@ -73,6 +94,7 @@ struct Patch {
   static constexpr int16_t UNSAID = -1;
   std::string name;
   PatchFor what = PatchFor::Sam;
+  std::string instrument;  // a cells patch's: the instrument its program played when it was taken
   int16_t values[PATCH_PARAM_COUNT];  // PATCH_PARAMS' order; UNSAID where the patch says nothing
 
   Patch() { for (auto& v : values) v = UNSAID; }
@@ -109,9 +131,10 @@ inline Patch defaultPatch(uint8_t program, bool drums) {
   return p;
 }
 
-// What the patch leaves unsaid filled in from its built-in's default. External gear has none: unsaid stays.
+// What the patch leaves unsaid filled in from its built-in's default. External gear, a cells instrument and
+// the chip have none: unsaid stays (as the instrument has it).
 inline void completePatch(Patch& p) {
-  if (p.what == PatchFor::External) return;
+  if (p.what != PatchFor::Sam && p.what != PatchFor::SamDrums) return;
   const Patch d = defaultPatch(p.program(), p.what == PatchFor::SamDrums);
   if (p.what == PatchFor::SamDrums) p.values[PATCH_PROGRAM] = d.values[PATCH_PROGRAM];  // a kit the ROM has
   for (uint8_t i = 0; i < PATCH_PARAM_COUNT; ++i)
@@ -124,7 +147,12 @@ inline std::string writePatch(const Patch& p) {
   esc(out, p.name);
   out += ",\"for\":\"";
   out += PATCH_FOR[static_cast<uint8_t>(p.what)];
-  out += "\",\n\"set\":{";
+  out += '"';
+  if (!p.instrument.empty()) {
+    out += ",\"instrument\":";
+    esc(out, p.instrument);
+  }
+  out += ",\n\"set\":{";
   bool first = true;
   for (uint8_t i = 0; i < PATCH_PARAM_COUNT; ++i) {
     if (p.values[i] < 0 || !patchHolds(p.what, i)) continue;
@@ -163,6 +191,7 @@ inline bool readPatch(const std::string& text, Patch& p, std::string& err) {
     return false;
   }
   p.what = static_cast<PatchFor>(what);
+  if (p.what == PatchFor::Cells) p.instrument = v["instrument"].str();
   const auto& set = v["set"];
   for (uint8_t i = 0; i < PATCH_PARAM_COUNT; ++i)
     if (patchHolds(p.what, i) && set[PATCH_PARAMS[i].id].isNumber()) p.values[i] = setdetail::u8(set[PATCH_PARAMS[i].id], 0, 0, 127);

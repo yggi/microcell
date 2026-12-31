@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <unity.h>
 
 #include <string>
@@ -180,11 +181,50 @@ void test_patches() {
   TEST_ASSERT_EQUAL(3, r.values[13]);
   TEST_ASSERT_EQUAL(Patch::UNSAID, r.values[PATCH_PROGRAM]);
 
+  // a cells patch: its instrument and its knobs by place, nothing a cells instrument lacks; the chip's tone, no knobs
+  TEST_ASSERT_TRUE(readPatch("{\"format\":\"microcell-patch\",\"version\":1,\"name\":\"Glass\",\"for\":\"cells\",\"instrument\":\"electric_piano\","
+                             "\"set\":{\"program\":14,\"k1\":80,\"k8\":3,\"cutoff\":9}}", r, err));
+  TEST_ASSERT_EQUAL_STRING("electric_piano", r.instrument.c_str());
+  TEST_ASSERT_EQUAL(14, r.program());
+  TEST_ASSERT_EQUAL(Patch::UNSAID, r.values[4]);  // (no cutoff)
+  TEST_ASSERT_EQUAL(Patch::UNSAID, r.values[PATCH_PARAM_COUNT - 7]);  // (k2: as the instrument writes it)
+  TEST_ASSERT_EQUAL(3, r.values[PATCH_PARAM_COUNT - 1]);
+  TEST_ASSERT_EQUAL_STRING("{\"format\":\"microcell-patch\",\"version\":1,\"name\":\"Glass\",\"for\":\"cells\",\"instrument\":\"electric_piano\",\n"
+                           "\"set\":{\"program\":14,\"k1\":80,\"k8\":3}}\n", writePatch(r).c_str());
+  TEST_ASSERT_TRUE(readPatch("{\"format\":\"microcell-patch\",\"version\":1,\"for\":\"chip\",\"set\":{\"program\":3,\"cutoff\":90,\"k1\":5}}", r, err));
+  TEST_ASSERT_EQUAL(90, r.values[4]);
+  TEST_ASSERT_EQUAL(Patch::UNSAID, r.values[PATCH_PARAM_COUNT - 8]);
+  TEST_ASSERT_TRUE(r.instrument.empty());
+
   for (const char* no : {"{", "{\"format\":\"microcell-set\",\"version\":1}",
                          "{\"format\":\"microcell-patch\",\"version\":2,\"for\":\"sam2695\",\"set\":{\"program\":1}}",
                          "{\"format\":\"microcell-patch\",\"version\":1,\"for\":\"theremin\",\"set\":{\"program\":1}}",
                          "{\"format\":\"microcell-patch\",\"version\":1,\"for\":\"sam2695\",\"set\":{\"cutoff\":1}}"})
     TEST_ASSERT_FALSE_MESSAGE(readPatch(no, r, err), no);
+}
+
+// patches.txt beside it: one patch of each kind, as fifth writes them, which cell-universe's translation to layers is held
+// to (fixtures/microcell/patches.txt there): each read and written again is the same bytes.
+void test_the_shared_patches() {
+  const std::string path = std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/') + 1) + "patches.txt";
+  FILE* f = std::fopen(path.c_str(), "rb");
+  TEST_ASSERT_NOT_NULL_MESSAGE(f, path.c_str());
+  std::string all;
+  char buf[512];
+  for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) all.append(buf, n);
+  std::fclose(f);
+  int kinds = 0;
+  for (size_t at = 0; at < all.size();) {
+    const size_t end = all.find("---\n", at);
+    const std::string one = all.substr(at, end == std::string::npos ? std::string::npos : end - at);
+    at = end == std::string::npos ? all.size() : end + 4;
+    Patch p;
+    std::string err;
+    TEST_ASSERT_TRUE_MESSAGE(readPatch(one, p, err), err.c_str());
+    TEST_ASSERT_EQUAL_STRING(one.c_str(), writePatch(p).c_str());
+    kinds |= 1 << static_cast<int>(p.what);
+  }
+  TEST_ASSERT_EQUAL((1 << static_cast<int>(PatchFor::COUNT)) - 1, kinds);  // one of each
 }
 
 // Every built-in has a default, whole and in range, its tone the ROM's own.
@@ -213,6 +253,7 @@ int main(int, char**) {
   RUN_TEST(test_file_names);
   RUN_TEST(test_patterns);
   RUN_TEST(test_patches);
+  RUN_TEST(test_the_shared_patches);
   RUN_TEST(test_default_patches);
   return UNITY_END();
 }
