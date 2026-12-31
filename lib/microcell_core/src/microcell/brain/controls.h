@@ -37,7 +37,8 @@ static constexpr uint16_t TRACK_NRPN_BASE = 0x100;
 static constexpr uint16_t TRACK_NRPN_STRIDE = 0x20;
 
 // An L6max strip's controls, at 0x300 + 0x08 x (channel - 1) + offset.
-enum StripParam : uint8_t { SP_LEVEL, SP_PAN, SP_MUTE, SP_SOLO, SP_AUX1, SP_AUX2, SP_COUNT };
+// SP_COUNT of them on every brain, then its auxes where a table lists them (MC_BRAIN_AUX_ROWS).
+enum StripParam : uint8_t { SP_LEVEL, SP_PAN, SP_MUTE, SP_SOLO, SP_COUNT, SP_AUX1 = SP_COUNT, SP_AUX2, SP_END };
 static constexpr uint16_t STRIP_NRPN_BASE = 0x300;
 static constexpr uint16_t STRIP_NRPN_STRIDE = 0x08;
 
