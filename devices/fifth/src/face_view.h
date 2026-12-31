@@ -121,6 +121,9 @@ struct FaceState {
   struct Shape {
     bool on = false, down = false, reaches[2] = {true, true};
     uint8_t at[2] = {0, 0}, home[2] = {0, 0}, channel = 0;
+    // the motion going round: so many places of its path, evenly (0xFF where no finger was); 0 none
+    static constexpr int PATH = 96;
+    uint8_t pathN = 0, path[PATH][2] = {};
   } shape;
   bool keyHeld(int note) const { return note >= 0 && note < 128 && ((keysHeld[note >> 5] >> (note & 31)) & 1u); }
 };
@@ -406,6 +409,12 @@ public:
     const int c = cellAt(*n, x, y, s);
     return c < 0 ? "" : c == ONE ? n->node->id : n->node->id + " " + std::to_string(c);
   }
+  // How much of the screen the last draw changed, in pixels.
+  int dirtyArea() const {
+    int n = 0;
+    for (const auto& r : dirty) n += r.w * r.h;
+    return n;
+  }
   // Whether the magnified control is on the screen (as last drawn).
   bool helperShown() const { return helperDrawn; }
 
@@ -654,7 +663,7 @@ private:
   uint32_t padDrawn[mc::keys::COLUMNS_MAX] = {};  // what each column showed
   uint32_t padShape = 0;                          // and how they lay
   // the shape's surface: what it showed, and where its lines, rings and words were drawn
-  uint32_t shapeDrawn = 0;
+  uint32_t shapeDrawn = 0, shapeWay = 0;
   static constexpr int SHAPE_OVER = 8;
   mc::ui::Rect shapeOver[SHAPE_OVER];
   int shapeOverN = 0;
@@ -2602,7 +2611,12 @@ private:
     uint32_t k = mix(mix(mix(2166136261u, static_cast<uint32_t>(axes[0]) | static_cast<uint32_t>(axes[1]) << 8), on | (f != nullptr) << 1 | holds << 2), s.shape.channel);
     if (on) k = mix(mix(k, at[0] + 1), at[1] + 1);
     for (int i = 0; i < 2; ++i) k = mix(mix(k, s.shape.home[i]), s.shape.reaches[i]);
-    const bool all = full || n.drawn != 0;  // `drawn` changed under it (uncover)
+    // a motion's path is drawn once it goes round, all of the surface with it
+    uint32_t way = mix(2166136261u, f ? 0 : s.shape.pathN);
+    if (!f)
+      for (int i = 0; i < s.shape.pathN; ++i) way = mix(way, s.shape.path[i][0] << 8 | s.shape.path[i][1]);
+    const bool all = full || n.drawn != 0 || way != shapeWay;  // `drawn` changed under it (uncover)
+    shapeWay = way;
     if (!all && k == shapeDrawn) return false;
     shapeDrawn = k;
     n.drawn = 0;
@@ -2625,6 +2639,19 @@ private:
       if (!all) dirty.push_back(a);
     };
     const uint16_t ink = col(face.look.ink), soft = col(tones::SOFT), quiet = col(tones::QUIET);
+    if (!f)  // over what was wiped just now, too
+      for (int i = 0; i < s.shape.pathN; ++i) {
+        const uint8_t *a = s.shape.path[i], *b = s.shape.path[(i + 1) % s.shape.pathN];
+        if (a[0] > 127) continue;
+        const int ax = padX(r, a[0]), ay = padHeight(r, a[1]);
+        if (b[0] > 127) {
+          d.fillRect(ax - 1, ay - 1, 3, 3, soft);
+          continue;
+        }
+        const int bx = padX(r, b[0]), by = padHeight(r, b[1]);
+        d.drawLine(ax, ay, bx, by, soft);
+        d.drawLine(ax, ay + 1, bx, by + 1, soft);
+      }
     // what each way sets, at the end where it is most; a roll's quarters by name
     d.setTextColor(soft, soft);
     for (int i = 0; i < 2; ++i) {

@@ -423,6 +423,11 @@ inline void publish() {
     f.shape.home[i] = b.shape.home(i);
     f.shape.reaches[i] = b.shape.reaches(i);
   }
+  f.shape.pathN = b.shape.looping() ? FaceState::Shape::PATH : 0;
+  for (uint8_t i = 0; i < f.shape.pathN; ++i) {
+    const auto& p = b.shape.point(static_cast<uint16_t>(i * b.shape.ticks() / FaceState::Shape::PATH));
+    f.shape.path[i][0] = p.x, f.shape.path[i][1] = p.y;
+  }
   const auto& tr = b.sequencer.track(f.track);
   f.length = tr.length;
   f.curStep = tr.curStep;

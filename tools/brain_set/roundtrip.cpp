@@ -57,9 +57,15 @@ int main() {
     l.flips = 0x11;
   });
 
+  a.set("touch.bars", 1);
+  TouchShape::Point drawn[100];
+  for (uint8_t i = 20; i < 90; ++i) drawn[i] = {i, static_cast<uint8_t>(127 - i)};
+  a.brain.shape.give(drawn, 100, 0x05, 3);
+
   Set taken;
   takeSet(a.brain, "fifth", "test", "round trip", "2026-12-15T06:00:00", taken);
   const std::string first = writeSet(taken);
+  if (taken.motion.path.size() != 4 * 192 || first.find("\"motion\":{\"path\":\"ffff") == std::string::npos) return fail("the motion is not in the set");
 
   Set read;
   std::string err;

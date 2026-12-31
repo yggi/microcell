@@ -38,6 +38,7 @@ static constexpr uint8_t TOUCH_PAIR_COUNT = sizeof(TOUCH_PAIRS) / sizeof(TOUCH_P
 inline constexpr const char* TOUCH_PAIR_NAMES[] = {"Filter", "Space", "Chorus", "Vibrato", "Envelope", "Roll", "Macros", "Sends", "Own"};
 static_assert(sizeof(TOUCH_PAIR_NAMES) / sizeof(TOUCH_PAIR_NAMES[0]) == TOUCH_PAIR_COUNT + 1, "pairs differ");
 inline constexpr const char* TOUCH_MODES[] = {"Notes", "Shape"};
+inline constexpr const char* TOUCH_BARS[] = {"1 bar", "2 bars", "4 bars"};
 inline constexpr const char* TOUCH_REACHES[] = {"This track", "FX tracks", "All"};
 
 // The roll at a value: none, 1/4, 1/8, 1/16, a quarter of the way each; the steps it repeats.
@@ -46,7 +47,7 @@ inline constexpr uint8_t TOUCH_ROLL_STEPS[] = {0, 4, 2, 1};
 constexpr uint8_t touchRoll(uint8_t v) { return static_cast<uint8_t>((v & 0x7F) / 32); }
 
 // The block 0x050, on a device with a touch surface (its table lists MC_BRAIN_TOUCH_ROWS).
-enum TouchNrpn : uint16_t { N_TOUCH_OCTAVE = 0x050, N_TOUCH_RANGE, N_TOUCH_SOUND, N_TOUCH_BEAT, N_TOUCH_HITS, N_TOUCH_LENGTH, N_TOUCH_HOLD, N_TOUCH_MODE, N_TOUCH_PAIR, N_TOUCH_X, N_TOUCH_Y, N_TOUCH_REACH, N_TOUCH_SHAPE_HOLD, N_TOUCH_END };
+enum TouchNrpn : uint16_t { N_TOUCH_OCTAVE = 0x050, N_TOUCH_RANGE, N_TOUCH_SOUND, N_TOUCH_BEAT, N_TOUCH_HITS, N_TOUCH_LENGTH, N_TOUCH_HOLD, N_TOUCH_MODE, N_TOUCH_PAIR, N_TOUCH_X, N_TOUCH_Y, N_TOUCH_REACH, N_TOUCH_SHAPE_HOLD, N_TOUCH_MOTION, N_TOUCH_BARS, N_TOUCH_END };
 
 #define MC_BRAIN_TOUCH_ROWS \
   {"touch.octave", "Octave", "Touch", 0, CtlType::Int, 0, 7, 3, N_TOUCH_OCTAVE, CTL_NO_CC, 0, nullptr, 0, ""}, \
@@ -61,7 +62,9 @@ enum TouchNrpn : uint16_t { N_TOUCH_OCTAVE = 0x050, N_TOUCH_RANGE, N_TOUCH_SOUND
   {"touch.x", "Left and right", "Touch", 0, CtlType::Enum, 0, 19, 1, N_TOUCH_X, CTL_NO_CC, 0, TOUCH_AXES, 20, ""}, \
   {"touch.y", "Up and down", "Touch", 0, CtlType::Enum, 0, 19, 2, N_TOUCH_Y, CTL_NO_CC, 0, TOUCH_AXES, 20, ""}, \
   {"touch.reach", "Shape reaches", "Touch", 0, CtlType::Enum, 0, 2, 0, N_TOUCH_REACH, CTL_NO_CC, 0, TOUCH_REACHES, 3, ""}, \
-  {"touch.shape_hold", "Hold the shape", "Touch", 0, CtlType::Bool, 0, 1, 0, N_TOUCH_SHAPE_HOLD, CTL_NO_CC, 0, nullptr, 0, ""}
+  {"touch.shape_hold", "Hold the shape", "Touch", 0, CtlType::Bool, 0, 1, 0, N_TOUCH_SHAPE_HOLD, CTL_NO_CC, 0, nullptr, 0, ""}, \
+  {"touch.motion", "Motion", "Touch", 0, CtlType::Bool, 0, 1, 0, N_TOUCH_MOTION, CTL_NO_CC, 0, nullptr, 0, ""}, \
+  {"touch.bars", "Motion length", "Touch", 0, CtlType::Enum, 0, 2, 0, N_TOUCH_BARS, CTL_NO_CC, 0, TOUCH_BARS, 3, ""}
 
 }  // namespace brain
 }  // namespace mc

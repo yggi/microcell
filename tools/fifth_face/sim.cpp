@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
     mc::brain::Set s;
     s.name = "Night drive";
     s.saved = "2026-12-15T22:41:00";
-    s.firmware = "0.0.0-next.10";
+    s.firmware = "0.0.0-next.11";
     s.controls = {{"clock.bpm", 104}, {"clock.swing", 58}, {"keys.root", 45}, {"keys.scale", 2}, {"t1.program", 4},
                   {"t2.program", 33}, {"t3.program", 89}, {"t4.channel", 10}, {"t4.program", 16}, {"t5.route", 2}};
     for (int t = 0; t < 4; ++t)
@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
   if (own == "@settings") {
     fifth::SettingsView sv;
     sv.setBounds(below);
-    sv.show(true, {"fifth 0.0.0-next.10", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
+    sv.show(true, {"fifth 0.0.0-next.11", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
     sv.draw(M5.Display);
     return 0;
   }
@@ -188,6 +188,16 @@ int main(int argc, char** argv) {
       s.values[table.indexOfNrpn(mc::brain::N_TOUCH_SHAPE_HOLD)] = 1;
       s.shape.on = true, s.shape.at[0] = 100, s.shape.at[1] = 30;
     }
+  }
+  if (std::getenv("FIFTH_MOTION")) {  // a motion going round, where it is now
+    s.values[table.indexOfNrpn(mc::brain::N_TOUCH_MOTION)] = 1;
+    s.shape.pathN = 96;
+    for (int i = 0; i < 96; ++i) {
+      const float a = i * 6.2832f / 80;
+      s.shape.path[i][0] = i < 80 ? static_cast<uint8_t>(72 + 42 * std::cos(a)) : 0xFF;
+      s.shape.path[i][1] = i < 80 ? static_cast<uint8_t>(66 + 44 * std::sin(a)) : 0xFF;
+    }
+    s.shape.on = true, s.shape.at[0] = s.shape.path[24][0], s.shape.at[1] = s.shape.path[24][1];
   }
   v.draw(s);
   // a finger: "x,y" held, or "x,y,tx,ty" dragged to (tx, ty); the face drawn again over the first

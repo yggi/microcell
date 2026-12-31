@@ -86,6 +86,11 @@ inline void takeSet(Brain& b, const char* device, const char* firmware, std::str
     const mc::Control& c = b.controlTable.at(i);
     if (inSet(c)) s.controls.emplace_back(c.id, b.host.get(i));
   }
+  if (b.shape.looping()) {
+    s.motion.tracks = b.shape.reached();
+    s.motion.channel = b.shape.reachedChannel();
+    for (uint16_t i = 0; i < b.shape.ticks(); ++i) writePoint(s.motion.path, b.shape.point(i).x, b.shape.point(i).y);
+  }
   auto& seq = b.sequencer;
   for (uint8_t t = 0; t < SET_TRACKS; ++t) {
     takeSteps(b, t, s.tracks[t].steps);
@@ -107,7 +112,7 @@ inline void takeSet(Brain& b, const char* device, const char* firmware, std::str
 // names set (length last, so the set's length stands). A control the set does not name keeps its value.
 inline void giveSet(Brain& b, const Set& s) {
   b.shape.release();  // laid over the sound that goes
-  const uint8_t channel = b.shape.channel();
+  const uint8_t channel = b.shape.channelUsed();
   auto& seq = b.sequencer;
   for (uint8_t t = 0; t < SET_TRACKS; ++t) {
     giveSteps(b, t, s.tracks[t].steps);
@@ -125,6 +130,11 @@ inline void giveSet(Brain& b, const Set& s) {
     if (i >= 0 && inSet(b.controlTable.at(static_cast<uint16_t>(i)))) b.host.set(static_cast<uint16_t>(i), c.second);
   }
   b.shape.setChannel(channel);  // every strip was just set: none of them by hand
+  if (!s.motion.path.empty()) {
+    TouchShape::Point points[TouchShape::TICKS_MAX];
+    const uint16_t n = readMotion(s.motion.path, points, TouchShape::TICKS_MAX);
+    b.shape.give(points, n, s.motion.tracks, s.motion.channel);
+  }
   b.surface.notifyExternalConfigChanged();
 }
 

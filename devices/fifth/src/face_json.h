@@ -3510,7 +3510,7 @@ inline constexpr const char FACE_JSON[] = R"face({
        "type": "knob",
        "id": "touch_x",
        "label": "Left and right",
-       "size": 5,
+       "size": 4,
        "bind": [
         {
          "kind": "nrpn",
@@ -3528,7 +3528,7 @@ inline constexpr const char FACE_JSON[] = R"face({
        "type": "knob",
        "id": "touch_y",
        "label": "Up and down",
-       "size": 5,
+       "size": 4,
        "bind": [
         {
          "kind": "nrpn",
@@ -3546,7 +3546,7 @@ inline constexpr const char FACE_JSON[] = R"face({
        "type": "knob",
        "id": "touch_reach",
        "label": "Reaches",
-       "size": 8,
+       "size": 5,
        "bind": [
         {
          "kind": "nrpn",
@@ -3561,6 +3561,41 @@ inline constexpr const char FACE_JSON[] = R"face({
        "view": "segments",
        "hold": "none",
        "magnify": "none"
+      },
+      {
+       "type": "switch",
+       "id": "touch_motion",
+       "label": "Motion",
+       "size": 2,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 93,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "touch_bars",
+       "label": "Length",
+       "size": 3,
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 94,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner"
       },
       {
        "type": "switch",
