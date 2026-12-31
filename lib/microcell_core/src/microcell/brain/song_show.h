@@ -76,6 +76,11 @@ inline void viewSong(SongPlayer& p, Sequencer& seq, SongView& v) {
   v.time = at.time();
   v.bar = static_cast<uint8_t>(at.barOfScene());
   v.next = at.next().entry;
+  v.vary = p.varying();
+  v.soon = p.isSoon();
+  v.canCut = seq.isPlaying() && at.barOfScene() && at.barOfScene() < at.scene().bars;
+  v.writing = p.writingOrder();
+  v.offered = p.orderOffered();
   for (uint8_t i = 0; i < v.scenes; ++i) {
     auto& c = v.scene[i];
     songview::name(c.name, s.scenes[i].id);
@@ -92,17 +97,18 @@ inline void viewSong(SongPlayer& p, Sequencer& seq, SongView& v) {
     v.songBars += static_cast<uint32_t>(s.order[i].times) * s.scenes[s.order[i].scene].bars;
   }
   for (uint16_t k = 1; k <= v.entries; ++k) {
-    const uint16_t i = static_cast<uint16_t>((v.entry + k) % v.entries);
+    const uint16_t i = static_cast<uint16_t>((v.aside() ? k - 1 : v.entry + k) % v.entries);
     auto& c = v.scene[v.order[i].scene % SongView::SCENES];
     if (c.entry == SongView::NONE) c.entry = i;
   }
   for (uint8_t t = 0; t < SET_TRACKS; ++t) {
     auto& c = v.clip[t];
     const uint16_t on = p.clipOn(t);
-    if (on == SongPlayer::NONE) {
-      c = SongView::Clip{};
-      continue;
-    }
+    if (on == SongPlayer::NONE) c = SongView::Clip{};
+    p.choices(t, c.which, c.of);
+    c.joins = p.isJoining(t);
+    if (on == SongPlayer::NONE) continue;
+    c.scenes = p.scenesWith(t);
     const ClipData& data = d->clips[on];
     if (data.grid) songview::columns(seq, t, c);
     else songview::columns(data, c);

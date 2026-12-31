@@ -223,15 +223,18 @@ int main(int argc, char** argv) {
       for (; g.scenes < 14; ++g.scenes) snprintf(g.scene[g.scenes].name, 16, "Scene %d", g.scenes + 1), g.scene[g.scenes].bars = 8, g.scene[g.scenes].tracks = 0x5A;
       for (int i = 0; i < 30; ++i) g.order[g.entries++] = {static_cast<uint8_t>(i % 14), static_cast<uint8_t>(1 + i % 3)};
     }
+    g.canCut = true;
     g.entry = 1, g.time = 1, g.bar = 2, g.next = 2, g.songBar = 10, g.songBars = 37;
     for (int i = g.entries - 1; i >= 0; --i) g.scene[g.order[i].scene].entry = static_cast<uint16_t>(i);
     const char* clips[8] = {"Keys 1", "Bass 1", "", "Beat 1", "", "", "", "Tune"};
     for (int t = 0; t < 8; ++t) {
       snprintf(g.clip[t].name, 16, "%s", clips[t]), g.clip[t].at = 90;
+      g.clip[t].of = t < 4 ? 2 : clips[t][0] ? 1 : 0, g.clip[t].which = clips[t][0] ? 1 : 0, g.clip[t].scenes = clips[t][0] ? 3 : 0;
       for (int c = 0; c < 32 && clips[t][0]; ++c)
         g.clip[t].columns[c] = t == 0 ? 0b10010001 << (c / 8 % 3) : t == 1 ? (c % 4 < 3 ? 1 << (3 + c / 4 * 5 % 7) : 0) : t == 3 ? (c % 4 == 0 ? 1 << (c % 8 ? 9 : 1) : 0) | (c % 2 ? 0 : 1 << 6) : 1 << (c * 7 / 3 % 12);
     }
   }
+  if (song == "aside") s.song.entry = s.song.next = 0x8000 | 3, s.song.scenes = 7, snprintf(s.song.scene[6].name, 16, "Scene 1"), s.song.scene[6].bars = 4, s.song.entry = s.song.next = 0x8000 | 6, s.song.scene[6].tracks = 5, s.song.scene[6].entry = 0xFFFF, s.song.clip[1].joins = true;
   v.draw(s);
   // a finger: "x,y" held, or "x,y,tx,ty" dragged to (tx, ty); the face drawn again over the first
   if (argc > 4) {

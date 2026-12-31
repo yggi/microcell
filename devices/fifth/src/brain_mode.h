@@ -97,10 +97,13 @@ struct State {
   std::atomic<uint8_t> aHead{0}, aTail{0};
 
   // a song or a track's pattern or patch taken from or given to the brain, in its task, one at a time
-  static constexpr uint8_t SONG_TAKE = 1, SONG_GIVE = 2, PATTERN_TAKE = 3, PATTERN_GIVE = 4, PATCH_TAKE = 5, PATCH_GIVE = 6, TOUCH_KEEP = 7, TOUCH_BACK = 8, SONG_FIT = 9;
+  static constexpr uint8_t SONG_TAKE = 1, SONG_GIVE = 2, PATTERN_TAKE = 3, PATTERN_GIVE = 4, PATCH_TAKE = 5, PATCH_GIVE = 6, TOUCH_KEEP = 7, TOUCH_BACK = 8, SONG_FIT = 9, SCENE_NAME = 10;
   std::atomic<uint8_t> setAsk{0};
   std::atomic<bool> setDone{false};
   mc::brain::SongData song;
+  uint16_t scene = 0;  // on SCENE_NAME: a scene of the song playing, and its name as typed; whether it took it
+  std::string sceneName;
+  bool sceneNamed = false;
   // the instruments it brings: on SONG_TAKE, where `whole` asks, those of its tracks that are in a slot; on SONG_FIT those
   // no program plays yet, each with a free slot for it (0: none left); on SONG_GIVE those put there
   struct Brought {
@@ -193,6 +196,30 @@ inline void selectStep(const FaceAction& a) {
   }
 }
 
+// The song made (FaceAction::SongOp). What can't be done does nothing.
+inline void editSong(FaceAction::SongOp op, int v) {
+  auto& p = st->songs;
+  if (!p.song()) return;
+  switch (op) {
+    case FaceAction::SONG_NEW: p.newScene(); break;
+    case FaceAction::SONG_ADD: p.addToOrder(); break;
+    case FaceAction::SONG_BARS: p.setBars(p.at().scene().bars + v); break;
+    case FaceAction::SONG_TIMES:
+      if (!mc::brain::Conductor::isAside(p.at().entry())) p.setTimes(p.song()->song.order[p.at().entry()].times + v);
+      break;
+    case FaceAction::SONG_SOON: p.soon(v > 0); break;
+    case FaceAction::SONG_VARY: p.vary(v > 0); break;
+    case FaceAction::SONG_CUT: p.cutHere(); break;
+    case FaceAction::SONG_CLIP: p.switchClip(static_cast<uint8_t>(v)); break;
+    case FaceAction::SONG_MOVE: p.moveEntry(static_cast<uint16_t>(v >> 8), static_cast<uint16_t>(v & 0xFF)); break;
+    case FaceAction::SONG_OUT: p.takeOut(static_cast<uint16_t>(v)); break;
+    case FaceAction::SONG_REMOVE: p.removeScene(static_cast<uint16_t>(v)); break;
+    case FaceAction::SONG_KEEP: p.keepPlayed(v > 0); break;
+    default: break;
+  }
+}
+
+
 // In the brain task: what the screen asked.
 inline void apply(const FaceAction& a) {
   auto& b = st->brain;
@@ -273,6 +300,7 @@ inline void apply(const FaceAction& a) {
       break;
     case FaceAction::Kind::SongGo: st->songs.go(a.index); break;
     case FaceAction::Kind::SongHold: st->songs.hold(a.value > 0); break;
+    case FaceAction::Kind::SongEdit: editSong(static_cast<FaceAction::SongOp>(a.index), static_cast<int>(a.value)); break;
     case FaceAction::Kind::TouchEnd: b.touch.lift(static_cast<uint8_t>(a.index)); break;
     default: break;
   }
@@ -601,6 +629,7 @@ inline void brainTask(void*) {
       switch (ask) {
         case State::SONG_TAKE: takeSong(); break;
         case State::SONG_FIT: fitSong(); break;
+        case State::SCENE_NAME: st->sceneNamed = st->songs.renameScene(st->scene, st->sceneName); break;
         case State::SONG_GIVE:
           for (const auto& one : st->brought) {
             cells::slots::shelves.note(one.slot, one.name, one.code);
@@ -686,7 +715,7 @@ inline mc::ui::Rect below() { return {0, HEAD_H + 8, W, H - HEAD_H - 8}; }
 // What a question or the keyboard is asked for, and the name it is about.
 enum class Pending : uint8_t {
   None, LoadSong, SaveFirstName, SaveFirstOverwrite, SaveOver, SaveNewName, SaveNewOverwrite,
-  PatternLoad, PatternName, PatternOverwrite, PatchName, PatchOverwrite, TouchPreset, TouchName, HardwareTest
+  PatternLoad, PatternName, PatternOverwrite, PatchName, PatchOverwrite, TouchPreset, TouchName, SceneMenu, SceneName, EntryMenu, KeepOrder, HardwareTest
 };
 static Pending pending = Pending::None;
 static std::string pendingName;
@@ -1092,6 +1121,51 @@ inline std::string touchNameFor(const FaceState& f) {
   return (wayName(x).substr(0, 5) + " " + wayName(y).substr(0, 6)).substr(0, mc::brain::TOUCH_PRESET_NAME);
 }
 
+// ---- the song made: a scene or an entry of the order held, the order as it was played
+
+static uint16_t held = 0;            // the scene, or the entry
+static std::string heldName;         // its scene's name
+
+inline void askSongMenu(bool entry_, uint16_t which, const mc::brain::SongView& v) {
+  if (which >= (entry_ ? v.entries : v.scenes)) return;
+  held = which;
+  char line[64];
+  if (entry_) {
+    const auto& e = v.order[which];
+    heldName = v.sceneOf(which).name;
+    pending = Pending::EntryMenu;
+    std::snprintf(line, sizeof(line), "Place %u of %u in the order, played %u time%s.", which + 1u, v.entries, e.times, e.times == 1 ? "" : "s");
+    if (v.entries > 1) dialog.ask(heldName, {line, "Taken out, the scene stays in the song."}, {"Take it out", "Cancel"});
+    else dialog.ask(heldName, {line, "It is the only one."}, {"OK"});
+    return;
+  }
+  heldName = v.scene[which].name;
+  pending = Pending::SceneMenu;
+  int places = 0;
+  for (int i = 0; i < v.entries; ++i) places += v.order[i].scene == which;
+  std::snprintf(line, sizeof(line), "%u bar%s, %d time%s in the order.", v.scene[which].bars, v.scene[which].bars == 1 ? "" : "s", places, places == 1 ? "" : "s");
+  if (v.scenes > 1) dialog.ask(heldName, {line, "Removed, it goes from the order too" + std::string(which == v.sceneNow() ? ", once it has been played." : ".")}, {"Rename", "Remove", "Cancel"});
+  else dialog.ask(heldName, {line}, {"Rename", "Cancel"});
+}
+inline void nameScene(const std::string& typed) {
+  if (mc::brain::songedit::nameFrom(typed).empty()) return;
+  entry.close();
+  pending = Pending::None;
+  view->choose(view->page());
+  st->scene = held;
+  st->sceneName = typed;
+  if (!onBrain(State::SCENE_NAME) || !st->sceneNamed) dialog.ask("Still " + heldName, {"Another scene has that name."}, {"OK"});
+}
+// Once Record or the song stops: whether the scenes played by hand are the order now.
+inline void offerOrder(const mc::brain::SongView& v) {
+  static bool asked = false;
+  if (!v.offered) asked = false;
+  if (!v.offered || asked || screen != Screen::Face || dialog.open() || entry.open()) return;
+  asked = true;
+  pending = Pending::KeepOrder;
+  dialog.ask("Keep the order you played?", {std::to_string(v.offered) + (v.offered == 1 ? " scene" : " scenes") + " in a row, with their repeats.", "It takes the place of the order there is."}, {"Keep it", "No"});
+}
+
 // In the brain's task (written over with what is set, or its default), then on the card.
 inline void writeTouchPreset(uint8_t ask, const std::string& name) {
   st->touchSlot = touchSlot;
@@ -1179,6 +1253,18 @@ inline void answered(int a, const Snapshot& s) {
         writeTouchPreset(State::TOUCH_BACK, "");
       }
       break;
+    case Pending::EntryMenu:
+      if (a == 0 && s.face.song.entries > 1) ask({FaceAction::Kind::SongEdit, FaceAction::SONG_OUT, static_cast<float>(held)});
+      break;
+    case Pending::SceneMenu:
+      if (a == 0) {
+        pending = Pending::SceneName;
+        entry.begin("A name for this scene (letters, numbers, spaces)", heldName);
+      } else if (a == 1 && s.face.song.scenes > 1) {
+        ask({FaceAction::Kind::SongEdit, FaceAction::SONG_REMOVE, static_cast<float>(held)});
+      }
+      break;
+    case Pending::KeepOrder: ask({FaceAction::Kind::SongEdit, FaceAction::SONG_KEEP, a == 0 ? 1.0f : 0.0f}); break;
     case Pending::HardwareTest:
       if (a == 0) {
         keepPlaying(true);
@@ -1245,6 +1331,7 @@ inline void typed(ui::TextEntry::Ask a, const Snapshot& s) {
       view->choose(view->page());
       writeTouchPreset(State::TOUCH_KEEP, entry.text());
       break;
+    case Pending::SceneName: nameScene(entry.text()); break;
     default: entry.close(); break;
   }
 }
@@ -1312,6 +1399,10 @@ inline void queue(int asked, const Snapshot& s) {
     }
     if (a.kind == FaceAction::Kind::TouchPreset) {
       askTouchPreset(static_cast<uint8_t>(a.index), s.face);
+      continue;
+    }
+    if (a.kind == FaceAction::Kind::SongMenu) {
+      askSongMenu(a.index, static_cast<uint16_t>(a.value), s.face.song);
       continue;
     }
     ask(a);
@@ -1566,6 +1657,7 @@ inline void loop() {
   static Snapshot s;
   s = st->snaps[st->front.load()];  // a copy: the brain may write the other one meanwhile
   handleTouch(s);
+  offerOrder(s.face.song);
   static uint32_t frameMs = 0;
   const uint32_t now = millis();
   if (now - frameMs >= 16) {

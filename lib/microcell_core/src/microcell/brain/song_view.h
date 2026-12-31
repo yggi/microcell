@@ -8,7 +8,7 @@ namespace mc {
 namespace brain {
 
 struct SongView {
-  static constexpr uint16_t ENTRIES = 256, NONE = 0xFFFF;
+  static constexpr uint16_t ENTRIES = 256, NONE = 0xFFFF, ASIDE = 0x8000;  // ASIDE: a scene by itself, outside the order
   static constexpr uint8_t SCENES = 64, NAME = 16, COLUMNS = 32, HEIGHTS = 12, TRACKS = 8;
   struct Entry {
     uint8_t scene = 0, times = 1;
@@ -24,8 +24,14 @@ struct SongView {
     char name[NAME] = "";
     uint16_t columns[COLUMNS] = {};
     uint8_t at = 0;
+    uint8_t scenes = 0;            // how many scenes play it
+    uint8_t which = 0, of = 0;     // of the clips the track plays anywhere, from 1; 0 off
+    bool joins = false;            // another, or off, at the next bar line
   };
   bool on = false, held = false, ended = false;
+  bool vary = true, soon = false;  // SongPlayer::vary, SongPlayer::soon
+  bool canCut = false, writing = false;
+  uint16_t offered = 0;            // entries of the order as it was played, waiting to be kept or not
   uint16_t entries = 0, entry = 0, next = NONE;  // next: the entry after this scene, NONE where the song ends
   uint8_t time = 0, bar = 0;                     // of the entry's times, and of the scene's bars
   uint8_t scenes = 0;
@@ -34,7 +40,10 @@ struct SongView {
   Scene scene[SCENES];
   Clip clip[TRACKS];
 
-  const Scene& sceneOf(uint16_t e) const { return scene[order[e % ENTRIES].scene % SCENES]; }
+  bool aside() const { return entry != NONE && (entry & ASIDE); }
+  uint8_t indexOf(uint16_t e) const { return static_cast<uint8_t>((e & ASIDE ? e & 0xFF : order[e % ENTRIES].scene) % SCENES); }
+  const Scene& sceneOf(uint16_t e) const { return scene[indexOf(e)]; }
+  uint8_t sceneNow() const { return indexOf(entry); }
 };
 
 }  // namespace brain

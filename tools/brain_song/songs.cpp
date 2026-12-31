@@ -152,6 +152,7 @@ int contract(const char* path) {
       }
       d.song = song;
       rig.songs.play(std::move(d));
+      rig.songs.soon(true);  // (what the contract's `go` means)
       heard.clear();
       rig.set("clock.play", 1);
       const int bar = song.barTicks();
@@ -240,6 +241,7 @@ bool readBack(Rig& from, SongData& d, std::string& err) {
 int scenes() {
   Rig rig;
   rig.songs.play(two());
+  rig.songs.vary(false);  // (changed for every scene that plays it)
   rig.set("clock.play", 1);
   heard.clear();
   for (int n = 0; n < 97; ++n) rig.tick();
@@ -354,6 +356,246 @@ int sets() {
   return 0;
 }
 
+// The order as text, "a b*2", a scene played by itself last in brackets.
+std::string orderOf(Rig& rig) {
+  const Song s = rig.songs.now();
+  std::string out;
+  for (const auto& e : s.order) out += (out.empty() ? "" : " ") + s.scenes[e.scene].id + (e.times > 1 ? "*" + std::to_string(e.times) : "");
+  if (Conductor::isAside(rig.songs.at().entry())) out += " (" + s.scenes[rig.songs.at().sceneNow()].id + ")";
+  return out;
+}
+// "a: bass lead" for each scene
+std::string scenesOf(Rig& rig) {
+  const Song s = rig.songs.now();
+  std::string out;
+  for (const auto& one : s.scenes) {
+    out += (out.empty() ? "" : "; ") + one.id + " " + std::to_string(one.bars) + ":";
+    for (const auto& p : one.play) out += " " + s.clips[p.clip].id;
+  }
+  return out;
+}
+void run(Rig& rig, int ticks) {
+  for (int n = 0; n < ticks; ++n) rig.tick();
+}
+int count(const char* what) {
+  int n = 0;
+  for (const auto& g : notesHeard()) n += g.find(what) != std::string::npos;
+  return n;
+}
+#define SAME(want, got) \
+  if (const std::string w = want, g = got; w != g) return fail(std::string(__func__) + " line " + std::to_string(__LINE__) + ": \"" + g + "\", not \"" + w + "\"");
+#define TRUE(what) \
+  if (!(what)) return fail(std::string(__func__) + " line " + std::to_string(__LINE__) + ": " #what);
+
+// Scenes made, changed, put in the order and taken away while the song plays, each time what is heard and what is kept.
+int made() {
+  Rig rig;
+  auto& seq = rig.brain.sequencer;
+  rig.songs.play(two());
+  rig.set("clock.play", 1);
+  heard.clear();
+  run(rig, 100);  // in b, a bar in
+  // a clip changed where another scene plays it: this scene's own from then on
+  seq.toggleStepNote(0, 4, 40);
+  run(rig, 10);
+  SAME("a 1: bass; b 1: bass-2 lead", scenesOf(rig));
+  heard.clear();
+  run(rig, 96 * 4 - 10);
+  TRUE(count(" t1 40") == 2 && count(" t1 36") == 4);
+  // the one left as it was is one scene's alone now, so it is changed itself
+  while (seq.tickCount() % 192 != 95) rig.tick();
+  seq.toggleStepNote(0, 6, 41);
+  run(rig, 100);
+  SAME("a 1: bass; b 1: bass-2 lead", scenesOf(rig));
+  // changed with no pass of the brain's task before the scene goes
+  Rig late;
+  late.songs.play(two());
+  late.set("clock.play", 1);
+  run(late, 96);
+  late.brain.sequencer.toggleStepNote(0, 4, 40);
+  late.brain.masterClock.dispatchTick();
+  heard.clear();
+  run(late, 96 * 4);
+  SAME("a 1: bass-2; b 1: bass lead", scenesOf(late));
+  TRUE(count(" t1 40") == 2);
+  // a new scene is what plays, the muted track off; it comes round, and nothing starts again as it is made
+  Rig two_;
+  two_.songs.play(two());
+  two_.set("clock.play", 1);
+  run(two_, 130);
+  two_.set("t2.mute", 1);
+  heard.clear();
+  TRUE(two_.songs.newScene());
+  SAME("a b (scene-1)", orderOf(two_));
+  SAME("a 1: bass; b 1: bass lead; scene-1 1: bass", scenesOf(two_));
+  run(two_, 96 * 5);
+  TRUE(count(" t1 36") == 5 && count(" t2") == 0);
+  SAME("a b (scene-1)", orderOf(two_));
+  if (two_.get("t1.cutoff") != 20) return fail("a new scene has its controls too");
+  TRUE(two_.songs.addToOrder());
+  SAME("a b scene-1", orderOf(two_));
+  two_.set("t2.mute", 0);
+  run(two_, 96);
+  TRUE(two_.songs.at().entry() == 0);
+  // named, longer, more often
+  TRUE(two_.songs.renameScene(2, "The Bridge!") && !two_.songs.renameScene(2, "A") && !two_.songs.renameScene(2, "7"));
+  TRUE(two_.songs.setBars(2) && two_.songs.setTimes(3));
+  SAME("a*3 b the-bridge", orderOf(two_));
+  while (two_.songs.at().entry() == 0) two_.tick();
+  TRUE(two_.songs.at().entry() == 1 && two_.songs.setTimes(0) && two_.songs.setBars(500));
+  SAME("a 2: bass; b 128: bass lead; the-bridge 1: bass", scenesOf(two_));
+  TRUE(two_.songs.setBars(1));
+  // the order moved about: the song stays on what it is on
+  TRUE(two_.songs.moveEntry(0, 2) && !two_.songs.moveEntry(0, 9));
+  SAME("b the-bridge a*3", orderOf(two_));
+  TRUE(two_.songs.at().entry() == 0);
+  // an entry taken out while it plays is played to its end
+  TRUE(two_.songs.takeOut(0));
+  SAME("the-bridge a*3 (b)", orderOf(two_));
+  run(two_, 97);
+  SAME("the-bridge a*3", orderOf(two_));
+  TRUE(two_.songs.at().entry() == 0);
+  // a scene taken away while it plays goes at its end, and with it its places
+  TRUE(two_.songs.removeScene(2) && !two_.songs.removeScene(1));
+  run(two_, 97);
+  SAME("a*3", orderOf(two_));
+  SAME("a 2: bass; b 1: bass lead", scenesOf(two_));
+  TRUE(!two_.songs.takeOut(0) && two_.songs.removeScene(0));
+  run(two_, 193);
+  SAME("b", orderOf(two_));
+  TRUE(!two_.songs.removeScene(0));
+  // read back it is the same song
+  SongData d;
+  std::string err;
+  if (!readBack(two_, d, err)) return fail(err);
+  Rig other;
+  other.songs.play(std::move(d));
+  SAME(whole(two_, "x"), whole(other, "x"));
+  std::printf("made: scenes and their order while a song plays\n");
+  return 0;
+}
+
+// A scene asked for waits for the end of the one playing; standing, all of it is there at once.
+int asked() {
+  Rig rig;
+  SongData d = two();
+  d.song.scenes[0].bars = 4;
+  rig.songs.play(std::move(d));
+  rig.set("clock.play", 1);
+  run(rig, 100);
+  rig.songs.go(1);
+  run(rig, 96 * 2);
+  TRUE(rig.songs.at().entry() == 0);
+  run(rig, 96);
+  TRUE(rig.songs.at().entry() == 1);
+  rig.songs.go(Conductor::aside(0));
+  run(rig, 96 * 9);
+  SAME("a b (a)", orderOf(rig));
+  rig.songs.soon(true);
+  rig.songs.go(1);
+  run(rig, 96);
+  SAME("a b", orderOf(rig));
+  // a track on another of its clips from the next bar line, then off, then where it was
+  rig.songs.go(0);
+  run(rig, 96);
+  heard.clear();
+  TRUE(rig.songs.switchClip(1));
+  SAME("a 4: bass lead; b 1: bass lead", scenesOf(rig));
+  TRUE(rig.songs.isJoining(1));
+  while (rig.brain.sequencer.tickCount() % 96) rig.tick();
+  TRUE(count(" t2 ") == 0);
+  run(rig, 96);
+  TRUE(count(" t2 72") == 1 && count(" t2 74") == 1);
+  TRUE(rig.songs.switchClip(1) && rig.songs.switchClip(0, -1) && !rig.songs.switchClip(5));
+  SAME("a 4:; b 1: bass lead", scenesOf(rig));
+  rig.set("clock.play", 0);
+  TRUE(rig.songs.switchClip(0) && rig.songs.clipOn(0) == 0 && rig.songs.clipOn(1) == SongPlayer::NONE);
+  TRUE(rig.songs.newScene() && rig.songs.addToOrder() && rig.songs.takeOut(2));
+  SAME("a b", orderOf(rig));
+  TRUE(!rig.songs.cutHere());
+  std::printf("asked: at the end, at the next bar, at once where it stands\n");
+  return 0;
+}
+
+// The order written as scenes are played with Record on.
+int recorded() {
+  Rig rig;
+  rig.songs.play(two());
+  rig.songs.hold(true);
+  rig.set("clock.play", 1);
+  run(rig, 10);
+  rig.brain.sequencer.toggleRecord();
+  run(rig, 96 * 2);
+  rig.songs.go(1);
+  run(rig, 96 * 3);
+  rig.songs.go(0);
+  run(rig, 96);
+  TRUE(rig.songs.orderOffered() == 0 && rig.songs.writingOrder());
+  rig.brain.sequencer.toggleRecord();
+  run(rig, 1);
+  TRUE(rig.songs.orderOffered() == 3);
+  SAME("a b", orderOf(rig));
+  rig.songs.keepPlayed(true);
+  SAME("a*3 b*3 a", orderOf(rig));
+  TRUE(rig.songs.at().entry() == 2 && rig.songs.orderOffered() == 0);
+  // steps recorded with no scene asked for leave the order as it is
+  rig.brain.sequencer.toggleRecord();
+  run(rig, 96 * 3);
+  rig.set("clock.play", 0);
+  run(rig, 1);
+  TRUE(rig.songs.orderOffered() == 0);
+  std::printf("recorded: the order as it was played\n");
+  return 0;
+}
+
+// A scene cut in two anywhere is heard as it was, from the cut on and all the times after.
+int cuts() {
+  auto song = [] {
+    SongData d = two();
+    Song& s = d.song;
+    Pattern p;
+    p.length = 7, p.rate = 2;  // against the bar
+    for (uint8_t i = 0; i < 7; i += 2) p.steps.push_back(patterndetail::step(i, {static_cast<uint8_t>(50 + i)}, 100, 50));
+    mc::seq::EuclidLane l;
+    l.used = true, l.steps = 11, l.pulses = 4, l.rotation = 3, l.flips = 0b1000010, l.notes[0] = 90, l.noteCount = 1, l.rate = 5;
+    p.lanes.push_back({2, l});
+    s.tracks.push_back("t3");
+    s.clips.push_back({"seven", "steps"});
+    d.clips.push_back({"Seven", gridOf(p), {}});
+    d.clips[1].notes.length = 96 * 5, d.clips[1].notes.notes.push_back({400.5f, 10, 76, 80});
+    s.scenes[1].bars = 6;
+    s.scenes[1].play.push_back({2, 2, s.parts++});
+    s.order = {{0, 1}, {1, 2}};
+    return d;
+  };
+  Notes whole;
+  for (int bar = 0; bar < 6; ++bar) {  // 0: not cut
+    Rig rig;
+    rig.songs.play(song());
+    heard.clear();
+    rig.set("clock.play", 1);
+    const int ticks = 96 * 13 * 3;
+    for (int n = 0; n < ticks; ++n) {
+      rig.tick();
+      if (bar && n == 96 * (7 + bar) + 37) {  // the second time it is played
+        TRUE(rig.songs.cutHere());
+        SAME("a b b-2 b b-2", orderOf(rig));
+        TRUE(rig.songs.at().entry() == 4);
+      }
+    }
+    if (!bar) whole = notesHeard();
+    else if (notesHeard() != whole) {
+      const Notes got = notesHeard();
+      size_t i = 0;
+      while (i < got.size() && i < whole.size() && got[i] == whole[i]) ++i;
+      return fail("cut before bar " + std::to_string(bar) + ": " + (i < got.size() ? got[i] : "nothing") + ", not " + (i < whole.size() ? whole[i] : "nothing"));
+    }
+    if (!everyNoteLetGo() && bar) rig.set("clock.play", 0);
+  }
+  std::printf("cuts: a scene in two sounds as the one, %zu notes\n", whole.size());
+  return 0;
+}
+
 }  // namespace
 
-int main(int, char** argv) { return contract(argv[1]) || scenes() || sets(); }
+int main(int, char** argv) { return contract(argv[1]) || scenes() || sets() || made() || asked() || recorded() || cuts(); }

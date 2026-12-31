@@ -108,7 +108,7 @@ void test_every_view_hold_and_role_is_known() {
         continue;
       }
       if (n.type == mc::ui::NodeType::Song) {
-        TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"order", "scenes", "clips", "onward", "top"}), n.id.c_str());
+        TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"order", "scenes", "clips", "onward", "bars", "times", "soon", "vary", "cut"}), n.id.c_str());
         continue;
       }
       TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"", "spinner", "upright", "slider", "segments", "cycle", "presets", "one", "bipolar", "play", "record"}), n.id.c_str());

@@ -57,11 +57,22 @@ A clip is what one track plays: steps with their length, rate and Euclid lanes (
 A scene says which clip each track plays and for how many bars, and may set controls of its own; a track it gives no clip is silent.
 A scene starts on a bar line alone, its controls set before its first notes. A clip starts again with its scene, goes on from where it was (`resume`), or runs on all the time (`free`).
 
-**The *Song* page** has the order along the top (a tap goes to an entry, at the next bar line while it plays, at once while it stands), the scenes under it (a tap goes to where the order plays it next; the next one is outlined), and what each track plays with how far it is (a tap chooses the track).
-*After this scene* keeps the scene going round until it is let go on; *From the top* goes to the first.
-The screen above says the scene, its bar and what comes next. A song without `laps` goes round and round; one with them ends, and Play starts it again.
+**The *Song* page** has the order along the top, the scenes under it, what each track plays with how far it is, and six keys.
+A tap on an entry or a scene goes there: once the scene playing has had its bars, or at the next bar line where *A scene starts at* says so; at once while the song stands. The next one is outlined.
+A scene the order doesn't have plays by itself and comes round until another is chosen.
+The screen above says the scene, its bar and what comes next. *The song* keeps the scene going round (*stays here*) or goes on with the order (*plays on*). A song without `laps` goes round and round; one with them ends, and Play starts it again.
 
-**What is edited while a song plays stays in it.** Steps and lanes belong to the clip that plays, so a clip two scenes play changes in both. A control a scene sets itself changes in that scene, any other in the whole song. Something put on a silent track becomes a clip of the scene playing.
+**Making scenes**, while the song plays or stands:
+
+- *New scene* makes one of what plays now, the muted tracks off in it, and the song is in it from then on, nothing starting again. It comes round until it is put in the order.
+- A track's clip has two halves: its name chooses the track, its notes put the next of the clips it plays anywhere in the song there, then off. It is heard from the next bar line.
+- *Bars* is the scene's length. *Cut in two* makes a scene of its own of the rest from the bar playing on; the song sounds as before, the order has both.
+- A scene held is renamed or removed; one that plays is played to its end first.
+
+**The order**: the plus puts the scene playing at its end, *Repeat* is how often the entry playing is played, an entry slides along the strip to another place, and held it is taken out.
+With Record on, the order is written as scenes are played, each to its end; once Record or the song stops, and a scene was chosen by hand meanwhile, fifth asks whether what was played is the order now.
+
+**What is edited while a song plays stays in it.** Steps and lanes belong to the clip that plays. While *Vary* is on, a clip other scenes play too is left as it is there and the scene playing gets a copy of its own; off, it changes in all of them (*Vary* says how many scenes play the active track's). A control a scene sets itself changes in that scene, any other in the whole song. Something put on a silent track becomes a clip of the scene playing.
 A track that plays a clip of notes plays steps put on it beside them, but they are gone with the scene and not saved.
 
 **Songs on the card** are folders, `/songs/<name>/`: `song.json`, `clips/<id>.json`, and `instruments/<name>.celb` for the cells instruments in slots that its tracks play. A song that brings one no program here plays has it put in a free slot as it is loaded, also where a program has its name and sounds otherwise.
@@ -70,8 +81,7 @@ The song playing is kept in `/songs/.playing/`, the files that changed every 5 s
 
 **Sets** saved before there were songs (`/sets/<name>.json`, `brain/set.h`) are listed after the songs and open as a song of one scene whose clips run on, so they sound as they did. They are never written or erased; saving one keeps it as a song.
 
-New scenes, their bars and the order are made in the files or by a host for now; making them on fifth comes next.
-The library's `brain/conductor.h` says what plays at each bar line, `song_player.h` plays it on the tracks, `song_shelf.h` keeps it on a card; `tools/brain_song/run.sh` plays the contract's songs on the brain and hears each note. Not yet run on a Tab5.
+The library's `brain/conductor.h` says what plays at each bar line, `song_player.h` plays it on the tracks and changes it while it plays (`song_edit.h`), `song_shelf.h` keeps it on a card; `tools/brain_song/run.sh` plays the contract's songs on the brain and hears each note. Not yet run on a Tab5.
 
 The card must be FAT32 (Arduino 4.0 reads no exFAT); the Songs screen says so when none mounts. A face in `/layouts/face.json` on the card replaces the built-in one at boot, if it reads and stands (the manifest keeps the built-in one).
 
