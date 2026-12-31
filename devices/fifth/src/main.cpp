@@ -16,6 +16,11 @@
 #include "brain_mode.h"
 #include "common.h"
 #include "test/hardware_test.h"
+#include <microcell/rt/place.h>
+
+// Where the cells library's hot data goes (MC_CELLS_HOT_MALLOC): cells/sound.h sets the policy
+void* fifth_hot_malloc(size_t bytes) { return mc::rt::place::hot(bytes); }
+void fifth_hot_free(void* p) { mc::rt::place::letGo(p); }
 
 using namespace fifth;
 

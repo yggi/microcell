@@ -30,7 +30,9 @@
 #include <microcell/uart_midi.h>
 #include <microcell/usb_device_midi.h>
 
+#include "audio.h"
 #include "board_tab5.h"
+#include "cells/sound.h"
 #include "common.h"
 #include "controls.h"
 #include "face_view.h"
@@ -70,10 +72,11 @@ struct State {
   mc::UsbDeviceCable usbConfig{usbMidi, CONFIG_CABLE};
   mc::brain::Brain brain;
 
-  explicit State(bool portASwapped)
+  // `cells`: the Cells route's port, fifth's own instruments (cells/parts.h)
+  State(bool portASwapped, mc::MidiOut* cells)
       : busA(mc::UartMidiConfig{&uartA, portASwapped ? board::BUS_A_RX : board::BUS_A_TX,
                                 portASwapped ? board::BUS_A_TX : board::BUS_A_RX, 512, 31250, "BusA"}),
-        brain(storage, busA, busB, busC, link, FIFTH, &busD) {}
+        brain(storage, busA, busB, busC, link, FIFTH, &busD, cells) {}
 
   Snapshot snaps[2];
   std::atomic<uint8_t> front{0};
@@ -108,6 +111,8 @@ struct State {
 static constexpr uint32_t DETAILS_MS = 5000;
 
 static State* st = nullptr;
+// What the Cells route plays on: null where its loader couldn't start (then the route plays nothing)
+static cells::Router* cellsPort = nullptr;
 
 // From the screen (core 1): queue what a touch asks; dropped if the brain is 32 behind.
 inline bool ask(const FaceAction& act) {
@@ -389,7 +394,8 @@ inline void publish() {
     const auto& tr = b.sequencer.track(t);
     auto& v = f.tracks[t];
     std::snprintf(v.label, sizeof(v.label), "%s", tr.label);
-    std::snprintf(v.patch, sizeof(v.patch), "%s", b.surface.trackPatchName(t));
+    if (tr.bus == mc::brain::routes::Cells) std::snprintf(v.patch, sizeof(v.patch), "%s", cells::nameOf(tr.program));
+    else std::snprintf(v.patch, sizeof(v.patch), "%s", b.surface.trackPatchName(t));
     v.route = tr.bus;
     v.channel = tr.midiCh;
     v.program = tr.program;
@@ -1183,8 +1189,10 @@ inline mc::ui::Face loadFace() {
 
 // After main.cpp's common start (the screen, prefs, the USB-C device).
 inline void setup() {
-  M5.Speaker.end();
-  st = new State(prefs.getBool("porta_swap", false));
+  M5.Speaker.end();  // (started again once a track plays on the Cells route: loop())
+  cellsPort = cells::begin();
+  if (!cellsPort) mc::logPrintf("fifth: the cells instruments' loader did not start");
+  st = new State(prefs.getBool("porta_swap", false), cellsPort);
   auto& b = st->brain;
 
   b.wire();
@@ -1258,8 +1266,20 @@ inline void setup() {
   mc::logPrintf("fifth %s: brain up", FIFTH_VERSION);
 }
 
+// fifth's own sound, from the first message a track sends on the Cells route; then the parts' instruments built as asked
+inline void cellsLoop() {
+  if (!cellsPort) return;
+  if (!audio::isRunning()) {
+    static bool failed = false;
+    if (failed || !cellsPort->isActive(0, 0)) return;
+    if (!audio::start()) return failed = true, mc::logPrintf("fifth: the speaker did not start; the Cells route stays silent");
+  }
+  cells::service(*cellsPort);
+}
+
 inline void loop() {
   M5.update();
+  cellsLoop();
   static Snapshot s;
   s = st->snaps[st->front.load()];  // a copy: the brain may write the other one meanwhile
   handleTouch(s);

@@ -13,27 +13,30 @@ namespace brain {
 // loop's bus or the keys play on. Nothing here sends; mc::voice::Voices does, as each port's gear spells it.
 
 // Ports, in the order they are added (and sent to): A the Unit MIDI's SAM2695 on the Grove port,
-// B the Zoom LiveTrak L6max (TRS), C external gear (TRS), D more external gear (TRS, fifth's alone).
+// B the Zoom LiveTrak L6max (TRS), C external gear (TRS), D more external gear (TRS, fifth's alone),
+// E the device's own engines (fifth's cells instruments, played on its speaker and jack).
 namespace ports {
-enum : uint8_t { A = 0, B = 1, C = 2, D = 3 };
+enum : uint8_t { A = 0, B = 1, C = 2, D = 3, E = 4 };
 }
 
 // Routes. Their numbers are kept in NVS (a track's bus) and sent in pushed Cells loops (bus 0..4).
-// COUNT is what every brain has; ExtD, last so that no number moved, only one with a port D.
+// COUNT is what every brain has; ExtD, last so that no number moved, only one with a port D; Cells after it,
+// only one with engines of its own (and a port D).
 namespace routes {
-enum : uint8_t { Sam = 0, Mixer = 1, Ext = 2, SamAndExt = 3, COUNT = 4, ExtD = 4, COUNT_WITH_D = 5 };
+enum : uint8_t { Sam = 0, Mixer = 1, Ext = 2, SamAndExt = 3, COUNT = 4, ExtD = 4, COUNT_WITH_D = 5, Cells = 5, COUNT_WITH_CELLS = 6 };
 }
 
-inline constexpr mc::voice::Route ROUTES[routes::COUNT_WITH_D] = {
+inline constexpr mc::voice::Route ROUTES[routes::COUNT_WITH_CELLS] = {
   {"SAM", "Bus A (SAM)",   1u << ports::A},
   {"L6M", "Bus B (L6max)", 1u << ports::B},
   {"EXT", "Bus C (Ext)",   1u << ports::C},
   {"A+C", "Bus A+C",       (1u << ports::A) | (1u << ports::C)},
   {"D",   "Bus D (Ext)",   1u << ports::D},
+  {"CEL", "Cells",         1u << ports::E},
 };
 
-inline const char* routeShortName(uint8_t r) { return ROUTES[r < routes::COUNT_WITH_D ? r : 0].shortName; }
-inline const char* routeName(uint8_t r) { return ROUTES[r < routes::COUNT_WITH_D ? r : 0].name; }
+inline const char* routeShortName(uint8_t r) { return ROUTES[r < routes::COUNT_WITH_CELLS ? r : 0].shortName; }
+inline const char* routeName(uint8_t r) { return ROUTES[r < routes::COUNT_WITH_CELLS ? r : 0].name; }
 
 // External gear, by its channel's own program and bank numbers and macros: on bus C or bus D.
 inline constexpr bool isExtRoute(uint8_t r) { return r == routes::Ext || r == routes::ExtD; }

@@ -21,7 +21,11 @@ static constexpr uint8_t CHANNEL = 0;  // M5's speaker channel the stage plays o
 static constexpr uint8_t CORE = 1;     // beside the face, above it
 static constexpr UBaseType_t PRIORITY = 5;
 
-inline mc::engine::Stage<4, BLOCK> stage;
+static constexpr size_t SLOTS = 8;  // the cells parts' (cells/sound.h), or the hardware test's engine in the first
+
+inline mc::engine::Stage<SLOTS, BLOCK> stage;
+// Told each block's render time on the audio task, where an engine sheds load (cells/sound.h); null: nobody
+inline void (*onBlock)(uint32_t us) = nullptr;
 
 struct Load {
   uint32_t gaps = 0;
@@ -48,6 +52,7 @@ inline void run(void*) {
     totalUs = totalUs + us;
     timed = timed + 1;
     if (us > worstUs) worstUs = us;
+    if (onBlock) onBlock(us);
     if (!first && M5.Speaker.isPlaying(CHANNEL) == 0) gaps = gaps + 1;
     first = false;
     // waits for a free slot on the channel: what paces this task

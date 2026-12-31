@@ -30,10 +30,11 @@ namespace brain {
 class Brain {
 public:
   // `decl` names the device and lists its controls (the brain's rows and any of its own). `portD`: a
-  // fourth port, for a device that has one; its table then lists the routes with D (controls.h).
+  // fourth port, for a device that has one; its table then lists the routes with D (controls.h). `portE`:
+  // the device's own engines, beside a port D; its table then lists the Cells route too.
   Brain(mc::Storage& st, mc::MidiOut& portA, mc::MidiOut& portB, mc::MidiOut& portC, mc::UsbMidiLink& usbLink,
-        const mc::DeviceDecl& decl, mc::MidiOut* portD = nullptr)
-      : storage(st), busA(portA), busB(portB), busC(portC), busD(portD), usb(usbLink), transposeEngine(st), samDevice(portA),
+        const mc::DeviceDecl& decl, mc::MidiOut* portD = nullptr, mc::MidiOut* portE = nullptr)
+      : storage(st), busA(portA), busB(portB), busC(portC), busD(portD), busE(portD ? portE : nullptr), usb(usbLink), transposeEngine(st), samDevice(portA),
         l6Device(portB, st), circuit(portC), outputs{voices, samDevice, l6Device, circuit}, launchkey(usbLink),
         sequencer(masterClock, voices, transposeEngine, st, TRACK_DEFAULTS),
         cellsBridge(masterClock, voices, transposeEngine, params), surface(outputs, sequencer, launchkey),
@@ -47,7 +48,8 @@ public:
     voices.addPort(busB);
     voices.addPort(busC);
     if (busD) voices.addPort(*busD);
-    voices.setRoutes(ROUTES, busD ? routes::COUNT_WITH_D : routes::COUNT);
+    if (busE) voices.addPort(*busE);
+    voices.setRoutes(ROUTES, busE ? routes::COUNT_WITH_CELLS : busD ? routes::COUNT_WITH_D : routes::COUNT);
     voices.setClock(millis);
     host.onChanged([](void* self) { static_cast<Brain*>(self)->surface.notifyExternalConfigChanged(); }, this);
     touch.wire(
@@ -110,6 +112,7 @@ public:
   mc::MidiOut& busB;
   mc::MidiOut& busC;
   mc::MidiOut* busD;  // none on a device with three
+  mc::MidiOut* busE;  // the device's own engines: none on a device without
   mc::UsbMidiLink& usb;
   mc::MasterClock masterClock;
   mc::MidiClockOut midiClockOut;

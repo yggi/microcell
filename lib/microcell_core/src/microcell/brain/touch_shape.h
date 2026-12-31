@@ -309,7 +309,7 @@ private:
     else gear.send(s.axis, i, s.value);
     return true;
   }
-  static uint8_t port(uint8_t route) { return route == routes::SamAndExt ? static_cast<uint8_t>(routes::Sam) : route < routes::COUNT_WITH_D ? route : 0; }
+  static uint8_t port(uint8_t route) { return route == routes::SamAndExt ? static_cast<uint8_t>(routes::Sam) : route < routes::COUNT_WITH_CELLS ? route : 0; }
   // A roll begun again repeats from the step it begins on, so only when it changes.
   void roll(uint8_t v) {
     const uint8_t r = touchRoll(v);
@@ -342,7 +342,7 @@ private:
   uint8_t strip = 0, channelSeen = 0;    // the L6max channel used last
   uint8_t rollNow = 0;
   uint8_t cursor = 0, gone = 0;
-  uint8_t room[routes::COUNT_WITH_D] = {};
+  uint8_t room[routes::COUNT_WITH_CELLS] = {};
   uint32_t lastMs = 0, gridSeen = 0;
   uint8_t stepSeen[8] = {};
 };
