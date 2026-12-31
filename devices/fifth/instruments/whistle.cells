@@ -1,0 +1,4 @@
+&lead from (&bright, &space)
+&lead gain=.71 s=tri loop=C5 range=C4..C7 lpf=400..5000 * &bright room=0..1 * &space env=&(map=adsr .05 .2 .85 .2) pitch=&(ramp loop=5.1 0 .18 0 -.18 0)
+&bright .35
+&space .35

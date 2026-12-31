@@ -1,0 +1,5 @@
+&siren from (&cutoff, &res, &echo)
+&siren gain=.44 s=square loop=C4 range=C2..C6 lpf=300..7000 * &cutoff lpq=.7..14 * &res delay=0..1 * &echo delaytime=.42 delayfeedback=.55 env=&(map=adsr .01 .3 .8 .4) pitch=&(ramp loop=2.6 0 5 0 -5 0)
+&cutoff .35
+&res .4
+&echo .5

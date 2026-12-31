@@ -1,0 +1,3 @@
+&bass from (&bright)
+&bass gain=.38 s=sine loop=C2 range=C1..C3 distort=.35 pitch=0..12 * &(map=adsr 0 .03 0 0) lpf=80..1200 * &bright env=&(map=adsr .002 1.3 .25 .12)
+&bright .35

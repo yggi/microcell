@@ -1,0 +1,5 @@
+&lead from (&cutoff, &res, &echo)
+&lead gain=.63 s=square loop=C4 range=C3..C7 lpf=300..9000 * &cutoff lpq=.7..12 * &res delay=0..1 * &echo delaytime=.28 delayfeedback=.4 env=&(map=adsr .004 .18 .65 .1) pitch=&(ramp loop=5.6 0 .1 0 -.1 0)
+&cutoff .4
+&res .2
+&echo .25

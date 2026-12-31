@@ -1,0 +1,6 @@
+&bell from (&bright, &space)
+&bell [&hum * .81, &strike * .38]
+&hum s=sine loop=523.2511 range=C3..C7 lpf=400..5500 * &bright room=0..1 * &space env=&(map=adsr .001 1.7 0 .9)
+&strike s=tri loop=1444.2 lpf=400..5500 * &bright env=&(map=adsr 0 .8 0 .5)
+&bright .5
+&space .4

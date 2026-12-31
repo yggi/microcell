@@ -37,7 +37,7 @@ void test_the_manifest_offers_cells_slots() {
   table.appendManifest(m);
   TEST_ASSERT_TRUE(m.find("\"cells\":{\"plays\":[\"instrument\",\"processor\"],\"bytecode\":2,") != std::string::npos);
   TEST_ASSERT_TRUE(m.find("\"bank\":1,\"first\":64,\"last\":127") != std::string::npos);
-  TEST_ASSERT_TRUE(m.find("\"accordion\"") != std::string::npos);
+  TEST_ASSERT_TRUE(m.find("\"tine_piano\"") != std::string::npos);
   TEST_ASSERT_TRUE(m.find("\"processors\"") == std::string::npos);
 }
 
