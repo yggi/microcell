@@ -173,12 +173,12 @@ jobs:
       - run: pio test -d devices/protocell -e native
 
   cells-bench:
-    # the cells bench (tools/cells_bench) built for a bare S3, without PSRAM, with octal and with quad; its numbers come from a board
+    # the cells bench (tools/cells_bench) built for a bare S3, without PSRAM, with octal and with quad, and for fifth's Tab5 and Tab5X; its numbers come from a board
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        env: [s3, s3-psram, s3-psram-quad]
+        env: [s3, s3-psram, s3-psram-quad, p4, p4x]
     name: cells-bench / ${{ matrix.env }}
     steps:
       - uses: actions/checkout@v4
