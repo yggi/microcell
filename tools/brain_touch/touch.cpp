@@ -1,7 +1,11 @@
 // fifth's touches as the brain takes them (mc::brain::Surface's touch calls), on the computer:
 // a step, a drum lane's step, a step's lock, the tools, the Euclid encoders in either view and the
 // lane rate, a flip, a mute. Built and run by tools/brain_touch/run.sh, with the golden test's stubs.
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
 #include <microcell/log.h>
 #include <microcell/storage.h>
 #include <microcell/usb_midi_host.h>
@@ -539,6 +543,69 @@ int main() {
     sh.lift();
     run(50);
     seq.stop();
+
+    // motion: the finger's path round and round, on the clock's bars (a tick is 20 ms here, a bar 1920)
+    put("touch.pair", 0), put("touch.motion", 1), put("touch.bars", 0);
+    seq.start();
+    toTick = 0;
+    run(20 * 96);  // the second bar's first beat: the finger for half a bar, from low to high
+    for (int i = 0; i < 48; ++i) sh.at(static_cast<uint8_t>(i * 2), 50), run(20);
+    at = tape.size();
+    sh.lift();
+    run(200);
+    check(sent(at, cut(ch, 70)) == 1 && !sh.active() && sh.looping(), "motion: where no finger was, the values are back");
+    auto heard = [&](size_t from) {  // the cutoffs said since, in order
+      std::vector<int> v;
+      for (size_t i = from; i < tape.size(); ++i) {
+        const size_t p = tape.at(i).find("B0 4A ");
+        if (p != std::string::npos) v.push_back(static_cast<int>(std::strtol(tape.at(i).c_str() + p + 6, nullptr, 16)));
+      }
+      return v;
+    };
+    run(20 * 48 - 200 - 40);
+    at = tape.size();
+    run(20 * 48 + 80);
+    auto bar = heard(at);
+    bool rises = bar.size() >= 45;
+    for (size_t i = 1; i + 1 < bar.size(); ++i) rises = rises && bar[i] > bar[i - 1];
+    check(rises && bar.front() <= 4 && bar.back() == 70, "motion: the next bar plays the path, then lets go again");
+    at = tape.size();
+    run(20 * 96);
+    check(heard(at).size() == bar.size(), "motion: and every bar after");
+    put("touch.shape_hold", 1);
+    run(20 * 96);
+    at = tape.size();
+    run(20 * 96);
+    bar = heard(at);
+    check(std::count(bar.begin(), bar.end(), 70) == 1, "motion: with Hold it stays between");
+    check(sh.active(), "motion: laid all the way round");
+    put("touch.shape_hold", 0);
+    b.surface.selectTrack(1);
+    at = tape.size();
+    run(20 * 96);
+    check(sent(at, "B1 4A") == 0, "motion: it stays on the track it was drawn on");
+    b.surface.selectTrack(0);
+    put("touch.bars", 1);
+    at = tape.size();
+    run(20 * 96 * 2);
+    check(heard(at).size() >= 90, "motion: two bars long, it is the bar twice");
+    seq.stop();
+    run(500);
+    at = tape.size();
+    run(20 * 96 * 2);
+    check(heard(at).size() >= 90, "motion: the clock stopped, it goes on at the tempo");
+    at = tape.size();
+    sh.at(5, 5);
+    run(100);
+    sh.lift();
+    run(20 * 96);
+    check(heard(at).size() <= 4, "motion: a touch anew draws a new one");
+    put("touch.motion", 0);
+    run(30);
+    at = tape.size();
+    run(20 * 96 * 2);
+    check(tape.size() == at && !sh.looping(), "motion: off, it is gone");
+    put("touch.bars", 0);
 
     // with the notes Hold keeps: their height's cutoff under the shape's, and back after it
     put("touch.mode", 0), put("touch.hold", 1), put("touch.sound", 1);

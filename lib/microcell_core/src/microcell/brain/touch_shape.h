@@ -4,6 +4,9 @@
 // performance effects reach or all. They are laid over the gear's own values (touch_gear.h), which come
 // back when the finger lifts, unless Hold keeps them until the next touch. Which tracks and which L6max
 // channel a finger works is settled when it comes down, so what is held stays where it was laid.
+// Motion loops what the finger drew over 1, 2 or 4 bars: a place a tick, on the clock's bars while it plays,
+// at its tempo while it stands. Where the finger was off the surface the values are back, or with Hold
+// stay where they were. It goes on until the next touch, which draws a new one, Motion off or a release.
 // The roll repeats the pattern's last 1/4, 1/8 or 1/16, none in the first quarter of the way.
 // A MIDI port carries 3 bytes a ms and the clock and the notes go by it too: what is owed is sent in
 // turn, each port's share at most half of that, so with eight tracks a value takes longer to reach all.
@@ -38,6 +41,8 @@ public:
       case N_TOUCH_Y: return static_cast<uint8_t>(slots[1].axis);
       case N_TOUCH_REACH: return reach;
       case N_TOUCH_SHAPE_HOLD: return hold;
+      case N_TOUCH_MOTION: return motion;
+      case N_TOUCH_BARS: return bars;
     }
     return 0;
   }
@@ -57,12 +62,25 @@ public:
       case N_TOUCH_REACH:
         if (v == reach) break;
         reach = v;
-        if (on) settle();
+        if (on || drawn) settle();
         break;
       case N_TOUCH_SHAPE_HOLD:
         hold = v != 0;
-        if (!hold && !down) on = false;
+        if (!hold && !down) on = false;  // a motion's next place lays it again
         break;
+      case N_TOUCH_MOTION:
+        if (motion == (v != 0)) break;
+        motion = v != 0;
+        wipe();
+        if (!motion && !down && !hold) on = false;
+        break;
+      case N_TOUCH_BARS: {
+        if (v > 2 || v == bars) break;
+        const uint16_t was = ticks();
+        bars = v;
+        for (uint16_t i = was; i < ticks(); ++i) path[i] = path[i % was];  // a longer one: the same again
+        break;
+      }
     }
   }
 
@@ -71,17 +89,20 @@ public:
     if (!rig.track) return;
     const bool fresh = !down;
     down = on = true;
-    if (fresh) settle();
+    if (fresh) settle(), wipe();
     if (fresh || slots[0].value != x) slots[0].value = x, slots[0].owed = 0xFF;
     if (fresh || slots[1].value != y) slots[1].value = y, slots[1].owed = 0xFF;
+    if (motion) path[place(clock)] = {x, y}, drawn = true;
   }
   void lift() {
+    if (!down) return;
     down = false;
     if (!hold) on = false;
   }
   // Everything back at once, held or not.
   void release() {
     down = on = false;
+    wipe();
     restore(0);
     restore(1);
   }
@@ -94,6 +115,7 @@ public:
       if (c != channelSeen) channelSeen = strip = c;
     }
     for (auto& r : room) r = passed > ROOM_MAX ? ROOM_MAX : r + passed * ROOM_MS > ROOM_MAX ? ROOM_MAX : static_cast<uint8_t>(r + passed * ROOM_MS);
+    turnClock(passed);
     if (!on && !slots[0].laid && !slots[1].laid) return;
     // a step's lock, and the track's own value after it, go over the finger's: said again once a step has
     // played (on the grid of 1/16, or where its swing puts it)
@@ -124,8 +146,30 @@ public:
   uint8_t letGo() const { return gone; }
 
   // The L6max channel its sends work: the one used last, on the controller or by its controls.
-  uint8_t channel() const { return strip; }
+  uint8_t channel() const { return on || drawn ? chan : strip; }
+  uint8_t channelUsed() const { return strip; }
   void setChannel(uint8_t i) { strip = i & 7; }
+
+  // The motion as a set keeps it: a place a tick, OFF where no finger was; what it reaches.
+  struct Point {
+    uint8_t x = OFF, y = OFF;
+  };
+  static constexpr uint8_t OFF = 0xFF;
+  static constexpr uint16_t BAR = 96, TICKS_MAX = 4 * BAR;
+  bool looping() const { return drawn && !down; }
+  uint16_t ticks() const { return static_cast<uint16_t>(BAR << bars); }
+  const Point& point(uint16_t i) const { return path[i % TICKS_MAX]; }
+  uint8_t reached() const { return tracks; }
+  uint8_t reachedChannel() const { return chan; }
+  // One given back, `n` places from its start (the length and the pair are controls, set before it).
+  void give(const Point* p, uint16_t n, uint8_t onTracks, uint8_t onChannel) {
+    release();
+    motion = true;
+    tracks = onTracks;
+    chan = onChannel & 7;
+    rollNow = 0xFF;
+    for (uint16_t i = 0; i < n && i < ticks(); ++i) path[i] = p[i], drawn = drawn || p[i].x != OFF;
+  }
 
   // What a screen shows: whether it is laid and by a finger, where, and where each goes back to.
   bool active() const { return on; }
@@ -138,7 +182,7 @@ public:
   bool reaches(uint8_t slot) const {
     const TouchAxis a = slots[slot & 1].axis;
     if (!TouchGear::perTrack(a)) return a != TouchAxis::Off;
-    const uint8_t m = on ? tracks : mask();
+    const uint8_t m = on || drawn ? tracks : mask();
     for (uint8_t i = 0; i < 8; ++i) if (((m >> i) & 1u) && gear.reaches(a, i)) return true;
     return false;
   }
@@ -150,6 +194,43 @@ private:
     uint8_t value = 0;
     uint8_t laid = 0, owed = 0;  // a bit each target: over its own value; to be sent
   };
+
+  void wipe() {
+    if (drawn) for (auto& p : path) p = Point{};
+    drawn = false;
+  }
+  uint16_t place(uint32_t t) const { return static_cast<uint16_t>(t % ticks()); }
+  // The ticks gone by: the clock's while it plays, else its own at the tempo. Each draws or plays a place.
+  void turnClock(uint32_t passed) {
+    const bool playing = seq.isPlaying();
+    uint32_t to = clock;
+    if (playing) {
+      to = seq.tickCount();
+      if (!wasPlaying || to < clock || to - clock > 24) clock = to ? to - 1 : to;  // begun again, or held up
+      part = 0;
+    } else {
+      part += passed * seq.bpm() * 24u;
+      if (part > 24u * 60000u) part = 60000u;  // held up
+      for (; part >= 60000u; part -= 60000u) ++to;
+    }
+    wasPlaying = playing;
+    for (; clock < to;) {
+      ++clock;
+      if (!drawn) continue;
+      Point& p = path[place(clock)];
+      if (down) p = {slots[0].value, slots[1].value};
+      else play(p);
+    }
+  }
+  void play(const Point& p) {
+    if (p.x == OFF) {
+      if (!hold) on = false;
+      return;
+    }
+    if (!on || slots[0].value != p.x) slots[0].value = p.x, slots[0].owed = 0xFF;
+    if (!on || slots[1].value != p.y) slots[1].value = p.y, slots[1].owed = 0xFF;
+    on = true;
+  }
 
   uint8_t pair() const {
     for (uint8_t i = 0; i < TOUCH_PAIR_COUNT; ++i)
@@ -175,9 +256,9 @@ private:
   }
   // The target whose own value stands for them all: the active track where it is among them.
   uint8_t first(TouchAxis a) const {
-    if (TouchGear::perChannel(a)) return on ? chan : strip;
+    if (TouchGear::perChannel(a)) return on || drawn ? chan : strip;
     if (!TouchGear::perTrack(a) || !rig.track) return 0;
-    const uint8_t t = rig.track(rig.ctx) & 7, m = on ? tracks : mask();
+    const uint8_t t = rig.track(rig.ctx) & 7, m = on || drawn ? tracks : mask();
     if (!m || ((m >> t) & 1u)) return t;
     uint8_t i = 0;
     while (!((m >> i) & 1u)) ++i;
@@ -249,7 +330,12 @@ private:
   Rig rig{};
 
   uint8_t mode = 0, reach = 0;
-  bool hold = false;
+  bool hold = false, motion = false;
+  uint8_t bars = 0;                      // 1, 2 or 4 of them
+  Point path[TICKS_MAX];
+  bool drawn = false;                    // a finger was on it
+  bool wasPlaying = false;
+  uint32_t clock = 0, part = 0;          // the tick now, and of the next while the clock stands, in 1/60000
   Slot slots[2] = {{TouchAxis::Cutoff}, {TouchAxis::Resonance}};
   bool down = false, on = false;
   uint8_t tracks = 0, chan = 0;          // what the finger works, settled as it came down

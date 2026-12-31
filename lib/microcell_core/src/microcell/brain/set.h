@@ -59,10 +59,18 @@ struct SetTrack {
   std::vector<SetLane> lanes;
 };
 
+// A touch surface's motion going round (touch_shape.h): each tick's place as four hex digits, across and
+// up, "ffff" where no finger was; the tracks it reaches, a bit each, and the L6max channel, from 0.
+struct SetMotion {
+  std::string path;
+  uint8_t tracks = 0, channel = 0;
+};
+
 struct Set {
   std::string name, saved, device, firmware;
   std::vector<std::pair<std::string, float>> controls;  // by manifest id
   SetTrack tracks[SET_TRACKS];
+  SetMotion motion;  // its path empty: none
 
   const float* control(const char* id) const {
     for (const auto& c : controls)
@@ -126,6 +134,28 @@ inline void field(std::string& out, const char* key, long v) {
   out += "\":";
   out += std::to_string(v);
 }
+
+}  // namespace setdetail
+
+inline void writePoint(std::string& out, uint8_t x, uint8_t y) {
+  char b[8];
+  std::snprintf(b, sizeof(b), "%02x%02x", x, y);
+  out += b;
+}
+// The places a path holds, at most `max`; a value past 127, or no number, is no finger.
+template <typename Point>
+uint16_t readMotion(const std::string& path, Point* out, uint16_t max) {
+  auto digit = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : 15; };
+  uint16_t n = 0;
+  for (size_t i = 0; i + 4 <= path.size() && n < max; i += 4, ++n) {
+    const int x = digit(path[i]) * 16 + digit(path[i + 1]), y = digit(path[i + 2]) * 16 + digit(path[i + 3]);
+    out[n] = Point{};
+    if (x < 128 && y < 128) out[n].x = static_cast<uint8_t>(x), out[n].y = static_cast<uint8_t>(y);
+  }
+  return n;
+}
+
+namespace setdetail {
 
 inline uint8_t u8(const mc::ui::json::Value& v, uint8_t fallback, int lo = 0, int hi = 255) {
   if (!v.isNumber()) return fallback;
@@ -220,7 +250,15 @@ inline std::string writeSet(const Set& s) {
     out += ':';
     num(out, s.controls[i].second);
   }
-  out += "},\n\"tracks\":[";
+  out += '}';
+  if (!s.motion.path.empty()) {
+    out += ",\n\"motion\":{\"path\":";
+    esc(out, s.motion.path);
+    field(out, "tracks", s.motion.tracks);
+    field(out, "channel", s.motion.channel);
+    out += '}';
+  }
+  out += ",\n\"tracks\":[";
   for (uint8_t t = 0; t < SET_TRACKS; ++t) {
     const SetTrack& tr = s.tracks[t];
     out += t ? ",\n{" : "\n{";
@@ -284,6 +322,9 @@ inline bool readSet(const std::string& text, Set& s, std::string& err) {
   s.firmware = v["firmware"].str();
   for (const auto& m : v["controls"].members)
     if (m.second.isNumber()) s.controls.emplace_back(m.first, static_cast<float>(m.second.n));
+  s.motion.path = v["motion"]["path"].str();
+  s.motion.tracks = u8(v["motion"]["tracks"], 0);
+  s.motion.channel = u8(v["motion"]["channel"], 0, 0, 7);
   const auto& tracks = v["tracks"];
   for (uint8_t t = 0; t < SET_TRACKS && t < tracks.items.size(); ++t) {
     SetTrack& tr = s.tracks[t];

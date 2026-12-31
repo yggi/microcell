@@ -580,7 +580,18 @@ int main(int argc, char** argv) {
     fg.down(t.x + t.w * 5 / 8 + 30, t.y + t.h / 2);
     fg.up();
     check(s.values[pair] == 5, "shape: another finger picks a pair meanwhile");
+    // a motion's path over the surface, its place moving on it: drawn once, then only what moves
+    s.shape.pathN = 96;
+    for (int i = 0; i < 96; ++i) s.shape.path[i][0] = static_cast<uint8_t>(i), s.shape.path[i][1] = 40;
+    s.shape.on = true, s.shape.at[0] = 10, s.shape.at[1] = 40;
     a = say(v.touchKey(3, 0, 0, false, true, s));
+    v.draw(s);
+    check(v.dirtyArea() >= pad.w * pad.h, "motion: its path is drawn when it goes round");
+    s.shape.at[0] = 12;
+    v.draw(s);
+    check(v.dirtyArea() > 0 && v.dirtyArea() < pad.w * pad.h / 3, "motion: then only where it moves");
+    s.shape = {};
+    v.draw(s);
     check(a.kind == Kind::ShapeEnd, "shape: lifted, it lets go");
     fg.down(m.x + 30, m.y + m.h / 2);
     fg.up();
