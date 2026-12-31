@@ -89,7 +89,6 @@ inline bool readBody(const std::vector<Cell>& cells, const Cell& c, double freq,
     if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": a resonator's " + k + "= is not played yet");
   for (const char* k : {"coupling", "board", "body", "pan", "gain", "delaytime", "delayfeedback"})
     if (c.paramCell(k)) return fail("&" + c.name + ": a resonator's " + k + "= moved is not played yet");
-  if (!c.paramClocks.empty()) return fail("&" + c.name + ": a resonator's " + c.paramClocks[0].first + "= by a clock is not played yet");
   BodySpec& b = *out;
   b = BodySpec{};
   b.name = c.name;

@@ -163,7 +163,7 @@ class Keys {
     if (seen.count(name)) return *out = "\xe2\x86\xba", false;  // (a cycle: '↺', two UTF-16 units apart in cells; not read)
     std::set<std::string> inner = seen;
     inner.insert(name);
-    if (!c.paramClocks.empty() || c.hasOver) return false;
+    if (c.timed || c.hasOver) return false;
     if (c.hasStep && (c.blank || c.scan)) return false;
     // its steps, flattened: a voice of no braid holds its grid, 0 to 11; a braid of plain numbers, a step each
     // (of a line, a chord a row a note, a rest none; a chance and a count read from a cell by that cell's key, decision 143)

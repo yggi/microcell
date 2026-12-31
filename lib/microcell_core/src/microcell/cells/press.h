@@ -504,50 +504,6 @@ class Press {
       spec->fm.push_back(mod);
       carrier = m;
     }
-    for (const auto& [k, clock] : c.paramClocks) {
-      // a time driven by a cell on a steady clock: a step of it times its chain, to 6 decimals (clocks.ts:
-      // delaytime=&time*4/3 is 1 / (its steps a second * 4/3)); a clock driven by a steady one in turn, as a meter
-      // on a tempo, at its rate times its own chain
-      double perStep = 0;
-      if (clock.kind == Step::Tap) {
-        // (one of the main meter's taps as a length, clocks.ts paramClocks: a note value its own length at the meter's
-        // tempo, a pulse, a beat or the bar the mean of its steps over the bar)
-        const double bar = barSeconds();
-        if (!(bar > 0)) return fail("&" + c.name + " " + k + "=" + clock.name + ": a meter on a steady tempo to read it from");
-        const Cell* m = mainMeter();
-        const double entries = static_cast<double>(m->braid.size());
-        const double pulses = m->hasSignature ? m->sigPulses : entries;
-        const double lg = std::log2(m->perBeat);
-        const double unit = m->hasSignature ? m->sigUnit : std::fabs(lg - std::round(lg)) < 1e-12 ? 4 * m->perBeat : 8;
-        const double w = Parser::noteWhole(clock.name);
-        const double beats = m->perBeat > 0 ? entries / m->perBeat : 1;
-        const double step = w > 0 ? (w * unit * bar) / pulses : clock.name == "pulse" ? bar / pulses : clock.name == "beat" ? bar / beats : bar;
-        spec->numbers.emplace_back(k, std::strtod(toFixed(step / clock.ratio, 6).c_str(), nullptr));
-        continue;
-      }
-      const Cell* d = find(clock.driver.name);
-      for (double times = 1; d && d->hasStep;) {
-        if (d->step.kind == Step::Rate) {
-          perStep = times * (d->step.whole ? d->step.perSecond * std::max<size_t>(1, d->braid.size()) : d->step.perSecond);
-          break;
-        }
-        if (d->step.kind == Step::Tap && !d->step.restart && (d->step.name == "pulse" || d->step.name == "beat")) {
-          // (a tap: its meter's steps, a beat its steps a beat, times its chain)
-          const Cell* m = nullptr;
-          for (const Cell& x : *cells_)
-            if (x.perBeat > 0 && x.hasStep) m = &x;
-          if (!m) break;
-          times *= d->step.ratio * (d->step.name == "beat" ? 1 / m->perBeat : 1);
-          d = m;
-          continue;
-        }
-        if (d->step.kind != Step::Driven || d->step.cycle || d->step.restart || d->step.whole) break;
-        times *= d->step.ratio;
-        d = find(d->step.driver.name);
-      }
-      if (!(perStep > 0)) return fail("&" + c.name + " " + k + "=&" + clock.driver.name + ": a clock that isn't a steady rate");
-      spec->numbers.emplace_back(k, std::strtod(toFixed(1 / (perStep * clock.ratio), 6).c_str(), nullptr));
-    }
     for (const auto& [k, pc] : c.paramCells) {
       if (sentParam(k)) continue;
       if (instruments::stands(k)) return fail("&" + c.name + " " + k + "= moved by cells is not played yet");
@@ -567,30 +523,6 @@ class Press {
     for (const char* k : {"body"})
       if (c.param(k)) return fail(std::string("&") + c.name + " " + k + "= is not profile 0 yet");
     return true;
-  }
-
-  // The piece's main meter: one with a tempo of its own, tapping none (decision 095).
-  const Cell* mainMeter() const {
-    const Cell* any = nullptr;
-    for (const Cell& x : *cells_) {
-      if (!(x.perBeat > 0) || !x.hasStep) continue;
-      if (!any) any = &x;
-      if (x.step.kind != Step::Tap) return &x;
-    }
-    return any;
-  }
-  // Its bar in seconds where its tempo is steady: its steps over its steps a second (a rate, through cells it is driven by).
-  double barSeconds() const {
-    const Cell* m = mainMeter();
-    if (!m) return 0;
-    double times = m->perBeat;
-    for (const Cell* d = m; d && d->hasStep;) {
-      if (d->step.kind == Step::Rate) return static_cast<double>(m->braid.size()) / (times * d->step.perSecond);
-      if (d->step.kind != Step::Driven || d->step.cycle || d->step.restart || d->step.whole) return 0;
-      times *= d->step.ratio;
-      d = find(d->step.driver.name);
-    }
-    return 0;
   }
 
   static bool sourceOf(const std::string& s, VoiceSpec::Source* out) {
