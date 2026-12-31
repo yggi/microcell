@@ -2713,7 +2713,7 @@ private:
       else d.drawLine(ax, ay, bx, by, soft), d.drawLine(ax, ay + 1, bx, by + 1, soft);
     }
     // each way's names: its steps', or the value's at the end where it is most
-    auto word = [&](const char* t, int x, int y, int room, int px, uint32_t rgb, decltype(middle_center) at) {
+    auto say = [&](const char* t, int x, int y, int room, int px, uint32_t rgb, decltype(middle_center) at) {
       if (!overlaps({x - room, y - px, 2 * room, 2 * px}, in)) return;
       d.setTextDatum(at);
       d.setTextColor(col(rgb), col(rgb));
@@ -2731,8 +2731,8 @@ private:
           else if (s.drums) std::snprintf(name, sizeof(name), "%s", mc::gm::DRUM_PAD_NAMES[(k + 8) % 16]);
           else noteName(m.notes.notes[k], name, sizeof(name));
           const bool root = a == TouchAxis::Chords || (!s.drums && m.notes.notes[k] % 12 == m.root % 12);
-          if (way) word(name, r.x + 12, nx ? b.y + 16 : b.y + b.h / 2, 90, 18, root ? ink : tones::QUIET, middle_left);
-          else word(name, b.x + b.w / 2, r.y + r.h - 18, b.w - 8, 18, root ? ink : tones::QUIET, middle_center);
+          if (way) say(name, r.x + 12, nx ? b.y + 16 : b.y + b.h / 2, 90, 18, root ? ink : tones::QUIET, middle_left);
+          else say(name, b.x + b.w / 2, r.y + r.h - 18, b.w - 8, 18, root ? ink : tones::QUIET, middle_center);
         }
         continue;
       }
@@ -2740,22 +2740,22 @@ private:
       const uint32_t rgb = mc::color::mix(wayTint[way], ink, 0.55f);
       if (a == TouchAxis::Roll) {
         for (int q = 0; q < 4; ++q) {
-          if (way) word(TOUCH_ROLLS[q], r.x + 12, padPlace(r, 1, 0, q * 32 + 16), 90, 18, rgb, middle_left);
-          else word(TOUCH_ROLLS[q], padPlace(r, 0, 0, q * 32 + 16), r.y + r.h - 18, 120, 18, rgb, middle_center);
+          if (way) say(TOUCH_ROLLS[q], r.x + 12, padPlace(r, 1, 0, q * 32 + 16), 90, 18, rgb, middle_left);
+          else say(TOUCH_ROLLS[q], padPlace(r, 0, 0, q * 32 + 16), r.y + r.h - 18, 120, 18, rgb, middle_center);
         }
         continue;
       }
       const char* name = TOUCH_AXES[static_cast<int>(a)];
       if (way) {
         d.fillTriangle(r.x + 12, r.y + 26, r.x + 28, r.y + 26, r.x + 20, r.y + 12, col(rgb));
-        word(name, r.x + 36, r.y + 20, 190, 18, rgb, middle_left);
+        say(name, r.x + 36, r.y + 20, 190, 18, rgb, middle_left);
       } else {
         const int x1 = r.x + r.w, y1 = r.y + r.h;
         d.fillTriangle(x1 - 26, y1 - 28, x1 - 26, y1 - 12, x1 - 12, y1 - 20, col(rgb));
-        word(name, x1 - 36, y1 - 20, 190, 18, rgb, middle_right);
+        say(name, x1 - 36, y1 - 20, 190, 18, rgb, middle_right);
       }
     }
-    if (m.x == TouchAxis::Off && m.y == TouchAxis::Off) word("Choose what each way sets", r.x + r.w / 2, r.y + r.h / 2, 400, 24, tones::QUIET, middle_center);
+    if (m.x == TouchAxis::Off && m.y == TouchAxis::Off) say("Choose what each way sets", r.x + r.w / 2, r.y + r.h / 2, 400, 24, tones::QUIET, middle_center);
     d.clearClipRect();
   }
 

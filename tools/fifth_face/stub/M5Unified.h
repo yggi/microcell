@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+// Arduino.h's own macro: a name the face can't use, so the simulator refuses it as the firmware's build does.
+#define word(...) makeWord(__VA_ARGS__)
 namespace lgfx { struct swap565_t { uint16_t raw; }; inline uint16_t color565(uint8_t r, uint8_t g, uint8_t b) { return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)); } }
 struct Font { int px; };
 namespace fonts { inline const Font DejaVu12{12}, DejaVu18{18}, DejaVu24{24}, DejaVu40{40}, DejaVu72{72}; }
