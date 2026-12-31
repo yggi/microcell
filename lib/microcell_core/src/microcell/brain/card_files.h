@@ -1,15 +1,18 @@
 #pragma once
 // The files a brain keeps on its card, as a host may reach them (files/files.h, docs/control-protocol.md "Files"): one
 // row a kind, its folder and what reads it. A file is taken only where the brain's own reader takes it, so what a host
-// writes, the screen can load. A new kind of file is a row here. Pure.
+// writes, the screen can load. A new kind of file is a row here and its folder in card_folders.h. Pure.
 #include <memory>
 #include <string>
 
+#include "../cells/instrument.h"
 #include "../files/files.h"
 #include "../ui/face.h"
+#include "card_folders.h"
 #include "patch.h"
 #include "pattern.h"
 #include "set.h"
+#include "song.h"
 #include "touch_presets.h"
 
 namespace mc::brain::card {
@@ -52,6 +55,26 @@ inline bool touch(const std::string& name, const std::string& text, std::string&
   auto all = std::make_unique<TouchPreset[]>(TOUCH_PRESET_COUNT);
   return only(name, "presets.json", why) && readTouchPresets(text, all.get(), why);
 }
+// "<song>/song.json", and beside it its clips and the instruments it brings
+inline bool song(const std::string& name, const std::string& text, std::string& why) {
+  const size_t slash = name.find('/');
+  const std::string in = slash == std::string::npos ? "" : name.substr(slash + 1);
+  if (in == "song.json") {
+    auto s = std::make_unique<Song>();
+    return readSong(text, *s, why) && songFits(*s, why);
+  }
+  if (in.compare(0, 6, "clips/") == 0) {
+    if (!named(in.substr(6), why)) return false;
+    std::string other;
+    return readPattern(text, *std::make_unique<Pattern>(), why) || readNotes(text, *std::make_unique<NotesClip>(), other) ||
+           (why = "neither steps (" + why + ") nor notes (" + other + ")", false);
+  }
+  if (in.compare(0, 12, "instruments/") == 0 && in.find('/', 12) == std::string::npos && in.size() > 17 && in.compare(in.size() - 5, 5, ".celb") == 0) {
+    auto one = std::make_unique<cells::Instrument>();
+    return one->check(reinterpret_cast<const uint8_t*>(text.data()), text.size()) || (why = one->why(), false);
+  }
+  return why = "a song's folder keeps song.json, clips/<name>.json and instruments/<name>.celb", false;
+}
 inline bool layout(const std::string& name, const std::string& text, std::string& why) {
   ui::Face face;
   if (!only(name, "face.json", why) || !ui::readFace(text, face, why)) return false;
@@ -61,25 +84,19 @@ inline bool layout(const std::string& name, const std::string& text, std::string
 }  // namespace detail
 
 inline constexpr Kind KINDS[] = {
+  {"/songs", "Songs", detail::song},
   {"/sets", "Sets", detail::set},
   {"/patterns", "Patterns", detail::pattern},
   {"/patches", "Patches", detail::patch},
   {"/touch", "Touch presets", detail::touch},
   {"/layouts", "Layout", detail::layout},
 };
-inline constexpr uint8_t KIND_COUNT = sizeof(KINDS) / sizeof(KINDS[0]);
-
-// Their folders alone, as files.h and the manifest take them
-inline const char* const* folders() {
-  struct All {
-    const char* at[KIND_COUNT];
-    All() {
-      for (uint8_t i = 0; i < KIND_COUNT; ++i) at[i] = KINDS[i].folder;
-    }
-  };
-  static const All all;
-  return all.at;
-}
+static_assert(sizeof(KINDS) / sizeof(KINDS[0]) == KIND_COUNT, "a row a folder of card_folders.h");
+namespace detail {
+constexpr bool same(const char* a, const char* b) { return *a == *b && (*a == 0 || same(a + 1, b + 1)); }
+constexpr bool inOrder(uint8_t i = 0) { return i == KIND_COUNT || (same(KINDS[i].folder, FOLDERS[i]) && inOrder(i + 1)); }
+}  // namespace detail
+static_assert(detail::inOrder(), "the rows in card_folders.h's order");
 
 inline bool reads(const std::string& path, const files::Bytes& data, std::string& why) {
   for (const Kind& k : KINDS) {

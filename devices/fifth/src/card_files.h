@@ -1,10 +1,10 @@
 #pragma once
-// fifth's card reached by a host, by path (lib microcell/files/files.h, docs/control-protocol.md "Files"): its sets,
+// fifth's card reached by a host, by path (lib microcell/files/files.h, docs/control-protocol.md "Files"): its songs and sets,
 // patterns, patches, touch presets and layout (lib brain/card_files.h says which folders and what reads each). A task of
 // its own does what takes the card's time, below everything that plays: the brain's task reads the messages and answers
 // them, and never waits for the card.
 // Not here: the slots of cells instruments (/cells), which have a protocol of their own (cells/slots.h) that the same
-// task serves, and what fifth keeps for itself (/sets/.playing.json: a name with a dot first is never named to a host).
+// task serves, and what fifth keeps for itself (/songs/.playing/: a name with a dot first is never named to a host).
 #include <memory>
 #include <string>
 
@@ -37,10 +37,10 @@ public:
   }
 };
 inline Keeper keeper;
-inline mc::files::Files files(disk, keeper, worker, mc::brain::card::folders(), mc::brain::card::KIND_COUNT);
+inline mc::files::Files files(disk, keeper, worker, mc::brain::card::FOLDERS, mc::brain::card::KIND_COUNT);
 
 // Before a message is answered. Core 1, taking turns with the screen's loop; the readers of a
-// set and a face take the stack.
+// song and a face take the stack.
 inline bool begin() { return worker.begin("card", 12 * 1024, 1, 1); }
 
 }  // namespace fifth::cardfiles

@@ -15,10 +15,11 @@ class Conductor {
 public:
   enum class Bar : uint8_t { GoesOn, Starts, Ends };  // the scene goes on, one starts (the same again too), the song is over
 
-  // The song's first bar line, its tick 0: the first scene starts.
-  void begin(const Song& s) {
+  // The song's first bar line, its tick 0: the first scene starts, or that of another entry.
+  void begin(const Song& s, uint16_t entry = 0) {
     song = &s;
-    entryNow = timeNow = barsNow = 0;
+    entryNow = entry < s.order.size() ? entry : 0;
+    timeNow = barsNow = 0;
     lap = 1;
     tick = 0;
     goTo = NONE;
@@ -52,6 +53,12 @@ public:
     goTo = NONE;
     start();
     return Bar::Starts;
+  }
+
+  // The song has more parts than it began with (a clip was put on a track of a scene).
+  void grew() {
+    ats.resize(song->parts, 0);
+    played.resize(song->parts, 0);
   }
 
   // What a player does, heard at the next bar line.
@@ -88,13 +95,15 @@ public:
 
   // The controls that differ from what the scene before had, right after a start: each(index in Song::controls, value).
   template <typename Each>
-  void changes(Each each) const {
-    const SongScene& to = scene();
+  void changes(Each each) const { changes(*song, from, scene(), each); }
+  // The same between any two scenes; `from` null: the song's own controls.
+  template <typename Each>
+  static void changes(const Song& s, const SongScene* from, const SongScene& to, Each each) {
     for (const auto& c : to.set)
-      if (c.second != value(from, c.first)) each(c.first, c.second);
+      if (c.second != value(s, from, c.first)) each(c.first, c.second);
     if (!from) return;
     for (const auto& c : from->set)
-      if (!sets(to, c.first) && c.second != song->controls[c.first].second) each(c.first, song->controls[c.first].second);
+      if (!sets(to, c.first) && c.second != s.controls[c.first].second) each(c.first, s.controls[c.first].second);
   }
 
 private:
@@ -117,11 +126,11 @@ private:
       if (c.first == control) return true;
     return false;
   }
-  float value(const SongScene* s, uint16_t control) const {
-    if (s)
-      for (const auto& c : s->set)
+  static float value(const Song& s, const SongScene* scene, uint16_t control) {
+    if (scene)
+      for (const auto& c : scene->set)
         if (c.first == control) return c.second;
-    return song->controls[control].second;
+    return s.controls[control].second;
   }
 };
 

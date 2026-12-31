@@ -122,6 +122,7 @@ struct Track {
   uint8_t      defaultNote     = 60;
 
   uint8_t      curStep         = 0;
+  uint32_t     origin          = 0;  // the tick its step 1 and its lanes count from (a song's scene moves it)
   bool         cutLockApplied  = false;
   bool         resLockApplied  = false;
   bool         fxLockApplied   = false;
@@ -667,6 +668,17 @@ public:
     return false;
   }
 
+  // No step and no lane starts while it rests, though the clock runs (a song waits for its first beat, or is over).
+  void rest(bool on) { resting = on; }
+  // A note of a track that no step holds (a song's clip of free notes), heard as its steps' are: moved by the
+  // transposer, silent where the track is, let go in time or with the track's others.
+  void playFree(uint8_t tIdx, uint8_t note, uint8_t vel, uint32_t nowTick, uint16_t gateTicks) {
+    Lock lk(seqMutex);
+    const Track& tr = tracks[tIdx & 0x07];
+    if (isTrackEffectivelyMuted(tIdx)) return;
+    playNote(tr, transpose.transform(note, tr.transposeFollow, tr.scaleLock), vel, nowTick, gateTicks);
+  }
+
   // --- Performance FX: beat-repeat roll & kill (gap) ---
   // Roll: the tracks in `trackMask` loop `steps` steps starting at the next step that fires.
   void setRoll(uint8_t steps, uint8_t trackMask) {
@@ -758,6 +770,7 @@ private:
   uint8_t  rollBase[NUM_TRACKS]   = {};
   volatile uint8_t killMask = 0; // Performance 'Kill': momentarily silenced tracks
   volatile bool recording = false;
+  volatile bool resting = false;
   volatile bool playheadDirty = false;
   mc::seq::EuclidGlobals euGlobals;
   struct EuclidRatchet {
@@ -913,7 +926,8 @@ private:
   // Every used lane advances one step of its own cycle at its own rate (polymetric, mutating at its
   // cycle end), also while the track is muted, so lanes stay in phase. Gate > 100 %: drums ratchet,
   // melodic notes hold over several steps.
-  void fireEuclidLanes(uint8_t tIdx, uint32_t nowTick, bool muted) {
+  // `at`: the ticks since the track's origin.
+  void fireEuclidLanes(uint8_t tIdx, uint32_t nowTick, uint32_t at, bool muted) {
     Track& tr = tracks[tIdx];
     uint8_t count = euclidLaneCount(tr);
     bool drums = (tr.midiCh == 10);
@@ -921,7 +935,7 @@ private:
       mc::seq::EuclidLane& l = tr.euclid.lanes[li];
       if (!l.used) continue;
       uint8_t stepTicks = l.rateTicks();
-      if (nowTick % stepTicks) continue;
+      if (at % stepTicks) continue;
       uint8_t pos = l.advance(prngState);
       if (muted || !l.isActive() || !l.hitAt(pos)) continue;
       uint8_t prob = mc::seq::hitProbability(l, euGlobals);
@@ -989,6 +1003,8 @@ public:
       else r.active = false;
     }
 
+    if (resting) return;
+
     // 3. Advance tracks
     for (uint8_t tIdx = 0; tIdx < NUM_TRACKS; ++tIdx) {
       Track& tr = tracks[tIdx];
@@ -996,14 +1012,15 @@ public:
       uint8_t effSwing = max<uint8_t>(tr.swing, curGlobalSwing);
       uint8_t swingDelay = static_cast<uint8_t>(((effSwing - 50U) * stepTicks) / 50U);
       uint32_t pairTicks = static_cast<uint32_t>(stepTicks) * 2U;
-      uint32_t posInPair = tick % pairTicks;
+      const uint32_t at = tick - tr.origin;
+      uint32_t posInPair = at % pairTicks;
 
       bool fireEven = (posInPair == 0);
       bool fireOdd  = (posInPair == static_cast<uint32_t>(stepTicks + swingDelay));
-      fireEuclidLanes(tIdx, tick, isTrackEffectivelyMuted(tIdx)); // lanes keep their own rates
+      fireEuclidLanes(tIdx, tick, at, isTrackEffectivelyMuted(tIdx)); // lanes keep their own rates
       if (!fireEven && !fireOdd) continue;
 
-      uint32_t stepNum = (tick / pairTicks) * 2U + (fireOdd ? 1U : 0U);
+      uint32_t stepNum = (at / pairTicks) * 2U + (fireOdd ? 1U : 0U);
       uint8_t len = constrain(tr.length, 1, 32);
       uint8_t sIdx = static_cast<uint8_t>(stepNum % len);
       if (rollSteps && ((rollMask >> tIdx) & 1U)) {

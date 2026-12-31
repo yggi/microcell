@@ -630,5 +630,43 @@ int main(int argc, char** argv) {
     const auto b = where(f, "touch", "touch_bars");
     for (int i = 1; i < 4; ++i) fg.down(b.x + 20, b.y + 30), fg.up(), check(get(0x5E) == i % 3, "loop: a tap is the next length");
   }
+  {
+    // the song: a tap on an entry or a scene goes there, the key at the end of each turns its page
+    fifth::FaceState s;
+    fifth::FaceView v(table, f);
+    v.setBounds(mc::ui::Rect{0, 64, 1280, 656});
+    v.choose("song");
+    Finger fg{v, s};
+    v.draw(s);
+    check(v.targetAt(300, 680, s).empty(), "song: none, nothing to touch but the tracks");
+    auto& g = s.song;
+    g.on = true, g.entries = 24, g.scenes = 12, g.entry = 11;
+    for (int i = 0; i < 24; ++i) g.order[i] = {static_cast<uint8_t>(i % 12), 1};
+    for (int i = 0; i < 12; ++i) g.scene[i].bars = 4, g.scene[i].entry = static_cast<uint16_t>(12 + i);
+    g.scene[11].entry = mc::brain::SongView::NONE;
+    v.draw(s);
+    fg.at("song_order 2"), fg.up();
+    check(fg.count(Kind::SongGo, 12) == 1, "song: an entry of the page the song is on");
+    fg.at("song_order 100"), fg.up();
+    v.draw(s);
+    fg.at("song_order 1"), fg.up();
+    check(fg.count(Kind::SongGo, 21) == 1, "song: More, and one of the next page");
+    fg.at("song_scenes 0"), fg.up();
+    check(fg.count(Kind::SongGo, 20) == 1, "song: a scene is where the order plays it next");
+    fg.at("song_scenes 3"), fg.up();
+    check(fg.count(Kind::SongGo) == 3, "song: a scene the order never plays asks nothing");
+    g.entry = 12;
+    v.draw(s);
+    fg.at("song_order 0"), fg.up();
+    check(fg.count(Kind::SongGo, 10) == 1, "song: as it goes on, the pages are the song's again");
+    fg.at("song_onward 0"), fg.up();
+    g.held = true;
+    fg.at("song_onward 0"), fg.up();
+    check(fg.count(Kind::SongHold) == 2 && fg.asked[fg.asked.size() - 2].value == 1 && fg.asked.back().value == 0, "song: the scene held, and let go on");
+    fg.at("song_top 0"), fg.up();
+    check(fg.count(Kind::SongGo, 0) == 1, "song: from the top");
+    fg.at("song_clips 4"), fg.up();
+    check(fg.count(Kind::SelectTrack, 4) == 1, "song: a track's clip chooses the track");
+  }
   return failures ? 1 : 0;
 }

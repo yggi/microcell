@@ -1,30 +1,33 @@
 #pragma once
-// The Sets screen, in place of the face while it is open. On the left the set playing (kept by itself
-// on the card as it changes, never lost to a restart) and the sets saved on the card; a tap chooses one
-// and its details show on the right: when it was saved, its tempo and key, each track's sound and how
-// many steps and lanes it plays. Load plays the chosen set, Save over it keeps the set playing under
-// the chosen one's name, Save as new under a new name typed on the screen. What cannot be undone asks
-// first (brain_mode.h asks). Drawn whole when it opens or changes; the face is drawn again when it closes.
+// The Songs screen, in place of the face while it is open. On the left the song playing (kept by itself on the card as
+// it changes, never lost to a restart), the songs saved on the card, and after them the sets saved before there were
+// songs; a tap chooses one and its details show on the right: when it was saved, its tempo and key, how long it is, each
+// track's sound and how many clips it plays. Load plays the chosen one (a set as a song of one scene), Save over it
+// keeps the song playing under the chosen one's name, Save as new under a new name typed on the screen. What cannot be
+// undone asks first (brain_mode.h asks). Drawn whole when it opens or changes; the face is drawn again when it closes.
 #include <M5Unified.h>
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
 
-#include <microcell/brain/set.h>
+#include <microcell/brain/song.h>
 #include <microcell/gear/gm.h>
 #include <microcell/ui/face.h>
 
 #include "screen.h"
 #include "screens.h"
+#include "songs_list.h"
 
 namespace fifth {
 
-// What a set holds, a line each, for the details beside the list.
-inline std::vector<std::string> describeSet(const mc::brain::Set& s) {
+// What a song holds, a line each, for the details beside the list.
+inline std::vector<std::string> describeSong(const mc::brain::Song& s) {
   std::vector<std::string> out;
   auto ctl = [&](const char* id, float none) {
-    const float* v = s.control(id);
-    return v ? *v : none;
+    for (const auto& c : s.controls)
+      if (c.first == id) return c.second;
+    return none;
   };
   char line[96];
   if (!s.saved.empty()) {
@@ -39,6 +42,12 @@ inline std::vector<std::string> describeSet(const mc::brain::Set& s) {
   std::snprintf(line, sizeof(line), "%d bpm   swing %d%%   %s %s", static_cast<int>(ctl("clock.bpm", 120)),
                 static_cast<int>(ctl("clock.swing", 50)), NOTES[((root % 12) + 12) % 12], SCALES[scale >= 0 && scale < 6 ? scale : 1]);
   out.push_back(line);
+  uint32_t bars = 0;
+  for (const auto& e : s.order) bars += static_cast<uint32_t>(e.times) * s.scenes[e.scene].bars;
+  const unsigned scenes = static_cast<unsigned>(s.scenes.size());
+  if (s.laps) std::snprintf(line, sizeof(line), "%u scene%s   %u bars, %u time%s", scenes, scenes == 1 ? "" : "s", static_cast<unsigned>(bars), s.laps, s.laps == 1 ? "" : "s");
+  else std::snprintf(line, sizeof(line), "%u scene%s   %u bars, round and round", scenes, scenes == 1 ? "" : "s", static_cast<unsigned>(bars));
+  out.push_back(line);
   static constexpr const char* ROUTES[7] = {"SAM", "L6M", "EXT", "A+C", "D", "CEL", "CHP"};
   for (int t = 0; t < 8; ++t) {
     char id[24];
@@ -51,56 +60,56 @@ inline std::vector<std::string> describeSet(const mc::brain::Set& s) {
     if ((route == 0 || route == 3) && ch == 10) std::snprintf(sound, sizeof(sound), "%s", mc::gm::drumKitName(static_cast<uint8_t>(prog)));
     else if (route == 0 || route == 3) std::snprintf(sound, sizeof(sound), "%03d %s", prog, mc::gm::PATCH_NAMES[prog]);
     else std::snprintf(sound, sizeof(sound), "ch %d prog %d", ch, prog);
-    int steps = 0;
-    for (const auto& st : s.tracks[t].steps) steps += st.active;
-    const int lanes = static_cast<int>(s.tracks[t].lanes.size());
-    char what[32] = "";
-    if (steps && lanes) std::snprintf(what, sizeof(what), "%d steps, %d lanes", steps, lanes);
-    else if (steps) std::snprintf(what, sizeof(what), "%d steps", steps);
-    else if (lanes) std::snprintf(what, sizeof(what), "%d lanes", lanes);
-    else std::snprintf(what, sizeof(what), "-");
+    for (const auto& in : s.instruments)
+      if (mc::brain::trackOfName(in.first) == t && route == 5) std::snprintf(sound, sizeof(sound), "%s", in.second.c_str());
+    std::vector<uint16_t> clips;
+    for (const auto& scene : s.scenes)
+      for (const auto& p : scene.play)
+        if (mc::brain::trackOfName(s.tracks[p.track]) == t && std::find(clips.begin(), clips.end(), p.clip) == clips.end()) clips.push_back(p.clip);
+    char what[32] = "-";
+    if (!clips.empty()) std::snprintf(what, sizeof(what), "%u clip%s", static_cast<unsigned>(clips.size()), clips.size() == 1 ? "" : "s");
     std::snprintf(line, sizeof(line), "T%d %s %s|%s", t + 1, ROUTES[route], sound, what);
     out.push_back(line);
   }
   return out;
 }
 
-class SetsView {
+class SongsView {
 public:
   enum class Ask : uint8_t { None, Choose, Load, SaveOver, SaveNew, Back };
 
   void setBounds(mc::ui::Rect r) { bounds = r; }
 
-  // What it shows: the sets on the card, the one playing (its name, whether changed since saved or
+  // What it shows: what is on the card, the song playing (what it came from, whether changed since saved or
   // loaded), whether the card is there, the last word.
-  void show(std::vector<std::string> names, const std::string& playing, bool changed, bool cardReady, const std::string& note) {
-    sets = std::move(names);
+  void show(std::vector<songs::Kept> kept, const songs::Kept& playing, bool changed, bool cardReady, const std::string& note) {
+    all = std::move(kept);
     current = playing;
     modified = changed;
     ready = cardReady;
     message = note;
-    if (chosen >= static_cast<int>(sets.size())) chosen = -1;
-    if (page * PER_PAGE >= sets.size() + 1) page = 0;
+    if (chosen >= static_cast<int>(all.size())) chosen = -1;
+    if (page * PER_PAGE >= all.size() + 1) page = 0;
     dirty = true;
   }
   void say(const std::string& note) {
     message = note;
     dirty = true;
   }
-  // the chosen one's details (describeSet), or why there are none
+  // the chosen one's details (describeSong), or why there are none
   void details(std::vector<std::string> lines) {
     info = std::move(lines);
     dirty = true;
   }
   void redraw() { dirty = true; }
 
-  // -1: the set playing; else the saved set's index
+  // -1: the song playing; else the saved one's index
   int choice() const { return chosen; }
-  std::string chosenName() const { return chosen >= 0 && chosen < static_cast<int>(sets.size()) ? sets[chosen] : std::string(); }
-  void choose(const std::string& name) {
+  songs::Kept chosenOne() const { return chosen >= 0 && chosen < static_cast<int>(all.size()) ? all[chosen] : songs::Kept{}; }
+  void choose(const songs::Kept& one) {
     chosen = -1;
-    for (size_t i = 0; i < sets.size(); ++i)
-      if (sets[i] == name) chosen = static_cast<int>(i);
+    for (size_t i = 0; i < all.size(); ++i)
+      if (all[i] == one) chosen = static_cast<int>(i);
     dirty = true;
   }
 
@@ -112,14 +121,14 @@ public:
     d.setFont(&fonts::DejaVu40);
     d.setTextDatum(middle_left);
     d.setTextColor(pal::TEXT, pal::BG);
-    d.drawString("Sets", bounds.x + 24, bounds.y + 38);
+    d.drawString("Songs", bounds.x + 24, bounds.y + 38);
     d.setFont(&fonts::DejaVu18);
     d.setTextColor(ready ? pal::MUTED : pal::AMBER, pal::BG);
-    d.drawString(message.c_str(), bounds.x + 160, bounds.y + 40);
-    // the list: the set playing first, then the card's
+    d.drawString(message.c_str(), bounds.x + 180, bounds.y + 40);
+    // the list: the song playing first, then the card's
     for (size_t row = 0; row < PER_PAGE; ++row) {
-      const int i = static_cast<int>(page * PER_PAGE + row) - 1;  // -1: the set playing
-      if (i >= static_cast<int>(sets.size())) break;
+      const int i = static_cast<int>(page * PER_PAGE + row) - 1;  // -1: the song playing
+      if (i >= static_cast<int>(all.size())) break;
       const auto r = cell(row);
       const bool on = i == chosen;
       const uint16_t fill = on ? pal::CYAN : pal::SURFACE, ink = on ? pal::BG : pal::TEXT;
@@ -132,27 +141,27 @@ public:
         d.drawString("Playing now", r.x + 18, r.y + 18);
         d.setFont(&fonts::DejaVu24);
         d.setTextColor(ink, fill);
-        std::string line = current.empty() ? std::string("a new set") : current;
-        if (modified) line += current.empty() ? "" : ", changed";
+        std::string line = current.name.empty() ? std::string("a new song") : current.name;
+        if (modified) line += current.name.empty() ? "" : ", changed";
         d.drawString(line.c_str(), r.x + 18, r.y + r.h - 22);
       } else {
         d.setFont(&fonts::DejaVu24);
         d.setTextColor(ink, fill);
-        d.drawString(sets[i].c_str(), r.x + 18, r.y + r.h / 2);
-        if (sets[i] == current) {
+        d.drawString(all[i].name.c_str(), r.x + 18, r.y + r.h / 2);
+        if (all[i] == current || all[i].set) {
           d.setFont(&fonts::DejaVu18);
           d.setTextDatum(middle_right);
-          d.setTextColor(on ? pal::BG : pal::CYAN, fill);
-          d.drawString("playing", r.x + r.w - 16, r.y + r.h / 2);
+          d.setTextColor(on ? pal::BG : all[i] == current ? pal::CYAN : pal::MUTED, fill);
+          d.drawString(all[i] == current ? "playing" : "set", r.x + r.w - 16, r.y + r.h / 2);
         }
       }
     }
-    if (sets.size() + 1 > PER_PAGE) ui::key(d, pageKey(), "More");
-    if (ready && sets.empty()) {
+    if (all.size() + 1 > PER_PAGE) ui::key(d, pageKey(), "More");
+    if (ready && all.empty()) {
       d.setFont(&fonts::DejaVu18);
       d.setTextDatum(top_left);
       d.setTextColor(pal::MUTED, pal::BG);
-      d.drawString("No sets on the card yet.", cell(1).x + 8, cell(1).y + 10);
+      d.drawString("No songs on the card yet.", cell(1).x + 8, cell(1).y + 10);
     }
     // the details of the chosen one
     const mc::ui::Rect p = detailsArea();
@@ -160,7 +169,7 @@ public:
     d.setFont(&fonts::DejaVu24);
     d.setTextDatum(top_left);
     d.setTextColor(pal::TEXT, pal::SURFACE);
-    const std::string title = chosen < 0 ? (current.empty() ? std::string("Playing now") : "Playing now: " + current) : sets[chosen];
+    const std::string title = chosen < 0 ? (current.name.empty() ? std::string("Playing now") : "Playing now: " + current.name) : all[chosen].name;
     d.drawString(title.c_str(), p.x + 20, p.y + 16);
     d.setFont(&fonts::DejaVu18);
     int y = p.y + 56;
@@ -179,7 +188,7 @@ public:
     // what can be done with it
     const bool saved = chosen >= 0;
     ui::key(d, button(0), "Load", ready && saved ? ui::Look::Main : ui::Look::Off);
-    ui::key(d, button(1), "Save over it", ready && saved ? ui::Look::Plain : ui::Look::Off);
+    ui::key(d, button(1), "Save over it", ready && saved && !all[chosen].set ? ui::Look::Plain : ui::Look::Off);
     ui::key(d, button(2), "Save as new", ready ? ui::Look::Plain : ui::Look::Off);
     ui::key(d, button(3), "Back");
     return true;
@@ -187,7 +196,7 @@ public:
 
   const mc::ui::Rect& area() const { return bounds; }
 
-  // A tap: what it asks (Choose: a set was chosen, its details are wanted).
+  // A tap: what it asks (Choose: one was chosen, its details are wanted).
   Ask tap(int x, int y) {
     for (uint8_t b = 0; b < BUTTONS; ++b)
       if (ui::hit(button(b), x, y)) {
@@ -195,19 +204,20 @@ public:
         if (!ready) return Ask::None;
         if (b == 2) return Ask::SaveNew;
         if (chosen < 0) return Ask::None;
-        return b == 0 ? Ask::Load : Ask::SaveOver;
+        if (b == 0) return Ask::Load;
+        return all[chosen].set ? Ask::None : Ask::SaveOver;  // (a set is left as it is)
       }
     for (size_t row = 0; row < PER_PAGE; ++row) {
       const int i = static_cast<int>(page * PER_PAGE + row) - 1;
-      if (i >= static_cast<int>(sets.size())) break;
+      if (i >= static_cast<int>(all.size())) break;
       if (ui::hit(cell(row), x, y)) {
         chosen = i;
         dirty = true;
         return Ask::Choose;
       }
     }
-    if (sets.size() + 1 > PER_PAGE && ui::hit(pageKey(), x, y)) {
-      page = (page + 1) * PER_PAGE < sets.size() + 1 ? page + 1 : 0;
+    if (all.size() + 1 > PER_PAGE && ui::hit(pageKey(), x, y)) {
+      page = (page + 1) * PER_PAGE < all.size() + 1 ? page + 1 : 0;
       dirty = true;
     }
     return Ask::None;
@@ -218,8 +228,10 @@ private:
   static constexpr size_t PER_PAGE = 6;
 
   mc::ui::Rect bounds{0, 0, W, H};
-  std::vector<std::string> sets, info;
-  std::string current, message;
+  std::vector<songs::Kept> all;
+  std::vector<std::string> info;
+  songs::Kept current;
+  std::string message;
   bool ready = false, modified = false, dirty = true;
   int chosen = -1;
   size_t page = 0;

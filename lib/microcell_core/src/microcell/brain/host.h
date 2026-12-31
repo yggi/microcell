@@ -45,6 +45,9 @@ public:
   // A device with a touch surface: its settings, the block 0x050 (touch.h).
   void attachTouch(Touch* t, TouchShape* s) { touch = t, shape = s; }
 
+  // While true, a set is the moment's (a scene's): the device's own memory of its tracks and keys is not written.
+  void passing(bool on) { inPassing = on; }
+
   float get(uint16_t index) override {
     if (index >= table.size()) return 0;
     const uint16_t n = table.at(index).nrpn;
@@ -152,11 +155,11 @@ public:
         case N_SWING: seq.setGlobalSwing(v); break;
         case N_RECORD: if (on != seq.isRecording()) seq.toggleRecord(); break;
         case N_PANIC: if (on) { if (touch) touch->release(); cells.loopPlayer().flushActiveNotes(); seq.panic(); } break;
-        case N_ROOT: keys.rootNote = v; keys.save(); break;
-        case N_SCALE: keys.scale = static_cast<mc::ScaleType>(v); keys.save(); break;
-        case N_SCALE_LOCK: keys.scaleLocked = on; keys.save(); break;
-        case N_QUANTIZE: keys.quantize = static_cast<mc::QuantizeMode>(v); keys.save(); break;
-        case N_BASS_SPLIT: keys.bassFollowSplit = on; keys.save(); break;
+        case N_ROOT: keys.rootNote = v; keepKeys(); break;
+        case N_SCALE: keys.scale = static_cast<mc::ScaleType>(v); keepKeys(); break;
+        case N_SCALE_LOCK: keys.scaleLocked = on; keepKeys(); break;
+        case N_QUANTIZE: keys.quantize = static_cast<mc::QuantizeMode>(v); keepKeys(); break;
+        case N_BASS_SPLIT: keys.bassFollowSplit = on; keepKeys(); break;
         case N_SAM_VOLUME: sam.setMasterVolume(v); break;
         case N_SAM_REV_TYPE: sam.setReverbType(v); break;
         case N_SAM_REV_LEVEL: sam.setReverbLevel(v); break;
@@ -197,6 +200,13 @@ public:
   uint8_t link(uint8_t t, uint8_t k) const { return t < Sequencer::NUM_TRACKS && k < TRACK_CHAIN ? chain[t][k] : 0; }
 
 private:
+  bool inPassing = false;
+  void keepTracks() {
+    if (!inPassing) seq.saveTrackConfigs();
+  }
+  void keepKeys() {
+    if (!inPassing) keys.save();
+  }
   uint8_t chain[Sequencer::NUM_TRACKS][TRACK_CHAIN] = {};
   static bool isLink(uint16_t n) {
     if (n < TRACK_KNOB_NRPN_BASE || n >= TRACK_KNOB_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_KNOB_NRPN_STRIDE) return false;
@@ -225,13 +235,13 @@ private:
     auto& voices = out.voices;
     switch (p) {
       case TP_ROUTE:
-        if (v != t.bus) { seq.withLock([&]() { seq.flushTrackNotes(i); t.bus = v; }); seq.saveTrackConfigs(); }
+        if (v != t.bus) { seq.withLock([&]() { seq.flushTrackNotes(i); t.bus = v; }); keepTracks(); }
         break;
       case TP_CHANNEL:
-        if (v != t.midiCh) { seq.withLock([&]() { seq.flushTrackNotes(i); t.midiCh = v; }); seq.saveTrackConfigs(); }
+        if (v != t.midiCh) { seq.withLock([&]() { seq.flushTrackNotes(i); t.midiCh = v; }); keepTracks(); }
         break;
-      case TP_PROGRAM: t.program = v; voices.program(t.bus, t.midiCh, t.bank, t.program); seq.saveTrackConfigs(); break;
-      case TP_BANK: t.bank = v; voices.program(t.bus, t.midiCh, t.bank, t.program); seq.saveTrackConfigs(); break;
+      case TP_PROGRAM: t.program = v; voices.program(t.bus, t.midiCh, t.bank, t.program); keepTracks(); break;
+      case TP_BANK: t.bank = v; voices.program(t.bus, t.midiCh, t.bank, t.program); keepTracks(); break;
       case TP_VOLUME: t.volume = v; if (!seq.isTrackEffectivelyMuted(i)) voices.cc(t.bus, t.midiCh, 7, t.volume); break;
       case TP_PAN: t.pan = v; voices.cc(t.bus, t.midiCh, 10, t.pan); break;
       case TP_REVERB: t.reverb = v; voices.cc(t.bus, t.midiCh, 91, t.reverb); break;
@@ -243,8 +253,8 @@ private:
       case TP_RELEASE: t.release = v; voices.tone(t.bus, t.midiCh, mc::voice::Tone::Release, v); break;
       case TP_MUTE: t.muted = v != 0; seq.syncTrackMutes(); break;
       case TP_SOLO: t.solo = v != 0; seq.syncTrackMutes(); break;
-      case TP_TRANSPOSE_FOLLOW: t.transposeFollow = v != 0; seq.saveTrackConfigs(); break;
-      case TP_SCALE_LOCK: t.scaleLock = v != 0; seq.saveTrackConfigs(); break;
+      case TP_TRANSPOSE_FOLLOW: t.transposeFollow = v != 0; keepTracks(); break;
+      case TP_SCALE_LOCK: t.scaleLock = v != 0; keepTracks(); break;
       case TP_LENGTH: t.length = v; break;
       case TP_RATE: t.clockDivIdx = v; break;
       case TP_SWING: t.swing = v; break;

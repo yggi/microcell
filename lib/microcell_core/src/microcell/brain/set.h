@@ -227,6 +227,82 @@ inline void readSteps(const mc::ui::json::Value& items, std::vector<SetStep>& st
   }
 }
 
+// A track's Euclid lanes in use, their settings alone.
+inline void writeLanes(std::string& out, const std::vector<SetLane>& lanes) {
+  for (size_t k = 0; k < lanes.size(); ++k) {
+    const auto& l = lanes[k].lane;
+    if (k) out += ',';
+    out += "{\"i\":";
+    out += std::to_string(lanes[k].index);
+    if (l.muted) out += ",\"muted\":true";
+    field(out, "steps", l.steps);
+    field(out, "pulses", l.pulses);
+    field(out, "rotation", l.rotation);
+    field(out, "vel", l.vel);
+    field(out, "gate", l.gate);
+    field(out, "prob", l.prob);
+    field(out, "rate", l.rate);
+    field(out, "mutate", l.mutate);
+    field(out, "arp", static_cast<long>(l.arp));
+    if (l.noteCount) {
+      out += ",\"notes\":[";
+      for (uint8_t n = 0; n < l.noteCount && n < mc::seq::EuclidLane::MAX_NOTES; ++n) {
+        if (n) out += ',';
+        out += std::to_string(l.notes[n]);
+      }
+      out += ']';
+    }
+    if (l.flips) field(out, "flips", static_cast<long>(l.flips));
+    out += '}';
+  }
+}
+
+inline void readLanes(const mc::ui::json::Value& items, std::vector<SetLane>& lanes) {
+  for (const auto& j : items.items) {
+    if (!j["i"].isNumber() || j["i"].n < 0 || j["i"].n >= SET_LANES) continue;
+    SetLane sl;
+    sl.index = static_cast<uint8_t>(j["i"].n);
+    auto& l = sl.lane;
+    l.used = true;
+    l.muted = j["muted"].flag();
+    l.steps = u8(j["steps"], l.steps, 1, 32);
+    l.pulses = u8(j["pulses"], l.pulses, 0, l.steps);
+    l.rotation = u8(j["rotation"], l.rotation, 0, l.steps - 1);
+    l.vel = u8(j["vel"], l.vel, 1, 127);
+    l.gate = static_cast<uint16_t>(j["gate"].isNumber() && j["gate"].n >= 5 && j["gate"].n <= 800 ? j["gate"].n : l.gate);
+    l.prob = u8(j["prob"], l.prob, 0, 100);
+    l.rate = u8(j["rate"], l.rate, 0, mc::seq::RATE_COUNT - 1);
+    l.mutate = u8(j["mutate"], l.mutate);
+    l.arp = static_cast<mc::seq::Arp>(u8(j["arp"], 0, 0, static_cast<int>(mc::seq::Arp::COUNT) - 1));
+    for (const auto& n : j["notes"].items) {
+      if (l.noteCount >= mc::seq::EuclidLane::MAX_NOTES) break;
+      l.notes[l.noteCount++] = u8(n, 60, 0, 127);
+    }
+    l.flips = static_cast<uint32_t>(j["flips"].num(0));
+    lanes.push_back(sl);
+  }
+}
+
+// (a member of the object being written, with its comma; nothing where none goes round)
+inline void writeMotion(std::string& out, const SetMotion& m) {
+  if (!m.path.empty()) {
+    out += ",\n\"motion\":{\"path\":";
+    esc(out, m.path);
+    field(out, "tracks", m.tracks);
+    field(out, "tracks_up", m.tracksUp);
+    field(out, "channel", m.channel);
+    field(out, "track", m.track);
+    out += '}';
+  }
+}
+inline void readMotion(const mc::ui::json::Value& v, SetMotion& m) {
+  m.path = v["path"].str();
+  m.tracks = u8(v["tracks"], 0);
+  m.tracksUp = u8(v["tracks_up"], m.tracks);
+  m.track = u8(v["track"], 0, 0, 7);
+  m.channel = u8(v["channel"], 0, 0, 7);
+}
+
 }  // namespace setdetail
 
 // The set as its file holds it.
@@ -252,15 +328,7 @@ inline std::string writeSet(const Set& s) {
     num(out, s.controls[i].second);
   }
   out += '}';
-  if (!s.motion.path.empty()) {
-    out += ",\n\"motion\":{\"path\":";
-    esc(out, s.motion.path);
-    field(out, "tracks", s.motion.tracks);
-    field(out, "tracks_up", s.motion.tracksUp);
-    field(out, "channel", s.motion.channel);
-    field(out, "track", s.motion.track);
-    out += '}';
-  }
+  writeMotion(out, s.motion);
   out += ",\n\"tracks\":[";
   for (uint8_t t = 0; t < SET_TRACKS; ++t) {
     const SetTrack& tr = s.tracks[t];
@@ -268,32 +336,7 @@ inline std::string writeSet(const Set& s) {
     out += "\"steps\":[";
     writeSteps(out, tr.steps);
     out += "],\"lanes\":[";
-    for (size_t k = 0; k < tr.lanes.size(); ++k) {
-      const auto& l = tr.lanes[k].lane;
-      if (k) out += ',';
-      out += "{\"i\":";
-      out += std::to_string(tr.lanes[k].index);
-      if (l.muted) out += ",\"muted\":true";
-      field(out, "steps", l.steps);
-      field(out, "pulses", l.pulses);
-      field(out, "rotation", l.rotation);
-      field(out, "vel", l.vel);
-      field(out, "gate", l.gate);
-      field(out, "prob", l.prob);
-      field(out, "rate", l.rate);
-      field(out, "mutate", l.mutate);
-      field(out, "arp", static_cast<long>(l.arp));
-      if (l.noteCount) {
-        out += ",\"notes\":[";
-        for (uint8_t n = 0; n < l.noteCount && n < mc::seq::EuclidLane::MAX_NOTES; ++n) {
-          if (n) out += ',';
-          out += std::to_string(l.notes[n]);
-        }
-        out += ']';
-      }
-      if (l.flips) field(out, "flips", static_cast<long>(l.flips));
-      out += '}';
-    }
+    writeLanes(out, tr.lanes);
     out += "]}";
   }
   out += "\n]}\n";
@@ -325,38 +368,12 @@ inline bool readSet(const std::string& text, Set& s, std::string& err) {
   s.firmware = v["firmware"].str();
   for (const auto& m : v["controls"].members)
     if (m.second.isNumber()) s.controls.emplace_back(m.first, static_cast<float>(m.second.n));
-  s.motion.path = v["motion"]["path"].str();
-  s.motion.tracks = u8(v["motion"]["tracks"], 0);
-  s.motion.tracksUp = u8(v["motion"]["tracks_up"], s.motion.tracks);
-  s.motion.track = u8(v["motion"]["track"], 0, 0, 7);
-  s.motion.channel = u8(v["motion"]["channel"], 0, 0, 7);
+  readMotion(v["motion"], s.motion);
   const auto& tracks = v["tracks"];
   for (uint8_t t = 0; t < SET_TRACKS && t < tracks.items.size(); ++t) {
     SetTrack& tr = s.tracks[t];
     readSteps(tracks[t]["steps"], tr.steps);
-    for (const auto& j : tracks[t]["lanes"].items) {
-      if (!j["i"].isNumber() || j["i"].n < 0 || j["i"].n >= SET_LANES) continue;
-      SetLane sl;
-      sl.index = static_cast<uint8_t>(j["i"].n);
-      auto& l = sl.lane;
-      l.used = true;
-      l.muted = j["muted"].flag();
-      l.steps = u8(j["steps"], l.steps, 1, 32);
-      l.pulses = u8(j["pulses"], l.pulses, 0, l.steps);
-      l.rotation = u8(j["rotation"], l.rotation, 0, l.steps - 1);
-      l.vel = u8(j["vel"], l.vel, 1, 127);
-      l.gate = static_cast<uint16_t>(j["gate"].isNumber() && j["gate"].n >= 5 && j["gate"].n <= 800 ? j["gate"].n : l.gate);
-      l.prob = u8(j["prob"], l.prob, 0, 100);
-      l.rate = u8(j["rate"], l.rate, 0, mc::seq::RATE_COUNT - 1);
-      l.mutate = u8(j["mutate"], l.mutate);
-      l.arp = static_cast<mc::seq::Arp>(u8(j["arp"], 0, 0, static_cast<int>(mc::seq::Arp::COUNT) - 1));
-      for (const auto& n : j["notes"].items) {
-        if (l.noteCount >= mc::seq::EuclidLane::MAX_NOTES) break;
-        l.notes[l.noteCount++] = u8(n, 60, 0, 127);
-      }
-      l.flips = static_cast<uint32_t>(j["flips"].num(0));
-      tr.lanes.push_back(sl);
-    }
+    readLanes(tracks[t]["lanes"], tr.lanes);
   }
   return true;
 }

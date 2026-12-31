@@ -88,6 +88,7 @@ jobs:
           fetch-depth: 0
       - run: tools/companion_golden/run.sh
       - run: tools/brain_set/run.sh  # a set taken from the brain and given back is the same set
+      - run: tools/brain_song/run.sh  # songs played on the brain as the family's contract says; an old set sounds as it did
       - run: tools/brain_touch/run.sh  # the screen's touches change what the controller's would
       - run: tools/fifth_face/touch.sh  # a tap, a hold, a drag on each kind of fifth's controls ask the right thing
       - run: tools/fifth_face/fingers.sh  # each of them as large on the screen as a finger needs

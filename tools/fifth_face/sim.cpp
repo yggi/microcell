@@ -6,47 +6,46 @@
 #include "face_view.h"
 #include "patches_view.h"
 #include "patterns_view.h"
-#include "sets_view.h"
+#include "songs_view.h"
 #include "settings_view.h"
 #include "controls.h"
 int main(int argc, char** argv) {
   std::ifstream in(argv[1]); std::stringstream ss; ss << in.rdbuf();
   mc::ui::Face f; std::string err;
   if (!mc::ui::readFace(ss.str(), f, err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
-  // fifth's own screens, with made-up sets and patterns: @sets, @load (its question), @name (the
+  // fifth's own screens, with made-up songs and patterns: @songs, @load (its question), @name (the
   // keyboard), @patterns, @patches, @settings
   const std::string own = argc > 2 ? argv[2] : "";
   const mc::ui::Rect below{0, 64, 1280, 656};
   auto madeUp = []() {
-    mc::brain::Set s;
-    s.name = "Night drive";
-    s.saved = "2026-12-15T22:41:00";
-    s.firmware = "0.0.0-next.16";
+    mc::brain::Song s;
+    s.saved = "2026-12-31T22:41:00";
+    s.firmware = "0.0.0-next.21";
     s.controls = {{"clock.bpm", 104}, {"clock.swing", 58}, {"keys.root", 45}, {"keys.scale", 2}, {"t1.program", 4},
-                  {"t2.program", 33}, {"t3.program", 89}, {"t4.channel", 10}, {"t4.program", 16}, {"t5.route", 2}};
-    for (int t = 0; t < 4; ++t)
-      for (int i = 0; i < 5 + 2 * t; ++i) {
-        mc::brain::SetStep st;
-        st.index = static_cast<uint8_t>(i * 2);
-        st.active = true;
-        s.tracks[t].steps.push_back(st);
-      }
-    s.tracks[3].lanes.resize(3);
+                  {"t2.program", 33}, {"t3.program", 89}, {"t4.channel", 10}, {"t4.program", 16}, {"t5.route", 5}, {"t6.route", 2}};
+    s.instruments = {{"t5", "sympathy"}};
+    s.tracks = {"t1", "t2", "t3", "t4", "t5"};
+    const int bars[] = {4, 8, 8, 4, 1};
+    for (int i = 0; i < 5; ++i) {
+      mc::brain::SongScene one;
+      one.id = "scene-" + std::to_string(i + 1), one.bars = static_cast<uint8_t>(bars[i]);
+      for (uint8_t t = 0; t < 5; ++t) one.play.push_back({t, static_cast<uint16_t>(t * 8 + i % (1 + t)), 0});
+      s.scenes.push_back(one);
+      s.order.push_back({static_cast<uint16_t>(i), static_cast<uint8_t>(1 + i % 2)});
+    }
     return s;
   };
-  if (own == "@sets" || own == "@load") {
-    fifth::SetsView sv;
+  if (own == "@songs" || own == "@load") {
+    fifth::SongsView sv;
     sv.setBounds(below);
-    sv.show({"Night drive", "Jam with Ola", "2026-12-15 0612", "2026-12-14 2310", "2026-12-14 1955"}, "Night drive", true, true, "");
-    sv.choose("Jam with Ola");
-    auto s = madeUp();
-    s.name = "Jam with Ola";
-    sv.details(fifth::describeSet(s));
+    sv.show({{"Night drive"}, {"Jam with Ola"}, {"2026-12-31 0612"}, {"Winter", true}, {"2026-12-14 2310", true}}, {"Night drive"}, true, true, "");
+    sv.choose({"Jam with Ola"});
+    sv.details(fifth::describeSong(madeUp()));
     sv.draw(M5.Display);
     if (own == "@load") {
       fifth::ui::Dialog d;
       d.setBounds(below);
-      d.ask("Save the set playing first?", {"The set playing has changes since Night drive.", "Loading Jam with Ola replaces it."},
+      d.ask("Save the song playing first?", {"The song playing has changes since Night drive.", "Loading Jam with Ola replaces it."},
             {"Save it first", "Load without", "Cancel"});
       d.draw(M5.Display);
     }
@@ -55,7 +54,7 @@ int main(int argc, char** argv) {
   if (own == "@name") {
     fifth::ui::TextEntry e;
     e.setBounds(below);
-    e.begin("A name for the set playing", "2026-12-16 0712");
+    e.begin("A name for the song playing", "2026-12-16 0712");
     e.draw(M5.Display);
     return 0;
   }
@@ -210,6 +209,28 @@ int main(int argc, char** argv) {
       s.pad.path[i][1] = i < 80 ? static_cast<uint8_t>(66 + 44 * std::sin(a)) : 0xFF;
     }
     s.pad.on = true, s.pad.at[0] = s.pad.path[24][0], s.pad.at[1] = s.pad.path[24][1];
+  }
+  // a song in its verse, the chorus next (FIFTH_SONG: "none", or "long" for more than a page of it)
+  const std::string song = std::getenv("FIFTH_SONG") ? std::getenv("FIFTH_SONG") : "";
+  if (song != "none") {
+    auto& g = s.song;
+    const struct { const char* name; int bars, tracks; } scenes[] = {{"Intro", 4, 0b1010}, {"Verse", 4, 0b1011}, {"Chorus", 4, 0b10011111}, {"Break", 4, 0b0110}, {"Outro", 4, 0b0010}, {"End", 1, 0b0010}};
+    g.on = true, g.scenes = 6;
+    for (int i = 0; i < 6; ++i) snprintf(g.scene[i].name, 16, "%s", scenes[i].name), g.scene[i].bars = scenes[i].bars, g.scene[i].tracks = scenes[i].tracks;
+    const int order[][2] = {{0, 1}, {1, 2}, {2, 2}, {3, 1}, {2, 2}, {4, 1}, {5, 1}};
+    for (auto& o : order) g.order[g.entries++] = {static_cast<uint8_t>(o[0]), static_cast<uint8_t>(o[1])};
+    if (song == "long") {
+      for (; g.scenes < 14; ++g.scenes) snprintf(g.scene[g.scenes].name, 16, "Scene %d", g.scenes + 1), g.scene[g.scenes].bars = 8, g.scene[g.scenes].tracks = 0x5A;
+      for (int i = 0; i < 30; ++i) g.order[g.entries++] = {static_cast<uint8_t>(i % 14), static_cast<uint8_t>(1 + i % 3)};
+    }
+    g.entry = 1, g.time = 1, g.bar = 2, g.next = 2, g.songBar = 10, g.songBars = 37;
+    for (int i = g.entries - 1; i >= 0; --i) g.scene[g.order[i].scene].entry = static_cast<uint16_t>(i);
+    const char* clips[8] = {"Keys 1", "Bass 1", "", "Beat 1", "", "", "", "Tune"};
+    for (int t = 0; t < 8; ++t) {
+      snprintf(g.clip[t].name, 16, "%s", clips[t]), g.clip[t].at = 90;
+      for (int c = 0; c < 32 && clips[t][0]; ++c)
+        g.clip[t].columns[c] = t == 0 ? 0b10010001 << (c / 8 % 3) : t == 1 ? (c % 4 < 3 ? 1 << (3 + c / 4 * 5 % 7) : 0) : t == 3 ? (c % 4 == 0 ? 1 << (c % 8 ? 9 : 1) : 0) | (c % 2 ? 0 : 1 << 6) : 1 << (c * 7 / 3 % 12);
+    }
   }
   v.draw(s);
   // a finger: "x,y" held, or "x,y,tx,ty" dragged to (tx, ty); the face drawn again over the first

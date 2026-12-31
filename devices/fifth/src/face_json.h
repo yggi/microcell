@@ -9,6 +9,11 @@ inline constexpr const char FACE_JSON[] = R"face({
    "tint": "#C8908D"
   },
   {
+   "id": "song",
+   "label": "Song",
+   "tint": "#A0B8D8"
+  },
+  {
    "id": "touch",
    "label": "Touch",
    "tint": "#CC9C90"
@@ -93,6 +98,9 @@ inline constexpr const char FACE_JSON[] = R"face({
      "choice": "play"
     },
     {
+     "choice": "song"
+    },
+    {
      "choice": "touch"
     },
     {
@@ -126,7 +134,7 @@ inline constexpr const char FACE_JSON[] = R"face({
      "choice": "routes"
     }
    ],
-   "columns": 12
+   "columns": 13
   },
   "main": {
    "kind": "part",
@@ -268,6 +276,56 @@ inline constexpr const char FACE_JSON[] = R"face({
        "rows": 2,
        "low": 48,
        "high": 72
+      }
+     ]
+    }
+   ]
+  },
+  "song-main": {
+   "id": "fifth-song",
+   "name": "Song",
+   "channel": 1,
+   "children": [
+    {
+     "group": "song",
+     "label": "Song",
+     "columns": 8,
+     "children": [
+      {
+       "type": "song",
+       "id": "song_order",
+       "label": "Order",
+       "view": "order",
+       "size": 8
+      },
+      {
+       "type": "song",
+       "id": "song_scenes",
+       "label": "Scenes",
+       "view": "scenes",
+       "size": 8
+      },
+      {
+       "type": "song",
+       "id": "song_clips",
+       "label": "Clips",
+       "view": "clips",
+       "size": 8,
+       "rows": 2
+      },
+      {
+       "type": "song",
+       "id": "song_onward",
+       "label": "After this scene",
+       "view": "onward",
+       "size": 4
+      },
+      {
+       "type": "song",
+       "id": "song_top",
+       "label": "Song",
+       "view": "top",
+       "size": 4
       }
      ]
     }
