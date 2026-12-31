@@ -64,6 +64,12 @@ inline uint64_t sizeMb() {
   return (fsPtr() == &SD ? SD.cardSize() : SD_MMC.cardSize()) / (1024 * 1024);
 }
 
+// Bytes free on it, 0 where none is mounted
+inline uint64_t freeBytes() {
+  if (!fsPtr()) return 0;
+  return fsPtr() == &SD ? SD.totalBytes() - SD.usedBytes() : SD_MMC.totalBytes() - SD_MMC.usedBytes();
+}
+
 // What to tell someone whose card did not mount.
 inline const char* notMountedWhy() { return "no card, or not FAT32 (exFAT cards cannot be read: format it FAT32)"; }
 

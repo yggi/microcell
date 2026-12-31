@@ -746,5 +746,6 @@ inline const Seed SEEDS[] = {
     {"zell_lead", B_ZELL_LEAD, sizeof(B_ZELL_LEAD)},
 };
 inline constexpr int COUNT = 52;
+inline constexpr const char* NAMES[COUNT] = {"accordion", "acidbass", "bass", "blues_horn", "brass_band", "brass_stab", "brothers_fx", "brothers_kit", "brothers_stab", "brothers_sub", "celesta", "clarinet", "drone_pad", "drumkit", "electric_piano", "ensemble_bass", "ensemble_keys", "ensemble_kit", "ensemble_lead", "fiddle", "gm_kit", "haunted_pad", "hypercell_hook", "hypercell_kit", "hypercell_stab", "keys", "lead", "montuno_piano", "moog", "muted_trumpet", "organ", "pad", "prepared_piano", "pulse_lead", "rave_lead", "recorder", "round_bass", "sine_bass", "square_bass", "synthbass", "synthfx", "synthlead", "synthpad", "synthstab", "tb303", "theremin", "upright_bass", "wales_bleep", "wales_kit", "zell_arp", "zell_bass", "zell_lead"};
 
 }  // namespace fifth::cells::instruments

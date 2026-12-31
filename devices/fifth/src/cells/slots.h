@@ -1,0 +1,122 @@
+#pragma once
+// The slots a host fills over SysEx (lib microcell/cells/library.h, docs/control-protocol.md "Cells"): cells instruments
+// kept on the card as /cells/<slot>.celb, programs SLOT_FIRST to PROGRAM_LAST of the Cells route's bank, after the
+// built-in ones, and played without the host. cell-universe's Slots and "Send to a device" reach them, as protocell's,
+// from the manifest's "cells" (controls.h). The protocol is the library's alone, so cell-universe's transcript
+// (test/test_cells_library) is what fifth answers too.
+// Written on the brain's task, where the configuration cable is read: a piece of 16 KB at most, a write of tens of ms on
+// a card, while the brain's clock waits. A card writes nothing a sound waits for: the parts play on meanwhile.
+// Lifted from devices/protocell/src/slots.h @ f291246 (its Player), without its processors, patterns and whole plays.
+// Plan: https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj, step 2.
+#include <microcell/cells/instrument.h>
+#include <microcell/cells/library.h>
+#include <microcell/cells/shelf_fs.h>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "../card.h"
+#include "../controls.h"
+#include "sound.h"
+
+namespace fifth::cells::slots {
+
+namespace detail {
+// (made once the card is mounted: an FsShelf holds its file system)
+inline std::unique_ptr<mc::cells::library::FsShelf> shelf;
+}  // namespace detail
+
+// What a library asks of the slots while no card is mounted: none there, and none can be written
+class NoCard : public mc::cells::library::Shelf {
+public:
+  uint16_t first() const override { return SLOT_FIRST; }
+  uint16_t last() const override { return PROGRAM_LAST; }
+  const mc::cells::library::Entry* find(uint16_t) const override { return nullptr; }
+  const mc::cells::library::Entry* from(uint16_t) const override { return nullptr; }
+  bool read(uint16_t, std::vector<uint8_t>&) override { return false; }
+  bool write(uint16_t, const std::string&, const std::vector<uint8_t>&) override { return false; }
+  bool erase(uint16_t) override { return false; }
+  uint32_t freeBytes() override { return 0; }
+};
+
+// The card's slots, or none
+class Shelves : public mc::cells::library::Shelf {
+public:
+  mc::cells::library::Shelf& at() const {
+    static NoCard none;
+    return detail::shelf ? static_cast<mc::cells::library::Shelf&>(*detail::shelf) : none;
+  }
+  uint16_t first() const override { return SLOT_FIRST; }
+  uint16_t last() const override { return PROGRAM_LAST; }
+  const mc::cells::library::Entry* find(uint16_t s) const override { return at().find(s); }
+  const mc::cells::library::Entry* from(uint16_t s) const override { return at().from(s); }
+  bool read(uint16_t s, std::vector<uint8_t>& code) override { return at().read(s, code); }
+  bool write(uint16_t s, const std::string& name, const std::vector<uint8_t>& code) override { return at().write(s, name, code); }
+  bool erase(uint16_t s) override { return at().erase(s); }
+  uint32_t freeBytes() override { return at().freeBytes(); }
+};
+inline Shelves shelves;
+
+// The slots on the card read; false where there is no card or the folder can't be made. Once, after the card mounts.
+inline bool begin() {
+  fs::FS* f = card::fs();
+  if (!f) return false;
+  detail::shelf = std::make_unique<mc::cells::library::FsShelf>(*f, "/cells", SLOT_FIRST, PROGRAM_LAST, [] {
+    const uint64_t n = card::freeBytes();
+    return static_cast<uint32_t>(n > UINT32_MAX ? UINT32_MAX : n);
+  });
+  if (detail::shelf->begin()) return true;
+  detail::shelf.reset();
+  return false;
+}
+
+// Program `n`'s name: a built-in one's, a slot's, or ""
+inline std::string nameOf(int n) {
+  if (n >= 0 && n < instruments::COUNT) return instruments::SEEDS[n].id;
+  const mc::cells::library::Entry* e = n >= SLOT_FIRST && n <= PROGRAM_LAST ? shelves.find(static_cast<uint16_t>(n)) : nullptr;
+  return e ? e->name : "";
+}
+
+// Program `n`'s bytecode and name, for the loader (sound.h); false where there is none
+inline bool find(int n, std::vector<uint8_t>& code, std::string& name) {
+  code.clear();
+  if (n >= 0 && n < instruments::COUNT) {
+    const auto& seed = instruments::SEEDS[n];
+    return code.assign(seed.bytecode, seed.bytecode + seed.size), name = seed.id, true;
+  }
+  const mc::cells::library::Entry* e = n >= SLOT_FIRST && n <= PROGRAM_LAST ? shelves.find(static_cast<uint16_t>(n)) : nullptr;
+  if (!e) return false;
+  name = e->name;
+  return shelves.read(e->slot, code);
+}
+
+// What plays them, as the library asks
+class Player : public mc::cells::library::Player {
+public:
+  const Router* router = nullptr;
+
+  uint8_t profile() const override { return CELLS_DECL.profile; }
+  uint8_t voices() const override { return CELLS_DECL.voices; }
+  bool plays(uint16_t, const std::vector<uint8_t>& code, std::string& why) override {
+    auto in = std::make_unique<mc::cells::Instrument>();
+    if (in->check(code.data(), code.size())) return true;
+    why = in->why();
+    return false;
+  }
+  void playing(mc::cells::library::Playing& out, int channel) override {
+    using P = mc::cells::library::Playing;
+    const int part = router ? router->partOf(channel) : NONE;
+    if (part == NONE) return;
+    if (building.load(std::memory_order_acquire) == part) return void(out.state = P::Building);
+    const Loaded& l = loaded[part];
+    if (l.program < 0) return;
+    out.state = l.error.empty() ? P::Ready : P::Refused;
+    out.program = static_cast<uint16_t>(l.program), out.name = l.name, out.why = l.error;
+  }
+  void changed(uint16_t slot) override { renew(slot); }  // (one erased plays on until another is chosen)
+};
+inline Player player;
+inline mc::cells::library::Library library(shelves, player, CELLS_DECL.bytecode, CELLS_DECL.dictionary);
+
+}  // namespace fifth::cells::slots

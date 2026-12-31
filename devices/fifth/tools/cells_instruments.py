@@ -28,4 +28,5 @@ for v in found:
     print(f'    {{"{v["id"]}", B_{n}, sizeof(B_{n})}},')
 print("};")
 print(f"inline constexpr int COUNT = {len(found)};")
+print("inline constexpr const char* NAMES[COUNT] = {" + ", ".join(f'"{v["id"]}"' for v in found) + "};")
 print("\n}  // namespace fifth::cells::instruments")

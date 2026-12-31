@@ -24,6 +24,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <vector>
 
 #include "../audio.h"
 #include "instruments.h"
@@ -42,7 +43,7 @@ inline mc::cells::EngineGroup together;
 // What part `p` plays, for the screen: written by the loader while it builds that part, read after
 struct Loaded {
   int program = NONE;
-  const char* name = "";
+  std::string name;
   std::string error;  // why it can't be played
   uint32_t buildMs = 0;
 };
@@ -50,12 +51,12 @@ inline Loaded loaded[PARTS];
 inline std::atomic<int> building{NONE};  // the part being exchanged
 inline bool busy() { return building.load(std::memory_order_acquire) != NONE; }
 
-// The name of program `n` on the Cells route, "" where there is none
-inline const char* nameOf(int n) { return n >= 0 && n < instruments::COUNT ? instruments::SEEDS[n].id : ""; }
-
 namespace detail {
 inline TaskHandle_t task = nullptr;
 inline int next = NONE;
+inline std::vector<uint8_t> code;  // its bytecode, read on the loop (service()), built on the task
+inline std::string name;
+inline int stale = NONE;  // a program whose slot was written anew
 inline uint32_t calm = 0;
 
 inline uint64_t nowUs() { return static_cast<uint64_t>(esp_timer_get_time()); }
@@ -70,22 +71,21 @@ inline void load() {
   delete old;
   const uint32_t t0 = millis();
   l = Loaded{};
-  l.program = next, l.name = nameOf(next);
-  if (next >= instruments::COUNT) {
+  l.program = next, l.name = name;
+  if (next >= 0 && code.empty()) {
     l.error = "no instrument at this program";
   } else if (next >= 0) {
     try {
       mc::rt::place::keep = SIZE_MAX;  // (all of it to PSRAM)
       auto in = std::make_unique<mc::cells::Instrument>();
-      const auto& seed = instruments::SEEDS[next];
-      if (!in->begin(seed.bytecode, seed.size, audio::RATE)) l.error = in->why();
+      if (!in->begin(code.data(), code.size(), audio::RATE)) l.error = in->why();
       else if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < SPARE) l.error = "it needs more memory than there is";
       else engine.offer(in.release());
     } catch (const std::bad_alloc&) {
       l.error = "it needs more memory than there is";
     }
-    if (!l.error.empty()) mc::logPrintf("cells: part %d, %s: %s", part + 1, l.name, l.error.c_str());
   }
+  if (next >= 0 && !l.error.empty()) mc::logPrintf("cells: part %d, program %d %s: %s", part + 1, next, l.name.c_str(), l.error.c_str());
   l.buildMs = millis() - t0;
 }
 
@@ -131,13 +131,23 @@ inline Router* begin() {
   return &router;
 }
 
-// Each turn of the brain's loop: a part whose program isn't the one it plays gets it, one part at a time
-inline void service(const Router& router) {
+// A program's slot was written anew: built again wherever it plays. From the loop, as service() is.
+inline void renew(int program) { detail::stale = program; }
+
+// Each turn of the loop: a part whose program isn't the one it plays gets it, one part at a time, `find(n, code, name)`
+// giving program n's bytecode (false: there is none)
+template <typename Find>
+inline void service(const Router& router, Find&& find) {
   if (!detail::task || busy()) return;
+  for (Loaded& l : loaded)
+    if (detail::stale != NONE && l.program == detail::stale) l.program = NONE - 1;  // (built again)
+  detail::stale = NONE;
   for (int p = 0; p < PARTS; ++p) {
     const int want = router.wanted(p);
     if (want == loaded[p].program) continue;
     detail::next = want;
+    detail::code.clear(), detail::name.clear();
+    if (want >= 0 && !find(want, detail::code, detail::name)) detail::code.clear();
     building.store(p, std::memory_order_release);
     xTaskNotifyGive(detail::task);
     return;

@@ -148,7 +148,9 @@ void test_the_manifest_carries_the_face() {
   const auto start = m.find("{\"choices\"", at);
   mc::ui::Face f;
   std::string err;
-  TEST_ASSERT_TRUE_MESSAGE(mc::ui::readFace(m.substr(start, m.size() - start - 2), f, err), err.c_str());
+  const auto end = m.find("},\"cells\":", start);  // (the layouts' own brace, before the cells it takes)
+  TEST_ASSERT_TRUE(end != std::string::npos);
+  TEST_ASSERT_TRUE_MESSAGE(mc::ui::readFace(m.substr(start, end - start), f, err), err.c_str());
   TEST_ASSERT_EQUAL_INT(12, static_cast<int>(f.choices.size()));
 }
 
