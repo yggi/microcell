@@ -211,6 +211,28 @@ int main(int argc, char** argv) {
     }
     s.pad.on = true, s.pad.at[0] = s.pad.path[24][0], s.pad.at[1] = s.pad.path[24][1];
   }
+  // a song in its verse, the chorus next (FIFTH_SONG: "none", or "long" for more than a page of it)
+  const std::string song = std::getenv("FIFTH_SONG") ? std::getenv("FIFTH_SONG") : "";
+  if (song != "none") {
+    auto& g = s.song;
+    const struct { const char* name; int bars, tracks; } scenes[] = {{"Intro", 4, 0b1010}, {"Verse", 4, 0b1011}, {"Chorus", 4, 0b10011111}, {"Break", 4, 0b0110}, {"Outro", 4, 0b0010}, {"End", 1, 0b0010}};
+    g.on = true, g.scenes = 6;
+    for (int i = 0; i < 6; ++i) snprintf(g.scene[i].name, 16, "%s", scenes[i].name), g.scene[i].bars = scenes[i].bars, g.scene[i].tracks = scenes[i].tracks;
+    const int order[][2] = {{0, 1}, {1, 2}, {2, 2}, {3, 1}, {2, 2}, {4, 1}, {5, 1}};
+    for (auto& o : order) g.order[g.entries++] = {static_cast<uint8_t>(o[0]), static_cast<uint8_t>(o[1])};
+    if (song == "long") {
+      for (; g.scenes < 14; ++g.scenes) snprintf(g.scene[g.scenes].name, 16, "Scene %d", g.scenes + 1), g.scene[g.scenes].bars = 8, g.scene[g.scenes].tracks = 0x5A;
+      for (int i = 0; i < 30; ++i) g.order[g.entries++] = {static_cast<uint8_t>(i % 14), static_cast<uint8_t>(1 + i % 3)};
+    }
+    g.entry = 1, g.time = 1, g.bar = 2, g.next = 2, g.songBar = 10, g.songBars = 37;
+    for (int i = g.entries - 1; i >= 0; --i) g.scene[g.order[i].scene].entry = static_cast<uint16_t>(i);
+    const char* clips[8] = {"Keys 1", "Bass 1", "", "Beat 1", "", "", "", "Tune"};
+    for (int t = 0; t < 8; ++t) {
+      snprintf(g.clip[t].name, 16, "%s", clips[t]), g.clip[t].at = 90;
+      for (int c = 0; c < 32 && clips[t][0]; ++c)
+        g.clip[t].columns[c] = t == 0 ? 0b10010001 << (c / 8 % 3) : t == 1 ? (c % 4 < 3 ? 1 << (3 + c / 4 * 5 % 7) : 0) : t == 3 ? (c % 4 == 0 ? 1 << (c % 8 ? 9 : 1) : 0) | (c % 2 ? 0 : 1 << 6) : 1 << (c * 7 / 3 % 12);
+    }
+  }
   v.draw(s);
   // a finger: "x,y" held, or "x,y,tx,ty" dragged to (tx, ty); the face drawn again over the first
   if (argc > 4) {

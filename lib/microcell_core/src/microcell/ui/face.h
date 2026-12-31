@@ -29,10 +29,11 @@ struct Rect {
 // active track's sound, picked from its gear's list), Perform (the performance effects, held or
 // latched), Encoder (an encoder of one of the controller's banks, `bank` and `enc`, turned as the
 // controller's), Drums (the drum lanes to choose from), Euclid (the Euclidean lanes and the chosen
-// one's steps), Cells (the Cells piece's bars), Action (a tool, by its id) and Curve (a shape drawn
+// one's steps), Cells (the Cells piece's bars), Song (the song playing, `view` saying
+// what of it: "order", "scenes", "clips", or a key, "onward" or "top"), Action (a tool, by its id) and Curve (a shape drawn
 // from several controls, each binding's `role` saying which, dragged by its handles) are a
 // brain's, and a face that cell-universe draws shows them as it shows any type it doesn't know.
-enum class NodeType : uint8_t { Knob, Fader, Button, Switch, Xy, Pads, Keyboard, Touchpad, Steps, Tracks, Program, Perform, Encoder, Drums, Euclid, Cells, Action, Curve, Label, Unknown };
+enum class NodeType : uint8_t { Knob, Fader, Button, Switch, Xy, Pads, Keyboard, Touchpad, Steps, Tracks, Program, Perform, Encoder, Drums, Euclid, Cells, Song, Action, Curve, Label, Unknown };
 
 struct Binding {
   uint16_t nrpn = 0;
@@ -158,6 +159,7 @@ inline NodeType typeOf(const std::string& t) {
   if (t == "drums") return NodeType::Drums;
   if (t == "euclid") return NodeType::Euclid;
   if (t == "cells") return NodeType::Cells;
+  if (t == "song") return NodeType::Song;
   if (t == "action") return NodeType::Action;
   if (t == "curve") return NodeType::Curve;
   if (t == "switch") return NodeType::Switch;

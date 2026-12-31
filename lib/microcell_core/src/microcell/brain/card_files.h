@@ -5,11 +5,13 @@
 #include <memory>
 #include <string>
 
+#include "../cells/instrument.h"
 #include "../files/files.h"
 #include "../ui/face.h"
 #include "patch.h"
 #include "pattern.h"
 #include "set.h"
+#include "song.h"
 #include "touch_presets.h"
 
 namespace mc::brain::card {
@@ -52,6 +54,26 @@ inline bool touch(const std::string& name, const std::string& text, std::string&
   auto all = std::make_unique<TouchPreset[]>(TOUCH_PRESET_COUNT);
   return only(name, "presets.json", why) && readTouchPresets(text, all.get(), why);
 }
+// "<song>/song.json", and beside it its clips and the instruments it brings
+inline bool song(const std::string& name, const std::string& text, std::string& why) {
+  const size_t slash = name.find('/');
+  const std::string in = slash == std::string::npos ? "" : name.substr(slash + 1);
+  if (in == "song.json") {
+    auto s = std::make_unique<Song>();
+    return readSong(text, *s, why) && songFits(*s, why);
+  }
+  if (in.compare(0, 6, "clips/") == 0) {
+    if (!named(in.substr(6), why)) return false;
+    std::string other;
+    return readPattern(text, *std::make_unique<Pattern>(), why) || readNotes(text, *std::make_unique<NotesClip>(), other) ||
+           (why = "neither steps (" + why + ") nor notes (" + other + ")", false);
+  }
+  if (in.compare(0, 12, "instruments/") == 0 && in.find('/', 12) == std::string::npos && in.size() > 17 && in.compare(in.size() - 5, 5, ".celb") == 0) {
+    auto one = std::make_unique<cells::Instrument>();
+    return one->check(reinterpret_cast<const uint8_t*>(text.data()), text.size()) || (why = one->why(), false);
+  }
+  return why = "a song's folder keeps song.json, clips/<name>.json and instruments/<name>.celb", false;
+}
 inline bool layout(const std::string& name, const std::string& text, std::string& why) {
   ui::Face face;
   if (!only(name, "face.json", why) || !ui::readFace(text, face, why)) return false;
@@ -61,6 +83,7 @@ inline bool layout(const std::string& name, const std::string& text, std::string
 }  // namespace detail
 
 inline constexpr Kind KINDS[] = {
+  {"/songs", "Songs", detail::song},
   {"/sets", "Sets", detail::set},
   {"/patterns", "Patterns", detail::pattern},
   {"/patches", "Patches", detail::patch},

@@ -197,6 +197,15 @@ inline bool readSong(const std::string& text, Song& s, std::string& err, std::in
   return true;
 }
 
+// A track's number from its name in a song played on a brain, "t1" to "t8"; -1 none.
+inline int trackOfName(const std::string& name) { return name.size() == 2 && name[0] == 't' && name[1] >= '1' && name[1] <= '0' + SET_TRACKS ? name[1] - '1' : -1; }
+// Whether a brain can play it: each of its tracks is one of the eight.
+inline bool songFits(const Song& s, std::string& why) {
+  for (const auto& t : s.tracks)
+    if (trackOfName(t) < 0) return why = "no track " + t + " here", false;
+  return true;
+}
+
 // The song as its song.json holds it: what is the contract's default is left out.
 inline std::string writeSong(const Song& s) {
   using namespace setdetail;

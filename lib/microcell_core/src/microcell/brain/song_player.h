@@ -6,8 +6,7 @@
 // no steps. A track no scene's clip is on is silent, and gets a clip of its own as soon as something is put on it.
 //   A new kind of clip is a member of ClipData, read in readClip, put on a track in put() and taken back in take().
 //
-// Two tasks: the clock's (onClockStart, onClockTick, onClockStop), which allocates nothing, and the brain's (all else but
-// clipText, which any task may ask for). The sequencer's lock is between them. The controls of a scene's tracks and the
+// Two tasks: the clock's (onClockStart, onClockTick, onClockStop), which allocates nothing, and the brain's (all else). The sequencer's lock is between them. The controls of a scene's tracks and the
 // tempo are set where the clock ticks, before its first notes; the rest (the gear's) by the brain's task just after.
 #include <array>
 #include <atomic>
@@ -79,9 +78,6 @@ inline bool readClip(const std::string& kind, const std::string& text, ClipData&
 }
 inline std::string writeClip(const ClipData& c) { return c.grid ? writePattern(patternOf(*c.grid, c.name)) : writeNotes(c.notes); }
 
-// A track's number from its name in a song, "t1" to "t8"; -1 none.
-inline int trackOfName(const std::string& name) { return name.size() == 2 && name[0] == 't' && name[1] >= '1' && name[1] <= '8' ? name[1] - '1' : -1; }
-
 // A set (set.h) as a song: one scene, each track that holds anything a clip in it. Its clips run on as they did, never
 // started again at a bar line, so it sounds as the set did.
 inline SongData songOfSet(const Set& s) {
@@ -125,13 +121,6 @@ public:
   static constexpr uint16_t NONE = 0xFFFF;
 
   explicit SongPlayer(Brain& b) : brain(b), seq(b.sequencer) { onTrack.fill(NONE); }
-
-  // Whether this brain can play it: each of its tracks is one of the eight.
-  static bool fits(const SongData& d, std::string& why) {
-    for (const auto& t : d.song.tracks)
-      if (trackOfName(t) < 0) return why = "no track " + t + " here", false;
-    return true;
-  }
 
   // Plays a song from now on, from its first scene: at the next beat where the clock runs. The one before is let go.
   void play(SongData&& next) {
@@ -188,11 +177,14 @@ public:
     adopt();
   }
 
-  // The song as it is now, its clips' files apart (clipText): what a save writes.
+  // The song as it is now, without what its clips hold.
   Song now() {
     adopt();
     settle();
-    seq.withLock([&] { takeControls(); });
+    seq.withLock([&] {
+      for (uint8_t t = 0; t < SET_TRACKS; ++t) take(t);
+      takeControls();
+    });
     Song s = data->song;  // (only the brain's task changes what it has, the clock's no more than the values)
     std::vector<std::pair<std::string, float>> kept;
     std::vector<uint16_t> at(s.controls.size(), NONE);
@@ -213,18 +205,16 @@ public:
     takeMotion(s.motion);
     return s;
   }
-  // A clip's file as it is now. (Its own copy, taken under the lock: no scene changes in the middle of it.)
-  std::string clipText(uint16_t i) {
-    ClipData c;
-    c.name = data->clips[i].name;
-    if (data->clips[i].grid) c.grid = std::make_unique<Grid>();
-    else c.notes = data->clips[i].notes;  // (nothing here changes one)
-    if (c.grid) seq.withLock([&] {
-      for (uint8_t t = 0; t < SET_TRACKS; ++t)
-        if (onTrack[t] == i) take(t);
-      *c.grid = *data->clips[i].grid;
-    });
-    return writeClip(c);
+  // The song with all its clips hold, as it is now: a copy to write from, elsewhere and in its own time. Each clip is
+  // copied under the lock: no scene changes in the middle of one.
+  SongData taken() {
+    SongData out;
+    out.song = now();
+    for (const ClipData& c : data->clips) {
+      out.clips.push_back({c.name, c.grid ? std::make_unique<Grid>() : nullptr, c.notes});  // (nothing here changes a clip of notes)
+      if (c.grid) seq.withLock([&] { *out.clips.back().grid = *c.grid; });
+    }
+    return out;
   }
 
   // What the screen shows; the brain's task asks.

@@ -219,18 +219,19 @@ SongData two() {
 }
 
 std::string whole(Rig& rig, const char* name) {
-  Song s = rig.songs.now();
-  s.name = name;
-  std::string out = writeSong(s);
-  for (uint16_t i = 0; i < s.clips.size(); ++i) out += rig.songs.clipText(i);
+  SongData d = rig.songs.taken();
+  d.song.name = name;
+  std::string out = writeSong(d.song);
+  for (const auto& c : d.clips) out += writeClip(c);
   return out;
 }
 // Read back as a card's files would be
 bool readBack(Rig& from, SongData& d, std::string& err) {
-  if (!readSong(writeSong(from.songs.now()), d.song, err)) return false;
-  for (uint16_t i = 0; i < d.song.clips.size(); ++i) {
+  const SongData taken = from.songs.taken();
+  if (!readSong(writeSong(taken.song), d.song, err)) return false;
+  for (size_t i = 0; i < d.song.clips.size(); ++i) {
     d.clips.emplace_back();
-    if (!readClip(d.song.clips[i].kind, from.songs.clipText(i), d.clips.back(), err)) return false;
+    if (!readClip(d.song.clips[i].kind, writeClip(taken.clips[i]), d.clips.back(), err)) return false;
   }
   return true;
 }
@@ -282,7 +283,7 @@ int scenes() {
   SongData d;
   std::string err;
   if (!readBack(rig, d, err)) return fail(err);
-  if (!SongPlayer::fits(d, err)) return fail(err);
+  if (!songFits(d.song, err)) return fail(err);
   other.songs.play(std::move(d));
   if (whole(other, "x") != inA) return std::printf("--- was\n%s--- is\n%s", inA.c_str(), whole(other, "x").c_str()), fail("a song read back differs");
 
@@ -304,7 +305,7 @@ int scenes() {
   if (notesHeard().size() != 2) return fail("it starts with the scene chosen");
   SongData strange = two();
   strange.song.tracks[1] = "t9";
-  if (SongPlayer::fits(strange, err) || err != "no track t9 here") return fail("a track the brain lacks");
+  if (songFits(strange.song, err) || err != "no track t9 here") return fail("a track the brain lacks");
   std::printf("scenes: controls, edits, one song taken, written and played again\n");
   return 0;
 }
