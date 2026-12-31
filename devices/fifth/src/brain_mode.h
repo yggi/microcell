@@ -109,6 +109,7 @@ struct State {
     std::vector<uint8_t> code;
   };
   std::vector<Brought> brought;
+  std::vector<Brought> brings;  // before SONG_FIT: what the song's own folder has, by name
   bool whole = false;
   mc::brain::Pattern pattern;
   uint8_t patternTrack = 0;
@@ -547,7 +548,8 @@ inline void takeSong() {
     if (!known && cells::slots::find(tr.program, code, found)) st->brought.push_back({name, tr.program, std::move(code)});
   }
 }
-// Its tracks' programs as they are here, where another program plays the instrument now; what none plays is `brought`.
+// Its tracks' programs as they are here, where another program plays the instrument now; what none plays is `brought`. An
+// instrument the song brings is that one alone: a program of the same name that sounds otherwise is not it.
 inline void fitSong() {
   auto& s = st->song.song;
   st->brought.clear();
@@ -557,7 +559,11 @@ inline void fitSong() {
     std::pair<std::string, float>* program = nullptr;
     for (auto& c : s.controls)
       if (c.first == track + ".program") program = &c;
-    const int n = cells::slots::programOf(name, program ? static_cast<int>(program->second) : -1);
+    State::Brought* own = nullptr;
+    for (auto& one : st->brings)
+      if (one.name == name) own = &one;
+    const uint32_t hash = own ? mc::cells::library::hashOf(own->code.data(), own->code.size()) : 0;
+    const int n = cells::slots::programOf(name, program ? static_cast<int>(program->second) : -1, own ? &hash : nullptr);
     if (n >= 0) {
       if (program) program->second = static_cast<float>(n);
       else s.controls.emplace_back(track + ".program", static_cast<float>(n));
@@ -567,7 +573,7 @@ inline void fitSong() {
     for (const auto& one : st->brought) asked = asked || one.name == name;
     if (asked) continue;
     while (slot <= cells::PROGRAM_LAST && cells::slots::shelves.find(slot)) ++slot;
-    st->brought.push_back({name, static_cast<uint16_t>(slot <= cells::PROGRAM_LAST ? slot++ : 0), {}});
+    st->brought.push_back({name, static_cast<uint16_t>(slot <= cells::PROGRAM_LAST ? slot++ : 0), own ? own->code : std::vector<uint8_t>{}});
   }
 }
 
@@ -745,10 +751,18 @@ inline void nowPlaying(const songs::Kept& one) {
 // with why it isn't played; the one playing plays on.
 inline bool giveSong(const std::string& from, mc::brain::SongData&& d, std::string& err) {
   st->song = std::move(d);
+  st->brings.clear();
+  for (const auto& [track, name] : st->song.song.instruments) {
+    bool known = false;
+    for (const auto& one : st->brings) known = known || one.name == name;
+    State::Brought one{name, 0, {}};
+    if (!known && songs::shelf.instrument(from, name, one.code)) st->brings.push_back(std::move(one));
+  }
   if (!onBrain(State::SONG_FIT)) return err = "the brain did not answer", false;
+  st->brings.clear();
   for (auto& one : st->brought) {
     std::string why;
-    if (!songs::shelf.instrument(from, one.name, one.code) || !cells::slots::player.plays(0, one.code, why))
+    if (one.code.empty() || !cells::slots::player.plays(0, one.code, why))
       return err = "no program plays " + one.name + ", and the song doesn't bring it", false;
     if (!one.slot) return err = "no slot is free for " + one.name, false;
   }

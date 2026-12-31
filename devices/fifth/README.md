@@ -64,7 +64,7 @@ The screen above says the scene, its bar and what comes next. A song without `la
 **What is edited while a song plays stays in it.** Steps and lanes belong to the clip that plays, so a clip two scenes play changes in both. A control a scene sets itself changes in that scene, any other in the whole song. Something put on a silent track becomes a clip of the scene playing.
 A track that plays a clip of notes plays steps put on it beside them, but they are gone with the scene and not saved.
 
-**Songs on the card** are folders, `/songs/<name>/`: `song.json`, `clips/<id>.json`, and `instruments/<name>.celb` for the cells instruments in slots that its tracks play. A song that brings one no program here plays has it put in a free slot as it is loaded.
+**Songs on the card** are folders, `/songs/<name>/`: `song.json`, `clips/<id>.json`, and `instruments/<name>.celb` for the cells instruments in slots that its tracks play. A song that brings one no program here plays has it put in a free slot as it is loaded, also where a program has its name and sounds otherwise.
 *Songs* in the header lists them, with the details of the one chosen; *Load* asks first where the song playing has changes not saved, *Save over it* asks before it overwrites, *Save as new* asks for a name on an on-screen keyboard (the clock's offered).
 The song playing is kept in `/songs/.playing/`, the files that changed every 5 s, and plays again after a restart.
 
