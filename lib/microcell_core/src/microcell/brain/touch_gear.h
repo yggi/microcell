@@ -23,7 +23,7 @@ public:
   // as its effects' types), and a muted track's volume stays down.
   bool reaches(TouchAxis a, uint8_t i) const {
     if (a == TouchAxis::Off) return false;
-    if (a == TouchAxis::Macro1 || a == TouchAxis::Macro2) return isExtRoute(seq.track(i).bus);
+    if (a == TouchAxis::Macro1 || a == TouchAxis::Macro2) return seq.track(i).bus != routes::Sam;
     if (a == TouchAxis::Volume) return !seq.isTrackEffectivelyMuted(i);
     return true;
   }
@@ -75,8 +75,8 @@ public:
       case TouchAxis::Pan: voices.cc(t.bus, t.midiCh, 10, v); break;
       case TouchAxis::Expression: voices.cc(t.bus, t.midiCh, 11, v); break;
       case TouchAxis::Volume: voices.cc(t.bus, t.midiCh, 7, v); break;
-      case TouchAxis::Macro1: voices.cc(t.bus, t.midiCh, 80, v); break;
-      case TouchAxis::Macro2: voices.cc(t.bus, t.midiCh, 81, v); break;
+      case TouchAxis::Macro1: voices.cc(outside(t.bus), t.midiCh, 80, v); break;
+      case TouchAxis::Macro2: voices.cc(outside(t.bus), t.midiCh, 81, v); break;
       default: break;
     }
   }
@@ -95,6 +95,8 @@ public:
   }
 
 private:
+  static uint8_t outside(uint8_t bus) { return bus == routes::SamAndExt ? static_cast<uint8_t>(routes::Ext) : bus; }  // as host.h's sendMacro
+
   Sequencer& seq;
   Outputs& out;
 };
