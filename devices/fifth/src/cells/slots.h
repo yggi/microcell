@@ -95,6 +95,8 @@ inline bool find(int n, std::vector<uint8_t>& code, std::string& name) {
 class Player : public mc::cells::library::Player {
 public:
   const Router* router = nullptr;
+  // The track that plays `channel` on the Cells route (its knobs are that track's controls), -1 none
+  int (*trackOf)(int channel) = nullptr;
 
   uint8_t profile() const override { return CELLS_DECL.profile; }
   uint8_t voices() const override { return CELLS_DECL.voices; }
@@ -113,6 +115,13 @@ public:
     if (l.program < 0) return;
     out.state = l.error.empty() ? P::Ready : P::Refused;
     out.program = static_cast<uint16_t>(l.program), out.name = l.name, out.why = l.error;
+    // (its knobs on the track's controls, 0x200 + 0x20 x track + k, at their values 0 to 127; a channel no track plays
+    // has them by its CCs)
+    const int t = trackOf ? trackOf(channel) : -1;
+    for (size_t k = 0; k < l.knobs.size() && k < static_cast<size_t>(KNOBS); ++k) {
+      const auto at = static_cast<uint16_t>(t >= 0 ? mc::brain::TRACK_KNOB_NRPN_BASE + mc::brain::TRACK_KNOB_NRPN_STRIDE * t + k : P::BY_CC);
+      out.knobs.push_back({l.knobs[k], at, static_cast<uint16_t>(engines[part].knob(static_cast<int>(k)) * 127.0f + 0.5f)});
+    }
   }
   void changed(uint16_t slot) override { renew(slot); }  // (one erased plays on until another is chosen)
 };

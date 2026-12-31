@@ -67,6 +67,14 @@ int main() {
       s.tracks[0].route = 2;
       measure(v, s, "sound, external");
     }
+    if (c.id == "sound" || c.id == "tone") {  // its other face: a track on the Cells route, its instrument's knobs
+      const int route = table.indexOfNrpn(mc::brain::TRACK_NRPN_BASE + mc::brain::TP_ROUTE);
+      s.values[route] = 5, s.tracks[0].route = 5;  // (mc::brain::routes::Cells)
+      v.draw(s);
+      measure(v, s, (c.id + ", cells").c_str());
+      s.values[route] = table.at(static_cast<uint16_t>(route)).def, s.tracks[0].route = 0;
+      v.draw(s);
+    }
     s.drums = true, s.length = 32, s.laneCount = 16, s.laneLen = 32, s.tracks[0].route = 0, s.tracks[0].channel = 10;
     if (c.id == "play" || c.id == "sound" || c.id == "steps" || c.id == "euclid") measure(v, s, (c.id + ", drums").c_str());
     if (c.id == "play" || c.id == "steps")

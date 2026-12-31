@@ -39,6 +39,17 @@ public:
   }
 };
 
+// Gear whose sound no GM sound controller moves: a device's own cells instruments, whose knobs are CC 70 to 77 (which
+// the GM controllers 71 to 78 would turn by accident).
+class TonelessGear : public Gear {
+public:
+  void tone(MidiOut&, uint8_t, Tone, uint8_t) override {}
+};
+inline Gear& tonelessGear() {
+  static TonelessGear g;
+  return g;
+}
+
 // The default for a port that names no gear of its own.
 inline Gear& gmGear() {
   static Gear g;

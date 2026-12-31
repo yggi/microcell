@@ -68,11 +68,13 @@ struct Panel {
   uint8_t columns = 0;  // 0: all in one row
   std::vector<Node> nodes;
   // Parts shown instead of it while a control has a value (`"instead": [{ "number": nrpn, "value": 1,
-  // "part": "name" }]`), a brain's own: a page with two faces, chosen by a control on both.
+  // "part": "name" }]`), a brain's own: a page with two faces, chosen by a control on both. With `"follow": "track"`
+  // the control is the active track's (its number then the first track's): a page with a face for each kind of track.
   struct Instead {
     uint16_t nrpn = 0;
     int value = 0;
     std::string part;
+    bool follow = false;
   };
   std::vector<Instead> instead;
 };
@@ -255,7 +257,7 @@ inline bool readFace(const json::Value& v, Face& out, std::string& error) {
     // the panel's own columns before a group's (the hub's face contract)
     if (m.second["columns"].isNumber() && detail::small(m.second["columns"], 0) > 0) p.columns = detail::small(m.second["columns"], 0);
     for (const auto& i : m.second["instead"].items)
-      p.instead.push_back({static_cast<uint16_t>(i["number"].num(0)), static_cast<int>(i["value"].num(0)), i["part"].str()});
+      p.instead.push_back({static_cast<uint16_t>(i["number"].num(0)), static_cast<int>(i["value"].num(0)), i["part"].str(), i["follow"].str() == "track"});
     out.parts.emplace_back(m.first, std::move(p));
   }
   const auto& look = v["look"];
