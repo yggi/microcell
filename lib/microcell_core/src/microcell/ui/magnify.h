@@ -24,7 +24,7 @@ inline Magnify magnifyOf(const Node& n) {
   switch (n.type) {
     case NodeType::Tracks:  // a track's key slid: its volume
     case NodeType::Fader: return Magnify::Track;
-    case NodeType::Knob: return n.view == "slider" ? Magnify::Track : n.view == "spinner" || n.view == "segments" ? Magnify::Words : Magnify::Ring;
+    case NodeType::Knob: return n.view == "slider" ? Magnify::Track : n.view == "spinner" || n.view == "upright" || n.view == "segments" ? Magnify::Words : Magnify::Ring;
     case NodeType::Encoder:
     case NodeType::Steps: return Magnify::Words;
     default: return Magnify::None;

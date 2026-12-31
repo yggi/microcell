@@ -1,19 +1,16 @@
 #pragma once
-// Notes played by fingers on a touch surface (fifth's Touch page), as a Kaossilator's: each finger holds
-// a note of the scale (keys/columns.h), and how high it lies sets one sound of the active track.
-//   Beat    off: a note sounds from when its finger reaches it until the finger leaves it. Else the held
+// The notes under the fingers on a touch surface (touch.h), as a Kaossilator's: each finger holds a note
+// or a chord.
+//   Beat    off: they sound from when the finger reaches them until it leaves them. Else the held
 //           notes repeat at that rate, on the clock's grid while it plays, from the touch while it does not.
 //   Hits    how many of 16 repeats sound, spread evenly (Euclid's mask); Length how long each does.
-//   Hold    a lifted finger's note stays, until the next touch with no finger down, or Hold off.
-// Notes go where the keybed's go (`Keys`), so they light, record into the active track's steps and
-// play its route as its keys do. The sound a finger sets is laid over the track's own value and springs
-// back when the last note is let go; a note recorded takes it along as a step's lock where there is one
-// (cutoff, resonance, reverb). All of it runs in the brain's task, a millisecond apart.
+// A note two fingers hold sounds once, and a chord that changes keeps the notes it shares. They go where
+// the keybed's go (`Keys`), so they light, record into the active track's steps and play its route as its
+// keys do; a note recorded takes the values laid on the track along as its step's locks. All of it runs in
+// the brain's task, a millisecond apart.
 #include <cstdint>
-#include "../keys/columns.h"
+#include "../keys/chords.h"
 #include "../seq/euclid.h"
-#include <microcell/scales.h>
-#include "touch_gear.h"
 #include "touch_rows.h"
 #include "touch_shape.h"
 #include "tracks.h"
@@ -23,94 +20,60 @@ namespace brain {
 
 class TouchNotes {
 public:
-  static constexpr uint8_t FINGERS = 6, VELOCITY = 100;
-  static constexpr uint32_t SEND_MS = 20;  // a sound at most this often: a DIN port carries 3 bytes a ms
+  static constexpr uint8_t FINGERS = 7, VELOCITY = 100;  // six, and a motion's
 
   // `Keys`: a note played (vel > 0) or let go as the keybed's (a drum on channel 10); `Active`: the active track.
   using Keys = void (*)(void* ctx, uint8_t note, uint8_t vel, bool drum);
   using Active = uint8_t (*)(void* ctx);
 
-  TouchNotes(Sequencer& s, TouchGear& g, const TouchShape& o, mc::TransposeEngine& t) : seq(s), gear(g), over(o), transpose(t) {}
+  TouchNotes(Sequencer& s, const TouchShape& v) : seq(s), values(v) {}
   void wire(Keys k, Active a, void* c) { keys = k, active = a, ctx = c; }
 
-  float get(uint16_t n) const {
-    switch (n) {
-      case N_TOUCH_OCTAVE: return octave;
-      case N_TOUCH_RANGE: {  // as many as fit the scale now
-        const uint8_t fit = mc::keys::octavesFit(transpose.scale);
-        return range < fit ? range : fit;
-      }
-      case N_TOUCH_SOUND: return static_cast<uint8_t>(sound);
-      case N_TOUCH_BEAT: return beat;
-      case N_TOUCH_HITS: return hits;
-      case N_TOUCH_LENGTH: return length;
-      case N_TOUCH_HOLD: return hold;
-    }
-    return 0;
-  }
-  void set(uint16_t n, uint8_t v) {
-    switch (n) {
-      case N_TOUCH_OCTAVE: octave = v; break;
-      case N_TOUCH_RANGE: range = v; break;
-      case N_TOUCH_SOUND:
-        if (v == static_cast<uint8_t>(sound)) break;
-        springBack();
-        sound = static_cast<TouchSound>(v);
-        break;
-      case N_TOUCH_BEAT:
-        if ((v == 0) == (beat == 0)) { beat = v; break; }
-        silence();  // the held notes go on the other way
-        beat = v;
-        restart();
-        if (!beat)
-          for (auto& f : fingers) if (f.on()) start(f);
-        break;
-      case N_TOUCH_HITS: hits = v; break;
-      case N_TOUCH_LENGTH: length = v; break;
-      case N_TOUCH_HOLD:
-        hold = v != 0;
-        if (!hold) dropLatched();
-        break;
-    }
+  uint8_t beat() const { return rate; }
+  uint8_t hits() const { return hitsOf16; }
+  uint8_t length() const { return gatePct; }
+  void setHits(uint8_t v) { hitsOf16 = v; }
+  void setLength(uint8_t v) { gatePct = v; }
+  void setBeat(uint8_t v) {
+    if ((v == 0) == (rate == 0)) { rate = v; return; }
+    silence();  // the held notes go on the other way
+    rate = v;
+    restart();
+    if (!rate)
+      for (uint8_t i = 0; i < FINGERS; ++i) sound(fingers[i], Finger{}, i);
   }
 
-  // A finger (0-5) on a note, `y` 0 at the bottom to 127 at the top: come down, or moved.
-  void finger(uint8_t id, uint8_t note, uint8_t y, bool drum) {
-    if (id >= FINGERS || !keys) return;
+  // A finger on these notes from now on: come down, or moved.
+  void finger(uint8_t id, const uint8_t* notes, uint8_t count, bool drum) {
+    if (id >= FINGERS || !keys || !count) return;
     follow();
+    Finger next;
+    next.count = count > mc::keys::CHORD_NOTES ? mc::keys::CHORD_NOTES : count;
+    for (uint8_t i = 0; i < next.count; ++i) next.notes[i] = notes[i];
+    next.drum = drum;
     Finger& f = fingers[id];
-    if (!f.down) {
-      bool any = false;
-      for (const auto& o : fingers) any = any || o.down;
-      if (!any) dropLatched(false);  // a touch anew: what Hold kept goes
-      else if (f.on()) letGo(f);
-      if (!anyOn()) restart();
+    if (f == next) return;
+    if (!anyOn()) restart();
+    const Finger was = f;
+    f = next;
+    if (rate) return;
+    for (uint8_t i = 0; i < was.count; ++i)
+      if (!held(was.notes[i], was.drum)) keys(ctx, was.notes[i], 0, was.drum);
+    sound(f, was, id);
+  }
+  void letGo(uint8_t id) {
+    if (id >= FINGERS || !fingers[id].count) return;
+    const Finger was = fingers[id];
+    fingers[id] = Finger{};
+    for (uint8_t i = 0; i < was.count; ++i) {
+      if (held(was.notes[i], was.drum)) continue;
+      if (!rate) keys(ctx, was.notes[i], 0, was.drum);
+      else for (auto& s : sounding) if (s.note == was.notes[i] && s.drum == was.drum) end(s);
     }
-    const bool fresh = !f.down, moved = fresh || f.note != note || f.drum != drum;
-    level(y, fresh);
-    f.y = y;
-    if (moved) {
-      if (!beat && f.on()) stop(f);
-      f.note = note;
-      f.drum = drum;
-      f.down = true;
-      if (!beat) start(f);
-    }
   }
-  void lift(uint8_t id) {
-    if (id >= FINGERS || !fingers[id].down) return;
-    fingers[id].down = false;
-    if (!hold) letGo(fingers[id]);
-    rest();
-  }
-  void liftAll() {
-    for (uint8_t i = 0; i < FINGERS; ++i) lift(i);
-  }
-  // Everything let go, held or not.
   void release() {
     silence();
     for (auto& f : fingers) f = Finger{};
-    springBack();
   }
 
   void task(uint32_t nowMs) {
@@ -119,11 +82,6 @@ public:
     if (!anyOn()) return;
     follow();
     if (!anyOn()) return;
-    if (over.letGo() != overSeen) {  // a shape gone puts the track's own value back: the finger's again
-      overSeen = over.letGo();
-      if (laid) owed = true;
-    }
-    if (owed && nowMs - sentMs >= SEND_MS) send(nowMs);
     const bool playing = seq.isPlaying();
     if (playing != wasPlaying) {
       wasPlaying = playing;
@@ -141,20 +99,19 @@ public:
     }
   }
 
-  // What a screen shows of the notes Hold keeps: a finger's note and height, false when it is down or gone.
-  bool latched(uint8_t id, uint8_t& note, uint8_t& y) const {
-    const Finger& f = fingers[id];
-    note = static_cast<uint8_t>(f.note);
-    y = f.y;
-    return f.on() && !f.down;
-  }
-
 private:
   struct Finger {
-    int16_t note = -1;
-    bool drum = false, down = false;
-    uint8_t y = 0;
-    bool on() const { return note >= 0; }
+    uint8_t notes[mc::keys::CHORD_NOTES] = {}, count = 0;
+    bool drum = false;
+    bool has(int16_t note, bool d) const {
+      for (uint8_t i = 0; i < count; ++i) if (notes[i] == note && drum == d) return true;
+      return false;
+    }
+    bool operator==(const Finger& o) const {
+      if (count != o.count || drum != o.drum) return false;
+      for (uint8_t i = 0; i < count; ++i) if (notes[i] != o.notes[i]) return false;
+      return true;
+    }
   };
   struct Sounding {
     int16_t note = -1;
@@ -163,33 +120,22 @@ private:
   };
 
   bool anyOn() const {
-    for (const auto& f : fingers) if (f.on()) return true;
+    for (const auto& f : fingers) if (f.count) return true;
     return false;
   }
-  bool held(int16_t note, bool drum, const Finger* but = nullptr) const {
-    for (const auto& f : fingers) if (&f != but && f.note == note && f.drum == drum) return true;
+  bool held(int16_t note, bool drum, int but = -1) const {
+    for (uint8_t i = 0; i < FINGERS; ++i) if (i != but && fingers[i].has(note, drum)) return true;
     return false;
   }
-  void start(const Finger& f) {
-    if (held(f.note, f.drum, &f)) return;  // another finger sounds it already
-    keys(ctx, static_cast<uint8_t>(f.note), VELOCITY, f.drum);
-    recordLock();
-  }
-  void stop(const Finger& f) {
-    if (!held(f.note, f.drum, &f)) keys(ctx, static_cast<uint8_t>(f.note), 0, f.drum);
-  }
-  void letGo(Finger& f) {
-    if (!beat) stop(f);
-    else if (!held(f.note, f.drum, &f))
-      for (auto& s : sounding) if (s.note == f.note && s.drum == f.drum) end(s);
-    f = Finger{};
-  }
-  void dropLatched(bool back = true) {
-    for (auto& f : fingers) if (f.on() && !f.down) letGo(f);
-    if (back) rest();
-  }
-  void rest() {
-    if (!anyOn()) release();
+  // A finger's notes begun: those neither it nor another held before.
+  void sound(const Finger& f, const Finger& was, uint8_t id) {
+    bool any = false;
+    for (uint8_t i = 0; i < f.count; ++i) {
+      if (was.has(f.notes[i], f.drum) || held(f.notes[i], f.drum, id)) continue;
+      keys(ctx, f.notes[i], VELOCITY, f.drum);
+      any = true;
+    }
+    if (any) recordLock();
   }
   void end(Sounding& s) {
     if (s.note >= 0) keys(ctx, static_cast<uint8_t>(s.note), 0, s.drum);
@@ -200,12 +146,13 @@ private:
   }
   void silence() {
     silenceBeat();
-    if (!beat)
-      for (auto& f : fingers) {
-        if (!f.on()) continue;
+    if (rate) return;
+    for (uint8_t k = 0; k < FINGERS; ++k)
+      for (uint8_t i = 0; i < fingers[k].count; ++i) {
+        const int16_t note = fingers[k].notes[i];
         bool before = false;  // by an earlier finger
-        for (auto* o = fingers; o != &f; ++o) before = before || (o->note == f.note && o->drum == f.drum);
-        if (!before) keys(ctx, static_cast<uint8_t>(f.note), 0, f.drum);
+        for (uint8_t o = 0; o < k; ++o) before = before || fingers[o].has(note, fingers[k].drum);
+        if (!before) keys(ctx, static_cast<uint8_t>(note), 0, fingers[k].drum);
       }
   }
   // The beat's count from here: the clock's while it plays, else its own, a hit at once.
@@ -223,86 +170,50 @@ private:
   }
 
   void tick(uint32_t t) {
-    // a step's lock taken off puts the track's own value back: the finger's again
-    if (laid && t % 6u == 0 && seq.isPlaying()) owed = true;
-    if (!beat) return;
+    if (!rate) return;
     for (auto& s : sounding) if (s.note >= 0 && t >= s.off) end(s);
     // the grid, swung as the sequencer swings its steps
-    const uint32_t step = Sequencer::DIV_TICKS[beat - 1];
+    const uint32_t step = Sequencer::DIV_TICKS[rate - 1];
     const uint8_t own = seq.track(track).swing, all = seq.globalSwing(), swing = own > all ? own : all;
     const uint32_t late = (static_cast<uint32_t>(swing - 50) * step) / 50u, in = t % (2 * step);
     if (in != 0 && in != step + late) return;
     const uint32_t n = (t / (2 * step)) * 2 + (in ? 1 : 0);
-    if (!((mc::seq::euclidMask(16, hits, 0) >> (n % 16)) & 1u)) return;
+    if (!((mc::seq::euclidMask(16, hitsOf16, 0) >> (n % 16)) & 1u)) return;
     silenceBeat();
-    const uint32_t gate = step * length / 100;
+    const uint32_t gate = step * gatePct / 100;
     uint8_t at = 0;
-    for (const auto& f : fingers) {
-      if (!f.on()) continue;
-      bool twice = false;
-      for (uint8_t i = 0; i < at; ++i) twice = twice || (sounding[i].note == f.note && sounding[i].drum == f.drum);
-      if (twice) continue;
-      sounding[at++] = {f.note, f.drum, length >= 100 ? UINT32_MAX : t + (gate ? gate : 1)};
-      keys(ctx, static_cast<uint8_t>(f.note), VELOCITY, f.drum);
-    }
+    for (uint8_t k = 0; k < FINGERS; ++k)
+      for (uint8_t i = 0; i < fingers[k].count; ++i) {
+        const int16_t note = fingers[k].notes[i];
+        bool twice = false;
+        for (uint8_t o = 0; o < k; ++o) twice = twice || fingers[o].has(note, fingers[k].drum);
+        if (twice) continue;
+        sounding[at++] = {note, fingers[k].drum, gatePct >= 100 ? UINT32_MAX : t + (gate ? gate : 1)};
+        keys(ctx, static_cast<uint8_t>(note), VELOCITY, fingers[k].drum);
+      }
     recordLock();
   }
 
-  // ---- the sound a finger's height sets, over the track's own
-  void level(uint8_t y, bool atOnce) {
-    if (sound == TouchSound::Off) return;
-    if (laid && y == value && !atOnce) return;
-    value = y;
-    laid = owed = true;
-    if (atOnce) send(lastMs);  // before its note
-  }
-  void send(uint32_t nowMs) {
-    owed = false;
-    sentMs = nowMs;
-    if (laid) out(value);
-  }
-  void springBack() {
-    if (!laid) return;
-    laid = owed = false;
-    out(gear.own(axisOf(sound), track));
-  }
-  void out(uint8_t v) {  // under a shape's, where it lies on the same sound
-    if (!over.covers(axisOf(sound), track)) gear.send(axisOf(sound), track, v);
-  }
-  // A note just recorded takes the finger's sound along, where a step has a lock for it.
   void recordLock() {
-    if (!laid || !seq.isRecording() || !seq.isPlaying()) return;
-    seq.withLock([&]() {
-      auto& st = seq.track(track).steps[seq.track(track).curStep & 0x1F];
-      if (sound == TouchSound::Cutoff) st.cutLock = value;
-      if (sound == TouchSound::Resonance) st.resLock = value;
-      if (sound == TouchSound::Reverb) st.fxLock = value;
-    });
+    if (!seq.isRecording() || !seq.isPlaying()) return;
+    seq.withLock([&]() { values.lock(track, seq.track(track).steps[seq.track(track).curStep & 0x1F]); });
   }
 
   Sequencer& seq;
-  TouchGear& gear;
-  const TouchShape& over;
-  mc::TransposeEngine& transpose;
+  const TouchShape& values;
   Keys keys = nullptr;
   Active active = nullptr;
   void* ctx = nullptr;
 
-  uint8_t octave = 3, range = 2, beat = 0, hits = 16, length = 50;
-  TouchSound sound = TouchSound::Cutoff;
-  bool hold = false;
+  uint8_t rate = 0, hitsOf16 = 16, gatePct = 50;
 
   Finger fingers[FINGERS];
-  Sounding sounding[FINGERS];
+  Sounding sounding[FINGERS * mc::keys::CHORD_NOTES];
   uint8_t track = 0;
   bool wasPlaying = false;
   uint32_t next = 0;   // the tick to come
   uint32_t part = 0;   // of a tick gone by while the clock stands, in 1/60000
   uint32_t lastMs = 0;
-  uint8_t value = 0;
-  bool laid = false, owed = false;  // over the track's own value; not sent yet
-  uint32_t sentMs = 0;
-  uint8_t overSeen = 0;
 };
 
 }  // namespace brain

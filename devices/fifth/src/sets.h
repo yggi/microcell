@@ -2,7 +2,8 @@
 // fifth's sets on its card: /sets/<name>.json, one file a set (lib microcell/brain/set.h has the
 // format); the set playing kept as it changes in /sets/.playing.json (hidden from the list), so a
 // restart loses nothing; patterns in /patterns/<name>.json (microcell/brain/pattern.h); patches in
-// /patches/<what plays them>/<name>.json (microcell/brain/patch.h); and a layout on
+// /patches/<what plays them>/<name>.json (microcell/brain/patch.h); the Touch page's
+// presets in /touch/presets.json (microcell/brain/touch_presets.h); and a layout on
 // the card that overrides the built-in one (/layouts/face.json), so a face can be tried without a
 // flash. The card is read and written on core 1, never by the brain's task.
 #include <Arduino.h>
@@ -26,6 +27,7 @@ static constexpr const char* DIR = "/sets";
 static constexpr const char* PATTERNS = "/patterns";
 static constexpr const char* PATCHES = "/patches";
 static constexpr const char* PLAYING = "/sets/.playing.json";
+static constexpr const char* TOUCH = "/touch/presets.json";
 static constexpr const char* LAYOUT = "/layouts/face.json";
 
 // The folder of the patches one kind of track plays.
@@ -45,6 +47,7 @@ inline bool begin() {
   if (!f.exists(DIR)) f.mkdir(DIR);
   if (!f.exists(PATTERNS)) f.mkdir(PATTERNS);
   if (!f.exists(PATCHES)) f.mkdir(PATCHES);
+  if (!f.exists("/touch")) f.mkdir("/touch");
   for (uint8_t i = 0; i < static_cast<uint8_t>(mc::brain::PatchFor::COUNT); ++i) {
     const std::string dir = patchDir(static_cast<mc::brain::PatchFor>(i));
     if (!f.exists(dir.c_str())) f.mkdir(dir.c_str());

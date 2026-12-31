@@ -15,7 +15,7 @@
 // set playing is kept on the card as it changes (/sets/.playing.json) and played again at boot, with
 // the name of the set it came from (prefs "set" when there is none). Patterns (microcell/brain/
 // pattern.h) go in and out of the active track the same way, from the Patterns screen, and its sound
-// (patches, microcell/brain/patch.h) from the Patches screen. Settings: the
+// (patches, microcell/brain/patch.h) from the Patches screen; the Touch page's presets are kept there too. Settings: the
 // screen follows the controller's encoder bank (prefs "follow"), the way to the hardware test.
 // Only main.cpp includes it.
 #include <Arduino.h>
@@ -25,6 +25,7 @@
 #include <microcell/brain/brain.h>
 #include <microcell/brain/patch_io.h>
 #include <microcell/brain/set_io.h>
+#include <microcell/brain/touch_presets.h>
 #include <microcell/log.h>
 #include <microcell/storage.h>
 #include <microcell/uart_midi.h>
@@ -90,7 +91,7 @@ struct State {
   std::atomic<uint8_t> aHead{0}, aTail{0};
 
   // a set or a track's pattern or patch taken from or given to the brain, in its task, one at a time
-  static constexpr uint8_t SET_TAKE = 1, SET_GIVE = 2, PATTERN_TAKE = 3, PATTERN_GIVE = 4, PATCH_TAKE = 5, PATCH_GIVE = 6;
+  static constexpr uint8_t SET_TAKE = 1, SET_GIVE = 2, PATTERN_TAKE = 3, PATTERN_GIVE = 4, PATCH_TAKE = 5, PATCH_GIVE = 6, TOUCH_KEEP = 7, TOUCH_BACK = 8;
   std::atomic<uint8_t> setAsk{0};
   std::atomic<bool> setDone{false};
   mc::brain::Set set;
@@ -98,6 +99,10 @@ struct State {
   uint8_t patternTrack = 0;
   mc::brain::Patch patch;
   uint8_t patchTrack = 0;
+  // the Touch page's presets: one to be written over, by its name or (TOUCH_BACK) its default, and all of them after
+  uint8_t touchSlot = 0;
+  std::string touchName;
+  mc::brain::TouchPreset touchPresets[mc::brain::TOUCH_PRESET_COUNT];
   bool patchFits = false;  // the last PATCH_GIVE's: the track plays what the patch is for
 
   // the step the screen edits (0xFF none), the brain task's alone; let go when the track changes.
@@ -247,11 +252,9 @@ inline void apply(const FaceAction& a) {
       break;
     case FaceAction::Kind::CellsBar: b.surface.touchCellsBar(a.index, a.value > 0); break;
     case FaceAction::Kind::Touch:
-      b.touch.finger(static_cast<uint8_t>(a.index >> 8), static_cast<uint8_t>(a.index & 0x7F), static_cast<uint8_t>(a.value), a.index & FaceAction::TOUCH_DRUM);
+      b.touch.finger(static_cast<uint8_t>(a.value), static_cast<uint8_t>(a.index >> 7 & 0x7F), static_cast<uint8_t>(a.index & 0x7F));
       break;
     case FaceAction::Kind::TouchEnd: b.touch.lift(static_cast<uint8_t>(a.index)); break;
-    case FaceAction::Kind::Shape: b.shape.at(static_cast<uint8_t>(a.index >> 7), static_cast<uint8_t>(a.index & 0x7F)); break;
-    case FaceAction::Kind::ShapeEnd: b.shape.lift(); break;
     default: break;
   }
 }
@@ -432,21 +435,25 @@ inline void publish() {
   for (uint8_t n = 0; n < 128; ++n)
     if (b.surface.keyHeld(n)) f.keysHeld[n >> 5] |= 1u << (n & 31);
   for (uint8_t i = 0; i < 6; ++i) {
-    uint8_t note = 0;
-    f.latched[i].note = b.touch.latched(i, note, f.latched[i].y) ? static_cast<int8_t>(note) : -1;
+    if (!b.touch.held(i, f.pad.held[i][0], f.pad.held[i][1])) f.pad.held[i][0] = 0xFF;
   }
-  f.shape.on = b.shape.active();
-  f.shape.down = b.shape.touched();
-  f.shape.channel = b.shape.channel();
+  for (uint8_t i = 0; i < mc::brain::TOUCH_PRESET_COUNT; ++i) {
+    const auto& p = b.touch.preset(i);
+    std::memcpy(f.pad.presets[i], p.name, sizeof(p.name));
+    f.pad.ways[i][0] = p.values[0], f.pad.ways[i][1] = p.values[1];
+  }
+  f.pad.changed = b.touch.changed();
+  f.pad.on = b.shape.active();
+  f.pad.channel = b.shape.channel();
   for (uint8_t i = 0; i < 2; ++i) {
-    f.shape.at[i] = b.shape.value(i);
-    f.shape.home[i] = b.shape.home(i);
-    f.shape.reaches[i] = b.shape.reaches(i);
+    f.pad.at[i] = b.shape.value(i);
+    f.pad.home[i] = b.shape.home(i);
+    f.pad.reaches[i] = b.shape.reaches(i);
   }
-  f.shape.pathN = b.shape.looping() ? FaceState::Shape::PATH : 0;
-  for (uint8_t i = 0; i < f.shape.pathN; ++i) {
-    const auto& p = b.shape.point(static_cast<uint16_t>(i * b.shape.ticks() / FaceState::Shape::PATH));
-    f.shape.path[i][0] = p.x, f.shape.path[i][1] = p.y;
+  f.pad.pathN = b.touch.looping() ? FaceState::Pad::PATH : 0;
+  for (uint8_t i = 0; i < f.pad.pathN; ++i) {
+    const auto& p = b.touch.point(static_cast<uint16_t>(i * b.touch.ticks() / FaceState::Pad::PATH));
+    f.pad.path[i][0] = p.x, f.pad.path[i][1] = p.y;
   }
   const auto& tr = b.sequencer.track(f.track);
   f.length = tr.length;
@@ -525,6 +532,12 @@ inline void brainTask(void*) {
         case State::PATTERN_GIVE: mc::brain::givePattern(b, st->patternTrack, st->pattern); break;
         case State::PATCH_TAKE: mc::brain::takePatch(b, st->patchTrack, st->patch.name, st->patch); break;
         case State::PATCH_GIVE: st->patchFits = mc::brain::givePatch(b, st->patchTrack, st->patch); break;
+        case State::TOUCH_KEEP:
+        case State::TOUCH_BACK:
+          if (ask == State::TOUCH_KEEP) b.touch.keep(st->touchSlot, st->touchName.c_str());
+          else b.touch.give(st->touchSlot, mc::brain::TOUCH_DEFAULTS[st->touchSlot]);
+          for (uint8_t i = 0; i < mc::brain::TOUCH_PRESET_COUNT; ++i) st->touchPresets[i] = b.touch.preset(i);
+          break;
         default: break;
       }
       st->setAsk.store(0);
@@ -574,7 +587,7 @@ inline mc::ui::Rect below() { return {0, HEAD_H + 8, W, H - HEAD_H - 8}; }
 // What a question or the keyboard is asked for, and the name it is about.
 enum class Pending : uint8_t {
   None, LoadSet, SaveFirstName, SaveFirstOverwrite, SaveOver, SaveNewName, SaveNewOverwrite,
-  PatternLoad, PatternName, PatternOverwrite, PatchName, PatchOverwrite, HardwareTest
+  PatternLoad, PatternName, PatternOverwrite, PatchName, PatchOverwrite, TouchPreset, TouchName, HardwareTest
 };
 static Pending pending = Pending::None;
 static std::string pendingName, pendingLoad;
@@ -926,6 +939,47 @@ inline void patchesFollow(const FaceState& f) {
   showPatches(f, patchesView->note());
 }
 
+// ---- the Touch page's presets: one held is written over, or put back
+
+static uint8_t touchSlot = 0;
+
+// The name of a way a preset sets, short enough for two of them.
+inline std::string wayName(uint8_t axis) { return mc::brain::TOUCH_AXES[axis % static_cast<uint8_t>(mc::brain::TouchAxis::COUNT)]; }
+
+inline void askTouchPreset(uint8_t slot, const FaceState& f) {
+  auto value = [&](uint16_t n) {
+    const int i = st->brain.controlTable.indexOfNrpn(n);
+    return static_cast<uint8_t>(i < 0 ? 0 : f.values[i]);
+  };
+  touchSlot = slot % mc::brain::TOUCH_PRESET_COUNT;
+  pending = Pending::TouchPreset;
+  const uint8_t* was = f.pad.ways[touchSlot];
+  dialog.ask("Preset " + std::to_string(touchSlot + 1) + ", " + f.pad.presets[touchSlot],
+             {"It sets " + wayName(was[0]) + " across and " + wayName(was[1]) + " up.",
+              "Now set: " + wayName(value(mc::brain::N_TOUCH_X)) + " across, " + wayName(value(mc::brain::N_TOUCH_Y)) + " up."},
+             {"Save what is set", "Built-in back", "Cancel"});
+}
+
+// The name offered for it: its own while it sets the same, else the two ways'.
+inline std::string touchNameFor(const FaceState& f) {
+  const auto& t = st->brain.controlTable;
+  const uint8_t x = static_cast<uint8_t>(f.values[t.indexOfNrpn(mc::brain::N_TOUCH_X)]), y = static_cast<uint8_t>(f.values[t.indexOfNrpn(mc::brain::N_TOUCH_Y)]);
+  if (f.pad.ways[touchSlot][0] == x && f.pad.ways[touchSlot][1] == y) return f.pad.presets[touchSlot];
+  return (wayName(x).substr(0, 5) + " " + wayName(y).substr(0, 6)).substr(0, mc::brain::TOUCH_PRESET_NAME);
+}
+
+// In the brain's task (written over with what is set, or its default), then on the card.
+inline void writeTouchPreset(uint8_t ask, const std::string& name) {
+  st->touchSlot = touchSlot;
+  st->touchName = name;
+  if (!onBrain(ask)) return mc::logPrintf("fifth touch: the brain did not answer; the preset stays");
+  std::string err;
+  if (!sets::writeFile(sets::TOUCH, mc::brain::writeTouchPresets(st->touchPresets), err)) {
+    mc::logPrintf("fifth touch: presets not kept: %s", err.c_str());
+    dialog.ask("Kept until fifth is switched off", {"The card did not take the presets: " + err + "."}, {"OK"});
+  }
+}
+
 // ---- the Settings screen
 
 inline void showSettings(const Snapshot& s) {
@@ -964,6 +1018,7 @@ inline void answered(int a, const Snapshot& s) {
   patternsView->redraw();
   patchesView->redraw();
   settingsView->redraw();
+  if (screen == Screen::Face) view->choose(view->page());  // what the question lay over
   switch (p) {
     case Pending::LoadSet:
       if (a == 0) {
@@ -992,6 +1047,14 @@ inline void answered(int a, const Snapshot& s) {
     case Pending::PatchOverwrite:
       if (a == 0) savePatch(s.face, pendingName);
       break;
+    case Pending::TouchPreset:
+      if (a == 0) {
+        pending = Pending::TouchName;
+        entry.begin("A name for preset " + std::to_string(touchSlot + 1) + " (12 letters)", touchNameFor(s.face));
+      } else if (a == 1) {
+        writeTouchPreset(State::TOUCH_BACK, "");
+      }
+      break;
     case Pending::HardwareTest:
       if (a == 0) {
         keepPlaying(true);
@@ -1013,6 +1076,7 @@ inline void typed(ui::TextEntry::Ask a, const Snapshot& s) {
     setsView->redraw();
     patternsView->redraw();
     patchesView->redraw();
+    if (screen == Screen::Face) view->choose(view->page());
     return;
   }
   switch (p) {
@@ -1050,6 +1114,13 @@ inline void typed(ui::TextEntry::Ask a, const Snapshot& s) {
       }
       break;
     }
+    case Pending::TouchName:
+      if (entry.text().empty()) return;
+      entry.close();
+      pending = Pending::None;
+      view->choose(view->page());
+      writeTouchPreset(State::TOUCH_KEEP, entry.text());
+      break;
     default: entry.close(); break;
   }
 }
@@ -1113,6 +1184,10 @@ inline void queue(int asked, const Snapshot& s) {
         openScreen(Screen::Patches);
         openPatches(s.face);
       }
+      continue;
+    }
+    if (a.kind == FaceAction::Kind::TouchPreset) {
+      askTouchPreset(static_cast<uint8_t>(a.index), s.face);
       continue;
     }
     ask(a);
@@ -1265,6 +1340,11 @@ inline void setup() {
   if (sets::begin()) {
     if (!cells::slots::begin()) mc::logPrintf("fifth: the card's /cells could not be read; no instrument can be sent");
     std::string text, err;
+    if (sets::readFile(sets::TOUCH, text)) {  // before the set, whose own settings go over the preset's
+      mc::brain::TouchPreset presets[mc::brain::TOUCH_PRESET_COUNT];
+      if (!mc::brain::readTouchPresets(text, presets, err)) mc::logPrintf("fifth touch: %s not used: %s", sets::TOUCH, err.c_str());
+      for (uint8_t i = 0; i < mc::brain::TOUCH_PRESET_COUNT; ++i) b.touch.give(i, presets[i]);
+    }
     mc::brain::Set playing;
     const bool havePlaying = sets::readFile(sets::PLAYING, text) && mc::brain::readSet(text, playing, err);
     const std::string base = havePlaying ? playing.name : std::string(prefs.getString("set", "").c_str());
@@ -1339,7 +1419,7 @@ inline void loop() {
     if (entry.open()) {
       if (entry.draw(d)) view->show(entry.area());
     } else if (screen == Screen::Face) {
-      view->draw(s.face);
+      if (!dialog.open()) view->draw(s.face);  // (it would draw over the question)
       if (dialog.open() && dialog.draw(d)) view->show(dialog.area());
     } else {
       bool drew = false;

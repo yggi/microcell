@@ -59,11 +59,12 @@ struct SetTrack {
   std::vector<SetLane> lanes;
 };
 
-// A touch surface's motion going round (touch_shape.h): each tick's place as four hex digits, across and
-// up, "ffff" where no finger was; the tracks it reaches, a bit each, and the L6max channel, from 0.
+// A touch surface's motion going round (touch.h): each tick's place as four hex digits, across and
+// up, "ffff" where no finger was; the tracks each of the two reaches, a bit each, the L6max channel and
+// the track its notes are on, from 0.
 struct SetMotion {
   std::string path;
-  uint8_t tracks = 0, channel = 0;
+  uint8_t tracks = 0, tracksUp = 0, channel = 0, track = 0;
 };
 
 struct Set {
@@ -255,7 +256,9 @@ inline std::string writeSet(const Set& s) {
     out += ",\n\"motion\":{\"path\":";
     esc(out, s.motion.path);
     field(out, "tracks", s.motion.tracks);
+    field(out, "tracks_up", s.motion.tracksUp);
     field(out, "channel", s.motion.channel);
+    field(out, "track", s.motion.track);
     out += '}';
   }
   out += ",\n\"tracks\":[";
@@ -324,6 +327,8 @@ inline bool readSet(const std::string& text, Set& s, std::string& err) {
     if (m.second.isNumber()) s.controls.emplace_back(m.first, static_cast<float>(m.second.n));
   s.motion.path = v["motion"]["path"].str();
   s.motion.tracks = u8(v["motion"]["tracks"], 0);
+  s.motion.tracksUp = u8(v["motion"]["tracks_up"], s.motion.tracks);
+  s.motion.track = u8(v["motion"]["track"], 0, 0, 7);
   s.motion.channel = u8(v["motion"]["channel"], 0, 0, 7);
   const auto& tracks = v["tracks"];
   for (uint8_t t = 0; t < SET_TRACKS && t < tracks.items.size(); ++t) {

@@ -76,7 +76,12 @@ static mc::ui::Rect where(const mc::ui::Face& f, const std::string& page, const 
     const auto* p = f.part(mc::ui::partFor(c->part, page));
     if (!p) continue;
     const mc::ui::Rect inner{a.r.x + 10, a.r.y + 10, a.r.w - 20, a.r.h - 20};
-    for (const auto& pn : mc::ui::layoutPanel(*p, inner, 8))
+    auto shown = [](const mc::ui::Node& n) {  // as the page is at first
+      for (const auto& w : n.when)
+        for (int k : w.values) if (k == static_cast<int>(table.at(static_cast<uint16_t>(table.indexOfNrpn(w.nrpn))).def)) return true;
+      return n.when.empty();
+    };
+    for (const auto& pn : mc::ui::layoutPanel(*p, inner, 8, shown))
       if (pn.node->id == id) return pn.r;
   }
   std::fprintf(stderr, "no %s on %s\n", id.c_str(), page.c_str());
@@ -520,83 +525,110 @@ int main(int argc, char** argv) {
     check(fg.count(Kind::Key, FaceAction::KEY_DRUM | 36) == 2, "pads: a drum track's first bottom pad is the kick, on channel 10");
     s.drums = false;
   }
-  {  // the touch surface: each finger a column and a height, another finger on the controls meanwhile
+  {  // the touch surface: each finger a place across and up, another finger on the controls meanwhile
+    using mc::brain::TouchMap;
+    auto put = [&](uint16_t n, float to) { s.values[table.indexOfNrpn(n)] = to; };
+    auto get = [&](uint16_t n) { return static_cast<int>(s.values[table.indexOfNrpn(n)]); };
+    for (int i = 0; i < 12; ++i) s.pad.ways[i][0] = 20, s.pad.ways[i][1] = 1, std::snprintf(s.pad.presets[i], 13, "P%d", i + 1);
     const auto r = where(f, "touch", "pad");
     v.choose("touch");
     v.draw(s);
     check(v.onPad(r.x + 5, r.y + 5), "touch: the surface knows a finger on it");
     auto say = [&](int n) { return n == 1 ? v.action(0) : FaceAction{}; };
+    auto across = [](const FaceAction& a) { return a.index >> 7; };
+    auto up = [](const FaceAction& a) { return a.index & 127; };
     const int w = r.w / 15;  // C major, two octaves
     auto a = say(v.touchKey(2, r.x + w / 2, r.y + r.h - 1, true, false, s));
-    check(a.kind == Kind::Touch && a.index == 48 && a.value == 0, "touch: the bottom left corner is C3 at 0");
+    check(a.kind == Kind::Touch && across(a) == TouchMap::middle(0, 15) && up(a) == 0 && a.value == 0, "touch: the bottom left corner is the first note's column at 0");
     a = say(v.touchKey(4, r.x + r.w - w / 2, r.y + 1, true, false, s));
-    check(a.kind == Kind::Touch && a.index == ((1 << 8) | 72) && a.value == 127, "touch: a second finger at the top right, C5 at 127");
+    check(a.kind == Kind::Touch && across(a) == TouchMap::middle(14, 15) && up(a) == 127 && a.value == 1, "touch: a second finger at the top right, the last at 127");
     check(v.touchKey(2, r.x + w / 2 + 3, r.y + r.h - 1, false, false, s) == 0, "touch: a finger moved within its column asks nothing");
     a = say(v.touchKey(2, r.x + w + w / 2, r.y + r.h / 2, false, false, s));
-    check(a.index == 50 && a.value >= 62 && a.value <= 65, "touch: slid on, the next note, half way up");
+    check(across(a) == TouchMap::middle(1, 15) && up(a) >= 62 && up(a) <= 65, "touch: slid on, the next note, half way up");
     a = say(v.touchKey(2, r.x + w + w / 2, r.y + r.h + 200, false, false, s));
-    check(a.index == 50 && a.value == 0, "touch: slid off the surface it stays at its edge");
-    auto fg = Finger{v, s};
-    const int beat = table.indexOfNrpn(0x53);
+    check(across(a) == TouchMap::middle(1, 15) && up(a) == 0, "touch: slid off the surface it stays at its edge");
+    auto fg = fresh();
     const auto k = where(f, "touch", "touch_beat");
     fg.down(k.x + k.w - 15, k.y + k.h / 2);
     fg.up();
-    check(s.values[beat] == 1, "touch: another finger works a control meanwhile");
+    check(get(0x53) == 1, "touch: another finger works a control meanwhile");
     v.choose("play");
     a = say(v.touchKey(2, 0, 0, false, true, s));
     check(a.kind == Kind::TouchEnd && a.index == 0 && !v.playsKey(2), "touch: a finger lifted on another page still lets go");
     a = say(v.touchKey(4, 0, 0, false, true, s));
     check(a.kind == Kind::TouchEnd && a.index == 1, "touch: and the other");
-    s.values[beat] = 0;
-  }
-  {  // the page's other face, the shape: one finger, two values
-    const int mode = table.indexOfNrpn(0x57), pair = table.indexOfNrpn(0x58);
+    put(0x53, 0);
+
+    // what a way sets is chosen beside it, and its setting takes the place of the last one's, a finger held on
     v.choose("touch");
     v.draw(s);
-    auto say = [&](int n) { return n == 1 ? v.action(0) : FaceAction{}; };
-    const auto pad = where(f, "touch", "pad");
-    auto a = say(v.touchKey(2, pad.x + 40, pad.y + 50, true, false, s));
-    check(a.kind == Kind::Touch, "shape: a finger on the notes");
-    auto fg = Finger{v, s};
-    const auto m = where(f, "touch", "touch_mode");
-    fg.down(m.x + m.w - 30, m.y + m.h / 2);
+    check(v.targetAt(r.x + 40, r.y + r.h + 40, s).rfind("touch_x", 0) == 0, "ways: across is set under the surface");
+    const auto y = where(f, "touch", "touch_y");
+    fg.down(y.x + y.w / 2, y.y + 20);
     fg.up();
-    check(s.values[mode] == 1, "shape: another finger turns the page to Shape");
-    v.draw(s);
-    check(v.targetAt(pad.x + 40, pad.y + 50, s).rfind("shape", 0) == 0, "shape: its own surface and controls are there");
-    a = say(v.touchKey(2, pad.x + 60, pad.y + 50, false, false, s));
-    check(a.kind == Kind::TouchEnd && !v.playsKey(2), "shape: the finger that played lets go");
-    a = say(v.touchKey(3, pad.x, pad.y + pad.h - 1, true, false, s));
-    check(a.kind == Kind::Shape && a.index == 0, "shape: the bottom left corner is none of either");
-    a = say(v.touchKey(3, pad.x + pad.w + 60, pad.y - 30, false, false, s));
-    check(a.kind == Kind::Shape && a.index == (127 << 7 | 127), "shape: past the top right corner, all of both");
-    check(v.touchKey(4, pad.x + 100, pad.y + 60, true, false, s) == 0 && !v.playsKey(4), "shape: a second finger does nothing");
-    v.draw(s);
-    v.touchKey(3, pad.x + pad.w / 2, pad.y + pad.h / 2, false, false, s);
-    a = v.action(0);
-    check(std::abs((a.index >> 7) - 63) <= 1 && std::abs((a.index & 127) - 63) <= 1, "shape: the middle is half of both");
-    v.draw(s);
-    const auto t = where(f, "touch", "tracks");  // the pairs lie where the tracks do
-    fg.down(t.x + t.w * 5 / 8 + 30, t.y + t.h / 2);
+    check(get(0x5A) == 2, "ways: up is set at its left, a tap above for more");
+    fg.down(y.x + y.w / 2, y.y + y.h - 20);
+    fg.hold(1500);
     fg.up();
-    check(s.values[pair] == 5, "shape: another finger picks a pair meanwhile");
+    v.draw(s);
+    check(get(0x5A) == 0 && v.targetAt(y.x + 20, y.y + y.h + 60, s) == "touch_none_y", "ways: held below, down to nothing, which has no setting");
+    const auto x = where(f, "touch", "touch_x");
+    fg.down(x.x + x.w - 15, x.y + x.h / 2);
+    fg.up();
+    v.draw(s);
+    check(get(0x59) == 21 && v.targetAt(x.x + x.w + 60, x.y + 40, s).rfind("touch_chords", 0) == 0, "ways: chords across, their kind beside it");
+    fg.down(x.x + 15, x.y + x.h / 2);
+    fg.hold(2600);
+    fg.up();
+    v.draw(s);
+    check(get(0x59) == 0, "ways: a hold runs on through settings that come and go");
+    put(0x59, 1), put(0x5A, 2);
+    v.draw(s);
+    check(v.targetAt(k.x + 20, k.y + 20, s).empty(), "ways: no notes, no beat");
+
+    // two values: one finger
+    a = say(v.touchKey(3, r.x, r.y + r.h - 1, true, false, s));
+    check(a.kind == Kind::Touch && a.index == 0, "values: the bottom left corner is none of either");
+    a = say(v.touchKey(3, r.x + r.w + 60, r.y - 30, false, false, s));
+    check(a.index == (127 << 7 | 127), "values: past the top right corner, all of both");
+    check(v.touchKey(4, r.x + 100, r.y + 60, true, false, s) == 0 && !v.playsKey(4), "values: a second finger does nothing");
+    v.touchKey(3, r.x + r.w / 2, r.y + r.h / 2, false, false, s);
+    check(std::abs(across(v.action(0)) - 63) <= 1 && std::abs(up(v.action(0)) - 63) <= 1, "values: the middle is half of both");
+    v.draw(s);
     // a motion's path over the surface, its place moving on it: drawn once, then only what moves
-    s.shape.pathN = 96;
-    for (int i = 0; i < 96; ++i) s.shape.path[i][0] = static_cast<uint8_t>(i), s.shape.path[i][1] = 40;
-    s.shape.on = true, s.shape.at[0] = 10, s.shape.at[1] = 40;
+    s.pad.pathN = 96;
+    for (int i = 0; i < 96; ++i) s.pad.path[i][0] = static_cast<uint8_t>(i), s.pad.path[i][1] = 40;
+    s.pad.on = true, s.pad.at[0] = 10, s.pad.at[1] = 40;
     a = say(v.touchKey(3, 0, 0, false, true, s));
+    check(a.kind == Kind::TouchEnd, "values: lifted, it lets go");
     v.draw(s);
-    check(v.dirtyArea() >= pad.w * pad.h, "motion: its path is drawn when it goes round");
-    s.shape.at[0] = 12;
+    check(v.dirtyArea() >= r.w * r.h, "motion: its path is drawn when it goes round");
+    s.pad.at[0] = 12;
     v.draw(s);
-    check(v.dirtyArea() > 0 && v.dirtyArea() < pad.w * pad.h / 3, "motion: then only where it moves");
-    s.shape = {};
+    check(v.dirtyArea() > 0 && v.dirtyArea() < r.w * r.h / 3, "motion: then only where it moves");
+    s.pad.pathN = 0, s.pad.on = false;
     v.draw(s);
-    check(a.kind == Kind::ShapeEnd, "shape: lifted, it lets go");
-    fg.down(m.x + 30, m.y + m.h / 2);
+
+    // the presets: a tap recalls, a hold asks to write it over and recalls nothing
+    const auto p = where(f, "touch", "touch_preset");
+    const int fourth = p.x + p.w * 7 / 24;
+    fg.asked.clear();
+    fg.down(fourth, p.y + 30);
+    check(get(0x61) == 1, "presets: nothing yet while the finger is down");
     fg.up();
-    v.draw(s);
-    check(s.values[mode] == 0 && v.targetAt(pad.x + 40, pad.y + 50, s).rfind("pad", 0) == 0, "shape: and back to the notes");
+    check(get(0x61) == 4, "presets: a tap recalls the fourth");
+    fg.down(fourth + 100, p.y + 30);
+    fg.hold(800);
+    fg.up();
+    check(fg.count(Kind::TouchPreset, 4) == 1 && get(0x61) == 4, "presets: held, the fifth asks to be written over");
+    const auto t = where(f, "touch", "track");
+    s.track = 0;
+    fg.down(t.x + 20, t.y + 30), fg.up();
+    check(fg.count(Kind::SelectTrack, 7) == 1, "track: the one before the first is the last");
+    fg.down(t.x + t.w - 20, t.y + 30), fg.up();
+    check(fg.count(Kind::SelectTrack) == 2, "track: and the one after");
+    const auto b = where(f, "touch", "touch_bars");
+    for (int i = 1; i < 4; ++i) fg.down(b.x + 20, b.y + 30), fg.up(), check(get(0x5E) == i % 3, "loop: a tap is the next length");
   }
   return failures ? 1 : 0;
 }
