@@ -6,12 +6,19 @@
 #include <microcell/brain/brain.h>
 #include "pattern.h"
 #include "set.h"
+#include "song.h"
 
 namespace mc {
 namespace brain {
 
 static_assert(Sequencer::NUM_TRACKS == SET_TRACKS && Sequencer::MAX_STEPS == SET_STEPS, "a set holds every track and step");
 static_assert(EuclidRig::LANES == SET_LANES, "a set holds every Euclid lane");
+constexpr bool stepTicksAgree() {
+  for (uint8_t i = 0; i < sizeof(SONG_STEP_TICKS); ++i)
+    if (SONG_STEP_TICKS[i] != Sequencer::DIV_TICKS[i]) return false;
+  return sizeof(SONG_STEP_TICKS) == sizeof(Sequencer::DIV_TICKS);
+}
+static_assert(stepTicksAgree(), "a song's steps are as long as the sequencer's");
 static_assert(StepClipboard::MAX_NOTES == SET_STEP_NOTES, "a set's step holds what the clipboard does");
 
 // A track's steps that hold anything, lowest note first in each.
