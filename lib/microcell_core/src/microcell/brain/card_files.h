@@ -85,6 +85,7 @@ inline bool layout(const std::string& name, const std::string& text, std::string
 
 inline constexpr Kind KINDS[] = {
   {"/songs", "Songs", detail::song},
+  {"/scenes", "Scenes", detail::song},
   {"/sets", "Sets", detail::set},
   {"/patterns", "Patterns", detail::pattern},
   {"/patches", "Patches", detail::patch},

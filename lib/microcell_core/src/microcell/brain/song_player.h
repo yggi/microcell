@@ -113,9 +113,10 @@ public:
 
   // A scene as this one is now, the muted tracks off in it; the song goes on in it, and it comes round until another is
   // asked for, or it is put in the order.
-  bool newScene() {
+  // `empty`: with nothing on any track.
+  bool newScene(bool empty = false) {
     return change([&](Song& s) {
-      uint8_t off = 0;
+      uint8_t off = empty ? 0xFF : 0;
       for (uint8_t t = 0; t < SET_TRACKS; ++t) off |= seq.isTrackEffectivelyMuted(t) << t;
       const uint16_t made = songedit::copyScene(s, conductor.sceneNow(), off, trackAt);
       if (made == NONE) return false;
@@ -126,6 +127,50 @@ public:
       if (!seq.isPlaying()) begin(conductor.entry());
       return true;
     });
+  }
+  // Another song's first scene in this one, its clips on the tracks they were on, which keep their sounds; it is gone to as
+  // any other. Its name here, "" where no more go in.
+  std::string addScene(SongData&& from) {
+    uint16_t made = NONE;
+    std::string id;
+    change([&](Song& s) {
+      if (s.scenes.size() >= songedit::SCENES_MOST || from.song.scenes.empty()) return false;
+      auto named = [](const auto& all, const std::string& want) {
+        return std::none_of(all.begin(), all.end(), [&](const auto& one) { return one.id == want; }) ? want : songedit::freeName(all, want, 2);
+      };
+      SongScene one = std::move(from.song.scenes[0]);
+      one.id = id = named(s.scenes, one.id);
+      one.set.clear();
+      std::vector<uint16_t> now(from.clips.size(), NONE);
+      for (SongPlay& p : one.play) {
+        uint16_t& clip = now[p.clip];
+        if (clip == NONE) {
+          clip = static_cast<uint16_t>(s.clips.size());
+          SongClip c = from.song.clips[p.clip];
+          c.id = named(s.clips, c.id);
+          ClipData& d = from.clips[p.clip];
+          d.name = c.id;
+          if (!d.grid) d.notes.name = c.id;
+          s.clips.push_back(std::move(c));
+          data->clips.push_back(std::move(d));
+        }
+        p.track = static_cast<uint8_t>(songdetail::indexOf(s.tracks, from.song.tracks[p.track]));
+        p.clip = clip;
+        p.part = partOf(p.track, clip);
+      }
+      mapTracks();
+      one.play.reserve(SET_TRACKS);
+      s.scenes.push_back(std::move(one));
+      made = static_cast<uint16_t>(s.scenes.size() - 1);
+      return true;
+    });
+    if (made != NONE) go(Conductor::aside(made));
+    return id;
+  }
+  bool removeScene(const std::string& id) {
+    for (uint16_t i = 0; data && i < data->song.scenes.size(); ++i)
+      if (data->song.scenes[i].id == id) return removeScene(i);
+    return false;
   }
   // The scene playing at the end of the order; played by itself until now, it is there now.
   bool addToOrder() {

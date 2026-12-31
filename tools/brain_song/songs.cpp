@@ -598,4 +598,76 @@ int cuts() {
 
 }  // namespace
 
-int main(int, char** argv) { return contract(argv[1]) || scenes() || sets() || made() || asked() || recorded() || cuts(); }
+// A scene kept by itself and put in another song, one with nothing in it, and a song with nothing in it.
+int kept() {
+  Rig from;
+  from.songs.play(two());
+  from.set("clock.play", 1);
+  run(from, 100);  // in b
+  SongData scene = songedit::alone(from.songs.taken(), from.songs.at().sceneNow());
+  std::string err;
+  TRUE(songFits(scene.song, err) && scene.clips.size() == 2 && scene.song.scenes.size() == 1);
+  Song read;
+  TRUE(readSong(writeSong(scene.song), read, err) && songFits(read, err));
+  // played as a song it sounds as the scene did, its own cutoff the song's now
+  Rig own;
+  SongData again;
+  again.song = scene.song;
+  for (const auto& c : scene.clips) {
+    again.clips.emplace_back();
+    TRUE(readClip(c.grid ? "steps" : "notes", writeClip(c), again.clips.back(), err));
+  }
+  own.songs.play(std::move(again));
+  TRUE(own.get("t1.cutoff") == 20);
+  // put in the song it came from: names of its own, gone to at the scene's end, coming round, the sounds the song's
+  while (from.brain.sequencer.tickCount() % 192 != 10) from.tick();  // in a
+  from.set("t1.volume", 55);
+  SAME("b-2", from.songs.addScene(std::move(scene)));
+  SAME("a 1: bass; b 1: bass lead; b-2 1: bass-2 lead-2", scenesOf(from));
+  heard.clear();
+  run(from, 86);
+  TRUE(from.songs.at().sceneNow() == 0);
+  heard.clear();
+  run(from, 96 * 3);
+  SAME("a b (b-2)", orderOf(from));
+  TRUE(count(" t1 36") == 3 && count(" t2") > 0 && from.get("t1.volume") == 55 && from.get("t1.cutoff") != 20);
+  // taken away again, as Put back does
+  TRUE(from.songs.removeScene("b-2") && !from.songs.removeScene("c"));
+  run(from, 97);
+  SAME("a 1: bass; b 1: bass lead", scenesOf(from));
+  // an empty one: silent from the next bar line, and what is put on a track is its own
+  TRUE(from.songs.newScene(true));
+  run(from, 96);
+  heard.clear();
+  run(from, 96);
+  TRUE(count(" t") == 0);
+  from.brain.sequencer.toggleStepNote(1, 0, 50);
+  run(from, 96);
+  TRUE(count(" t2 50") == 1);
+  // an empty song: nothing heard, the sounds as they were where it says none, then made up from nothing and read back
+  heard.clear();
+  from.songs.play(songedit::empty());
+  run(from, 200);
+  TRUE(count(" t") == 0 && from.get("t1.volume") == 55);
+  SAME("scene-1 4:", scenesOf(from));
+  // the sounds kept, the tracks heard; or all as new but what goes with the gear
+  from.set("t2.mute", 1), from.set("t2.length", 7), from.set("clock.bpm", 90), from.set("t2.channel", 9), from.set("l6.ch1.level", 80);
+  SongData bare = songedit::empty();
+  bare.song.controls = songedit::fresh(from.brain.controlTable, false);
+  from.songs.play(std::move(bare));
+  TRUE(from.get("t2.mute") == 0 && from.get("t2.length") == 16 && from.get("clock.bpm") == 90 && from.get("t1.volume") == 55);
+  bare = songedit::empty();
+  bare.song.controls = songedit::fresh(from.brain.controlTable, true);
+  from.songs.play(std::move(bare));
+  TRUE(from.get("clock.bpm") == 120 && from.get("t1.volume") == 105 && from.get("t2.channel") == 9 && from.get("l6.ch1.level") == 80);
+  SongData d;
+  if (!readBack(from, d, err)) return fail(err);
+  from.brain.sequencer.toggleStepNote(0, 0, 36);
+  run(from, 97);
+  SAME("scene-1 4: t1-1", scenesOf(from));
+  TRUE(count(" t1 36") >= 1);
+  std::printf("kept: a scene by itself, an empty one, an empty song\n");
+  return 0;
+}
+
+int main(int, char** argv) { return contract(argv[1]) || scenes() || sets() || made() || asked() || recorded() || cuts() || kept(); }

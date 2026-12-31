@@ -1,12 +1,17 @@
 // fifth's face played by a finger on the computer (tools/fifth_face/touch.sh): face_view.h as the
 // device runs it, a tap, a hold, a drag on each kind of control, and what each asks of the brain.
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "controls.h"
 #include "face_view.h"
+#include "header_view.h"
+#include "library_view.h"
 
 using fifth::FaceAction;
 using Kind = FaceAction::Kind;
@@ -693,6 +698,46 @@ int main(int argc, char** argv) {
     check(fg.count(Kind::SelectTrack, 4) == 1, "song: a track's name chooses the track");
     fg.at("song_clips 12"), fg.up();
     check(fg.count(Kind::SongEdit, fifth::FaceAction::SONG_CLIP) == 1 && fg.asked.back().value == 4, "song: its notes, the next of its clips");
+  }
+  {  // the Library: every place found by where a finger lands, none smaller than one
+    namespace lib = fifth::library;
+    using Ask = lib::View::Ask;
+    lib::View l;
+    l.setBounds({0, 64, 1280, 656});
+    l.tabs({"Songs", "Scenes", "Patterns", "Instruments", "Touch"});
+    std::vector<lib::Item> all;
+    for (int i = 0; i < 8; ++i) all.push_back({"song " + std::to_string(i + 1), "", i != 1});
+    l.show(0, all, "Playing: song 3");
+    for (uint8_t k = 0; k < lib::KEYS; ++k) l.key(static_cast<lib::Key>(k), "Key", k != static_cast<uint8_t>(lib::Key::PutBack));
+    // what a tap does at each place, by its columns and rows of 4 pixels: how wide and high each thing is
+    std::map<std::string, std::array<int, 4>> found;
+    for (int y = 64; y < 720; y += 4)
+      for (int x = 0; x < 1280; x += 4) {
+        lib::View one = l;
+        const Ask a = one.tap(x, y);
+        std::string what;
+        if (a == Ask::Close) what = "close";
+        if (a == Ask::Tab) what = "tab " + std::to_string(one.tapped());
+        if (a == Ask::Key) what = "key " + std::to_string(static_cast<int>(one.asked()));
+        if (a == Ask::Choose) what = one.item()->name;
+        if (what.empty()) continue;
+        auto [at, fresh_] = found.try_emplace(what, std::array<int, 4>{x, y, x, y});
+        at->second = {std::min(at->second[0], x), std::min(at->second[1], y), std::max(at->second[2], x), std::max(at->second[3], y)};
+      }
+    bool wide = true;
+    for (const auto& [name, r] : found) wide = wide && r[2] - r[0] + 4 >= fifth::FINGER && r[3] - r[1] + 4 >= std::min(fifth::FINGER, 60);
+    check(found.size() == 1 + 4 + 4 + 6 && !found.count("key 2") && !found.count("tab 0"), "library: a tab, a key that does something, six of a list and Close");
+    check(wide, "library: each as large as a finger");
+    const auto more = [&] { return l.tap(300, 680); };
+    check(more() == Ask::None && l.tap(100, 180) == Ask::Choose && l.item()->name == "song 7", "library: More shows the next six");
+    l.show(0, all, "");
+    check(l.item()->name == "song 7", "library: the choice stays by its name");
+    all.erase(all.begin() + 6);
+    l.show(0, all, "");
+    check(l.item()->name == "song 1", "library: gone, the first is chosen");
+    l.choose("song 2", true);
+    check(l.item()->name == "song 1", "library: one of the card's own by a name, not a preset");
+    check(fifth::header::tapped(1000) == fifth::header::Tap::Library && fifth::header::tapped(1200) == fifth::header::Tap::Settings && fifth::header::tapped(700) == fifth::header::Tap::None, "header: its two keys");
   }
   return failures ? 1 : 0;
 }

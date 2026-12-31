@@ -5,7 +5,7 @@
 
 namespace mc::brain::card {
 
-inline constexpr const char* FOLDERS[] = {"/songs", "/sets", "/patterns", "/patches", "/touch", "/layouts"};
+inline constexpr const char* FOLDERS[] = {"/songs", "/scenes", "/sets", "/patterns", "/patches", "/touch", "/layouts"};
 inline constexpr uint8_t KIND_COUNT = sizeof(FOLDERS) / sizeof(FOLDERS[0]);
 
 }  // namespace mc::brain::card

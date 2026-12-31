@@ -214,7 +214,7 @@ void test_what_it_takes_is_said() {
   same(Bytes{cmd::ABOUT, 1, 0, 0} + u21(0) + u21(LARGEST) + u32(3000000000u), r.ask(cmd::ABOUT_REQ));
   std::string m;
   r.table.appendManifest(m);
-  TEST_ASSERT_TRUE(m.find(",\"files\":{\"folders\":[\"/songs\",\"/sets\",\"/patterns\",\"/patches\",\"/touch\",\"/layouts\"],\"largest\":262144}") != std::string::npos);
+  TEST_ASSERT_TRUE(m.find(",\"files\":{\"folders\":[\"/songs\",\"/scenes\",\"/sets\",\"/patterns\",\"/patches\",\"/touch\",\"/layouts\"],\"largest\":262144}") != std::string::npos);
 }
 
 void test_a_file_is_written_listed_read_back_and_erased() {

@@ -4,6 +4,7 @@
 // takes. Pure; song_player.h does these to the song that plays.
 #include <algorithm>
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -69,6 +70,55 @@ inline uint16_t copyScene(Song& s, uint16_t of, uint8_t off, const std::vector<i
   one.play.erase(std::remove_if(one.play.begin(), one.play.end(), [&](const SongPlay& p) { return trackAt[p.track] >= 0 && (off >> trackAt[p.track] & 1); }), one.play.end());
   s.scenes.push_back(std::move(one));
   return static_cast<uint16_t>(s.scenes.size() - 1);
+}
+
+// A song of one scene with nothing on any track, four bars long.
+inline SongData empty() {
+  SongData d;
+  d.song.scenes.push_back({"scene-1", 4, {}, {}});
+  d.song.order.push_back({0, 1});
+  return d;
+}
+// The controls an empty song sets: nothing muted, every track as long as new; `asNew` every other too, but for what goes
+// with the gear: where a track goes and how it takes the keys, the mixer, and a cells instrument's knobs, its program's.
+inline std::vector<std::pair<std::string, float>> fresh(const mc::ControlTable& table, bool asNew) {
+  std::vector<std::pair<std::string, float>> out;
+  for (uint16_t i = 0; i < table.size(); ++i) {
+    const mc::Control& c = table.at(i);
+    const std::string id = c.id;
+    if (!inSet(c) || id.compare(0, 3, "l6.") == 0) continue;
+    const bool track = trackOfName(id.substr(0, 2)) >= 0 && id.size() > 3 && id[2] == '.';
+    const std::string what = track ? id.substr(3) : "";
+    const auto is = [&](std::initializer_list<const char*> any) { return std::any_of(any.begin(), any.end(), [&](const char* one) { return what == one; }); };
+    if (track && (is({"route", "channel", "transpose_follow", "scale_lock"}) || (what.size() == 2 && what[0] == 'k'))) continue;
+    if (asNew || is({"mute", "solo", "length", "rate"})) out.emplace_back(id, c.def);
+  }
+  return out;
+}
+// One scene of a song by itself: a song of that one, with the clips it plays and the controls as it has them.
+inline SongData alone(SongData&& d, uint16_t scene) {
+  SongData out;
+  Song& s = out.song;
+  s = d.song;
+  s.laps = 0, s.parts = 0, s.motion = SetMotion{};
+  s.clips.clear(), s.tracks.clear();
+  s.scenes.assign(1, d.song.scenes[scene]);
+  s.order.assign(1, {0, 1});
+  SongScene& one = s.scenes[0];
+  for (const auto& [control, value] : one.set) s.controls[control].second = value;
+  one.set.clear();
+  std::vector<uint16_t> now(d.clips.size(), NONE);
+  for (SongPlay& p : one.play) {
+    if (now[p.clip] == NONE) {
+      now[p.clip] = static_cast<uint16_t>(s.clips.size());
+      s.clips.push_back(d.song.clips[p.clip]);
+      out.clips.push_back(std::move(d.clips[p.clip]));
+    }
+    p.track = static_cast<uint8_t>(songdetail::indexOf(s.tracks, d.song.tracks[p.track]));
+    p.clip = now[p.clip];
+    p.part = s.parts++;
+  }
+  return out;
 }
 
 inline bool append(Song& s, uint16_t scene) {

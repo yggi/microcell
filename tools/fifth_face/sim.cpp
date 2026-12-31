@@ -4,17 +4,16 @@
 #include <fstream>
 #include <sstream>
 #include "face_view.h"
-#include "patches_view.h"
-#include "patterns_view.h"
-#include "songs_view.h"
+#include "header_view.h"
+#include "library_view.h"
 #include "settings_view.h"
 #include "controls.h"
 int main(int argc, char** argv) {
   std::ifstream in(argv[1]); std::stringstream ss; ss << in.rdbuf();
   mc::ui::Face f; std::string err;
   if (!mc::ui::readFace(ss.str(), f, err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
-  // fifth's own screens, with made-up songs and patterns: @songs, @load (its question), @name (the
-  // keyboard), @patterns, @patches, @settings
+  // fifth's own screens, with made-up contents: the Library (@songs, @scenes, @patterns, @instruments, @touchpresets), @load (its question), @name (the
+  // keyboard), @settings
   const std::string own = argc > 2 ? argv[2] : "";
   const mc::ui::Rect below{0, 64, 1280, 656};
   auto madeUp = []() {
@@ -35,19 +34,77 @@ int main(int argc, char** argv) {
     }
     return s;
   };
-  if (own == "@songs" || own == "@load") {
-    fifth::SongsView sv;
-    sv.setBounds(below);
-    sv.show({{"Night drive"}, {"Jam with Ola"}, {"2026-12-31 0612"}, {"Winter", true}, {"2026-12-14 2310", true}}, {"Night drive"}, true, true, "");
-    sv.choose({"Jam with Ola"});
-    sv.details(fifth::describeSong(madeUp()));
-    sv.draw(M5.Display);
+  auto header = [](bool library, bool settings) {
+    fifth::header::draw(M5.Display, {"LK4 49 MK4", true, FIFTH_VERSION, "Night drive", true, library, settings});
+  };
+  // the Library, a tab each, its question before a song is replaced
+  static const char* const TABS[] = {"@songs", "@scenes", "@patterns", "@instruments", "@touchpresets"};
+  int tab = own == "@load" ? 0 : -1;
+  for (int i = 0; i < 5; ++i)
+    if (own == TABS[i]) tab = i;
+  if (tab >= 0) {
+    namespace lib = fifth::library;
+    using Key = lib::Key;
+    lib::View v;
+    v.setBounds(below);
+    v.tabs({"Songs", "Scenes", "Patterns", "Instruments", "Touch"});
+    lib::Details d;
+    auto keys = [&](const char* fresh, const char* load, bool back, const char* save, bool over, bool asNew) {
+      v.key(Key::New, fresh, true), v.key(Key::Load, load, true), v.key(Key::PutBack, "Put back", back);
+      v.key(Key::SaveOver, "Save over it", over), v.key(Key::SaveNew, save, asNew);
+    };
+    if (tab == 0) {
+      v.show(0, {{"Night drive", "playing"}, {"Jam with Ola"}, {"2026-12-31 0612"}, {"Winter", "set", false}, {"2026-12-14 2310", "set", false}}, "Playing: Night drive, changed since");
+      v.choose("Jam with Ola");
+      d.lines = lib::describeSong(madeUp());
+      keys("New song", "Load", false, "Save as new", true, true);
+    } else if (tab == 1) {
+      v.show(1, {{"break"}, {"chorus"}, {"verse"}, {"wide pad"}}, "Playing: scene-3, 4 bars, of Night drive");
+      v.choose("chorus");
+      mc::brain::SongData s;
+      s.song = madeUp();
+      const char* names[] = {"kick", "bass-2", "pad", "hats", "bells"};
+      s.song.tracks = {"t4", "t2", "t3", "t1", "t5"};
+      s.song.scenes[0].play.clear();
+      for (uint8_t i = 0; i < 5; ++i) {
+        s.song.clips.push_back({names[i], i == 4 ? "notes" : "steps"});
+        s.clips.emplace_back();
+        if (i < 4) s.clips.back().grid = std::make_unique<mc::brain::Grid>(), s.clips.back().grid->length = i == 1 ? 32 : 16, s.clips.back().grid->lanes[0].used = i == 3;
+        else s.clips.back().notes.notes.resize(23);
+        s.song.scenes[0].play.push_back({i, i, i});
+      }
+      d.lines = lib::describeScene(s);
+      v.say("Loaded chorus: it starts at the end of verse");
+      keys("New scene", "Load", true, "Save as new", true, true);
+    } else if (tab == 2) {
+      v.show(2, {{"Four on the floor", "preset", false}, {"Bassline", "preset", false}, {"Chord pad", "preset", false}, {"Arpeggio", "preset", false}, {"Melody", "preset", false}, {"Night bass"}, {"Ola's hats"}}, "T1 SAM 1: 7 steps");
+      d.steps = mc::brain::presetPatterns()[0];
+      d.lines = {lib::describePattern(*d.steps)};
+      keys("New pattern", "Load into T1", false, "Save as new", false, true);
+    } else if (tab == 3) {
+      v.show(3, {{"Synth Bass 1", "default", false}, {"Acid"}, {"Dub bass", "loaded"}, {"Night pad"}, {"Wide keys"}}, "T1 SAM 1: 038 Synth Bass 1");
+      v.choose("Dub bass");
+      auto p = mc::brain::defaultPatch(38, false);
+      const int to[] = {0, 38, 20, 0, 41, 82, 64, 50, 78, 18};
+      for (uint8_t i = 0; i < 10; ++i) p.values[i] = to[i];
+      d.sound = p;
+      d.lines = {lib::instrumentOf(p)};
+      v.say("Loaded Dub bass");
+      keys("New", "Load into T1", true, "Save as new", true, true);
+    } else {
+      v.show(4, {{"Notes", "1"}, {"Chords", "2"}, {"Filter", "3"}, {"Bass", "4"}, {"Sends", "5"}, {"Mix", "6"}, {"Drums", "7"}}, "Set now: cutoff across, resonance up");
+      v.choose("Filter");
+      d.lines = {"Across|cutoff", "Up|resonance", "Reach|this track", "Motion|2 bars"};
+      keys("Built-in back", "Load", false, "", true, false);
+    }
+    v.details(d);
+    header(true, false);
+    v.draw(M5.Display);
     if (own == "@load") {
-      fifth::ui::Dialog d;
-      d.setBounds(below);
-      d.ask("Save the song playing first?", {"The song playing has changes since Night drive.", "Loading Jam with Ola replaces it."},
-            {"Save it first", "Load without", "Cancel"});
-      d.draw(M5.Display);
+      fifth::ui::Dialog q;
+      q.setBounds(below);
+      q.ask("Save the song playing first?", {"Night drive has changes that are not saved.", "Loading Jam with Ola replaces it."}, {"Save it first", "Load without", "Cancel"});
+      q.draw(M5.Display);
     }
     return 0;
   }
@@ -56,27 +113,6 @@ int main(int argc, char** argv) {
     e.setBounds(below);
     e.begin("A name for the song playing", "2026-12-16 0712");
     e.draw(M5.Display);
-    return 0;
-  }
-  if (own == "@patterns") {
-    fifth::PatternsView pv;
-    pv.setBounds(below);
-    pv.show(mc::brain::presetPatterns(), {"Night bass", "Ola's hats"}, "T1 SAM 1", true, "");
-    pv.preview(mc::brain::presetPatterns()[0], true);
-    pv.draw(M5.Display);
-    return 0;
-  }
-  if (own == "@patches") {
-    fifth::PatchesView pv;
-    pv.setBounds(below);
-    pv.show("Synth Bass 1", {"Acid", "Dub bass", "Night pad", "Wide keys"}, "T1 SAM 1", true, "Loaded Dub bass");
-    pv.choose("Dub bass");
-    auto p = mc::brain::defaultPatch(38, false);
-    const int to[] = {0, 38, 20, 0, 41, 82, 64, 50, 78, 18};
-    for (int i = 0; i < 10; ++i) p.values[i] = static_cast<int16_t>(to[i]);
-    pv.preview(p, true);
-    pv.canPutBack(true);
-    pv.draw(M5.Display);
     return 0;
   }
   if (own == "@settings") {
