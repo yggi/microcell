@@ -1,0 +1,5 @@
+&pluck from (&cutoff, &res, &echo)
+&pluck gain=1.9 s=saw loop=C4 range=C2..C7 lpf=250..10000 * &cutoff * &(map=adsr .001 .16 0 .1) lpq=.7..10 * &res delay=0..1 * &echo delaytime=.28 delayfeedback=.4 env=&(map=adsr .001 .45 0 .25)
+&cutoff .55
+&res .25
+&echo .3

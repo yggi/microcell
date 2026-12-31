@@ -1,0 +1,6 @@
+&box from (&bright, &space)
+&box [&tooth * 1, &ping * .32]
+&tooth s=sine loop=523.2511 range=C4..C8 room=0..1 * &space env=&(map=adsr .001 1 0 .6)
+&ping s=sine loop=2825.6 lpf=600..8000 * &bright env=&(map=adsr 0 .22 0 .1)
+&bright .5
+&space .35

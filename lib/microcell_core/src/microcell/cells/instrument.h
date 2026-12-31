@@ -38,6 +38,7 @@ public:
   static constexpr size_t MAX_BLOCK = 128;
   static constexpr double FORGET_GAP = 3;         // seconds of a voice's history kept between two clearings
   static constexpr double SILENCE = 1.0;          // seconds below AUDIBLE, no note sounding, before a voice's clock stops
+  static constexpr double DRY_SILENCE = 0.02;     // ... of a voice with no echo and no room, which nothing brings back
   static constexpr float LEAN = 0.2f;             // a key's pressure from here on damps a resonator
   static constexpr float EDGE = 0.35f;            // a hand nearer than this bows it, 1 about to touch
   static constexpr double BODY_LEVEL = 0.015;     // a resonator's hardest strike peaks about where a voice's note does (at gain=1)
@@ -83,6 +84,8 @@ public:
         v->synth.press(v->note);
         v->synth.begin(v->spec, rate);
       }
+      v->dry = true;
+      for (const char* k : {"delay", "delaytime", "room"}) v->dry = v->dry && !v->spec.number(k) && !v->spec.moves(k);
       v->key = notes[i];
       v->interval = v->note.freq / (voices_.empty() ? v->note.freq : voices_[0]->note.freq);
       for (const auto& k : v->synth.knobs()) {
@@ -284,7 +287,7 @@ public:
       }
       if (v.body && room_ && v.room > 0 && peak >= AUDIBLE) roomAwake_ = true, roomQuiet_ = 0;
       v.quiet = peak < AUDIBLE && !(v.body ? v.body->bowed() : v.synth.sounding()) ? v.quiet + static_cast<uint32_t>(n) : 0;
-      if (v.quiet > SILENCE * rate_ && !(v.linked && othersRing(v))) v.awake = false;
+      if (v.quiet > (v.dry ? DRY_SILENCE : SILENCE) * rate_ && !(v.linked && othersRing(v))) v.awake = false;
       if (!v.body && v.frames - v.forgot > FORGET_GAP * rate_) v.synth.forget(), v.forgot = v.frames;
     }
     if (roomAwake_) {
@@ -375,6 +378,7 @@ private:
     uint64_t frames = 0, forgot = 0;
     uint32_t quiet = 0;
     bool awake = false;
+    bool dry = false;  // a synth with no echo and no room: silent once its notes are
     double seconds(double rate) const { return static_cast<double>(frames) / rate; }
   };
   struct Knob {

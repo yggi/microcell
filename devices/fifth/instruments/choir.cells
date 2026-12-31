@@ -1,0 +1,7 @@
+&choir from (&vowel, &focus, &space)
+&choir [&mouth * 1.1, &chest * .73]
+&mouth s=saw loop=261.6256 range=C3..C6 bpf=350..2600 * &vowel bpq=1..8 * &focus room=0..1 * &space env=&(map=adsr .3 .4 .85 .7) pitch=&(ramp loop=5.2 0 -.09 0 .09 0)
+&chest s=tri loop=262.5 env=&(map=adsr .25 .4 .85 .7) pitch=&(ramp loop=4.7 0 .09 0 -.09 0)
+&vowel .3
+&focus .3
+&space .6

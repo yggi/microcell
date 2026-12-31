@@ -1,0 +1,5 @@
+&clav from (&bright, &bite, &thin)
+&clav gain=.99 s=square loop=C4 range=C2..C6 lpf=400..9000 * &bright * &(map=adsr .001 .22 .25 .06) lpq=.7..9 * &bite hpf=60..900 * &thin env=&(map=adsr .001 .55 .12 .06)
+&bright .7
+&bite .35
+&thin .3

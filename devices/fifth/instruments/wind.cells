@@ -1,0 +1,5 @@
+&wind from (&pitch, &focus, &space)
+&wind seed=5 gain=1 s=white bpf=150..5000 * &pitch bpq=4..30 * &focus room=0..1 * &space env=&(map=adsr .5 .5 .9 1.2)
+&pitch .3
+&focus .3
+&space .5

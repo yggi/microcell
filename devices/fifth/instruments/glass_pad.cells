@@ -1,0 +1,7 @@
+&pad from (&bright, &space, &thin)
+&pad [&rim * .68, &glint * .19]
+&rim s=sine loop=261.6256 range=C3..C6 lpf=250..3500 * &bright room=0..1 * &space hpf=30..900 * &thin env=&(map=adsr .5 1 .85 1.2)
+&glint s=tri loop=785.9 lpf=250..3500 * &bright env=&(map=adsr 1.6 1.5 .5 1) pitch=&(ramp loop=.7 0 .08 0 -.08 0)
+&bright .4
+&space .6
+&thin .1
