@@ -4,7 +4,7 @@
 // these rows. A device lists them in its own table (MC_BRAIN_CONTROL_ROWS) beside its own controls,
 // in blocks no brain control uses. Lifted from devices/companion/src/controls.h @ 7eb0874. NRPN numbers are pinned: never renumber or reuse one; add new ones at the end of their
 // block. Blocks: 0x000 clock and play, 0x010 keys, 0x020 the SAM2695's master effects, 0x030 the
-// Circuit Tracks, 0x040 the Cells loop, 0x100 + 0x20 x (track - 1) the eight tracks, 0x300 the L6max.
+// Circuit Tracks, 0x040 the Cells loop, 0x050 a touch surface (touch_notes.h), 0x100 + 0x20 x (track - 1) the eight tracks, 0x300 the L6max.
 // Pure: the native tests include it.
 #include <microcell/controls.h>
 

@@ -19,6 +19,7 @@
 #include "host.h"
 #include "routes.h"
 #include "surface.h"
+#include "touch_notes.h"
 #include "tracks.h"
 
 namespace mc {
@@ -34,7 +35,7 @@ public:
         l6Device(portB, st), circuit(portC), outputs{voices, samDevice, l6Device, circuit}, launchkey(usbLink),
         sequencer(masterClock, voices, transposeEngine, st, TRACK_DEFAULTS),
         cellsBridge(masterClock, voices, transposeEngine, params), surface(outputs, sequencer, launchkey),
-        controlTable(decl), host(controlTable, outputs, sequencer, transposeEngine, cellsBridge),
+        touch(sequencer, voices, transposeEngine), controlTable(decl), host(controlTable, outputs, sequencer, transposeEngine, cellsBridge),
         protocol(controlTable, host) {}
 
   // Ports and routes into the voices, the keys' saved state, the Cells loop onto the surface, and a
@@ -47,6 +48,13 @@ public:
     voices.setRoutes(ROUTES, busD ? routes::COUNT_WITH_D : routes::COUNT);
     voices.setClock(millis);
     host.onChanged([](void* self) { static_cast<Brain*>(self)->surface.notifyExternalConfigChanged(); }, this);
+    touch.wire(
+      [](void* self, uint8_t note, uint8_t vel, bool drum) {
+        const uint8_t ch = drum ? 10 : 1;  // as the Launchkey's keys and its drum pads
+        static_cast<Brain*>(self)->surface.onLk4KeybedMsg(vel ? mc::MidiMsg::noteOn(ch, note, vel) : mc::MidiMsg::noteOff(ch, note));
+      },
+      [](void* self) { return static_cast<Brain*>(self)->surface.activeTrackIdx(); }, this);
+    host.attachTouch(&touch);
     transposeEngine.load();
     surface.attachCells(&cellsBridge.loopPlayer(), &params);
   }
@@ -74,6 +82,7 @@ public:
     launchkey.task(surface);
     char name[mc::EventLoopPlayer::NAME_CAP];
     if (cellsBridge.consumePushPopup(name, sizeof(name))) surface.notifyCellsPushed(name);
+    touch.task(nowMs);
     surface.updateUi(nowMs);
   }
 
@@ -100,6 +109,7 @@ public:
   Sequencer sequencer;
   mc::cells::Bridge cellsBridge;
   Surface surface;
+  TouchNotes touch;  // a touch surface's notes, where a device has one
   mc::ControlTable controlTable;
   Host host;
   mc::ControlProtocol protocol;

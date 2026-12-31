@@ -237,6 +237,10 @@ inline void apply(const FaceAction& a) {
       b.surface.notifyExternalConfigChanged();
       break;
     case FaceAction::Kind::CellsBar: b.surface.touchCellsBar(a.index, a.value > 0); break;
+    case FaceAction::Kind::Touch:
+      b.touch.finger(static_cast<uint8_t>(a.index >> 8), static_cast<uint8_t>(a.index & 0x7F), static_cast<uint8_t>(a.value), a.index & FaceAction::TOUCH_DRUM);
+      break;
+    case FaceAction::Kind::TouchEnd: b.touch.lift(static_cast<uint8_t>(a.index)); break;
     default: break;
   }
 }
@@ -405,6 +409,10 @@ inline void publish() {
   for (auto& k : f.keysHeld) k = 0;
   for (uint8_t n = 0; n < 128; ++n)
     if (b.surface.keyHeld(n)) f.keysHeld[n >> 5] |= 1u << (n & 31);
+  for (uint8_t i = 0; i < 6; ++i) {
+    uint8_t note = 0;
+    f.latched[i].note = b.touch.latched(i, note, f.latched[i].y) ? static_cast<int8_t>(note) : -1;
+  }
   const auto& tr = b.sequencer.track(f.track);
   f.length = tr.length;
   f.curStep = tr.curStep;
@@ -1090,7 +1098,7 @@ inline void handleTouch(const Snapshot& s) {
       else if (screen == Screen::Settings) settingsTap(t.x, t.y, s);
       continue;
     }
-    if (id == primaryId || (primaryId < 0 && t.wasPressed() && !view->playsKey(id))) {
+    if (id == primaryId || (primaryId < 0 && t.wasPressed() && !view->playsKey(id) && !view->onPad(t.x, t.y))) {
       primaryId = id;
       primarySeen = true;
       queue(view->touch(t.x, t.y, t.wasPressed(), t.wasReleased(), s.face), s);

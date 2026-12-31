@@ -40,6 +40,8 @@ links:
 screenshots:
   - src: screenshots/play.png
     caption: Play. The track's keys and its steps, the transport along the top.
+  - src: screenshots/touch.png
+    caption: Touch. A scale's notes under the fingers, how high they lie the cutoff.
   - src: screenshots/steps.png
     caption: Steps. A step's gate, tie and note from a drag.
   - src: screenshots/euclid.png
@@ -64,9 +66,13 @@ fifth grows out of companion: the Launchkey stays the hands, the Tab5 adds a scr
 
 ## The brain
 
-Companion's engine (clock, eight tracks, keys, the Cells loop, the gear on its buses, the Launchkey's pages) with the screen as its face. The face is data in cell-universe's DeviceFace shape, so cell-universe draws the same pages. A key a page: *Play*, *Sound*, *Tone*, *Steps*, *Euclid*, *Cells*, *Mixer*, *L6max*, *FX*, *Keys* and *Routes*.
+Companion's engine (clock, eight tracks, keys, the Cells loop, the gear on its buses, the Launchkey's pages) with the screen as its face. The face is data in cell-universe's DeviceFace shape, so cell-universe draws the same pages. A key a page: *Play*, *Touch*, *Sound*, *Tone*, *Steps*, *Euclid*, *Cells*, *Mixer*, *L6max*, *FX*, *Keys* and *Routes*.
 
 Each control tells a tap from a hold and a drag. Knobs follow the finger, curves are played by their handles, and a touch helper shows the control large above the finger while it is held. Steps take their gate, tie and note from a drag.
+
+## Touch
+
+A surface that plays a scale's notes, left to right, while up and down sets one of the track's sounds. The notes can repeat on the beat, stay when the fingers lift, and be recorded into the track's steps.
 
 ## Sets
 
