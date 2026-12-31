@@ -33,6 +33,7 @@
 
 #include "audio.h"
 #include "board_tab5.h"
+#include "card_files.h"
 #include "cells/slots.h"
 #include "cells/sound.h"
 #include "chip_sound.h"
@@ -516,7 +517,8 @@ inline void brainTask(void*) {
     const uint32_t now = millis();
     b.task(now);
     cells::slots::library.tick(now);
-    if (cellsPort && audio::isRunning()) cells::service(*cellsPort, cells::slots::find);  // (here, where the slots are written)
+    cardfiles::files.tick(now);
+    if (cellsPort && audio::isRunning()) cells::service(*cellsPort, cells::slots::find);  // (here, where the slots are noted)
     cellsKnobsHeard();
     mc::MidiMsg m;
     while (usbMidi.poll(m)) {
@@ -1338,6 +1340,12 @@ inline void setup() {
     return -1;
   };
   b.protocol.addExtension(&cells::slots::library);  // (SysEx 70 to 7D: instruments sent into slots)
+  if (!cardfiles::begin()) mc::logPrintf("fifth: no memory for the card's task; what a host sends is kept by the brain's");
+  cells::slots::library.setWorker(&cardfiles::worker);
+  cardfiles::keeper.presets = [](const mc::brain::TouchPreset* all) {
+    for (uint8_t i = 0; i < mc::brain::TOUCH_PRESET_COUNT; ++i) st->brain.touch.give(i, all[i]);
+  };
+  b.protocol.addExtension(&cardfiles::files);  // (SysEx 52 to 5F: the card's files by path)
   usbMidi.onSysEx(
       [](void*, const uint8_t* d, size_t n, uint8_t port) {
         if (port == CONFIG_CABLE) st->brain.configSysEx(d, n, st->usbConfig, port);
@@ -1389,6 +1397,7 @@ inline void setup() {
     lastKept = musicOf(now);
     changed = !currentSet.empty() && lastKept != baseline;
   }
+  cardfiles::files.begin();
   publish();
 
   // core 0, above loop() and Wi-Fi's tasks; the clock ticks in esp_timer's task

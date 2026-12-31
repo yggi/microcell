@@ -2,6 +2,7 @@
 // fifth's controls: the brain's (microcell/brain/controls.h, where the NRPN blocks are named). Its own
 // (bus D among a track's routes; the screen, the host, the card) come with its pages, in blocks no brain control uses. The
 // manifest and what cell-universe's driver reads come from this table. Pure.
+#include <microcell/brain/card_files.h>
 #include <microcell/brain/controls.h>
 #include <microcell/brain/touch_rows.h>
 #include <microcell/cells/dictionary.h>
@@ -12,7 +13,7 @@
 #include "face_json.h"
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.0-next.18"  // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.0-next.19"  // a release sets it (docs/releases.md)
 #endif
 
 namespace fifth {
@@ -40,6 +41,9 @@ static const mc::CellsDecl CELLS_DECL = {
   mc::cells::bytecode::VERSION, mc::cells::bytecode::DICTIONARY_HASH, 4, cells::INSTRUMENT_VOICES, cells::BANK, cells::SLOT_FIRST, cells::PROGRAM_LAST,
 };
 
+// What a host reaches on its card by path (card_files.h)
+static const mc::FilesDecl FILES_DECL = {mc::brain::card::folders(), mc::brain::card::KIND_COUNT, mc::files::LARGEST};
+
 // Identity model 6 in the microcell family (ChromaField 1, ChipCell 2, SoundPal 3, 4 held by
 // the touchscreen proposal, companion 5). No program banks, as companion.
 static const mc::DeviceDecl FIFTH = {
@@ -47,6 +51,8 @@ static const mc::DeviceDecl FIFTH = {
   CONTROLS, CONTROL_COUNT, ENGINE_DECLS, sizeof(ENGINE_DECLS) / sizeof(ENGINE_DECLS[0]), {0, 0, false}, nullptr, 0, nullptr, 0,
   FACE_JSON,  // layouts/face.json: the manifest carries it as "layouts":{"face":...}
   &CELLS_DECL,
+  nullptr,  // no stage
+  &FILES_DECL,
 };
 
 }  // namespace fifth

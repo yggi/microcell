@@ -112,6 +112,33 @@ A slot changes only at an `end` that is acknowledged: a transfer that is refused
 Up to four `data` may be in flight. The instrument is chosen as any program is: Bank Select, then Program Change.
 A whole conversation, byte for byte, is `test/test_cells_library/transcript.txt`; cell-universe's tests hold it too.
 
+## Files
+
+The files a device keeps on its card, reached by path (`files/files.h`; fifth answers it, `devices/fifth/src/card_files.h`). On the configuration port alone; packed bytes and u32 are as in updates.
+So a host can keep a copy of a card and put it back, or bring a file made elsewhere, without a command for each kind of file.
+The manifest's `files` names the folders (`"files":{"folders":["/sets","/patterns",…],"largest":262144}`), and nothing outside them is reached.
+A path is printable ASCII, up to 96 characters, with none of `\ : * ? " < > |`; no name on it begins with a dot, which is what the device keeps for itself (`/sets/.playing.json`).
+The slots of cells pieces are not among them: they have commands of their own (above).
+
+| Command | Payload | Answer |
+|---|---|---|
+| `52` about | | `53` a card it can read is in (0/1), receiving (0/1), at work on the card (0/1), next sequence (u21), largest file (u21, bytes), free bytes (u32) |
+| `54` list | from (u14, 0 for the start), folder, 00 | `55` last (0/1), how many it left out for their names, count, count × (a folder 0/1, size u32, name, 00); ask again from as many as came. The folder is read at 0 and kept for the rest |
+| `56` open | path, 00 | `57` size (u21), hash (u32, FNV-1a): the file is read whole, so its parts are of one moment |
+| `58` part (u21, from 0) | | `59` part (u21), up to 98 bytes packed |
+| `5A` begin | size (u21), hash (u32, FNV-1a), path, 00 | `7F` ack, or `7E` nak |
+| `5B` data | sequence (u21, from 0), up to 98 bytes packed | `5C` next sequence (u21), or `7E` nak 8 with the sequence expected (u21): resend from there |
+| `5D` end | | `7F` ack: it is on the card, its folders made |
+| `5E` abort | | `7F` ack |
+| `5F` erase | path, 00 | `7F` ack, also where nothing is there; a folder only when it is empty |
+
+A nak's reasons: 2 a path the device doesn't give, 3 one of its own folders, 5 busy (another file is on its way, or the card is at work), 6 too large or short, 9 the card refused (none in, full, a folder not empty), 11 not the hash announced, 13 not the configuration port, 15 not a file the device can read, then why as text, 00, and 16 not there.
+
+A file changes only at an `end` that is acknowledged: it arrives whole, its hash is checked, the device's own reader for that folder reads it, and it is written beside the old one, read back and put in its place.
+`55`, `57` and the answers to `5D` and `5F` wait for the card, tens of milliseconds and more for a large file, and the device answers `52` meanwhile. A transfer with no message for ten seconds is abandoned.
+A whole conversation, byte for byte, is `test/test_files/transcript.txt`; cell-universe's tests hold it too.
+Which kinds of file a brain keeps, and what reads each, is one table, `brain/card_files.h`: a new kind is a row there.
+
 ## Setup
 
 What a device is made of and its network, so a host on its USB cable can set it up before the device is on any network (the flasher's last steps: a page on https can't reach `http://<host>.local`, but it reaches the configuration port). `setup_sysex.h`; ChipCell, ChromaField and SoundPal answer it. Strings are packed 8-to-7 as above, each ended by 00, so a network's name or password may hold any byte.

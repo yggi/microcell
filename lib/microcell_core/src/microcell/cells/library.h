@@ -9,10 +9,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "../control_protocol.h"
+#include "../files/worker.h"
 #include "../ota/receiver.h"
 
 namespace mc::cells::library {
@@ -56,6 +58,10 @@ public:
   virtual bool read(uint16_t slot, std::vector<uint8_t>& code) = 0;  // false where it isn't the piece that was written
   // Kept whole or not at all: what the slot held stays where it fails
   virtual bool write(uint16_t slot, const std::string& name, const std::vector<uint8_t>& code) = 0;
+  // The same in two halves, for a library with a worker: what takes the disk's time, which touches nothing find() reads,
+  // then the rest where the library runs. A shelf without halves does it all in the second.
+  virtual bool put(uint16_t slot, const std::string& name, const std::vector<uint8_t>& code) { return (void)slot, (void)name, (void)code, true; }
+  virtual bool note(uint16_t slot, const std::string& name, const std::vector<uint8_t>& code) { return write(slot, name, code); }
   virtual bool erase(uint16_t slot) = 0;
   virtual uint32_t freeBytes() = 0;
   // Which slots a host may write, and which can only be read: those of a second kind are numbered past last()
@@ -97,6 +103,10 @@ public:
   Library(Shelf& s, Player& p, uint8_t bytecodeVersion, uint32_t dictionaryHash)
       : shelf(s), player(p), version(bytecodeVersion), dictionary(dictionaryHash) {}
 
+  // A piece kept by a worker, away from the loop that handles the messages, and its end answered from tick(): the
+  // configuration port's MidiOut then stays for good. Without one it is kept before end() returns.
+  void setWorker(files::Worker* w) { worker = w; }
+
   bool owns(uint8_t c) const override { return c >= cmd::ABOUT_REQ && c <= cmd::PLAYING; }
 
   void handle(uint8_t c, const uint8_t* p, size_t n, MidiOut& out, bool fromConfigPort) override {
@@ -118,6 +128,7 @@ public:
 
   // From loop(): a transfer gone quiet is abandoned
   void tick(uint32_t nowMs) {
+    job.poll();
     if (active || !receiving) return void((lastMs = nowMs, active = false));
     if (nowMs - lastMs >= IDLE_MS) drop();
   }
@@ -170,7 +181,7 @@ private:
     // slot(u14) size(u21) hash(u32) name 00
     if (n < 2 + 3 + 5 + 2) return nak(out, cmd::BEGIN, proto::NAK_RANGE);
     // (the slot being received begun again: its sender lost its way, and starts over)
-    if ((receiving && rd14(p) != slotTo) || player.busy()) return nak(out, cmd::BEGIN, R_STATE);
+    if ((receiving && rd14(p) != slotTo) || player.busy() || !job.idle()) return nak(out, cmd::BEGIN, R_STATE);
     drop();
     slotTo = rd14(p);
     if (!shelf.takes(slotTo)) return nak(out, cmd::BEGIN, shelf.fixed(slotTo) ? proto::NAK_READONLY : proto::NAK_RANGE);
@@ -218,11 +229,30 @@ private:
     else if (hashOf(code.data(), code.size()) != hash) reason = R_HASH;
     else if (player.busy()) reason = R_STATE;
     else if (!player.plays(slotTo, code, why)) reason = R_UNPLAYABLE;
+    else if (worker) return keep(out);
     else if (!shelf.write(slotTo, name, code)) reason = R_KEPT;
     drop();
     if (reason) return nak(out, cmd::END, reason, why);
     player.changed(slotTo);
     ack(out, cmd::END);
+  }
+  void keep(MidiOut& out) {
+    struct Piece {
+      uint16_t slot;
+      std::string name;
+      std::vector<uint8_t> code;
+      bool kept = false;
+    };
+    auto p = std::make_shared<Piece>(Piece{slotTo, name, std::move(code)});
+    drop();
+    MidiOut* to = &out;
+    job.set([this, p] { p->kept = shelf.put(p->slot, p->name, p->code); },
+            [this, p, to] {
+              if (!p->kept || !shelf.note(p->slot, p->name, p->code)) return nak(*to, cmd::END, R_KEPT);
+              player.changed(p->slot);
+              ack(*to, cmd::END);
+            });
+    worker->give(job);
   }
 
   void read(uint16_t slot, uint16_t chunk, MidiOut& out) {
@@ -244,7 +274,7 @@ private:
 
   void erase(uint16_t slot, MidiOut& out) {
     if (!shelf.takes(slot)) return nak(out, cmd::ERASE, shelf.fixed(slot) ? proto::NAK_READONLY : proto::NAK_RANGE);
-    if (receiving || player.busy()) return nak(out, cmd::ERASE, R_STATE);
+    if (receiving || player.busy() || !job.idle()) return nak(out, cmd::ERASE, R_STATE);
     if (shelf.find(slot)) {
       if (!shelf.erase(slot)) return nak(out, cmd::ERASE, R_KEPT);
       player.changed(slot);
@@ -292,6 +322,8 @@ private:
     send(out);
   }
 
+  files::Worker* worker = nullptr;
+  files::Job job;
   Shelf& shelf;
   Player& player;
   uint8_t version;
