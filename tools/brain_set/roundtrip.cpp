@@ -166,6 +166,25 @@ int main() {
   b.set("t2.program", 3);
   giveSet(b.brain, kept);
   if (tr.cutoff != 20) return fail("a set keeps its own tone");
+  // the macros are external gear's: on the SAM2695 their CCs choose the reverb's and the chorus's type
+  const auto sentTo = [](const char* port, const char* cc, size_t from) {
+    int n = 0;
+    for (size_t i = from; i < golden::tape().size(); ++i) {
+      const auto& l = golden::tape().at(i);
+      n += l.find(port) != std::string::npos && l.find(cc) != std::string::npos;
+    }
+    return n;
+  };
+  size_t from = golden::tape().size();
+  giveSet(b.brain, kept);
+  if (sentTo(" A.", " 50 ", from) != 1 || sentTo(" A.", " 51 ", from) != 1) return fail("a set sends the SAM a reverb or chorus type besides its own");
+  b.set("t1.route", 3);
+  from = golden::tape().size();
+  b.set("t1.macro1", 9);
+  b.set("t5.macro2", 9);
+  if (sentTo(" A.", " 50 09", from) || sentTo(" C.", " 50 09", from) != 1 || sentTo(" C.", " 51 09", from) != 1)
+    return fail("a macro reaches bus C, on A+C as on EXT, and never the SAM");
+
   std::printf("patches: one round trip, the defaults by hand alone\n");
   return 0;
 }

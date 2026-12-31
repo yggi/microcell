@@ -15,6 +15,11 @@ pio device monitor -d tools/cells_bench
 - `s3`: any ESP32-S3 (a DevKitC, a Super Mini, a bare module), internal RAM only.
 - `s3-psram`: an S3 with 8 MB of octal PSRAM (N16R8, N8R8). Each instrument is timed twice: with its wave tables and delay lines in internal RAM, then in PSRAM. The gap between the two is PSRAM's own cost, with no panel reading it.
 - `s3-psram-quad`: the same on an S3 with 2 MB of quad PSRAM (FH4R2: the ESP32-S3-Zero, protocell's board).
+- `p4`: fifth's board, an M5Stack Tab5 (ESP32-P4 v1.x, 360 MHz, 32 MB of PSRAM), on fifth's platform and board file. Its screen stays dark, so the figures are the P4's with nothing drawn; fifth's Engines' audio check gives what the face takes from core 1 beside them.
+- `p4x`: the same on a Tab5X (P4 v3.x, 400 MHz). An image for one revision does not boot on the other.
+
+On a Tab5 the bench takes fifth's place in flash: plug in the USB-C socket, run the two lines with `-e p4`, and send fifth back afterwards (`pio run -d devices/fifth -e tab5 -t upload`). Both use the same partitions, so fifth's settings and the SD card's sets stay.
+How many cells parts fifth gets follows from the table: a part is a voice of up to eight keys, so the parts that fit are the heaviest seed instrument's `fit` over 8, with the face's share taken off first.
 
 protocell's figures of 2026-12-22 are in [`devices/protocell/runs`](../../devices/protocell/runs/2026-12-22.md).
 
