@@ -1,7 +1,8 @@
 #pragma once
 // fifth's sets on its card: /sets/<name>.json, one file a set (lib microcell/brain/set.h has the
 // format); the set playing kept as it changes in /sets/.playing.json (hidden from the list), so a
-// restart loses nothing; patterns in /patterns/<name>.json (microcell/brain/pattern.h); and a layout on
+// restart loses nothing; patterns in /patterns/<name>.json (microcell/brain/pattern.h); patches in
+// /patches/<what plays them>/<name>.json (microcell/brain/patch.h); and a layout on
 // the card that overrides the built-in one (/layouts/face.json), so a face can be tried without a
 // flash. The card is read and written on core 1, never by the brain's task.
 #include <Arduino.h>
@@ -10,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include <microcell/brain/patch.h>
 #include <microcell/brain/pattern.h>
 #include <microcell/brain/set.h>
 #include <microcell/log.h>
@@ -22,8 +24,14 @@ namespace sets {
 
 static constexpr const char* DIR = "/sets";
 static constexpr const char* PATTERNS = "/patterns";
+static constexpr const char* PATCHES = "/patches";
 static constexpr const char* PLAYING = "/sets/.playing.json";
 static constexpr const char* LAYOUT = "/layouts/face.json";
+
+// The folder of the patches one kind of track plays.
+inline std::string patchDir(mc::brain::PatchFor what) {
+  return std::string(PATCHES) + "/" + mc::brain::PATCH_FOR[static_cast<uint8_t>(what)];
+}
 
 inline std::string pathOf(const std::string& name, const char* dir = DIR) { return std::string(dir) + "/" + name + ".json"; }
 
@@ -36,6 +44,11 @@ inline bool begin() {
   fs::FS& f = *card::fs();
   if (!f.exists(DIR)) f.mkdir(DIR);
   if (!f.exists(PATTERNS)) f.mkdir(PATTERNS);
+  if (!f.exists(PATCHES)) f.mkdir(PATCHES);
+  for (uint8_t i = 0; i < static_cast<uint8_t>(mc::brain::PatchFor::COUNT); ++i) {
+    const std::string dir = patchDir(static_cast<mc::brain::PatchFor>(i));
+    if (!f.exists(dir.c_str())) f.mkdir(dir.c_str());
+  }
   mc::logPrintf("fifth sets: card %s, %llu MB", card::way(), static_cast<unsigned long long>(card::sizeMb()));
   return true;
 }
@@ -144,6 +157,18 @@ inline bool loadPattern(const std::string& name, mc::brain::Pattern& p, std::str
     return false;
   }
   return mc::brain::readPattern(text, p, err);
+}
+
+inline bool loadPatch(const std::string& name, mc::brain::PatchFor what, mc::brain::Patch& p, std::string& err) {
+  std::string text;
+  if (!readFile(pathOf(name, patchDir(what).c_str()), text)) {
+    err = ready() ? "no such patch on the card" : card::notMountedWhy();
+    return false;
+  }
+  if (!mc::brain::readPatch(text, p, err)) return false;
+  if (p.what == what) return true;
+  err = std::string("a patch for ") + mc::brain::PATCH_FOR[static_cast<uint8_t>(p.what)] + " in another's folder";
+  return false;
 }
 
 }  // namespace sets

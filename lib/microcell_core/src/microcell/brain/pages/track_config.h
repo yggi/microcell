@@ -75,7 +75,8 @@ public:
         ctx.padsDirty = true;
         break;
       }
-      case 2:
+      case 2: {
+        const uint8_t was = tr.program;
         if (ctx.isSamBus(tr.bus) && tr.midiCh == 10) {
           ctx.setDrumKit(tr, val, isRel);
         } else {
@@ -84,9 +85,11 @@ public:
           snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, ctx.trackPatchName(tIdx));
           ctx.showPopup(title, vBuf);
         }
+        ctx.programTurned(tIdx, was);
         ctx.seq.saveTrackConfigs();
         ctx.padsDirty = true;
         break;
+      }
       case 3:
         if (ctx.isSamBus(tr.bus) && tr.midiCh == 10) {
           tr.bank = 0;

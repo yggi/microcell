@@ -38,6 +38,19 @@ A set is what the brain plays: every control a set holds by its manifest id (not
 
 *Patterns* on the Steps page opens the pattern library: five presets (Four on the floor, for a drum track; Bassline, Chord pad, Arpeggio, Melody) and the patterns saved, `/patterns/<name>.json` (`"format":"microcell-pattern"`, version 1, the library's `brain/pattern.h`: a track's steps, length and rate). A pattern chosen is shown; *Load into* gives it to the active track, *Save as new* keeps the active track's steps under a name typed on the keyboard.
 
+### Patches
+
+*Patches* on the Sound page opens the active track's sounds. A patch is one track's sound: its program and bank, reverb and chorus sends, filter, envelope, glide and vibrato, and external gear's two macros. Its level, pan and expression stay the mix's, its route and channel the rig's, its steps the pattern's. The list starts with the default of the SAM2695's instrument the track plays, then the patches saved for what plays it: `/patches/sam2695/`, `/patches/sam2695-drums/` and `/patches/external/`, a file each. *Load* gives the chosen one to the track and stays on the screen, so the next can be tried from the keys; *Put back* gives the sound the track had when the screen was opened; *Save as* keeps the track's sound under a name typed on the keyboard, asking before it saves over one.
+
+```json
+{"format":"microcell-patch","version":1,"name":"Dub bass","for":"sam2695",
+"set":{"bank":0,"program":38,"reverb":20,"cutoff":41,"resonance":82}}
+```
+
+`set` names a value by its control id without the track (`t3.cutoff` is `cutoff`), as a cell-universe [layer](https://github.com/yggi/cell-universe/blob/main/docs/decisions/210-layer-pages-values-by-address.md)'s `set` does with the page and the track before it: `"[[devices/fifth]].t3.cutoff": 41`. fifth writes every value; a file written by hand may leave some out, and the instrument's default fills them.
+
+**Defaults.** Each of the SAM2695's 128 instruments and five drum kits has a default (`brain/patch.h`, `defaultPatch`): filter, envelope, glide and vibrato as the ROM has them, and a reverb and chorus send chosen by family (a bass almost dry, a pad wide). They follow convention and have not been tuned by ear on the chip. Choosing another instrument, on the screen or with the controller's program and family encoders, brings its default, so the last instrument's filter does not stay on the next. A program set from the configuration port, by a set or by a patch is that number alone. `tools/brain_set/run.sh` checks both.
+
 The clock: the RX8130 keeps two BCD digits of the year, and after its backup ran down it can hold a valid-looking date that is none (2080, the fourth run). A date before the build year or 20 years past it is set to the build time at boot (`src/rtc_clock.h`).
 
 Not yet: the DIN ins (Port A RX, M5-Bus G7) and the music cable's input do nothing in the brain; the clock pulse on G16 is the test's alone. The brain, its face, sets and the app ran on a Tab5 on 2026-12-15; the Sound and Tone pages, the faders, the performance pads, the keyboard and the Steps, Euclid and Cells pages have not yet.
@@ -135,8 +148,9 @@ src/face_view.h         the face on the screen: drawn from the snapshot, played 
 src/sets.h              sets on the card (list, save, load, new names) and the card's layout
 src/sets_view.h         the Sets screen: the sets, the chosen one's details
 src/patterns_view.h     the pattern library screen
+src/patches_view.h      the patches screen: the instrument's default, the patches saved
 src/settings_view.h     the Settings screen: follow the controller, hardware test, about
-src/screens.h           what the screens share: a dialog asking before a step, an on-screen keyboard
+src/screens.h           what the screens share: a list of names, a dialog asking before a step, an on-screen keyboard
 src/card.h              the microSD card, mounted the one way the Tab5 takes it
 src/rtc_clock.h         the RX8130: a believable date, else the build time
 src/screen.h            the screen's size and palette

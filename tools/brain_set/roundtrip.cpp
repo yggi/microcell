@@ -4,6 +4,7 @@
 #include <microcell/log.h>
 #include <microcell/storage.h>
 #include <microcell/usb_midi_host.h>
+#include <microcell/brain/patch_io.h>
 #include <microcell/brain/set_io.h>
 #include "controls.h"
 #include "tape.h"
@@ -110,5 +111,61 @@ int main() {
     }
   }
   std::printf("patterns: one round trip, %zu presets\n", presetPatterns().size());
+
+  // a patch: track 1's sound taken, written, read and given to track 2 of the other brain, which keeps its mix
+  a.set("t1.program", 38);
+  a.set("t1.cutoff", 41);
+  a.set("t1.reverb", 90);
+  a.set("t1.volume", 30);
+  b.set("t2.volume", 77);
+  b.set("t2.pan", 12);
+  Patch pt, ptRead, ptAgain;
+  takePatch(a.brain, 0, "dub", pt);
+  if (!readPatch(writePatch(pt), ptRead, err)) return fail(err.c_str());
+  if (!givePatch(b.brain, 1, ptRead)) return fail("a SAM patch refused by a SAM track");
+  takePatch(b.brain, 1, "dub", ptAgain);
+  if (writePatch(ptAgain) != writePatch(pt)) return fail("the patch given back differs");
+  const auto& t2 = b.brain.sequencer.track(1);
+  if (t2.program != 38 || t2.cutoff != 41 || t2.reverb != 90 || t2.glideTime != 30) return fail("the patch's values");
+  if (t2.volume != 77 || t2.pan != 12) return fail("a patch leaves the mix");
+  const size_t sent = golden::tape().size();
+  if (givePatch(b.brain, 3, ptRead) || givePatch(b.brain, 5, ptRead) || golden::tape().size() != sent)
+    return fail("a SAM patch on the drums or on external gear");
+
+  // fifth takes each into the one that carries its name (and a set its time): they stay
+  Set own;
+  own.name = "mine", own.saved = "2026-12-31T00:00:00";
+  takeSet(b.brain, "fifth", "test", own.name, own.saved, own);
+  if (own.name != "mine" || own.saved.empty()) return fail("a set taken over itself loses its name or time");
+  Pattern ownPattern;
+  ownPattern.name = "mine";
+  takePattern(b.brain, 1, ownPattern.name, ownPattern);
+  ptAgain.name = "mine";
+  takePatch(b.brain, 1, ptAgain.name, ptAgain);
+  if (ownPattern.name != "mine" || ptAgain.name != "mine") return fail("a pattern or patch taken over itself loses its name");
+
+  // a program set by number is that alone; one chosen by hand, on the screen or the controller, brings its default
+  auto& tr = b.brain.sequencer.track(1);
+  b.set("t2.program", 4);
+  if (tr.cutoff != 41) return fail("a program set by number moved the cutoff");
+  const auto program = static_cast<uint16_t>(b.brain.controlTable.indexOf("t2.program"));
+  setByHand(b.brain, program, 4);
+  if (tr.cutoff != 41) return fail("the same program chosen again keeps the sound");
+  setByHand(b.brain, program, 89);
+  if (tr.program != 89 || tr.cutoff != 64 || tr.reverb != 72 || tr.chorus != 40 || tr.glideOn || tr.volume != 77) return fail("a pad's default, by the screen");
+  b.set("t2.cutoff", 20);
+  b.brain.surface.selectTrack(1);
+  b.brain.surface.touchTurn(ux::Bank::Sound, 0, 1);
+  if (tr.program == 89 || tr.cutoff != 20) return fail("a controller's program without programsBringDefaults");
+  programsBringDefaults(b.brain);
+  b.brain.surface.touchTurn(ux::Bank::Sound, 0, 1);
+  if (tr.cutoff != 64) return fail("a program turned on the controller brings its default");
+  Set kept;
+  b.set("t2.cutoff", 20);
+  takeSet(b.brain, "fifth", "test", "", "", kept);
+  b.set("t2.program", 3);
+  giveSet(b.brain, kept);
+  if (tr.cutoff != 20) return fail("a set keeps its own tone");
+  std::printf("patches: one round trip, the defaults by hand alone\n");
   return 0;
 }

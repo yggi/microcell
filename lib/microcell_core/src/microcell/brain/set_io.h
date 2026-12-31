@@ -73,8 +73,9 @@ inline void giveSteps(Brain& b, uint8_t t, const std::vector<SetStep>& steps) {
   }
 }
 
+// (The names below are copies: they may be the ones in what is written over.)
 // What the brain plays now, as a set named `name` (`saved` is when, ISO 8601, or empty).
-inline void takeSet(Brain& b, const char* device, const char* firmware, const std::string& name, const std::string& saved,
+inline void takeSet(Brain& b, const char* device, const char* firmware, std::string name, std::string saved,
                     Set& s) {
   s = Set{};
   s.device = device;
@@ -125,7 +126,7 @@ inline void giveSet(Brain& b, const Set& s) {
 }
 
 // A track's pattern: its steps, length and rate.
-inline void takePattern(Brain& b, uint8_t t, const std::string& name, Pattern& p) {
+inline void takePattern(Brain& b, uint8_t t, std::string name, Pattern& p) {
   p = Pattern{};
   p.name = name;
   const auto& tr = b.sequencer.track(t);

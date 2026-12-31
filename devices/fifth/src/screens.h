@@ -96,6 +96,101 @@ private:
   }
 };
 
+// A list of names down a screen's left, six to a page, one chosen; the first few may wear a word (a
+// pattern's "preset", a patch's "default"). Drawn and tapped alike by the Patterns and Patches screens.
+class NameList {
+public:
+  static constexpr size_t PER_PAGE = 6;
+  static constexpr int WIDTH = 420, TOP = 84;
+
+  void setBounds(mc::ui::Rect r) { bounds_ = r; }
+  // The names, the first `marked` of them with `mark`; what is chosen stays by its place where it can.
+  void show(std::vector<std::string> names, size_t marked, const char* mark) {
+    names_ = std::move(names);
+    marked_ = marked;
+    mark_ = mark;
+    if (chosen_ >= static_cast<int>(names_.size())) chosen_ = 0;
+    if (names_.empty()) chosen_ = -1;
+    else if (chosen_ < 0) chosen_ = 0;
+    if (page_ * PER_PAGE >= names_.size()) page_ = 0;
+  }
+  void choose(int i) {
+    if (i < 0 || i >= static_cast<int>(names_.size())) return;
+    chosen_ = i;
+    page_ = static_cast<size_t>(i) / PER_PAGE;
+  }
+  // the one by that name past the marked ones
+  void choose(const std::string& name) {
+    for (size_t i = marked_; i < names_.size(); ++i)
+      if (names_[i] == name) return choose(static_cast<int>(i));
+  }
+  int choice() const { return chosen_; }
+  bool chosenIsMarked() const { return chosen_ >= 0 && static_cast<size_t>(chosen_) < marked_; }
+  std::string chosenName() const { return chosen_ >= 0 ? names_[chosen_] : std::string(); }
+
+  void draw(lgfx::LovyanGFX& d) const {
+    for (size_t row = 0; row < PER_PAGE; ++row) {
+      const size_t i = page_ * PER_PAGE + row;
+      if (i >= names_.size()) break;
+      const auto r = cell(row);
+      const bool on = static_cast<int>(i) == chosen_;
+      const uint16_t fill = on ? pal::AMBER : pal::SURFACE;
+      d.fillRoundRect(r.x, r.y, r.w, r.h, 10, fill);
+      if (!on) d.drawRoundRect(r.x, r.y, r.w, r.h, 10, pal::BORDER);
+      d.setFont(&fonts::DejaVu24);
+      d.setTextDatum(middle_left);
+      d.setTextColor(on ? pal::BG : pal::TEXT, fill);
+      d.drawString(names_[i].c_str(), r.x + 18, r.y + r.h / 2);
+      if (i < marked_) {
+        d.setFont(&fonts::DejaVu18);
+        d.setTextDatum(middle_right);
+        d.setTextColor(on ? pal::BG : pal::MUTED, fill);
+        d.drawString(mark_, r.x + r.w - 16, r.y + r.h / 2);
+      }
+    }
+    if (names_.size() > PER_PAGE) key(d, pageKey(), "More");
+  }
+
+  // A tap: whether it was the list's (`asked` where a name was chosen).
+  bool tap(int x, int y, bool& asked) {
+    asked = false;
+    for (size_t row = 0; row < PER_PAGE; ++row) {
+      const size_t i = page_ * PER_PAGE + row;
+      if (i >= names_.size()) break;
+      if (!hit(cell(row), x, y)) continue;
+      chosen_ = static_cast<int>(i);
+      return asked = true;
+    }
+    if (names_.size() <= PER_PAGE || !hit(pageKey(), x, y)) return false;
+    page_ = (page_ + 1) * PER_PAGE < names_.size() ? page_ + 1 : 0;
+    return true;
+  }
+
+  // What is right of the list, for the chosen one's details over a row of keys, and key `b` of `n`.
+  mc::ui::Rect detailsArea() const {
+    const int x = bounds_.x + 24 + WIDTH + 24;
+    return {x, bounds_.y + TOP, bounds_.x + bounds_.w - 24 - x, bounds_.h - TOP - 16 - 72 - 14};
+  }
+  mc::ui::Rect button(int b, int n) const {
+    const auto p = detailsArea();
+    const int gap = 12, w = (p.w - (n - 1) * gap) / n;
+    return {p.x + b * (w + gap), bounds_.y + bounds_.h - 16 - 72, w, 72};
+  }
+
+private:
+  mc::ui::Rect bounds_{0, 0, W, H};
+  std::vector<std::string> names_;
+  size_t marked_ = 0, page_ = 0;
+  const char* mark_ = "";
+  int chosen_ = 0;
+
+  mc::ui::Rect cell(size_t row) const {
+    const int gap = 10, h = (bounds_.h - TOP - 16 - 78 - static_cast<int>(PER_PAGE) * gap) / static_cast<int>(PER_PAGE);
+    return {bounds_.x + 24, bounds_.y + TOP + static_cast<int>(row) * (h + gap), WIDTH, h};
+  }
+  mc::ui::Rect pageKey() const { return {bounds_.x + 24, bounds_.y + bounds_.h - 16 - 72, WIDTH, 72}; }
+};
+
 // An on-screen keyboard for a name: digits, letters (Shift for capitals), space, '-', '_' and '.', the
 // characters a name on the card may hold; Done and Cancel.
 class TextEntry {

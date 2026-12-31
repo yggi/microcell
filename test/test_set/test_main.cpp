@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include <microcell/brain/patch.h>
 #include <microcell/brain/pattern.h>
 #include <microcell/brain/set.h>
 
@@ -152,6 +153,57 @@ void test_patterns() {
   }
 }
 
+// A patch: written and read the same; what it leaves unsaid is its built-in's default; what is no
+// patch, or for something this firmware doesn't know, refused.
+void test_patches() {
+  Patch p = defaultPatch(38, false);
+  p.name = "Dub \"bass\"";
+  p.values[4] = 41;  // cutoff
+  Patch r;
+  std::string err;
+  TEST_ASSERT_TRUE_MESSAGE(readPatch(writePatch(p), r, err), err.c_str());
+  TEST_ASSERT_EQUAL_STRING(writePatch(p).c_str(), writePatch(r).c_str());
+  TEST_ASSERT_EQUAL_STRING(p.name.c_str(), r.name.c_str());
+  TEST_ASSERT_TRUE(writePatch(p).find("macro") == std::string::npos);
+
+  TEST_ASSERT_TRUE(readPatch("{\"format\":\"microcell-patch\",\"version\":1,\"for\":\"sam2695\","
+                             "\"set\":{\"program\":89,\"cutoff\":300,\"macro1\":3,\"volume\":9}}", r, err));
+  TEST_ASSERT_EQUAL(89, r.program());
+  TEST_ASSERT_EQUAL(127, r.values[4]);
+  TEST_ASSERT_EQUAL(72, r.values[PATCH_REVERB]);  // a pad's
+  TEST_ASSERT_EQUAL(Patch::UNSAID, r.values[13]);
+
+  // a kit the ROM lacks is the standard one; external gear keeps what a patch leaves unsaid
+  TEST_ASSERT_TRUE(readPatch("{\"format\":\"microcell-patch\",\"version\":1,\"for\":\"sam2695-drums\",\"set\":{\"program\":7}}", r, err));
+  TEST_ASSERT_EQUAL(0, r.program());
+  TEST_ASSERT_TRUE(readPatch("{\"format\":\"microcell-patch\",\"version\":1,\"for\":\"external\",\"set\":{\"macro1\":3}}", r, err));
+  TEST_ASSERT_EQUAL(3, r.values[13]);
+  TEST_ASSERT_EQUAL(Patch::UNSAID, r.values[PATCH_PROGRAM]);
+
+  for (const char* no : {"{", "{\"format\":\"microcell-set\",\"version\":1}",
+                         "{\"format\":\"microcell-patch\",\"version\":2,\"for\":\"sam2695\",\"set\":{\"program\":1}}",
+                         "{\"format\":\"microcell-patch\",\"version\":1,\"for\":\"theremin\",\"set\":{\"program\":1}}",
+                         "{\"format\":\"microcell-patch\",\"version\":1,\"for\":\"sam2695\",\"set\":{\"cutoff\":1}}"})
+    TEST_ASSERT_FALSE_MESSAGE(readPatch(no, r, err), no);
+}
+
+// Every built-in has a default, whole and in range, its tone the ROM's own.
+void test_default_patches() {
+  for (int prog = 0; prog < 128; ++prog)
+    for (bool drums : {false, true}) {
+      const Patch d = defaultPatch(static_cast<uint8_t>(prog), drums);
+      TEST_ASSERT_FALSE(d.name.empty());
+      for (uint8_t i = 0; i < PATCH_PARAM_COUNT; ++i) {
+        if (!patchHolds(d.what, i)) {
+          TEST_ASSERT_EQUAL(Patch::UNSAID, d.values[i]);
+          continue;
+        }
+        TEST_ASSERT_TRUE(d.values[i] >= 0 && d.values[i] <= 127);
+        if (i > PATCH_CHORUS) TEST_ASSERT_EQUAL(PATCH_PARAMS[i].neutral, d.values[i]);
+      }
+    }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_round_trip);
@@ -160,5 +212,7 @@ int main(int, char**) {
   RUN_TEST(test_what_a_set_holds);
   RUN_TEST(test_file_names);
   RUN_TEST(test_patterns);
+  RUN_TEST(test_patches);
+  RUN_TEST(test_default_patches);
   return UNITY_END();
 }
