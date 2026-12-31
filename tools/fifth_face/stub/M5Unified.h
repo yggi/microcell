@@ -13,7 +13,12 @@ struct Gfx {
   void setFont(const Font* f) { font = f->px; }
   void setTextDatum(Datum d) { datum = d; }
   void setTextColor(uint16_t f, uint16_t b) { fg = f; bg = b; }
-  void fillRect(int x, int y, int w, int h, uint16_t c) { printf("rect %d %d %d %d %u\n", x, y, w, h, c); }
+  int cx0 = 0, cy0 = 0, cx1 = 1 << 20, cy1 = 1 << 20;  // the clip, kept to by plain rectangles alone
+  void fillRect(int x, int y, int w, int h, uint16_t c) {
+    const int x1 = x + w < cx1 ? x + w : cx1, y1 = y + h < cy1 ? y + h : cy1;
+    x = x > cx0 ? x : cx0, y = y > cy0 ? y : cy0, w = x1 - x, h = y1 - y;
+    if (w > 0 && h > 0) printf("rect %d %d %d %d %u\n", x, y, w, h, c);
+  }
   void fillRoundRect(int x, int y, int w, int h, int r, uint16_t c) { printf("rrect %d %d %d %d %d %u\n", x, y, w, h, r, c); }
   void drawRoundRect(int x, int y, int w, int h, int r, uint16_t c) { printf("orrect %d %d %d %d %d %u\n", x, y, w, h, r, c); }
   void drawRect(int x, int y, int w, int h, uint16_t c) { printf("orect %d %d %d %d %u\n", x, y, w, h, c); }
@@ -31,7 +36,8 @@ struct Gfx {
     for (; *s; ++s) sum += (*s >= 32 && *s < 127) ? W[*s - 32] : 600;
     return (int)(sum * font / 1000);
   }
-  void setClipRect(int, int, int, int) {} void clearClipRect() {}
+  void setClipRect(int x, int y, int w, int h) { cx0 = x, cy0 = y, cx1 = x + w, cy1 = y + h; }
+  void clearClipRect() { cx0 = cy0 = 0, cx1 = cy1 = 1 << 20; }
   struct PanelCfg { int offset_rotation = 0, panel_width = 720, panel_height = 1280; };
   struct Panel { PanelCfg c; const PanelCfg& config() const { return c; } };
   Panel* getPanel() { return nullptr; } int getRotation() const { return 1; } void setRotation(int) {}

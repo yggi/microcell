@@ -105,7 +105,7 @@ void test_every_view_hold_and_role_is_known() {
         }
         continue;
       }
-      TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"", "spinner", "slider", "segments", "pairs", "shape", "bipolar", "play", "record"}), n.id.c_str());
+      TEST_ASSERT_TRUE_MESSAGE(in(n.view, {"", "spinner", "upright", "slider", "segments", "cycle", "presets", "one", "bipolar", "play", "record"}), n.id.c_str());
       if (n.view.empty()) continue;
       if (n.view == "play" || n.view == "record") {
         // the transport's keys: a switch bound to clock.play or seq.record
@@ -113,8 +113,8 @@ void test_every_view_hold_and_role_is_known() {
         TEST_ASSERT_EQUAL_INT_MESSAGE(n.view == "play" ? 1 : 3, n.bind[0].nrpn, n.id.c_str());
         continue;
       }
-      if (n.view == "shape") {
-        TEST_ASSERT_TRUE_MESSAGE(n.type == mc::ui::NodeType::Touchpad, n.id.c_str());
+      if (n.view == "one") {
+        TEST_ASSERT_TRUE_MESSAGE(n.type == mc::ui::NodeType::Tracks, n.id.c_str());
         continue;
       }
       TEST_ASSERT_TRUE_MESSAGE(n.type == mc::ui::NodeType::Knob, n.id.c_str());
@@ -130,7 +130,42 @@ void test_every_view_hold_and_role_is_known() {
   TEST_ASSERT_EQUAL_INT(3, curves);       // the filter, the envelope, the vibrato
   TEST_ASSERT_EQUAL_INT(2, sliders);      // tempo and swing
   TEST_ASSERT_TRUE(spinners >= 34);       // length, the routes' 32, the keys' 3
-  TEST_ASSERT_EQUAL_INT(4, segmented);    // when the keys take effect; Notes or Shape on both faces of Touch, how far Shape reaches
+  TEST_ASSERT_EQUAL_INT(3, segmented);    // when the keys take effect; Touch's kind of chords, how far its value reaches
+}
+
+// Whatever Touch's two ways set, each has one setting of a size, so nothing on the page moves.
+void test_touch_keeps_its_places() {
+  mc::ui::Face f;
+  std::string err;
+  mc::ui::readFace(faceText(), f, err);
+  const auto* p = f.part("touch-main");
+  const mc::ControlTable table(FIFTH);
+  const uint16_t X = 0x59, Y = 0x5A;
+  mc::ui::Rect pad{0, 0, 0, 0}, motion{0, 0, 0, 0};
+  for (int x = 0; x < 22; ++x)
+    for (int y = 0; y < 22; ++y) {
+      auto shown = [&](const mc::ui::Node& n) {
+        if (n.when.empty()) return true;
+        for (const auto& w : n.when) {
+          TEST_ASSERT_TRUE_MESSAGE(w.nrpn == X || w.nrpn == Y, n.id.c_str());
+          for (int v : w.values) if (v == (w.nrpn == X ? x : y)) return true;
+        }
+        return false;
+      };
+      int sizeX = 0, sizeY = 0;
+      for (const auto& pn : mc::ui::layoutPanel(*p, mc::ui::Rect{0, 0, 1260, 446}, 8, shown)) {
+        const auto& n = *pn.node;
+        for (const auto& b : n.bind) TEST_ASSERT_TRUE_MESSAGE(table.indexOfNrpn(b.nrpn) >= 0, n.id.c_str());
+        if (n.way == 'x') sizeX += n.size * n.rows;
+        if (n.way == 'y') sizeY += n.size * n.rows;
+        if (n.id == "pad" && !pad.w) pad = pn.r;
+        if (n.id == "touch_motion" && !motion.w) motion = pn.r;
+        if (n.id == "pad") TEST_ASSERT_TRUE(pn.r.x == pad.x && pn.r.y == pad.y && pn.r.w == pad.w && pn.r.h == pad.h);
+        if (n.id == "touch_motion") TEST_ASSERT_TRUE(pn.r.x == motion.x && pn.r.y == motion.y);
+      }
+      TEST_ASSERT_EQUAL_INT(24, sizeX);
+      TEST_ASSERT_EQUAL_INT(16, sizeY);
+    }
 }
 
 // face_json.h is layouts/face.json as tools/fifth_face/embed.py wrote it: one forgotten run is a stale face.
@@ -174,6 +209,7 @@ int main() {
   RUN_TEST(test_it_fills_the_screen);
   RUN_TEST(test_every_encoder_and_action_is_known);
   RUN_TEST(test_every_view_hold_and_role_is_known);
+  RUN_TEST(test_touch_keeps_its_places);
   RUN_TEST(test_the_embedded_face_is_the_file);
   RUN_TEST(test_the_manifest_carries_the_face);
   return UNITY_END();

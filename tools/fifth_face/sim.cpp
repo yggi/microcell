@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
     mc::brain::Set s;
     s.name = "Night drive";
     s.saved = "2026-12-15T22:41:00";
-    s.firmware = "0.0.0-next.11";
+    s.firmware = "0.0.0-next.15";
     s.controls = {{"clock.bpm", 104}, {"clock.swing", 58}, {"keys.root", 45}, {"keys.scale", 2}, {"t1.program", 4},
                   {"t2.program", 33}, {"t3.program", 89}, {"t4.channel", 10}, {"t4.program", 16}, {"t5.route", 2}};
     for (int t = 0; t < 4; ++t)
@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
   if (own == "@settings") {
     fifth::SettingsView sv;
     sv.setBounds(below);
-    sv.show(true, {"fifth 0.0.0-next.11", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
+    sv.show(true, {"fifth 0.0.0-next.15", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
     sv.draw(M5.Display);
     return 0;
   }
@@ -174,30 +174,35 @@ int main(int argc, char** argv) {
   for (int k : {36, 42}) s.keysHeld[k >> 5] |= 1u << (k & 31);
   s.laneLen = 16; s.lanePos = 6; s.laneHits = 0x4925; s.laneFlips = 0x0100;
   s.cellsBars = 24; s.cellsBar = 4; s.cellsWindow = 2; s.cellsWindowStart = 4;
-  // the Touch page's shape when FIFTH_SHAPE says a pair (0-7), "held" after it when no finger is on it
-  if (const char* shape = std::getenv("FIFTH_SHAPE")) {
-    const int k = atoi(shape) & 7;
-    const auto& p = mc::brain::TOUCH_PAIRS[k];
-    s.values[table.indexOfNrpn(mc::brain::N_TOUCH_MODE)] = 1;
-    s.values[table.indexOfNrpn(mc::brain::N_TOUCH_PAIR)] = static_cast<float>(k);
-    s.values[table.indexOfNrpn(mc::brain::N_TOUCH_X)] = static_cast<float>(p.x);
-    s.values[table.indexOfNrpn(mc::brain::N_TOUCH_Y)] = static_cast<float>(p.y);
-    s.shape.home[0] = p.x == mc::brain::TouchAxis::Roll ? 0 : 64, s.shape.home[1] = 50, s.shape.channel = 2;
-    if (p.x == mc::brain::TouchAxis::Macro1 && s.track < 4) s.shape.reaches[0] = s.shape.reaches[1] = false;
-    if (std::strstr(shape, "held")) {
-      s.values[table.indexOfNrpn(mc::brain::N_TOUCH_SHAPE_HOLD)] = 1;
-      s.shape.on = true, s.shape.at[0] = 100, s.shape.at[1] = 30;
-    }
+  // the Touch page: a preset by its number (FIFTH_PRESET), "held" after it when Hold keeps a value and a note;
+  // FIFTH_WAYS "x,y" two axes by number instead; FIFTH_MOTION a motion going round
+  namespace mb = mc::brain;
+  auto put = [&](uint16_t n, float v) { s.values[table.indexOfNrpn(n)] = v; };
+  for (int i = 0; i < mb::TOUCH_PRESET_COUNT; ++i) {
+    snprintf(s.pad.presets[i], sizeof(s.pad.presets[i]), "%s", mb::TOUCH_DEFAULTS[i].name);
+    s.pad.ways[i][0] = mb::TOUCH_DEFAULTS[i].values[0], s.pad.ways[i][1] = mb::TOUCH_DEFAULTS[i].values[1];
   }
-  if (std::getenv("FIFTH_MOTION")) {  // a motion going round, where it is now
-    s.values[table.indexOfNrpn(mc::brain::N_TOUCH_MOTION)] = 1;
-    s.shape.pathN = 96;
+  s.pad.home[0] = s.pad.home[1] = 64, s.pad.channel = 2;
+  if (const char* preset = std::getenv("FIFTH_PRESET")) {
+    const int k = (atoi(preset) + mb::TOUCH_PRESET_COUNT - 1) % mb::TOUCH_PRESET_COUNT;
+    put(mb::N_TOUCH_PRESET, k + 1);
+    for (int i = 0; i < mb::TOUCH_FIELD_COUNT; ++i) put(mb::TOUCH_PRESET_FIELDS[i], mb::TOUCH_DEFAULTS[k].values[i]);
+    if (std::strstr(preset, "held")) put(mb::N_TOUCH_HOLD, 1), s.pad.on = true, s.pad.at[0] = 100, s.pad.at[1] = 30, s.pad.held[0][0] = 100, s.pad.held[0][1] = 30;
+  }
+  if (const char* ways = std::getenv("FIFTH_WAYS")) {
+    int x = 0, y = 0;
+    std::sscanf(ways, "%d,%d", &x, &y);
+    put(mb::N_TOUCH_X, x), put(mb::N_TOUCH_Y, y), s.pad.changed = true;
+  }
+  if (std::getenv("FIFTH_MOTION")) {
+    put(mb::N_TOUCH_MOTION, 1);
+    s.pad.pathN = 96;
     for (int i = 0; i < 96; ++i) {
       const float a = i * 6.2832f / 80;
-      s.shape.path[i][0] = i < 80 ? static_cast<uint8_t>(72 + 42 * std::cos(a)) : 0xFF;
-      s.shape.path[i][1] = i < 80 ? static_cast<uint8_t>(66 + 44 * std::sin(a)) : 0xFF;
+      s.pad.path[i][0] = i < 80 ? static_cast<uint8_t>(72 + 42 * std::cos(a)) : 0xFF;
+      s.pad.path[i][1] = i < 80 ? static_cast<uint8_t>(66 + 44 * std::sin(a)) : 0xFF;
     }
-    s.shape.on = true, s.shape.at[0] = s.shape.path[24][0], s.shape.at[1] = s.shape.path[24][1];
+    s.pad.on = true, s.pad.at[0] = s.pad.path[24][0], s.pad.at[1] = s.pad.path[24][1];
   }
   v.draw(s);
   // a finger: "x,y" held, or "x,y,tx,ty" dragged to (tx, ty); the face drawn again over the first
@@ -207,8 +212,11 @@ int main(int argc, char** argv) {
     if (v.onPad(x, y)) {  // the touch surface: a finger at each point given, their notes sounding
       for (int k = 0; k < (tx < 0 ? 1 : 2); ++k)
         if (v.touchKey(k, k ? tx : x, k ? ty : y, true, false, s) && v.action(0).kind == fifth::FaceAction::Kind::Touch) {
-          const int note = v.action(0).index & 0x7F;
-          s.keysHeld[note >> 5] |= 1u << (note & 31);
+          auto u8 = [&](uint16_t n) { return static_cast<uint8_t>(s.values[table.indexOfNrpn(n)]); };
+          const mb::TouchMap m(static_cast<mb::TouchAxis>(u8(mb::N_TOUCH_X)), static_cast<mb::TouchAxis>(u8(mb::N_TOUCH_Y)), s.drums, u8(mb::N_TOUCH_OCTAVE), u8(mb::N_TOUCH_RANGE), u8(mb::N_TOUCH_CHORDS), u8(mb::N_ROOT), static_cast<mc::ScaleType>(u8(mb::N_SCALE)));
+          uint8_t notes[mc::keys::CHORD_NOTES];
+          const uint8_t n = m.at(v.action(0).index >> 7 & 0x7F, v.action(0).index & 0x7F, notes);
+          for (uint8_t i = 0; i < n; ++i) s.keysHeld[notes[i] >> 5] |= 1u << (notes[i] & 31);
         }
       v.draw(s);
       return 0;

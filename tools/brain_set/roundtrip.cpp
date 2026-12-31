@@ -58,9 +58,10 @@ int main() {
   });
 
   a.set("touch.bars", 1);
-  TouchShape::Point drawn[100];
+  a.brain.surface.selectTrack(2);
+  Touch::Point drawn[100];
   for (uint8_t i = 20; i < 90; ++i) drawn[i] = {i, static_cast<uint8_t>(127 - i)};
-  a.brain.shape.give(drawn, 100, 0x05, 3);
+  a.brain.touch.giveMotion(drawn, 100, 0x05, 0x02, 3);
 
   Set taken;
   takeSet(a.brain, "fifth", "test", "round trip", "2026-12-15T06:00:00", taken);
@@ -79,6 +80,7 @@ int main() {
     std::printf("--- taken\n%s--- given back\n%s", first.c_str(), second.c_str());
     return fail("the set given back differs");
   }
+  if (b.brain.surface.activeTrackIdx() != 2) return fail("a motion's notes are on the track they were played on");
   if (b.brain.sequencer.track(1).length != 12) return fail("length");
   if (b.brain.sequencer.track(1).probBias != -20) return fail("probability bias (signed)");
   if (!b.brain.sequencer.track(0).glideOn || b.brain.sequencer.track(0).glideTime != 30) return fail("glide");

@@ -12,9 +12,12 @@
 
 static mc::ControlTable table(fifth::FIFTH);
 static int failures = 0;
+static bool notesUp = false, drumsAcross = false;
 
-// Narrower on purpose: piano keys and a roll's 32 columns, which a finger slides along.
+// Narrower on purpose: piano keys and a roll's 32 columns, and an octave's eight notes up the touch surface,
+// which a finger slides along; the surface's sixteen drums are 6.3 mm.
 static bool allowed(const std::string& name, bool drums) {
+  if ((notesUp || drumsAcross) && name.rfind("pad ", 0) == 0) return true;
   return name.rfind("keys ", 0) == 0 || (!drums && (name.rfind("details key ", 0) == 0 || name.rfind("steps ", 0) == 0));
 }
 
@@ -56,12 +59,22 @@ int main() {
     // a melodic track, 16 steps and 8 lanes; a drum track, 32 and 16 (its program the kits); an external one
     s.drums = false, s.length = 16, s.laneCount = 8, s.laneLen = 16, s.tracks[0].route = 0, s.tracks[0].channel = 1;
     measure(v, s, c.id.c_str());
-    if (c.id == "touch") {  // its other face
-      s.values[table.indexOfNrpn(mc::brain::N_TOUCH_MODE)] = 1;
-      v.draw(s);
-      measure(v, s, "touch, shape");
-      s.values[table.indexOfNrpn(mc::brain::N_TOUCH_MODE)] = 0;
-      v.draw(s);
+    if (c.id == "touch") {  // each kind of way, across and up: notes, chords, a track's value, the SAM2695's
+      auto ways = [&](float x, float y, const char* what) {
+        s.values[table.indexOfNrpn(mc::brain::N_TOUCH_X)] = x, s.values[table.indexOfNrpn(mc::brain::N_TOUCH_Y)] = y;
+        v.draw(s);
+        measure(v, s, what);
+      };
+      ways(20, 21, "touch, chords up");
+      ways(1, 2, "touch, values");
+      ways(21, 4, "touch, chords across");
+      notesUp = true;
+      ways(3, 20, "touch, notes up");
+      notesUp = false;
+      s.drums = drumsAcross = true;
+      ways(20, 1, "touch, drums");
+      s.drums = drumsAcross = false;
+      ways(20, 1, "touch, notes");
     }
     if (c.id == "sound") {
       s.tracks[0].route = 2;

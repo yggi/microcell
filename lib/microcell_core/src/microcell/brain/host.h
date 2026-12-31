@@ -10,8 +10,7 @@
 #include <microcell/scales.h>
 #include "controls.h"
 #include "routes.h"
-#include "touch_notes.h"
-#include "touch_shape.h"
+#include "touch.h"
 #include "tracks.h"
 
 namespace mc {
@@ -43,8 +42,8 @@ public:
   // Called after every set, so the surface and the screen redraw what changed under them.
   void onChanged(ChangedFn fn, void* ctx) { changedFn = fn; changedCtx = ctx; }
 
-  // A device with a touch surface: its settings, the block 0x050 (touch_notes.h, touch_shape.h).
-  void attachTouch(TouchNotes* t, TouchShape* s) { touch = t, shape = s; }
+  // A device with a touch surface: its settings, the block 0x050 (touch.h).
+  void attachTouch(Touch* t, TouchShape* s) { touch = t, shape = s; }
 
   float get(uint16_t index) override {
     if (index >= table.size()) return 0;
@@ -96,7 +95,7 @@ public:
       }
       return 0;
     }
-    if (touch && n >= N_TOUCH_OCTAVE && n < N_TOUCH_END) return n < N_TOUCH_MODE ? touch->get(n) : shape->get(n);
+    if (touch && n >= N_TOUCH_OCTAVE && n < N_TOUCH_END) return touch->get(n);
     const auto& g = out.sam.globals();
     switch (n) {
       case N_BPM: return seq.bpm();
@@ -140,11 +139,7 @@ public:
     const bool on = v != 0;
     if (n >= STRIP_NRPN_BASE && n < STRIP_NRPN_BASE + 8 * STRIP_NRPN_STRIDE) setStrip(static_cast<uint8_t>((n - STRIP_NRPN_BASE) / STRIP_NRPN_STRIDE), (n - STRIP_NRPN_BASE) % STRIP_NRPN_STRIDE, v);
     else if (n >= TRACK_NRPN_BASE && n < TRACK_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_NRPN_STRIDE) setTrack(static_cast<uint8_t>((n - TRACK_NRPN_BASE) / TRACK_NRPN_STRIDE), (n - TRACK_NRPN_BASE) % TRACK_NRPN_STRIDE, v);
-    else if (touch && n >= N_TOUCH_OCTAVE && n < N_TOUCH_END) {
-      if (n == N_TOUCH_MODE && v) touch->liftAll();  // the fingers are the shape's now; what Hold keeps plays on
-      if (n < N_TOUCH_MODE) touch->set(n, v);
-      else shape->set(n, v);
-    }
+    else if (touch && n >= N_TOUCH_OCTAVE && n < N_TOUCH_END) touch->set(n, v);
     else {
       auto& sam = out.sam;
       switch (n) {
@@ -152,7 +147,7 @@ public:
         case N_PLAY: if (on != seq.isPlaying()) { if (on) seq.start(); else seq.stop(); } break;
         case N_SWING: seq.setGlobalSwing(v); break;
         case N_RECORD: if (on != seq.isRecording()) seq.toggleRecord(); break;
-        case N_PANIC: if (on) { if (touch) touch->release(), shape->release(); cells.loopPlayer().flushActiveNotes(); seq.panic(); } break;
+        case N_PANIC: if (on) { if (touch) touch->release(); cells.loopPlayer().flushActiveNotes(); seq.panic(); } break;
         case N_ROOT: keys.rootNote = v; keys.save(); break;
         case N_SCALE: keys.scale = static_cast<mc::ScaleType>(v); keys.save(); break;
         case N_SCALE_LOCK: keys.scaleLocked = on; keys.save(); break;
@@ -256,7 +251,7 @@ private:
   Sequencer& seq;
   mc::TransposeEngine& keys;
   mc::cells::Bridge& cells;
-  TouchNotes* touch = nullptr;
+  Touch* touch = nullptr;
   TouchShape* shape = nullptr;
   ChangedFn changedFn = nullptr;
   void* changedCtx = nullptr;

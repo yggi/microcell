@@ -111,20 +111,22 @@ struct FaceState {
   uint8_t cellsWindow = 0;  // bars, 0 none
   // the keys held on the controller (and its drum pads), a bit a note
   uint32_t keysHeld[4] = {};
-  // the touch surface's notes that Hold keeps, a finger lifted from each: its note (-1 none) and height
-  struct Latched {
-    int8_t note = -1;
-    uint8_t y = 0;
-  } latched[6];
-  // the shape laid over the sound (touch_shape.h): on, by a finger; where; where each value goes back
-  // to and whether it does anything there; the L6max channel its sends work
-  struct Shape {
-    bool on = false, down = false, reaches[2] = {true, true};
+  // the touch surface (mc::brain::Touch), 0 to 127 across and up: where the notes lie that a finger or Hold
+  // holds (0xFF none); the values laid: whether, where, where each goes back to and whether it does
+  // anything there; the L6max channel its sends work
+  struct Pad {
+    static constexpr int FINGERS = 6;
+    uint8_t held[FINGERS][2] = {{0xFF, 0xFF}, {0xFF, 0xFF}, {0xFF, 0xFF}, {0xFF, 0xFF}, {0xFF, 0xFF}, {0xFF, 0xFF}};
+    bool on = false, reaches[2] = {true, true};
     uint8_t at[2] = {0, 0}, home[2] = {0, 0}, channel = 0;
     // the motion going round: so many places of its path, evenly (0xFF where no finger was); 0 none
     static constexpr int PATH = 96;
     uint8_t pathN = 0, path[PATH][2] = {};
-  } shape;
+    // the presets' names and ways, and whether the settings are no longer the chosen one's
+    char presets[mc::brain::TOUCH_PRESET_COUNT][mc::brain::TOUCH_PRESET_NAME + 1] = {};
+    uint8_t ways[mc::brain::TOUCH_PRESET_COUNT][2] = {};
+    bool changed = false;
+  } pad;
   bool keyHeld(int note) const { return note >= 0 && note < 128 && ((keysHeld[note >> 5] >> (note & 31)) & 1u); }
 };
 
@@ -141,14 +143,14 @@ struct FaceAction {
   // drum pads). StepLock: a step's lock turned (index = lock << 8 | step, value the detents, the
   // locks as the step encoders: 0 pitch, 1 velocity, 2 gate and ties). StepNote: a step's notes moved
   // (index the step, value semitones). Open: a screen of the device's own (index a SCREEN_IDS entry),
-  // never sent to the brain. Touch: a finger on the touch surface (index = finger << 8 | note, a drum with
-  // TOUCH_DRUM; value its height, 0 to 127), TouchEnd: it lifted (index the finger).
-  // Shape: the finger that shapes (index = across << 7 | up, 0 to 127 each), ShapeEnd: it lifted.
-  static constexpr uint16_t KEY_DRUM = 0x100, TOUCH_DRUM = 0x80;
+  // never sent to the brain. TouchPreset: a preset held, to be written over (its index), the screen's own too.
+  // Touch: a finger on the touch surface (index = across << 7 | up, 0 to 127 each, value the finger, 0 to 5),
+  // TouchEnd: it lifted (index the finger).
+  static constexpr uint16_t KEY_DRUM = 0x100;
   enum : uint8_t { STEP_HOLD = 1, STEP_LET_GO = 2, STEP_STAY = 3, STEP_OPEN = 4 };
   enum class Kind : uint8_t {
     None, Set, ToggleStep, SelectTrack, Pad, Key, Turn, SelectStep, ClearStep, DrumLane, Tool, EuclidLane, EuclidFlip, EuclidMute, CellsBar,
-    StepLock, StepNote, StepOn, Open, Touch, TouchEnd, Shape, ShapeEnd
+    StepLock, StepNote, StepOn, Open, TouchPreset, Touch, TouchEnd
   } kind = Kind::None;
   uint16_t index = 0;
   float value = 0;
@@ -158,7 +160,8 @@ class FaceView {
 public:
   FaceView(const mc::ControlTable& t, mc::ui::Face f) : table(t), face(std::move(f)) {
     for (const auto& p : face.parts)
-      for (const auto& i : p.second.instead) switches.emplace_back(i.nrpn, 0.0f);
+      for (const auto& n : p.second.nodes)
+        for (const auto& w : n.when) switches.emplace_back(w.nrpn, 0.0f);
     choose(face.chosen);
   }
 
@@ -172,6 +175,12 @@ public:
     for (auto& f : fingers) f = KeyFinger{};
     for (const auto& c : face.choices)
       if (c.id == id) pageTint = c.tint;
+    lay();
+  }
+
+private:
+  // The page's areas and controls in their places, those of them there are now.
+  void lay() {
     placed.clear();
     const auto areas = mc::ui::layoutFace(face, bounds, GAP, [](const mc::ui::Cell& c) {
       return c.kind == mc::ui::Cell::Kind::Keys ? c.columns * KEY_W + (c.columns - 1) * GAP : 0;
@@ -181,15 +190,9 @@ public:
       Area area{a.name, a.r, c, nullptr, {}, ~0u, false};
       if (c && c->kind == mc::ui::Cell::Kind::Part) {
         area.panel = face.part(mc::ui::partFor(c->part, chosen));
-        if (area.panel)
-          for (const auto& i : area.panel->instead)
-            if (switched(i.nrpn) == i.value) {
-              area.panel = face.part(i.part);
-              break;
-            }
         if (area.panel) {
           const mc::ui::Rect inner{a.r.x + PAD, a.r.y + TITLE_H, a.r.w - 2 * PAD, a.r.h - TITLE_H - PAD};
-          for (const auto& pn : mc::ui::layoutPanel(*area.panel, inner, GAP)) area.nodes.push_back({pn.node, pn.r, ~0u});
+          for (const auto& pn : mc::ui::layoutPanel(*area.panel, inner, GAP, [this](const mc::ui::Node& k) { return shown(k); })) area.nodes.push_back({pn.node, pn.r, ~0u});
         }
       }
       placed.push_back(std::move(area));
@@ -197,19 +200,45 @@ public:
     full = true;
   }
 
+public:
   void setBounds(mc::ui::Rect r) {
     bounds = r;
     choose(chosen);
   }
 
-  // The parts as the controls that switch them say (a page with two faces): laid out again when one did.
+  // The page as the controls that show and hide its parts say: laid out again when one did, the finger
+  // still on what it holds; and its two ways in the colours of what they set.
   void settle(const FaceState& s) {
-    bool other = false;
-    for (auto& w : switches) {
-      const float v = valueOf(w.first, s);
-      if (v != w.second) w.second = v, other = true;
+    std::vector<bool> was;
+    for (const auto& a : placed)
+      if (a.panel)
+        for (const auto& n : a.panel->nodes) was.push_back(shown(n));
+    for (auto& w : switches) w.second = valueOf(w.first, s);
+    size_t i = 0;
+    bool other = false, ways = false;
+    for (const auto& a : placed)
+      if (a.panel)
+        for (const auto& n : a.panel->nodes) other = other || was[i] != shown(n), ways = ways || n.way, ++i;
+    for (int k = 0; k < 2; ++k) {
+      const uint32_t t = axisTint(axisOf(k, s));
+      if (t != wayTint[k]) wayTint[k] = t, full = full || ways;
     }
-    if (other) choose(chosen);
+    if (!other) return;
+    auto nodeOf = [](const PlacedNode* p) { return p ? p->node : nullptr; };
+    const auto *t = nodeOf(target), *h = nodeOf(held), *q = nodeOf(hint);
+    const mc::ui::Node* keys[6];
+    for (int k = 0; k < 6; ++k) keys[k] = nodeOf(fingers[k].node);
+    lay();
+    auto placeOf = [&](const mc::ui::Node* n) -> PlacedNode* {
+      if (n)
+        for (auto& a : placed)
+          for (auto& p : a.nodes)
+            if (p.node == n) return &p;
+      return nullptr;
+    };
+    target = placeOf(t), held = placeOf(h), hint = placeOf(q);
+    for (int k = 0; k < 6; ++k) fingers[k].node = placeOf(keys[k]);
+    if (t && !target) dragOwed = false, dragIndex = -1, spin = 0;
   }
 
   void draw(const FaceState& s) {
@@ -257,7 +286,7 @@ public:
           for (auto& n : a.nodes) {
             if (details && overlaps(n.r, detailsRect)) continue;  // under the details
             if (n.node->type == mc::ui::NodeType::Touchpad) {  // a column at a time
-              if (n.node->view == "shape" ? drawShape(n, s) : drawPad(n, s)) under = under || overlaps(n.r, want.r);
+              if (drawPad(n, s)) under = under || overlaps(n.r, want.r);
               continue;
             }
             const uint32_t k = keyOf(n, s);
@@ -484,7 +513,7 @@ private:
   int cellAt(const PlacedNode& n, int x, int y, const FaceState& s) const {
     const auto& r = n.r;
     switch (n.node->type) {
-      case mc::ui::NodeType::Tracks: return trackAt(r, x);
+      case mc::ui::NodeType::Tracks: return n.node->view == "one" ? (x < r.x + r.w / 2 ? 0 : 1) : trackAt(r, x);
       case mc::ui::NodeType::Steps: return stepAt(r, s, x, y);
       case mc::ui::NodeType::Drums:
         return s.drums ? cellOf(16, [&](int k) { return laneCell(r, 16, k); }, x, y) : -1;
@@ -510,11 +539,15 @@ private:
         if (!padsFor(s) && x < keysArea(r).x) return y < r.y + r.h / 2 ? 200 : 201;  // the octave keys
         return noteAt(n, x, y, s);
       }
-      case mc::ui::NodeType::Touchpad: return padColumn(r, s, x);
+      case mc::ui::NodeType::Touchpad: {
+        const auto m = touchMap(s);
+        return padStep(r, 0, m.steps(0), x) + 16 * padStep(r, 1, m.steps(1), y);
+      }
       case mc::ui::NodeType::Knob:
         if (n.node->view == "spinner") return 1 + spinSide(r, x);
+        if (n.node->view == "upright") return y < r.y + r.h / 2 ? 2 : 0;
         if (n.node->view == "slider") return x < r.x + r.w / 2 ? 0 : 1;
-        if (n.node->view == "pairs") return pairAt(r, x);
+        if (n.node->view == "presets") return presetAt(r, x);
         if (n.node->view == "segments") {
           const int i = indexOf(*n.node, s);
           return i < 0 ? -1 : static_cast<int>(segmentAt(n, table.at(static_cast<uint16_t>(i)), x));
@@ -656,24 +689,26 @@ private:
   struct PadFinger {
     int id = -1;
     mc::ui::Rect r;  // the surface it came down on
-    int note = -1, x = -1, y = 0;  // on the shape no note, and how far across
-    bool drum = false, shape = false;
+    int x = -1, y = 0;  // what it last asked, 0 to 127 across and up
   };
-  PadFinger pfingers[6];
-  uint32_t padDrawn[mc::keys::COLUMNS_MAX] = {};  // what each column showed
-  uint32_t padShape = 0;                          // and how they lay
-  // the shape's surface: what it showed, and where its lines, rings and words were drawn
-  uint32_t shapeDrawn = 0, shapeWay = 0;
-  static constexpr int SHAPE_OVER = 8;
-  mc::ui::Rect shapeOver[SHAPE_OVER];
-  int shapeOverN = 0;
-  // the controls that switch parts, and their values as laid out
+  PadFinger pfingers[FaceState::Pad::FINGERS];
+  int padLast = -1;                          // the one that moved last
+  uint32_t padGround = 0, padLit = 0, padOver = 0;  // what its ground, its notes and what lies over it showed
+  // where the lines, rings and words over its ground were drawn
+  static constexpr int OVER_MAX = 24;
+  mc::ui::Rect overs[OVER_MAX];
+  int overN = 0;
+  // the controls that show and hide parts, and their values as laid out
   std::vector<std::pair<uint16_t, float>> switches;
-  int switched(uint16_t nrpn) const {
-    for (const auto& w : switches)
-      if (w.first == nrpn) return static_cast<int>(w.second);
-    return -1;
+  bool shown(const mc::ui::Node& n) const {
+    if (n.when.empty()) return true;
+    for (const auto& w : n.when)
+      for (const auto& k : switches)
+        if (k.first == w.nrpn && std::count(w.values.begin(), w.values.end(), static_cast<int>(k.second))) return true;
+    return false;
   }
+  // the touch surface's two ways in the colours of what they set
+  uint32_t wayTint[2] = {0, 0};
   // the value slid by the finger, and the detents of it already sent (an encoder's, a step's)
   mc::ui::Slide slide;
   int slideSent = 0;
@@ -889,6 +924,10 @@ private:
         // fall through: and its control's value
       default:
         if (follows(*n.node)) h = mix(h, s.track);
+        if (n.node->view == "presets") {
+          h = mix(h, s.pad.changed);
+          for (int k = 0; k < mc::brain::TOUCH_PRESET_COUNT; ++k) h = mixText(mix(h, s.pad.ways[k][0] | s.pad.ways[k][1] << 8), s.pad.presets[k]);
+        }
         for (const auto& b : n.node->bind) {
           const int i = table.indexOfNrpn(static_cast<uint16_t>(b.nrpn + (b.follow ? s.track * TRACK_STRIDE : 0)));
           h = mixValue(h, i >= 0 ? s.values[i] : 0);
@@ -1036,12 +1075,22 @@ private:
     fit(s.lastValue, r.x + r.w - 16, r.y + r.h - 8, 180, 24, 18);
   }
 
-  void drawPanelFrame(const Area& a) { gfx().drawRoundRect(a.r.x, a.r.y, a.r.w, a.r.h, 10, col(face.look.line)); }
+  void drawPanelFrame(const Area& a) {
+    auto& d = gfx();
+    d.drawRoundRect(a.r.x, a.r.y, a.r.w, a.r.h, 10, col(face.look.line));
+    // what sets one way of the touch surface on a plate of its own
+    for (int k = 0; k < 2; ++k) {
+      int x0 = W, y0 = H, x1 = 0, y1 = 0;
+      for (const auto& n : a.nodes)
+        if (n.node->way == 'x' + k) x0 = std::min(x0, n.r.x), y0 = std::min(y0, n.r.y), x1 = std::max(x1, n.r.x + n.r.w), y1 = std::max(y1, n.r.y + n.r.h);
+      if (x1 > x0) d.fillRoundRect(x0 - 4, y0 - 4, x1 - x0 + 8, y1 - y0 + 8, 10, col(mc::ui::hue::mix(face.look.face, wayTint[k], 120)));
+    }
+  }
 
   // ---- colour and text
 
   // A control's colour: its own tint, else its page's, else the face's accent.
-  uint32_t tintOf(const mc::ui::Node& n) const { return n.tint ? n.tint : accent(); }
+  uint32_t tintOf(const mc::ui::Node& n) const { return n.tint ? n.tint : n.way ? wayTint[n.way == 'y'] : accent(); }
   uint32_t accent() const { return pageTint ? pageTint : face.look.accent; }
   // A tint sunk into the key colour, for what is on but not lit, and for under a curve.
   uint32_t deep(uint32_t tint, uint8_t k = 70) const { return mc::ui::hue::mix(face.look.key, tint, k); }
@@ -1099,7 +1148,7 @@ private:
     const uint16_t acc = col(tint);
     // the composite ones draw their own background
     switch (n.node->type) {
-      case mc::ui::NodeType::Tracks: return drawTracks(n, s);
+      case mc::ui::NodeType::Tracks: return n.node->view == "one" ? drawTrackOne(n, s) : drawTracks(n, s);
       case mc::ui::NodeType::Steps: return drawSteps(r, s);
       case mc::ui::NodeType::Program: return drawProgram(n, s);
       case mc::ui::NodeType::Perform: return drawPerform(r, s);
@@ -1117,7 +1166,9 @@ private:
       case mc::ui::NodeType::Knob: {
         if (n.node->view == "spinner") return drawSpinner(n, s);
         if (n.node->view == "segments") return drawSegments(n, s);
-        if (n.node->view == "pairs") return drawPairs(n, s);
+        if (n.node->view == "upright") return drawUpright(n, s);
+        if (n.node->view == "cycle") return drawCycle(n, s);
+        if (n.node->view == "presets") return drawPresets(n, s);
         if (n.node->view == "slider") return drawSlider(n, s);
         const int i = indexOf(*n.node, s);
         const float v = norm(i, s);
@@ -1251,6 +1302,10 @@ private:
         d.fillCircle(r.x + 6 + static_cast<int>(x * (r.w - 12)), r.y + r.h - 6 - static_cast<int>(y * (r.h - 12)), 14, acc);
         break;
       }
+      case mc::ui::NodeType::Label:
+        d.setTextColor(col(tones::QUIET), bg);
+        lines(n.node->label.c_str(), r.x + r.w / 2, r.y + r.h / 2, r.w - 6, 18);
+        break;
       default:
         d.setTextDatum(middle_center);
         d.setTextColor(col(tones::QUIET), bg);
@@ -1405,27 +1460,100 @@ private:
     }
   }
 
-  // The shape's pairs, a key each: its name over the two it sets.
-  static int pairAt(const mc::ui::Rect& r, int x) {
-    const int n = mc::brain::TOUCH_PAIR_COUNT;
-    return std::max(0, std::min(n - 1, (x - r.x) * n / std::max(1, r.w)));
+  // Words in the middle of a place, on two lines where one is too narrow for them.
+  void lines(const char* t, int x, int y, int room, int px) {
+    auto& d = gfx();
+    d.setTextDatum(middle_center);
+    setPx(px);
+    const char* gap = std::strchr(t, ' ');
+    if (!gap || d.textWidth(t) <= room) return fit(t, x, y, room, px);
+    for (const char* g = gap; g; g = std::strchr(g + 1, ' '))  // the space nearest the middle
+      if (std::abs((g - t) * 2 - static_cast<int>(std::strlen(t))) < std::abs((gap - t) * 2 - static_cast<int>(std::strlen(t)))) gap = g;
+    if (px > 12 && (d.textWidth(std::string(t, gap).c_str()) > room || d.textWidth(gap + 1) > room)) setPx(px = 12);  // both in one size
+    fit(std::string(t, gap).c_str(), x, y - px / 2 - 2, room, px);
+    fit(gap + 1, x, y + px / 2 + 2, room, px);
   }
-  void drawPairs(const PlacedNode& n, const FaceState& s) {
+  // A spinner on its end: up for more above, down for less below, the value between them.
+  void drawUpright(const PlacedNode& n, const FaceState& s) {
     auto& d = gfx();
     const auto& r = n.r;
-    const int count = mc::brain::TOUCH_PAIR_COUNT, cur = static_cast<int>(valueOf(mc::brain::N_TOUCH_PAIR, s));
     const uint32_t tint = tintOf(*n.node);
+    char val[24];
+    valueText(*n.node, indexOf(*n.node, s), s, val, sizeof(val));
+    const int h = std::min(44, r.h * 3 / 10), cx = r.x + r.w / 2;
+    for (int side = -1; side <= 1; side += 2) {
+      const bool pressed = target == &n && spin == side;
+      const int y = side > 0 ? r.y + 4 : r.y + r.h - 4 - h, cy = y + h / 2;
+      d.fillRoundRect(r.x + 4, y, r.w - 8, h, 6, pressed ? col(tint) : col(deep(tint, 45)));
+      d.fillTriangle(cx - 11, cy + 6 * side, cx + 11, cy + 6 * side, cx, cy - 7 * side, pressed ? col(face.look.face) : col(face.look.ink));
+    }
+    d.setTextColor(col(mc::color::mix(tint, face.look.ink, 0.35f)), col(face.look.key));
+    lines(val, cx, r.y + r.h / 2, r.w - 6, std::strlen(val) > 2 ? 18 : 24);
+  }
+  // A few values, one shown: a tap is the next.
+  void drawCycle(const PlacedNode& n, const FaceState& s) {
+    auto& d = gfx();
+    const auto& r = n.r;
+    char val[24];
+    valueText(*n.node, indexOf(*n.node, s), s, val, sizeof(val));
+    d.setTextDatum(middle_center);
+    d.setTextColor(col(tintOf(*n.node)), col(face.look.key));
+    fit(val, r.x + r.w / 2, r.y + r.h / 2 - 9, r.w - 8, 18, 12);
+    d.setTextColor(col(tones::SOFT), col(face.look.key));
+    fit(n.node->label.c_str(), r.x + r.w / 2, r.y + r.h / 2 + 14, r.w - 8, 12);
+  }
+  // The active track alone, the one before and the one after it either side.
+  void drawTrackOne(const PlacedNode& n, const FaceState& s) {
+    auto& d = gfx();
+    const auto& r = n.r;
+    const auto& t = s.tracks[s.track];
+    const uint16_t bg = col(face.look.key);
+    d.fillRoundRect(r.x, r.y, r.w, r.h, 8, bg);
+    const uint32_t tint = tones::route(t.route);
+    for (int side = -1; side <= 1; side += 2) {
+      const int cx = side < 0 ? r.x + 16 : r.x + r.w - 16, cy = r.y + r.h / 2;
+      d.fillTriangle(cx + 7 * side, cy, cx - 6 * side, cy - 10, cx - 6 * side, cy + 10, col(target == &n && pressCell == (side > 0) ? tint : tones::QUIET));
+    }
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "T%u", s.track + 1u);
+    d.setTextDatum(middle_center);
+    d.setTextColor(col(tint), bg);
+    fit(buf, r.x + r.w / 2, r.y + r.h / 2 - 11, r.w - 60, 24, 18);
+    d.setTextColor(col(face.look.ink), bg);
+    fit(t.label, r.x + r.w / 2, r.y + r.h / 2 + 15, r.w - 60, 18, 12);
+  }
+
+  // The touch surface's presets, a key each on the ground it plays on: the chosen one framed, with a dot
+  // once its settings were changed. A tap recalls one, held it is written over.
+  static int presetAt(const mc::ui::Rect& r, int x) {
+    const int n = mc::brain::TOUCH_PRESET_COUNT;
+    return std::max(0, std::min(n - 1, (x - r.x) * n / std::max(1, r.w)));
+  }
+  void drawPresets(const PlacedNode& n, const FaceState& s) {
+    auto& d = gfx();
+    const auto& r = n.r;
+    const int count = mc::brain::TOUCH_PRESET_COUNT, cur = static_cast<int>(valueOf(mc::brain::N_TOUCH_PRESET, s)) - 1;
     d.fillRect(r.x, r.y, r.w, r.h, col(face.look.face));
+    auto m = touchMap(s);
     d.setTextDatum(middle_center);
     for (int k = 0; k < count; ++k) {
       const int x0 = r.x + k * (r.w + GAP) / count, w = r.x + (k + 1) * (r.w + GAP) / count - GAP - x0;
-      const bool on = k == cur;
-      const uint16_t fill = on ? col(tint) : col(face.look.key);
-      d.fillRoundRect(x0, r.y, w, r.h, 8, fill);
-      d.setTextColor(on ? col(face.look.face) : col(face.look.ink), fill);
-      fit(mc::brain::TOUCH_PAIRS[k].name, x0 + w / 2, r.y + r.h / 2 - 12, w - 12, 24, 18);
-      if (!on) d.setTextColor(col(tones::SOFT), fill);
-      fit(mc::brain::TOUCH_PAIRS[k].legend, x0 + w / 2, r.y + r.h / 2 + 16, w - 8, 18, 12);
+      const bool on = k == cur, down = target == &n && pressCell == k;
+      m.x = static_cast<mc::brain::TouchAxis>(s.pad.ways[k][0]), m.y = static_cast<mc::brain::TouchAxis>(s.pad.ways[k][1]);
+      const uint32_t tints[2] = {axisTint(m.x), axisTint(m.y)};
+      constexpr int COLS = 8, ROWS = 4;
+      for (int j = 0; j < ROWS; ++j)
+        for (int i = 0; i < COLS; ++i) {
+          const int ax = x0 + w * i / COLS, bx = x0 + w * (i + 1) / COLS, ay = r.y + r.h * j / ROWS, by = r.y + r.h * (j + 1) / ROWS;
+          const uint32_t c = groundAt(m, tints, (i + 0.5f) / COLS, 1 - (j + 0.5f) / ROWS, 0, s);
+          d.fillRect(ax, ay, bx - ax, by - ay, col(on || down ? c : mc::color::mix(c, face.look.face, 0.35f)));
+        }
+      if (on)
+        for (int e = 0; e < 3; ++e) d.drawRect(x0 + e, r.y + e, w - 2 * e, r.h - 2 * e, col(face.look.ink));
+      if (on && s.pad.changed) d.fillCircle(x0 + w - 12, r.y + 12, 4, col(tones::WARN));
+      const uint16_t ink = on ? col(face.look.ink) : col(mc::color::grey(0.8f));
+      d.setTextColor(ink, ink);
+      fit(s.pad.presets[k], x0 + w / 2, r.y + r.h / 2, w - 10, 18, 12);
     }
   }
 
@@ -2434,307 +2562,338 @@ private:
     return n && n->node->type == mc::ui::NodeType::Keyboard ? n : nullptr;
   }
 
-  // ---- the touch surface: a scale's notes side by side (keys/columns.h), a drum track's drums; how high
-  // a finger lies on it is a sound's value, 0 to 127
+  // ---- the touch surface: what its two ways set (mc::brain::TouchMap) is its ground, a colour for each.
+  // Notes are columns (up it, rows) in their pitches' colours, chords bands that lighten as they fill,
+  // a value a glow of its own colour that grows its way; two of them lie over each other.
 
+  using TouchAxis = mc::brain::TouchAxis;
+  static uint32_t axisTint(TouchAxis a) {
+    // round the ring so that the two of each preset are well apart
+    static constexpr int16_t ANGLES[] = {-1, 40, 330, 205, 130, 165, 275, 285, 175, 90, 60, 0, 240, 320, 110, 15, 265, 75, 215, 120, -1, 300};
+    static_assert(sizeof(ANGLES) / sizeof(ANGLES[0]) == static_cast<size_t>(TouchAxis::COUNT), "an axis without its colour");
+    const int k = ANGLES[static_cast<size_t>(a) % (sizeof(ANGLES) / sizeof(ANGLES[0]))];
+    return k < 0 ? mc::color::grey(a == TouchAxis::Off ? 0.45f : 0.78f) : mc::ui::theme::category(static_cast<float>(k));
+  }
   float valueOf(uint16_t nrpn, const FaceState& s) const {
     const int i = table.indexOfNrpn(nrpn);
     return i < 0 ? 0 : s.values[i];
   }
-  mc::keys::Columns padColumns(const FaceState& s) const {
+  TouchAxis axisOf(int way, const FaceState& s) const { return static_cast<TouchAxis>(static_cast<int>(valueOf(way ? mc::brain::N_TOUCH_Y : mc::brain::N_TOUCH_X, s))); }
+  mc::brain::TouchMap touchMap(const FaceState& s) const {
     using namespace mc::brain;
-    if (s.drums) {
-      mc::keys::Columns c;
-      for (int l = 0; l < 16; ++l) c.notes[c.count++] = mc::gm::DRUM_PAD_NOTES[(l + 8) % 16];  // from the kick, as the lanes lie
-      return c;
-    }
-    return mc::keys::scaleColumns(static_cast<uint8_t>(valueOf(N_TOUCH_OCTAVE, s)), static_cast<uint8_t>(valueOf(N_ROOT, s)),
-                                  static_cast<mc::ScaleType>(static_cast<int>(valueOf(N_SCALE, s))), static_cast<uint8_t>(valueOf(N_TOUCH_RANGE, s)));
+    auto u8 = [&](uint16_t n) { return static_cast<uint8_t>(valueOf(n, s)); };
+    return TouchMap(axisOf(0, s), axisOf(1, s), s.drums, u8(N_TOUCH_OCTAVE), u8(N_TOUCH_RANGE), u8(N_TOUCH_CHORDS), u8(N_ROOT), static_cast<mc::ScaleType>(u8(N_SCALE)));
   }
-  static mc::ui::Rect columnCell(const mc::ui::Rect& r, int count, int i) {
-    const int x0 = r.w * i / count, x1 = r.w * (i + 1) / count;
-    return {r.x + x0 + 2, r.y, x1 - x0 - 4, r.h};
-  }
-  int padColumn(const mc::ui::Rect& r, const FaceState& s, int x) const {
-    const int n = padColumns(s).count;
-    return n ? std::max(0, std::min(n - 1, (x - r.x) * n / std::max(1, r.w))) : -1;
-  }
-  // The top and the bottom 12 px are the whole of it and none, so a finger reaches both.
+
+  // A way's step under a finger (0 where it has none), a step's stretch of the surface, and where a value
+  // lies: the outer 12 px are none and all of it, so a finger reaches both; a step's in its middle.
   static constexpr int PAD_EDGE = 12;
-  static int padLevel(const mc::ui::Rect& r, int y) {
-    const int room = std::max(1, r.h - 2 * PAD_EDGE), up = r.y + r.h - PAD_EDGE - y;
-    return std::max(0, std::min(127, (up * 127 + room / 2) / room));
+  static int padStep(const mc::ui::Rect& r, int way, int steps, int at) {
+    if (!steps) return 0;
+    constexpr int OUT = GAP / 2;  // the outer ones reach into the gap round it, so each has as much
+    const int room = std::max(1, (way ? r.h : r.w) + 2 * OUT), in = (way ? r.y + r.h - 1 - at : at - r.x) + OUT;
+    return std::max(0, std::min(steps - 1, in * steps / room));
   }
-  static int padHeight(const mc::ui::Rect& r, int level) { return r.y + r.h - PAD_EDGE - level * (r.h - 2 * PAD_EDGE) / 127; }
+  static mc::ui::Rect stepBand(const mc::ui::Rect& r, int way, int steps, int k) {
+    if (way) {
+      const int y0 = r.h - r.h * (k + 1) / steps, y1 = r.h - r.h * k / steps;
+      return {r.x, r.y + y0, r.w, y1 - y0};
+    }
+    const int x0 = r.w * k / steps, x1 = r.w * (k + 1) / steps;
+    return {r.x + x0, r.y, x1 - x0, r.h};
+  }
+  static int padValue(const mc::ui::Rect& r, int way, int steps, int at) {
+    if (steps) return mc::brain::TouchMap::middle(static_cast<uint8_t>(padStep(r, way, steps, at)), static_cast<uint8_t>(steps));
+    const int room = std::max(1, (way ? r.h : r.w) - 2 * PAD_EDGE), in = way ? r.y + r.h - PAD_EDGE - at : at - r.x - PAD_EDGE;
+    return std::max(0, std::min(127, (in * 127 + room / 2) / room));
+  }
+  static int padPlace(const mc::ui::Rect& r, int way, int steps, int v) {
+    if (steps) {
+      const auto b = stepBand(r, way, steps, mc::brain::TouchMap::stepAt(static_cast<uint8_t>(v), static_cast<uint8_t>(steps)));
+      return way ? b.y + b.h / 2 : b.x + b.w / 2;
+    }
+    return way ? r.y + r.h - PAD_EDGE - v * (r.h - 2 * PAD_EDGE) / 127 : r.x + PAD_EDGE + v * (r.w - 2 * PAD_EDGE) / 127;
+  }
 
   PadFinger* padFinger(int id) {
     for (auto& f : pfingers)
       if (f.id == id) return &f;
     return nullptr;
   }
-  static int padAcross(const mc::ui::Rect& r, int x) {
-    const int room = std::max(1, r.w - 2 * PAD_EDGE);
-    return std::max(0, std::min(127, ((x - r.x - PAD_EDGE) * 127 + room / 2) / room));
-  }
-  static int padX(const mc::ui::Rect& r, int v) { return r.x + PAD_EDGE + v * (r.w - 2 * PAD_EDGE) / 127; }
   void padAsk(PadFinger& f, int x, int y, const FaceState& s) {
     mc::ui::onto(f.r, x, y);  // slid off the surface: its nearest edge
-    if (f.shape) {
-      const int across = padAcross(f.r, x), up = padLevel(f.r, y);
-      if (across == f.x && up == f.y) return;
-      f.x = across, f.y = up;
-      return emit({FaceAction::Kind::Shape, static_cast<uint16_t>(across << 7 | up), 0});
-    }
-    const int c = padColumn(f.r, s, x);
-    if (c < 0) return;
-    const int note = padColumns(s).notes[c], level = padLevel(f.r, y);
-    if (note == f.note && level == f.y && f.drum == s.drums) return;
-    f.note = note, f.y = level, f.drum = s.drums;
-    emit({FaceAction::Kind::Touch, static_cast<uint16_t>((&f - pfingers) << 8 | note | (f.drum ? FaceAction::TOUCH_DRUM : 0)), static_cast<float>(level)});
+    const auto m = touchMap(s);
+    const int across = padValue(f.r, 0, m.steps(0), x), up = padValue(f.r, 1, m.steps(1), y);
+    if (across == f.x && up == f.y) return;
+    f.x = across, f.y = up;
+    padLast = static_cast<int>(&f - pfingers);
+    emit({FaceAction::Kind::Touch, static_cast<uint16_t>(across << 7 | up), static_cast<float>(padLast)});
   }
   void padDown(int id, int x, int y, const FaceState& s) {
     padUp(id);
     PadFinger* f = padFinger(-1);
     const PlacedNode* n = nodeAt(x, y);
-    if (!f || !n) return;
-    const bool shape = n->node->view == "shape";
-    if (shape && shaper()) return;  // one finger shapes
+    if (!f || !n || (!touchMap(s).plays() && padFingers())) return;  // one finger sets both values
     f->id = id;
     f->r = n->r;
-    f->shape = shape;
     padAsk(*f, x, y, s);
   }
   void padMove(int id, int x, int y, const FaceState& s) {
     PadFinger* f = padFinger(id);
-    const PlacedNode* pad = chosenPad();
-    if (!f || !pad) return;  // on another page now: it holds what it held
-    if (f->shape != (pad->node->view == "shape")) return padUp(id);  // the page's other face
-    padAsk(*f, x, y, s);
+    for (const auto& a : placed)
+      for (const auto& n : a.nodes)
+        if (f && n.node->type == mc::ui::NodeType::Touchpad) return padAsk(*f, x, y, s);  // on another page it holds what it held
   }
   void padUp(int id) {
     PadFinger* f = padFinger(id);
     if (!f) return;
-    if (f->shape) emit({FaceAction::Kind::ShapeEnd, 0, 0});
-    else emit({FaceAction::Kind::TouchEnd, static_cast<uint16_t>(f - pfingers), 0});
+    const int k = static_cast<int>(f - pfingers);
+    emit({FaceAction::Kind::TouchEnd, static_cast<uint16_t>(k), 0});
     *f = PadFinger{};
+    if (padLast != k) return;
+    padLast = -1;
+    for (int i = 0; i < FaceState::Pad::FINGERS && padLast < 0; ++i)
+      if (pfingers[i].id >= 0) padLast = i;
   }
-  const PlacedNode* chosenPad() const {
-    for (const auto& a : placed)
-      for (const auto& n : a.nodes)
-        if (n.node->type == mc::ui::NodeType::Touchpad) return &n;
-    return nullptr;
-  }
-  const PadFinger* shaper() const {
-    for (const auto& f : pfingers)
-      if (f.id >= 0 && f.shape) return &f;
-    return nullptr;
+  int padFingers() const {
+    int n = 0;
+    for (const auto& f : pfingers) n += f.id >= 0;
+    return n;
   }
 
-  // Each column drawn when what it shows changed: its note's colour, low; brighter while its note sounds;
-  // a ring at each finger, with the note and the value away from the finger. True when any was drawn.
-  bool drawPad(PlacedNode& n, const FaceState& s) {
+  // The ground's colour at a place of the surface, 0 to 1 across and up: `lit` where its note sounds.
+  uint32_t groundAt(const mc::brain::TouchMap& m, const uint32_t* tints, float u, float v, bool lit, const FaceState& s) const {
+    const uint8_t vx = static_cast<uint8_t>(u * 127.9f), vy = static_cast<uint8_t>(v * 127.9f);
+    uint32_t c = mc::ui::theme::well();
+    if (m.plays() && m.notes.count) {
+      const uint8_t note = m.noteAt(vx, vy);
+      const int zone = m.zoneAt(vx, vy), way = m.y == TouchAxis::Notes;
+      uint32_t own = mc::ui::theme::note(note);
+      if (s.drums) own = drumColour(static_cast<uint8_t>((mc::brain::TouchMap::stepAt(way ? vy : vx, m.notes.count) + 8) % 16));
+      const bool root = !s.drums && note % 12 == m.root % 12;
+      float sunk = (root ? 0.74f : 0.85f) - 0.11f * (zone < 0 ? 0 : zone);
+      if (lit) sunk -= 0.42f;
+      c = mc::ui::theme::sunk(own, sunk < 0.2f ? 0.2f : sunk);
+    }
+    if (mc::brain::isValue(m.x)) c = mc::color::mix(c, tints[0], 0.55f * u);
+    if (mc::brain::isValue(m.y)) c = mc::color::mix(c, tints[1], 0.55f * v);
+    return c;
+  }
+  // The ground and the words on it, as far as they lie inside `in`.
+  void drawGround(const mc::ui::Rect& r, const mc::ui::Rect& in, const mc::brain::TouchMap& m, uint32_t lit, const FaceState& s) {
+    using namespace mc::brain;
     auto& d = gfx();
-    const auto cols = padColumns(s);
-    uint32_t shape = mix(mix(2166136261u, s.drums), cols.count);
-    for (int i = 0; i < cols.count; ++i) shape = mix(shape, cols.notes[i]);
-    // `drawn` changed under it (uncover), or the columns lie otherwise: all of it
-    const bool all = full || shape != padShape || n.drawn != 0;
-    if (all) {
-      d.fillRect(n.r.x, n.r.y, n.r.w, n.r.h, col(face.look.face));
-      if (!full) dirty.push_back(n.r);
-      padShape = shape;
-      n.drawn = 0;
-    }
-    const int sound = table.indexOfNrpn(mc::brain::N_TOUCH_SOUND);
-    const StepView* lit = lightingStep(s);
-    bool any = all;
-    for (int i = 0; i < cols.count; ++i) {
-      const int note = cols.notes[i];
-      int level = -1, kept = -1;
-      for (const auto& f : pfingers)
-        if (f.id >= 0 && !f.shape && f.note == note) level = f.y;
-      for (const auto& l : s.latched)
-        if (l.note == note) kept = l.y;
-      const bool plays = s.keyHeld(note) || (lit && (lit->flags & StepView::ACTIVE) && lit->sounds(note));
-      uint32_t k = mix(mix(mix(2166136261u, level + 1), kept + 1), plays);
-      if (level >= 0) k = mix(k, static_cast<uint32_t>(sound >= 0 ? s.values[sound] : 0));
-      if (!all && k == padDrawn[i]) continue;
-      padDrawn[i] = k;
-      any = true;
-      const auto c = columnCell(n.r, cols.count, i);
-      const uint32_t own = s.drums ? drumColour(static_cast<uint8_t>((i + 8) % 16)) : mc::ui::theme::note(note);
-      const bool root = !s.drums && note % 12 == cols.notes[0] % 12;
-      const uint16_t fill = col(mc::ui::theme::sunk(own, plays ? 0.25f : level >= 0 || kept >= 0 ? 0.55f : root ? 0.72f : 0.84f));
-      const uint16_t ink = col(face.look.ink);
-      d.fillRoundRect(c.x, c.y, c.w, c.h, 8, fill);
-      d.setTextDatum(middle_center);
-      const int cx = c.x + c.w / 2;
-      char buf[24];
-      const int at = level >= 0 ? level : kept;
-      // the finger covers what lies under it: the words go to the far end
-      const bool wordsLow = at < 0 || at > 63;
-      if (at >= 0) {
-        const int y = std::max(c.y + 28, std::min(c.y + c.h - 28, padHeight(n.r, at))), rad = std::min(26, c.w / 2 - 6);
-        const uint16_t ring = level >= 0 ? ink : col(tones::QUIET);
-        d.fillCircle(cx, y, rad, ring);
-        d.fillCircle(cx, y, rad - 4, fill);
-        d.fillCircle(cx, y, 6, ring);
+    d.setClipRect(in.x, in.y, in.w, in.h);
+    const int nx = m.steps(0), ny = m.steps(1), cols = nx ? nx : isValue(m.x) ? 32 : 1, rows = ny ? ny : isValue(m.y) ? 12 : 1;
+    const int noteWay = m.x == TouchAxis::Notes ? 0 : m.y == TouchAxis::Notes ? 1 : -1;
+    for (int j = 0; j < rows; ++j) {
+      const auto b = stepBand(r, 1, rows, j);
+      if (!overlaps(b, in)) continue;
+      for (int i = 0; i < cols; ++i) {
+        const auto a = stepBand(r, 0, cols, i);
+        if (!overlaps(a, in)) continue;
+        const bool on = noteWay >= 0 && ((lit >> (noteWay ? j : i)) & 1u);
+        const float u = nx ? (i + 0.5f) / nx : cols > 1 ? i / (cols - 1.0f) : 0, v = ny ? (j + 0.5f) / ny : rows > 1 ? j / (rows - 1.0f) : 0;
+        d.fillRect(a.x, b.y, a.w, b.h, col(groundAt(m, wayTint, u, v, on, s)));
       }
-      if (s.drums) std::snprintf(buf, sizeof(buf), "%s", mc::gm::DRUM_PAD_NAMES[(i + 8) % 16]);
-      else noteName(note, buf, sizeof(buf));
-      d.setTextColor(plays ? col(face.look.face) : at >= 0 || root ? ink : col(tones::QUIET), fill);
-      const int wy = wordsLow ? c.y + c.h - 22 : c.y + 22, more = wordsLow ? -1 : 1;
-      fit(buf, cx, wy, c.w - 8, at >= 0 && !s.drums ? 24 : 18, 12);
-      const int option = sound >= 0 ? static_cast<int>(s.values[sound]) : 0;
-      if (level >= 0 && option > 0) {
-        std::snprintf(buf, sizeof(buf), "%d", level);
-        fit(buf, cx, wy + 26 * more, c.w - 8, 18, 12);
-        fit(table.at(static_cast<uint16_t>(sound)).options[option], cx, wy + 46 * more, c.w - 8, 12, 12);
-      }
-      if (!all) dirty.push_back(c);
     }
-    return any;
+    // steps told apart by a line of the ground between them
+    for (int i = 1; i < nx; ++i) d.fillRect(stepBand(r, 0, nx, i).x - 2, r.y, 4, r.h, col(face.look.face));
+    for (int j = 1; j < ny; ++j) d.fillRect(r.x, stepBand(r, 1, ny, j - 1).y - 2, r.w, 4, col(face.look.face));
+    // the motion's way
+    const uint16_t soft = col(tones::QUIET);
+    for (int i = 0; i < s.pad.pathN; ++i) {
+      const uint8_t *a = s.pad.path[i], *b = s.pad.path[(i + 1) % s.pad.pathN];
+      if (a[0] > 127) continue;
+      const int ax = padPlace(r, 0, nx, a[0]), ay = padPlace(r, 1, ny, a[1]);
+      const bool ends = b[0] > 127;
+      const int bx = ends ? ax : padPlace(r, 0, nx, b[0]), by = ends ? ay : padPlace(r, 1, ny, b[1]);
+      if (!overlaps({std::min(ax, bx) - 2, std::min(ay, by) - 2, std::abs(ax - bx) + 5, std::abs(ay - by) + 5}, in)) continue;
+      if (ends) d.fillRect(ax - 2, ay - 2, 5, 5, soft);
+      else d.drawLine(ax, ay, bx, by, soft), d.drawLine(ax, ay + 1, bx, by + 1, soft);
+    }
+    // each way's names: its steps', or the value's at the end where it is most
+    auto word = [&](const char* t, int x, int y, int room, int px, uint32_t rgb, decltype(middle_center) at) {
+      if (!overlaps({x - room, y - px, 2 * room, 2 * px}, in)) return;
+      d.setTextDatum(at);
+      d.setTextColor(col(rgb), col(rgb));
+      fit(t, x, y, room, px);
+    };
+    const uint32_t ink = face.look.ink;
+    for (int way = 0; way < 2; ++way) {
+      const TouchAxis a = way ? m.y : m.x;
+      if (a == TouchAxis::Notes || a == TouchAxis::Chords) {
+        const int n = m.steps(way);
+        for (int k = 0; k < n; ++k) {
+          const auto b = stepBand(r, way, n, k);
+          char name[12];
+          if (a == TouchAxis::Chords) std::snprintf(name, sizeof(name), "%s", s.drums ? "" : mc::keys::CHORDS[static_cast<uint8_t>(m.kind) % 3][k].name);
+          else if (s.drums) std::snprintf(name, sizeof(name), "%s", mc::gm::DRUM_PAD_NAMES[(k + 8) % 16]);
+          else noteName(m.notes.notes[k], name, sizeof(name));
+          const bool root = a == TouchAxis::Chords || (!s.drums && m.notes.notes[k] % 12 == m.root % 12);
+          if (way) word(name, r.x + 12, nx ? b.y + 16 : b.y + b.h / 2, 90, 18, root ? ink : tones::QUIET, middle_left);
+          else word(name, b.x + b.w / 2, r.y + r.h - 18, b.w - 8, 18, root ? ink : tones::QUIET, middle_center);
+        }
+        continue;
+      }
+      if (a == TouchAxis::Off) continue;
+      const uint32_t rgb = mc::color::mix(wayTint[way], ink, 0.55f);
+      if (a == TouchAxis::Roll) {
+        for (int q = 0; q < 4; ++q) {
+          if (way) word(TOUCH_ROLLS[q], r.x + 12, padPlace(r, 1, 0, q * 32 + 16), 90, 18, rgb, middle_left);
+          else word(TOUCH_ROLLS[q], padPlace(r, 0, 0, q * 32 + 16), r.y + r.h - 18, 120, 18, rgb, middle_center);
+        }
+        continue;
+      }
+      const char* name = TOUCH_AXES[static_cast<int>(a)];
+      if (way) {
+        d.fillTriangle(r.x + 12, r.y + 26, r.x + 28, r.y + 26, r.x + 20, r.y + 12, col(rgb));
+        word(name, r.x + 36, r.y + 20, 190, 18, rgb, middle_left);
+      } else {
+        const int x1 = r.x + r.w, y1 = r.y + r.h;
+        d.fillTriangle(x1 - 26, y1 - 28, x1 - 26, y1 - 12, x1 - 12, y1 - 20, col(rgb));
+        word(name, x1 - 36, y1 - 20, 190, 18, rgb, middle_right);
+      }
+    }
+    if (m.x == TouchAxis::Off && m.y == TouchAxis::Off) word("Choose what each way sets", r.x + r.w / 2, r.y + r.h / 2, 400, 24, tones::QUIET, middle_center);
+    d.clearClipRect();
   }
 
-  // The shape: a ground that warms upwards and cools to the right, lines through the finger with both
-  // values clear of it, and a small ring where they go back to. Only what lay on the ground where it moved
-  // is drawn again. True when anything was.
-  bool drawShape(PlacedNode& n, const FaceState& s) {
+  // The surface: its ground where it changed (a note sounding lights its step), and over it a ring at each
+  // finger and each note Hold keeps, a line through each value in its way's colour and a tick at the edge
+  // where it goes back to, and what the finger that moved last plays and sets, clear of it. True when
+  // anything was drawn.
+  bool drawPad(PlacedNode& n, const FaceState& s) {
     using namespace mc::brain;
     auto& d = gfx();
     const auto& r = n.r;
-    const TouchAxis axes[2] = {static_cast<TouchAxis>(static_cast<int>(valueOf(N_TOUCH_X, s))), static_cast<TouchAxis>(static_cast<int>(valueOf(N_TOUCH_Y, s)))};
-    const PadFinger* f = shaper();
-    const bool on = f || s.shape.on;
-    const int at[2] = {f ? f->x : s.shape.at[0], f ? f->y : s.shape.at[1]};
-    const bool holds = valueOf(N_TOUCH_SHAPE_HOLD, s) > 0;
-    uint32_t k = mix(mix(mix(2166136261u, static_cast<uint32_t>(axes[0]) | static_cast<uint32_t>(axes[1]) << 8), on | (f != nullptr) << 1 | holds << 2), s.shape.channel);
-    if (on) k = mix(mix(k, at[0] + 1), at[1] + 1);
-    for (int i = 0; i < 2; ++i) k = mix(mix(k, s.shape.home[i]), s.shape.reaches[i]);
-    // a motion's path is drawn once it goes round, all of the surface with it
-    uint32_t way = mix(2166136261u, f ? 0 : s.shape.pathN);
-    if (!f)
-      for (int i = 0; i < s.shape.pathN; ++i) way = mix(way, s.shape.path[i][0] << 8 | s.shape.path[i][1]);
-    const bool all = full || n.drawn != 0 || way != shapeWay;  // `drawn` changed under it (uncover)
-    shapeWay = way;
-    if (!all && k == shapeDrawn) return false;
-    shapeDrawn = k;
+    const auto m = touchMap(s);
+    const int steps[2] = {m.steps(0), m.steps(1)};
+    const int noteWay = m.x == TouchAxis::Notes ? 0 : m.y == TouchAxis::Notes ? 1 : -1;
+    uint32_t ground = mix(mix(mix(mix(2166136261u, static_cast<uint32_t>(m.x) | static_cast<uint32_t>(m.y) << 8), s.drums | m.root << 1), static_cast<uint32_t>(m.kind)), m.notes.count);
+    for (int i = 0; i < m.notes.count; ++i) ground = mix(ground, m.notes.notes[i]);
+    for (int i = 0; i < s.pad.pathN; ++i) ground = mix(ground, s.pad.path[i][0] << 8 | s.pad.path[i][1]);
+    ground = mix(ground, s.pad.pathN);
+    uint32_t lit = 0;
+    const StepView* playing = lightingStep(s);
+    if (noteWay >= 0)
+      for (int i = 0; i < m.notes.count; ++i)
+        if (s.keyHeld(m.notes.notes[i]) || (playing && (playing->flags & StepView::ACTIVE) && playing->sounds(m.notes.notes[i]))) lit |= 1u << i;
+    const PadFinger* f = padLast >= 0 && pfingers[padLast].id >= 0 ? &pfingers[padLast] : nullptr;
+    const bool on = f || s.pad.on;
+    const int at[2] = {f ? f->x : s.pad.at[0], f ? f->y : s.pad.at[1]};
+    uint32_t over = mix(mix(2166136261u, on | (f != nullptr) << 1), s.pad.channel);
+    if (on) over = mix(mix(over, at[0] + 1), at[1] + 1);
+    for (int i = 0; i < 2; ++i) over = mix(mix(over, s.pad.home[i]), s.pad.reaches[i]);
+    for (int i = 0; i < FaceState::Pad::FINGERS; ++i)
+      over = mix(mix(over, pfingers[i].id >= 0 ? pfingers[i].x << 7 | pfingers[i].y : 0xFFFF), s.pad.held[i][0] << 8 | s.pad.held[i][1]);
+    const bool all = full || n.drawn != 0 || ground != padGround;  // `drawn` changed under it (uncover)
+    if (!all && lit == padLit && over == padOver) return false;
     n.drawn = 0;
     if (all) {
-      shapeGroundIn(r, r);
+      drawGround(r, r, m, lit, s);
       if (!full) dirty.push_back(r);
     } else {
-      for (int i = 0; i < shapeOverN; ++i) {
-        shapeGroundIn(r, shapeOver[i]);
-        dirty.push_back(shapeOver[i]);
-      }
+      for (int i = 0; i < overN; ++i) drawGround(r, overs[i], m, lit, s), dirty.push_back(overs[i]);
+      for (int i = 0; i < m.notes.count; ++i)
+        if (((lit ^ padLit) >> i) & 1u) {
+          const auto b = stepBand(r, noteWay, m.notes.count, i);
+          drawGround(r, b, m, lit, s);
+          dirty.push_back(b);
+        }
     }
-    shapeOverN = 0;
-    auto over = [&](mc::ui::Rect a) {
+    padGround = ground, padLit = lit, padOver = over;
+    overN = 0;
+    auto covers = [&](mc::ui::Rect a) {
       const int x1 = std::min(a.x + a.w, r.x + r.w), y1 = std::min(a.y + a.h, r.y + r.h);
       a.x = std::max(a.x, r.x), a.y = std::max(a.y, r.y);
       a.w = x1 - a.x, a.h = y1 - a.y;
-      if (a.w <= 0 || a.h <= 0 || shapeOverN >= SHAPE_OVER) return;
-      shapeOver[shapeOverN++] = a;
+      if (a.w <= 0 || a.h <= 0 || overN >= OVER_MAX) return;
+      overs[overN++] = a;
       if (!all) dirty.push_back(a);
     };
-    const uint16_t ink = col(face.look.ink), soft = col(tones::SOFT), quiet = col(tones::QUIET);
-    if (!f)  // over what was wiped just now, too
-      for (int i = 0; i < s.shape.pathN; ++i) {
-        const uint8_t *a = s.shape.path[i], *b = s.shape.path[(i + 1) % s.shape.pathN];
-        if (a[0] > 127) continue;
-        const int ax = padX(r, a[0]), ay = padHeight(r, a[1]);
-        if (b[0] > 127) {
-          d.fillRect(ax - 1, ay - 1, 3, 3, soft);
-          continue;
-        }
-        const int bx = padX(r, b[0]), by = padHeight(r, b[1]);
-        d.drawLine(ax, ay, bx, by, soft);
-        d.drawLine(ax, ay + 1, bx, by + 1, soft);
-      }
-    // what each way sets, at the end where it is most; a roll's quarters by name
-    d.setTextColor(soft, soft);
-    for (int i = 0; i < 2; ++i) {
-      if (axes[i] == TouchAxis::Off || (i && axes[1] == axes[0])) continue;
-      if (axes[i] == TouchAxis::Roll) {
-        for (int q = 0; q < 4; ++q) {
-          const int mid = q * 32 + 16;
-          d.setTextDatum(i ? middle_left : bottom_center);
-          fit(TOUCH_ROLLS[q], i ? r.x + 14 : padX(r, mid), i ? padHeight(r, mid) : r.y + r.h - 10, 120, 18);
-        }
-        over(i ? mc::ui::Rect{r.x + 10, r.y, 80, r.h} : mc::ui::Rect{r.x, r.y + r.h - 34, r.w, 28});
-        continue;
-      }
-      const char* name = TOUCH_AXES[static_cast<int>(axes[i])];
-      if (i) {
-        d.fillTriangle(r.x + 14, r.y + 26, r.x + 30, r.y + 26, r.x + 22, r.y + 12, soft);
-        d.setTextDatum(middle_left);
-        fit(name, r.x + 40, r.y + 20, 190, 18);
-        over({r.x + 10, r.y + 6, 226, 28});
-      } else {
-        const int x1 = r.x + r.w, y1 = r.y + r.h;
-        d.fillTriangle(x1 - 26, y1 - 28, x1 - 26, y1 - 12, x1 - 12, y1 - 20, soft);
-        d.setTextDatum(middle_right);
-        fit(name, x1 - 38, y1 - 20, 190, 18);
-        over({x1 - 236, y1 - 34, 226, 28});
-      }
+    const uint16_t ink = col(face.look.ink), quiet = col(tones::QUIET);
+    const int px = padPlace(r, 0, steps[0], at[0]), py = padPlace(r, 1, steps[1], at[1]);
+    for (int way = 0; way < 2; ++way) {
+      const TouchAxis a = way ? m.y : m.x;
+      if (!isValue(a)) continue;
+      const uint16_t line = col(mc::color::mix(wayTint[way], face.look.ink, f ? 0.6f : 0.3f)), mark = col(mc::color::mix(wayTint[way], face.look.ink, 0.35f));
+      const int h = padPlace(r, way, 0, s.pad.home[way]);
+      if (way) d.fillTriangle(r.x, h - 9, r.x, h + 9, r.x + 14, h, mark), covers({r.x, h - 9, 15, 19});
+      else d.fillTriangle(h - 9, r.y + r.h - 1, h + 9, r.y + r.h - 1, h, r.y + r.h - 15, mark), covers({h - 9, r.y + r.h - 15, 19, 15});
+      if (!on) continue;
+      const mc::ui::Rect l = way ? mc::ui::Rect{r.x, py - 1, r.w, 3} : mc::ui::Rect{px - 1, r.y, 3, r.h};
+      d.fillRect(l.x, l.y, l.w, l.h, line);
+      covers(l);
     }
-    // where it goes back to
-    const int hx = padX(r, s.shape.home[0]), hy = padHeight(r, s.shape.home[1]);
-    for (int w = 0; w < 3; ++w) d.drawCircle(hx, hy, 10 + w, on ? soft : quiet);
-    over({hx - 13, hy - 13, 27, 27});
+    const int room = std::min(steps[0] ? r.w / steps[0] : r.w, steps[1] ? r.h / steps[1] : r.h), rad = std::max(12, std::min(26, room / 2 - 6));
+    auto ring = [&](int x, int y, uint16_t c) {
+      x = std::max(r.x + rad + 2, std::min(r.x + r.w - rad - 3, x)), y = std::max(r.y + rad + 2, std::min(r.y + r.h - rad - 3, y));
+      for (int w = 0; w < 4; ++w) d.drawCircle(x, y, rad - w, c);
+      d.fillCircle(x, y, 6, c);
+      covers({x - rad - 1, y - rad - 1, 2 * rad + 3, 2 * rad + 3});
+    };
+    for (int i = 0; i < FaceState::Pad::FINGERS; ++i) {
+      const auto& p = pfingers[i];
+      if (p.id >= 0) ring(padPlace(r, 0, steps[0], p.x), padPlace(r, 1, steps[1], p.y), ink);
+      else if (s.pad.held[i][0] < 128) ring(padPlace(r, 0, steps[0], s.pad.held[i][0]), padPlace(r, 1, steps[1], s.pad.held[i][1]), quiet);
+    }
+    if (on && !f) ring(px, py, quiet);
     if (!on) return true;
-    const int x = padX(r, at[0]), y = padHeight(r, at[1]);
-    const uint16_t line = f ? ink : quiet;
-    d.fillRect(x - 1, r.y, 2, r.h, line);
-    d.fillRect(r.x, y - 1, r.w, 2, line);
-    over({x - 1, r.y, 2, r.h});
-    over({r.x, y - 1, r.w, 2});
-    const int cx = std::max(r.x + 30, std::min(r.x + r.w - 31, x)), cy = std::max(r.y + 30, std::min(r.y + r.h - 31, y));
-    for (int w = 0; w < 4; ++w) d.drawCircle(cx, cy, 24 + w, line);
-    d.fillCircle(cx, cy, 6, line);
-    over({cx - 28, cy - 28, 57, 57});
-    // both values, clear of the finger
-    auto b = mc::ui::inside({cx - 125, cy - 44 - 72, 250, 72}, r);
-    if (cy - 44 - 72 < r.y) b.x = cx - 44 - 250 >= r.x ? cx - 44 - 250 : cx + 44, b.y = std::max(r.y + 40, cy - 36);  // no room above: beside it
+    // what it plays and sets, clear of the finger
+    char words[2][48] = {"", ""};
+    uint32_t tint[2] = {face.look.ink, face.look.ink};
+    int rows = 0;
+    if (m.plays() && m.notes.count) {
+      uint8_t notes[mc::keys::CHORD_NOTES];
+      const uint8_t count = m.at(static_cast<uint8_t>(at[0]), static_cast<uint8_t>(at[1]), notes);
+      const int zone = m.zoneAt(static_cast<uint8_t>(at[0]), static_cast<uint8_t>(at[1]));
+      if (s.drums) {
+        const int way = m.y == TouchAxis::Notes, k = noteWay < 0 ? 0 : TouchMap::stepAt(static_cast<uint8_t>(at[way]), m.notes.count);
+        std::snprintf(words[0], sizeof(words[0]), "%s", mc::gm::DRUM_PAD_NAMES[(k + 8) % 16]);
+      } else {
+        char name[8];
+        noteName(m.noteAt(static_cast<uint8_t>(at[0]), static_cast<uint8_t>(at[1])), name, sizeof(name));
+        std::snprintf(words[0], sizeof(words[0]), zone < 0 ? "%s" : "%s %s", name, zone < 0 ? "" : mc::keys::CHORDS[static_cast<uint8_t>(m.kind) % 3][zone].name);
+        if (zone >= 0 && noteWay >= 0)  // its notes, where no value has the line
+          for (uint8_t i = 0; i < count; ++i) {
+            noteName(notes[i], name, sizeof(name));
+            const size_t have = std::strlen(words[1]);
+            std::snprintf(words[1] + have, sizeof(words[1]) - have, i ? "  %s" : "%s", name);
+          }
+      }
+      rows = words[1][0] ? 2 : 1;
+    }
+    for (int way = 0; way < 2 && rows < 2; ++way) {
+      const TouchAxis a = way ? m.y : m.x;
+      if (!isValue(a)) continue;
+      tint[rows] = s.pad.reaches[way] ? mc::color::mix(wayTint[way], face.look.ink, 0.45f) : tones::QUIET;
+      valueWords(a, at[way], s, way, words[rows], sizeof(words[rows]));
+      ++rows;
+    }
+    if (!rows) return true;
+    const int w = 250, h = 8 + 32 * rows, off = 44;
+    auto b = mc::ui::inside({px - w / 2, py - off - h, w, h}, r);
+    if (py - off - h < r.y) b.x = px - off - w >= r.x ? px - off - w : px + off, b.y = std::max(r.y + 4, py - h / 2);  // no room above: beside it
     const uint16_t well = col(mc::ui::theme::well());
     d.fillRoundRect(b.x, b.y, b.w, b.h, 8, well);
     d.drawRoundRect(b.x, b.y, b.w, b.h, 8, col(face.look.line));
     d.setTextDatum(middle_center);
-    for (int i = 0; i < 2; ++i) {
-      char words[48];
-      shapeText(axes[i], at[i], s, i, words, sizeof(words));
-      d.setTextColor(s.shape.reaches[i] ? ink : soft, well);
-      fit(words, b.x + b.w / 2, b.y + 20 + i * 32, b.w - 16, 24, 12);
+    for (int i = 0; i < rows; ++i) {
+      d.setTextColor(col(tint[i]), well);
+      fit(words[i], b.x + b.w / 2, b.y + 20 + i * 32, b.w - 16, 24, 12);
     }
-    over(b);
+    covers(b);
     return true;
   }
-  static void shapeText(mc::brain::TouchAxis a, int v, const FaceState& s, int i, char* out, size_t n) {
-    using mc::brain::TouchAxis;
+  static void valueWords(TouchAxis a, int v, const FaceState& s, int way, char* out, size_t n) {
     const char* name = mc::brain::TOUCH_AXES[static_cast<int>(a)];
-    if (a == TouchAxis::Off) std::snprintf(out, n, "-");
-    else if (a == TouchAxis::Roll) std::snprintf(out, n, "Roll %s", mc::brain::TOUCH_ROLLS[mc::brain::touchRoll(static_cast<uint8_t>(v))]);
-    else if (!s.shape.reaches[i]) std::snprintf(out, n, a == TouchAxis::Macro1 || a == TouchAxis::Macro2 ? "%s: external tracks only" : a == TouchAxis::Volume ? "%s: muted" : "%s: no FX track", name);
-    else if (a == TouchAxis::Aux1 || a == TouchAxis::Aux2) std::snprintf(out, n, "Ch %u %s %d", s.shape.channel + 1u, name, v);
+    if (a == TouchAxis::Roll) std::snprintf(out, n, "Roll %s", mc::brain::TOUCH_ROLLS[mc::brain::touchRoll(static_cast<uint8_t>(v))]);
+    else if (!s.pad.reaches[way]) std::snprintf(out, n, a == TouchAxis::Macro1 || a == TouchAxis::Macro2 ? "%s: external tracks only" : a == TouchAxis::Volume ? "%s: muted" : "%s: no FX track", name);
+    else if (a == TouchAxis::Aux1 || a == TouchAxis::Aux2) std::snprintf(out, n, "Ch %u %s %d", s.pad.channel + 1u, name, v);
     else if (a == TouchAxis::Pan && v != 64) std::snprintf(out, n, "Pan %c%d", v < 64 ? 'L' : 'R', v < 64 ? 64 - v : v - 64);
     else if (a == TouchAxis::Pan) std::snprintf(out, n, "Pan C");
     else std::snprintf(out, n, "%s %d", name, v);
-  }
-  // The shape's ground inside `in`: tiles, each a step of the way.
-  static constexpr int SHAPE_COLS = 32, SHAPE_ROWS = 8;
-  void shapeGroundIn(const mc::ui::Rect& r, const mc::ui::Rect& in) {
-    auto& d = gfx();
-    const uint32_t warm = pageTint ? pageTint : face.look.accent, cool = mc::ui::theme::category(200);
-    for (int j = 0; j < SHAPE_ROWS; ++j) {
-      const int y0 = std::max(in.y, r.y + r.h * j / SHAPE_ROWS), y1 = std::min(in.y + in.h, r.y + r.h * (j + 1) / SHAPE_ROWS);
-      if (y1 <= y0) continue;
-      const uint32_t row = mc::color::mix(mc::ui::theme::well(), warm, 0.42f * (SHAPE_ROWS - 1 - j) / (SHAPE_ROWS - 1));
-      for (int i = 0; i < SHAPE_COLS; ++i) {
-        const int x0 = std::max(in.x, r.x + r.w * i / SHAPE_COLS), x1 = std::min(in.x + in.w, r.x + r.w * (i + 1) / SHAPE_COLS);
-        if (x1 > x0) d.fillRect(x0, y0, x1 - x0, y1 - y0, col(mc::color::mix(row, cool, 0.5f * i / (SHAPE_COLS - 1))));
-      }
-    }
   }
 
   // ---- magnify: the control a finger works on, large while it does (how, by its node: magnify.h), and
@@ -3293,6 +3452,8 @@ private:
   }
   void set(int index, float v) { emit({FaceAction::Kind::Set, static_cast<uint16_t>(index), v}); }
 
+  static bool spins(const mc::ui::Node& n) { return n.view == "spinner" || n.view == "upright"; }
+
   // How long a finger waits before a control takes it as a hold, and how far it may wander.
   static mc::ui::Press::Timing timingOf(const mc::ui::Node& n) {
     mc::ui::Press::Timing t;
@@ -3300,7 +3461,7 @@ private:
       case mc::ui::NodeType::Steps: t.holdMs = 400; break;
       case mc::ui::NodeType::Fader: t.stillPx = 6; break;
       case mc::ui::NodeType::Knob:
-        if (n.view == "spinner") t.holdMs = 380, t.stillPx = 8;
+        if (spins(n)) t.holdMs = 380, t.stillPx = 8;
         else if (n.view == "slider") t.stillPx = 6;
         else t.holdMs = 650;  // a hold that resets: long enough not to by accident
         break;
@@ -3320,7 +3481,7 @@ private:
   bool waitsForHold(const PlacedNode& n) const {
     const std::string h = holdOf(*n.node);
     if (n.node->type == mc::ui::NodeType::Euclid && pressCell >= LANE_STEP) return false;  // its lanes alone
-    return n.node->type == mc::ui::NodeType::Steps || (h != "none" && !(n.node->view == "spinner" && spin));
+    return n.node->type == mc::ui::NodeType::Steps || (h != "none" && !(spins(*n.node) && spin));
   }
 
   // ---- a value slid by a finger (mc::ui::Slide): from where it is, up or right for more, whichever
@@ -3342,7 +3503,7 @@ private:
     w.lo = c.lo, w.hi = c.hi, w.perS = span / 1.5f;
     if (n.type == mc::ui::NodeType::Fader || n.type == mc::ui::NodeType::Tracks) w.pxPer = 360 / span;
     else if (n.view == "slider") w.pxPer = std::min(900 / span, 24.0f);
-    else if (n.view == "spinner") w.pxPer = ENC_PX, w.shortest = 1, w.perS = std::max(12.0f, span / 3);
+    else if (spins(n)) w.pxPer = ENC_PX, w.shortest = 1, w.perS = std::max(12.0f, span / 3);
     else w.pxPer = 300 / span;
     return w;
   }
@@ -3401,14 +3562,17 @@ private:
         else emit({FaceAction::Kind::SelectStep, static_cast<uint16_t>(heldStep), FaceAction::STEP_OPEN});
         break;
       case mc::ui::NodeType::Tracks:
-        if (pressCell >= 0) emit({FaceAction::Kind::SelectTrack, static_cast<uint16_t>(pressCell), 0});
+        if (n.node->view == "one") emit({FaceAction::Kind::SelectTrack, static_cast<uint16_t>((s.track + (pressCell ? 1 : 7)) % 8), 0});
+        else if (pressCell >= 0) emit({FaceAction::Kind::SelectTrack, static_cast<uint16_t>(pressCell), 0});
         break;
       case mc::ui::NodeType::Action:
         // an action that asks for a hold says so for a moment
         if (holdOf(*n.node) == "confirm") hint = &n, hintUntil = now + HINT_MS;
         break;
       case mc::ui::NodeType::Knob:
-        if (n.node->view == "spinner") spinBy(n, s, side);
+        if (n.node->view == "presets") {
+          if (pressCell >= 0 && indexOf(*n.node, s) >= 0) set(indexOf(*n.node, s), static_cast<float>(pressCell + 1));
+        } else if (spins(*n.node)) spinBy(n, s, side);
         else if (n.node->view == "slider") spinBy(n, s, pressCell ? 1 : -1);
         break;
       case mc::ui::NodeType::Fader: {
@@ -3449,6 +3613,7 @@ private:
         return;
       default: break;
     }
+    if (n.node->view == "presets" && pressCell >= 0) return emit({FaceAction::Kind::TouchPreset, static_cast<uint16_t>(pressCell), 0});
     if (h != "reset") return;
     // every control it binds back to its default
     for (const auto& b : n.node->bind) {
@@ -3520,12 +3685,13 @@ private:
       case mc::ui::NodeType::Knob: {
         const int i = indexOf(*n.node, s);
         if (i < 0) return;
-        if (n.node->view == "pairs") {
-          if (cell != static_cast<int>(s.values[i])) set(i, static_cast<float>(cell));
-          return;
+        if (n.node->view == "presets") return;  // let go, it is recalled; held, written over
+        if (n.node->view == "cycle") {
+          const auto& c = table.at(static_cast<uint16_t>(i));
+          return set(i, s.values[i] >= c.hi ? c.lo : s.values[i] + 1);
         }
         startDrag(n, i, x, y, s);
-        if (n.node->view == "spinner") {
+        if (spins(*n.node)) {
           // a tap on the minus steps down, on the plus up (held: again and again, faster); a drag from
           // anywhere on it slides the value
           spin = cell - 1;
@@ -3553,7 +3719,7 @@ private:
         return;
       case mc::ui::NodeType::Tracks: {
         // a tap chooses it (on release), so its volume slides without the track changing
-        const int i = cell >= 0 ? volumeOf(cell) : -1;
+        const int i = cell >= 0 && n.node->view != "one" ? volumeOf(cell) : -1;
         if (i >= 0) startDrag(n, i, x, y, s);
         return;
       }

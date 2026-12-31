@@ -41,9 +41,9 @@ screenshots:
   - src: screenshots/play.png
     caption: Play. The track's keys and its steps, the transport along the top.
   - src: screenshots/touch.png
-    caption: Touch. A scale's notes under the fingers, how high they lie the cutoff.
+    caption: Touch. A scale's notes across, the chords over them up.
   - src: screenshots/shape.png
-    caption: Touch, shaping. Cutoff across and resonance up, a motion looping over a bar.
+    caption: Touch, another preset. Cutoff across and resonance up, a motion looping over a bar.
   - src: screenshots/steps.png
     caption: Steps. A step's gate, tie and note from a drag.
   - src: screenshots/euclid.png
@@ -74,9 +74,9 @@ Each control tells a tap from a hold and a drag. Knobs follow the finger, curves
 
 ## Touch
 
-A surface that plays a scale's notes, left to right, while up and down sets one of the track's sounds. The notes can repeat on the beat, stay when the fingers lift, and be recorded into the track's steps.
+A surface whose two ways, across and up, each set something of your choosing: the notes of the scale, the chords over them, or a sound of the track, the effects or the mixer. Its colours show what the two are. Notes can repeat on the beat, stay when the fingers lift, and be recorded into the track's steps; values spring back.
 
-Turned to Shape, it is a Kaoss Pad for the gear: one finger sets two values, on a track, the effects' tracks or all, and they spring back when it lifts unless Hold keeps them, or Motion loops the path over one, two or four bars. Eight pairs have a key each, from the filter to the mixer's sends.
+Twelve presets, from notes and chords to the filter and the mixer's sends, are a tap each, and any of them can be saved over with your own. Motion loops what the finger did over one, two or four bars, notes included.
 
 ## Sets
 
