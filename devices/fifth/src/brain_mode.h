@@ -149,6 +149,11 @@ inline bool ask(const FaceAction& act) {
   return true;
 }
 
+static_assert(ROUTE_CELLS == mc::brain::routes::Cells && ROUTE_CHIP == mc::brain::routes::Chip, "the face's routes");
+static_assert(cells::FAMILIES[cells::FAMILY_COUNT - 1].first + cells::FAMILIES[cells::FAMILY_COUNT - 1].count == cells::instruments::COUNT,
+              "cells/families.h's families hold every built-in instrument");
+static_assert(cells::CARD_FIRST == cells::SLOT_FIRST && cells::CARD_FIRST + cells::CARD_SLOTS - 1 == cells::PROGRAM_LAST,
+              "cells/families.h's card is slots.h's");
 static_assert(TOOL_COUNT == static_cast<uint16_t>(mc::brain::Surface::Tool::CellsCueReset) + 1, "face_names.h's tools are Surface::Tool's");
 
 // The step the screen edits let go: the keys play again.
@@ -424,6 +429,17 @@ inline void publish() {
       const auto& names = cells::loaded[part].knobs;
       for (size_t k = 0; k < names.size() && k < 8; ++k) std::snprintf(f.knobNames[k], sizeof(f.knobNames[k]), "%s", names[k].c_str());
     }
+  }
+  // what the Sound page's picker offers a Cells track: the built-in instruments, and the card's slots by name
+  f.cellsNames = cells::instruments::NAMES, f.cellsCount = cells::instruments::COUNT;
+  if (b.sequencer.track(f.track).bus == mc::brain::routes::Cells) {
+    uint32_t stamp = 2166136261u;
+    for (int k = 0; k < cells::CARD_SLOTS; ++k) {
+      std::snprintf(f.cardNames[k], sizeof(f.cardNames[k]), "%s", cells::slots::nameOf(cells::CARD_FIRST + k).c_str());
+      for (const char* c = f.cardNames[k]; *c; ++c) stamp = (stamp ^ static_cast<uint8_t>(*c)) * 16777619u;
+      stamp = (stamp ^ 0xFF) * 16777619u;
+    }
+    f.cardStamp = stamp;
   }
   for (uint8_t t = 0; t < 8; ++t) {
     const auto& tr = b.sequencer.track(t);

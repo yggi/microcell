@@ -78,6 +78,7 @@ inline bool start() {
   cfg.dma_buf_count = 4;
   M5.Speaker.config(cfg);
   if (!M5.Speaker.begin()) return false;
+  stage.setSoft(true);  // (its parts mixed loud: cells/sound.h's GAIN)
   M5.Speaker.setVolume(160);
   M5.Speaker.setChannelVolume(CHANNEL, 255);
   detail::running = true;

@@ -44,6 +44,10 @@ public:
     if (i < SLOTS) slots[i].pan.store(pan < 0 ? 0 : pan > 1 ? 1 : pan, std::memory_order_relaxed);
   }
   void setMaster(float g) { master.store(g, std::memory_order_relaxed); }
+  // Past KNEE of full scale the mix is bent towards full scale rather than cut there (a peak past it still counts as
+  // clipped): for a device whose parts are mixed loud
+  void setSoft(bool on) { soft.store(on, std::memory_order_relaxed); }
+  static constexpr float KNEE = 0.6f;
 
   float masterLevel() const { return master.load(std::memory_order_relaxed); }
 
@@ -52,6 +56,14 @@ public:
     if (n > MAX_BLOCK) n = MAX_BLOCK;
     mix(n);
     const float g = masterLevel() * 32767.0f;
+    if (soft.load(std::memory_order_relaxed)) {
+      const float m = masterLevel();
+      for (size_t k = 0; k < n; ++k) {
+        out[2 * k] = sample(bent(mixL[k] * m) * 32767.0f);
+        out[2 * k + 1] = sample(bent(mixR[k] * m) * 32767.0f);
+      }
+      return;
+    }
     for (size_t k = 0; k < n; ++k) {
       out[2 * k] = sample(mixL[k] * g);
       out[2 * k + 1] = sample(mixR[k] * g);
@@ -102,9 +114,18 @@ private:
   Slot slots[SLOTS];
   FrameClock frames;
   std::atomic<float> master{1.0f};
+  std::atomic<bool> soft{false};
   Stats stats_;
   float mixL[MAX_BLOCK] = {}, mixR[MAX_BLOCK] = {}, tmpL[MAX_BLOCK] = {}, tmpR[MAX_BLOCK] = {};
 
+  // KNEE and below as it is, above it towards 1 and never past it
+  float bent(float v) {
+    const float a = std::fabs(v);
+    if (a <= KNEE) return v;
+    if (a > 1.0f) ++stats_.clipped;
+    const float b = KNEE + (1.0f - KNEE) * std::tanh((a - KNEE) / (1.0f - KNEE));
+    return v < 0 ? -b : b;
+  }
   int16_t sample(float v) {
     if (v > 32767.0f) return ++stats_.clipped, 32767;
     if (v < -32768.0f) return ++stats_.clipped, -32768;

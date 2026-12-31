@@ -139,6 +139,51 @@ int main(int argc, char** argv) {
     fg.up();
     check(s.values[route3] == 6, "route: the last one is the Chip route");
   }
+  {  // the Sound page: the Engine key the active track's route, one more a tap; a Cells track's families and the card's
+     // slots; a Chip track's presets by name
+    const int route1 = table.indexOfNrpn(0x100), prog = table.indexOfNrpn(0x102);
+    const char* names[32] = {};
+    for (auto& n : names) n = "x";
+    s.cellsNames = names, s.cellsCount = 32;
+    for (int k = 0; k < 9; ++k) std::snprintf(s.cardNames[k * 3], sizeof(s.cardNames[0]), "slot_%d", k);  // nine, two pages
+    v.choose("sound");
+    s.track = 0, s.tracks[0].route = 4, s.values[route1] = 4;
+    v.draw(s);
+    auto fg = fresh();
+    fg.at("engine");
+    fg.up();
+    check(s.values[route1] == 5, "sound: Engine, a tap: the next route (Cells)");
+    s.tracks[0].route = 5, s.tracks[0].channel = 1, s.tracks[0].program = 0;
+    v.draw(s);
+    fg.at("program 3");  // Pad
+    fg.up();
+    check(s.values[prog] == 13, "sound: a cells family, its first instrument");
+    s.tracks[0].program = 13;
+    fg.at("program 8");  // the card
+    fg.up();
+    check(s.values[prog] == 64, "sound: the card, its first filled slot");
+    s.tracks[0].program = 64;
+    v.draw(s);
+    fg.at("program 16");  // "More ..": the eighth key of a card of nine
+    fg.up();
+    v.draw(s);
+    fg.at("program 9");
+    fg.up();
+    check(s.values[prog] == 64 + 7 * 3, "sound: the card's second page");
+    fg.at("program 13");  // (past the second page's two: nothing)
+    fg.up();
+    check(s.values[prog] == 64 + 7 * 3, "sound: a key past the card's slots chooses none");
+    s.tracks[0].route = 6, s.values[route1] = 6;
+    v.draw(s);
+    fg.at("program 4");
+    fg.up();
+    check(s.values[prog] == 4, "sound: a chip preset by its key");
+    fg.at("engine");
+    fg.up();
+    check(s.values[route1] == 0, "sound: Engine, past the last route: the first");
+    s.tracks[0].route = 0, s.values[route1] = 0, s.values[prog] = 0, s.tracks[0].program = 0;
+    for (auto& n : s.cardNames) n[0] = 0;
+  }
   v.choose("keys");
   v.draw(s);
   {  // segments: the one touched

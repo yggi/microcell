@@ -34,6 +34,9 @@ namespace fifth::cells {
 
 static_assert(PARTS <= mc::cells::EngineGroup::MOST, "every part in the group");
 static_assert(KNOBS == mc::cells::Instrument::KNOBS, "a part's knobs, its instrument's");
+// A cells part's level over its fader's: the seed instruments peak at .12 to .2 of full scale (cells/engine.h's LEVEL),
+// far below the chip's and the SAM2695's, so they are raised 12 dB here, the stage's mix bent rather than cut (audio.h)
+static constexpr float GAIN = 4.0f;
 static constexpr float LATE = 0.85f;               // of a block's time: past it, a key fewer
 static constexpr uint32_t CALM_BLOCKS = 375;        // a second of blocks in time gives one back
 static constexpr size_t SPARE = 2 * 1024 * 1024;    // PSRAM left for the notes an instrument plays and the rest of fifth
@@ -131,6 +134,7 @@ inline Router* begin() {
   for (int p = 0; p < PARTS; ++p) {
     queues[p] = &audio::stage.events(static_cast<size_t>(p));
     audio::stage.add(static_cast<size_t>(p), engines[p], audio::RATE);
+    audio::stage.setLevel(static_cast<size_t>(p), GAIN * (100.0f / 127) * (100.0f / 127));  // (GM's volume before a CC 7)
     engines[p].clock = detail::nowUs;
     engines[p].most = KEYS;
     engines[p].join(together);
@@ -138,7 +142,7 @@ inline Router* begin() {
   audio::stage.clock().lead = audio::BLOCK;
   audio::onBlock = detail::onBlock;
   Mix mix;
-  mix.level = [](void*, int p, float v) { audio::stage.setLevel(static_cast<size_t>(p), v * v); };  // (as a fader is heard)
+  mix.level = [](void*, int p, float v) { audio::stage.setLevel(static_cast<size_t>(p), GAIN * v * v); };  // (as a fader is heard)
   mix.pan = [](void*, int p, float v) { audio::stage.setPan(static_cast<size_t>(p), v); };
   mix.knob = [](void*, int p, int k, float v) { engines[p].turn(k, v); };
   static Router router(queues, audio::stage.clock(), mix);

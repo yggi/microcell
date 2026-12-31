@@ -20,6 +20,7 @@
 #include <microcell/ui/slide.h>
 #include <microcell/ui/text.h>
 #include <microcell/gear/gm.h>
+#include <microcell/chip/presets.h>
 #include <microcell/keys/columns.h>
 #include <microcell/brain/song_view.h>
 #include <microcell/brain/touch_rows.h>
@@ -28,15 +29,19 @@
 
 #include "screen.h"
 #include "face_names.h"
+#include "cells/families.h"
 
 namespace fifth {
 
+
+// The routes the face picks programs for by their engine's own names (mc::brain::routes', which needs a host)
+inline constexpr uint8_t ROUTE_CELLS = 5, ROUTE_CHIP = 6;
 
 // What the face draws from: the brain's state as the brain task last wrote it.
 struct TrackView {
   char label[8] = "";
   char patch[16] = "";   // its program's name on its gear (a GM name, a drum kit), else its label
-  uint8_t route = 0;     // mc::brain::routes: 0 SAM, 1 L6M, 2 EXT, 3 A+C, 4 D, 5 CEL
+  uint8_t route = 0;     // mc::brain::routes: 0 SAM, 1 L6M, 2 EXT, 3 A+C, 4 D, 5 CEL, 6 CHP
   uint8_t channel = 1, program = 0, bank = 0;
   bool muted = false;    // muted as it sounds (a solo elsewhere mutes it)
   bool solo = false;
@@ -90,6 +95,12 @@ struct FaceState {
   bool cellsLoaded = false, cellsMuted = false;
   char cellsName[16] = "";
   char knobNames[8][16] = {};  // the active track's instrument's knobs (the Cells route's), "" past its last
+  // What a Cells track picks from: the built-in instruments' names (cells/instruments.h), the card's slots, programs
+  // 64 to 127, by name ("" an empty one), with a number that changes when they do
+  const char* const* cellsNames = nullptr;
+  uint8_t cellsCount = 0;
+  char cardNames[cells::CARD_SLOTS][16] = {};
+  uint32_t cardStamp = 0;
   char transpose[8] = "";
   bool transposeArmed = false;
   char lastLabel[24] = "", lastValue[24] = "";  // what was changed last, as the controller's screen says it
@@ -545,6 +556,9 @@ private:
           case ProgramMode::Gm: return cellOf(24, [&](int k) { return k < 16 ? familyCell(r, k) : patchCell(r, k - 16); }, x, y);
           case ProgramMode::Kits: return cellOf(static_cast<int>(mc::gm::DRUM_KIT_COUNT), [&](int k) { return kitCell(r, k); }, x, y);
           case ProgramMode::Numbers: return cellOf(8, [&](int k) { return stepCell(r, k / 4, k % 4); }, x, y);
+          case ProgramMode::Cells: return cellOf(cells::FAMILY_COUNT + 1 + 8, [&](int k) { return k <= cells::FAMILY_COUNT ? cellsFamilyCell(r, k) : patchCell(r, k - cells::FAMILY_COUNT - 1); }, x, y);
+          case ProgramMode::Chip: return cellOf(chipCount(false), [&](int k) { return chipCell(r, k, false); }, x, y);
+          case ProgramMode::ChipKits: return cellOf(chipCount(true), [&](int k) { return chipCell(r, k, true); }, x, y);
         }
         return -1;
       case mc::ui::NodeType::Perform: return cellOf(16, [&](int k) { return performCell(r, k); }, x, y);
@@ -936,6 +950,7 @@ private:
       case mc::ui::NodeType::Program: {
         const auto& t = s.tracks[s.track];
         h = mix(mix(mix(mix(mix(h, s.track), t.route), t.channel), t.program), t.bank);
+        if (t.route == ROUTE_CELLS) h = mix(mix(mix(mix(h, s.cardStamp), cellsBrowse + 1), cellsBrowseTrack + 1), cardPage);
         break;
       }
       case mc::ui::NodeType::Perform:
@@ -2500,10 +2515,66 @@ private:
   // ---- the program: GM families and their patches, the SAM2695's drum kits, or an external
   // instrument's program and bank by number
 
-  enum class ProgramMode : uint8_t { Gm, Kits, Numbers };
+  enum class ProgramMode : uint8_t { Gm, Kits, Numbers, Cells, Chip, ChipKits };
   static ProgramMode programMode(const TrackView& t) {
+    if (t.route == ROUTE_CELLS) return ProgramMode::Cells;
+    if (t.route == ROUTE_CHIP) return t.channel == 10 ? ProgramMode::ChipKits : ProgramMode::Chip;
     return isKit(t) ? ProgramMode::Kits : isSam(t.route) ? ProgramMode::Gm : ProgramMode::Numbers;
   }
+  // Cells: its families three by three on the left (the card's slots the last), the family's instruments two by four on
+  // the right; a card of more than eight pages through them by its last key
+  static mc::ui::Rect cellsFamilyCell(const mc::ui::Rect& r, int f) {
+    const int top = r.y + PROGRAM_HEAD, h = (r.h - PROGRAM_HEAD - 3 * 6) / 4, w = (r.w * 13 / 25 - 2 * 6) / 3;
+    return {r.x + (f % 3) * (w + 6), top + (f / 3) * (h + 6), w, h};
+  }
+  // the programs the family `f` shows: its instruments, or the card's filled slots from page `page`; `more` when a
+  // last key pages on
+  int cellsShown(const FaceState& s, int f, int page, int* out, bool* more) const {
+    *more = false;
+    int n = 0;
+    if (f >= 0 && f < cells::FAMILY_COUNT) {
+      for (int k = 0; k < cells::FAMILIES[f].count && n < 8; ++k)
+        if (cells::FAMILIES[f].first + k < s.cellsCount) out[n++] = cells::FAMILIES[f].first + k;
+      return n;
+    }
+    int filled[cells::CARD_SLOTS], all = 0;
+    for (int k = 0; k < cells::CARD_SLOTS; ++k)
+      if (s.cardNames[k][0]) filled[all++] = cells::CARD_FIRST + k;
+    if (all <= 8) {
+      for (int k = 0; k < all; ++k) out[n++] = filled[k];
+      return n;
+    }
+    const int pages = (all + 6) / 7, from = (page % pages) * 7;
+    for (int k = from; k < all && n < 7; ++k) out[n++] = filled[k];
+    *more = true;
+    return n;
+  }
+  static void spoken(const char* id, char* out, size_t n) {  // "tine_piano" as "Tine piano"
+    size_t k = 0;
+    for (; id[k] && k + 1 < n; ++k) out[k] = id[k] == '_' ? ' ' : (k == 0 ? static_cast<char>(std::toupper(static_cast<unsigned char>(id[k]))) : id[k]);
+    out[k] = 0;
+  }
+  const char* cellsName(const FaceState& s, int program) const {
+    if (program >= 0 && program < s.cellsCount && s.cellsNames) return s.cellsNames[program];
+    if (program >= cells::CARD_FIRST && program < cells::CARD_FIRST + cells::CARD_SLOTS) return s.cardNames[program - cells::CARD_FIRST];
+    return "";
+  }
+  // the family a Cells track's page shows: the one tapped last, else its program's
+  int cellsFamily(const FaceState& s) const {
+    const auto& t = s.tracks[s.track];
+    if (cellsBrowse >= 0 && cellsBrowseTrack == s.track) return cellsBrowse;
+    const int f = cells::familyOf(t.program);
+    return f < 0 ? 0 : f;
+  }
+  // the chip's presets: three by four (its kits two by three)
+  static mc::ui::Rect chipCell(const mc::ui::Rect& r, int k, bool kits) {
+    const int cols = kits ? 2 : 3, rows = kits ? 3 : 4, top = r.y + PROGRAM_HEAD;
+    const int w = (r.w - (cols - 1) * 6) / cols, h = (r.h - PROGRAM_HEAD - (rows - 1) * 6) / rows;
+    return {r.x + (k % cols) * (w + 6), top + (k / cols) * (h + 6), w, h};
+  }
+  static int chipCount(bool kits) { return kits ? mc::chip::RHYTHM_PRESET_COUNT : mc::chip::MELODY_PRESET_COUNT; }
+  static const char* chipName(bool kits, int k) { return kits ? mc::chip::RHYTHM_PRESET_NAMES[k] : mc::chip::MELODY_PRESET_NAMES[k]; }
+  int cellsBrowse = -1, cellsBrowseTrack = -1, cardPage = 0;
   static constexpr int PROGRAM_HEAD = 48;
   // GM: the sixteen families four by four on the left, the family's eight patches two by four on the right
   static mc::ui::Rect familyCell(const mc::ui::Rect& r, int f) {
@@ -2539,7 +2610,11 @@ private:
     d.setTextColor(ink, bg);
     const auto mode = programMode(t);
     if (mode == ProgramMode::Gm) std::snprintf(buf, sizeof(buf), "%03u  %s", t.program, mc::gm::PATCH_NAMES[t.program & 127]);
-    else if (mode == ProgramMode::Kits) std::snprintf(buf, sizeof(buf), "Drum kit: %s", mc::gm::drumKitName(t.program));
+    else if (mode == ProgramMode::Cells || mode == ProgramMode::Chip || mode == ProgramMode::ChipKits) {
+      char name[24];
+      spoken(mode == ProgramMode::Cells ? cellsName(s, t.program) : t.patch, name, sizeof(name));
+      std::snprintf(buf, sizeof(buf), "%03u  %s", t.program, name[0] ? name : "(none)");
+    } else if (mode == ProgramMode::Kits) std::snprintf(buf, sizeof(buf), "Drum kit: %s", mc::gm::drumKitName(t.program));
     else std::snprintf(buf, sizeof(buf), "%s  ch %u", routeShort(t.route), t.channel);
     d.drawString(buf, r.x + 4, r.y + PROGRAM_HEAD / 2 - 4);
     d.setFont(&fonts::DejaVu18);
@@ -2562,6 +2637,43 @@ private:
         d.setTextDatum(middle_left);
         std::snprintf(buf, sizeof(buf), "%03d  %s", prog, mc::gm::PATCH_NAMES[prog]);
         fit(buf, c.x + 12, c.y + c.h / 2, c.w - 20, 18, 12);
+      }
+    } else if (mode == ProgramMode::Cells) {
+      const int fam = cellsFamily(s);
+      for (int f = 0; f <= cells::FAMILY_COUNT; ++f) {
+        const auto c = cellsFamilyCell(r, f);
+        const bool on = f == fam;
+        d.fillRoundRect(c.x, c.y, c.w, c.h, 6, on ? acc : key);
+        d.setTextColor(on ? bg : ink, on ? acc : key);
+        fit(f < cells::FAMILY_COUNT ? cells::FAMILIES[f].name : "Card", c.x + c.w / 2, c.y + c.h / 2, c.w - 10, 18, 12);
+      }
+      int shown[8];
+      bool more = false;
+      const int count = cellsShown(s, fam, cardPage, shown, &more);
+      d.setTextDatum(middle_left);
+      for (int p = 0; p < count + more; ++p) {
+        const auto c = patchCell(r, p);
+        const bool next = p == count, on = !next && shown[p] == t.program;
+        d.fillRoundRect(c.x, c.y, c.w, c.h, 6, on ? acc : key);
+        d.setTextColor(on ? bg : ink, on ? acc : key);
+        char name[24];
+        if (next) std::snprintf(buf, sizeof(buf), "More ..");
+        else spoken(cellsName(s, shown[p]), name, sizeof(name)), std::snprintf(buf, sizeof(buf), "%03d  %s", shown[p], name);
+        fit(buf, c.x + 12, c.y + c.h / 2, c.w - 20, 18, 12);
+      }
+      if (!count) {
+        d.setTextColor(col(tones::QUIET), bg);
+        const auto c = patchCell(r, 0);
+        fit("No instruments on the card: cell-universe sends them", c.x + 4, c.y + c.h / 2, r.x + r.w - c.x - 8, 18, 12);
+      }
+    } else if (mode == ProgramMode::Chip || mode == ProgramMode::ChipKits) {
+      const bool kits = mode == ProgramMode::ChipKits;
+      for (int k = 0; k < chipCount(kits); ++k) {
+        const auto c = chipCell(r, k, kits);
+        const bool on = k == t.program;
+        d.fillRoundRect(c.x, c.y, c.w, c.h, 6, on ? acc : key);
+        d.setTextColor(on ? bg : ink, on ? acc : key);
+        fit(chipName(kits, k), c.x + c.w / 2, c.y + c.h / 2, c.w - 10, 18, 12);
       }
     } else if (mode == ProgramMode::Kits) {
       for (int k = 0; k < static_cast<int>(mc::gm::DRUM_KIT_COUNT); ++k) {
@@ -4077,6 +4189,23 @@ private:
         // a family's first, as the Family encoder; or one of the family's eight
         return setTo(prog, cell < 16 ? cell * 8 : (t.program & 127) / 8 * 8 + cell - 16);
       case ProgramMode::Kits: return setTo(prog, mc::gm::DRUM_KITS[cell]);
+      case ProgramMode::Chip:
+      case ProgramMode::ChipKits: return setTo(prog, cell);
+      case ProgramMode::Cells: {
+        int shown[8];
+        bool more = false;
+        if (cell <= cells::FAMILY_COUNT) {
+          // a family shown; its first played, as a GM family's (the card's first slot, where it has one)
+          cellsBrowse = cell, cellsBrowseTrack = s.track, cardPage = 0;
+          if (cellsShown(s, cell, 0, shown, &more) > 0) setTo(prog, shown[0]);
+          return;
+        }
+        const int fam = cellsFamily(s), k = cell - cells::FAMILY_COUNT - 1;
+        const int count = cellsShown(s, fam, cardPage, shown, &more);
+        if (k == count && more) return void(++cardPage);
+        if (k < count) setTo(prog, shown[k]);
+        return;
+      }
       case ProgramMode::Numbers: {
         const bool bank = cell >= 4;
         const int index = bank ? indexBeside(*n.node, s, 1) : prog;  // the bank is beside the program

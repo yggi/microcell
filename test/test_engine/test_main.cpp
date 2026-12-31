@@ -113,6 +113,26 @@ void test_stage_applies_a_message_at_its_frame_inside_the_block() {
   TEST_ASSERT_EQUAL_UINT32(256, s.clock().rendered.load());
 }
 
+// Soft: a quiet mix as it is, a loud one bent below full scale rather than cut at it
+void test_a_soft_stage_bends_a_loud_mix_below_full_scale() {
+  Stage<1, 256> s;
+  Constant c;
+  s.add(0, c, 48000);
+  s.setSoft(true);
+  s.setPan(0, 0);  // (all of it left)
+  int16_t out[2 * 64];
+  c.v = 0.5f;
+  s.render(out, 64);
+  TEST_ASSERT_INT_WITHIN(1, 16384, out[0]);
+  c.v = 1.2f;
+  s.render(out, 64);
+  TEST_ASSERT_TRUE(out[0] > 30000 && out[0] < 32767);
+  TEST_ASSERT_TRUE(s.stats().clipped > 0);
+  c.v = -1.2f;
+  s.render(out, 64);
+  TEST_ASSERT_TRUE(out[0] < -30000 && out[0] > -32767);
+}
+
 void test_stage_counts_a_message_due_before_its_block_late() {
   Stage<1, 256> s;
   Ramp r;
@@ -354,6 +374,7 @@ int main() {
   RUN_TEST(test_port_skips_sysex_and_realtime_and_reads_two_byte_messages);
   RUN_TEST(test_port_counts_what_a_full_queue_drops);
   RUN_TEST(test_stage_applies_a_message_at_its_frame_inside_the_block);
+  RUN_TEST(test_a_soft_stage_bends_a_loud_mix_below_full_scale);
   RUN_TEST(test_stage_counts_a_message_due_before_its_block_late);
   RUN_TEST(test_stage_keeps_frames_across_the_wrap);
   RUN_TEST(test_stage_pans_with_equal_power_and_sums_slots);

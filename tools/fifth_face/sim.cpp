@@ -9,6 +9,7 @@
 #include "songs_view.h"
 #include "settings_view.h"
 #include "controls.h"
+#include "cells/instruments.h"
 int main(int argc, char** argv) {
   std::ifstream in(argv[1]); std::stringstream ss; ss << in.rdbuf();
   mc::ui::Face f; std::string err;
@@ -111,6 +112,15 @@ int main(int argc, char** argv) {
   snprintf(s.transpose, sizeof(s.transpose), "+3"); snprintf(s.lastLabel, sizeof(s.lastLabel), "Cutoff");
   snprintf(s.lastValue, sizeof(s.lastValue), "72"); s.controller = true;
   if (argc > 3) s.track = atoi(argv[3]);
+  // the Sound page's picker: the built-in cells instruments, a few on the card; track 7 a chip's (a 4th argument of 6)
+  s.cellsNames = fifth::cells::instruments::NAMES, s.cellsCount = fifth::cells::instruments::COUNT;
+  snprintf(s.cardNames[0], sizeof(s.cardNames[0]), "sympathy"), snprintf(s.cardNames[1], sizeof(s.cardNames[1]), "night_drive");
+  snprintf(s.cardNames[5], sizeof(s.cardNames[5]), "glass_harp");
+  if (argc > 4 && atoi(argv[4]) == 6) {
+    auto& v = s.tracks[6];
+    v.route = 6, v.program = 5, snprintf(v.label, sizeof(v.label), "CHIP"), snprintf(v.patch, sizeof(v.patch), "SID Sync Lead");
+    s.values[table.indexOfNrpn(0x100 + 0x20 * 6)] = 6, s.values[table.indexOfNrpn(0x100 + 0x20 * 6 + 2)] = 5;
+  }
   if (s.tracks[s.track].route == 5) {  // a cells instrument's knobs, by its names, some turned
     const char* knobs[8] = {"brightness", "bark", "tine", "release", "tremolo", "rate", "drive", "room"};
     for (int k = 0; k < 8; ++k) snprintf(s.knobNames[k], sizeof(s.knobNames[k]), "%s", knobs[k]);
