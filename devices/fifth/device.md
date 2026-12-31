@@ -31,7 +31,7 @@ facts:
   - label: Ports
     value: four MIDI buses, USB-A host for the Launchkey, USB-C to cell-universe
   - label: Storage
-    value: songs, patterns and patches as JSON on the SD card
+    value: songs, scenes, patterns and patches as JSON on the SD card
 links:
   - label: README
     href: README.md
@@ -61,9 +61,9 @@ screenshots:
   - src: screenshots/cells.png
     caption: Cells. The loop's bars, the one playing lit.
   - src: screenshots/songs.png
-    caption: Songs. A folder each on the card, the sets from before after them.
+    caption: Library. Songs, scenes, patterns, instruments and touch presets, each loaded and saved the same way.
   - src: screenshots/patches.png
-    caption: Patches. A track's sound saved and loaded, each instrument's default first.
+    caption: Library, instruments. A track's sound saved and loaded, each instrument's default first.
 ---
 
 fifth grows out of companion: the Launchkey stays the hands, the Tab5 adds a screen, a USB host with room for a hub, a USB MIDI port to cell-universe, a stereo codec and a 6 to 24 V input. One image holds two modes: **the brain** and **the hardware test**.
@@ -84,11 +84,15 @@ Twelve presets, from notes and chords to the filter and the mixer's sends, are a
 
 A song is clips of steps or free notes, put together as scenes, the scenes in an order. A scene changes on the bar line, brings its own sounds along, and can be tapped, held or left to the song. What is edited while it plays stays in its clip.
 
-Each song is a folder of small JSON files on the card. Load, save over, save as new with an on-screen keyboard; the song playing is kept every five seconds and plays again after a restart. A set saved before there were songs opens as a song of one scene.
+Each song is a folder of small JSON files on the card. The song playing is kept every five seconds and plays again after a restart. A set saved before there were songs opens as a song of one scene.
+
+## The Library
+
+One key in the header opens everything fifth keeps: songs, scenes, patterns, instruments and touch presets, a tab each. Load, put back, save over, save as new and start anew work the same on all of them, while the music plays.
 
 ## Patches
 
-A patch is one track's sound, as one JSON file on the card. Every instrument of the SAM2695 has a default it starts from when it is chosen; load, put back and save as sit beside the list.
+A patch is one track's sound, as one JSON file on the card. Every instrument of the SAM2695 has a default it starts from when it is chosen.
 
 ## The hardware test
 

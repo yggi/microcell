@@ -116,7 +116,7 @@ A whole conversation, byte for byte, is `test/test_cells_library/transcript.txt`
 
 The files a device keeps on its card, reached by path (`files/files.h`; fifth answers it, `devices/fifth/src/card_files.h`). On the configuration port alone; packed bytes and u32 are as in updates.
 So a host can keep a copy of a card and put it back, or bring a file made elsewhere, without a command for each kind of file.
-The manifest's `files` names the folders (`"files":{"folders":["/songs","/sets",…],"largest":262144}`), and nothing outside them is reached.
+The manifest's `files` names the folders (`"files":{"folders":["/songs","/scenes",…],"largest":262144}`), and nothing outside them is reached.
 A path is printable ASCII, up to 96 characters, with none of `\ : * ? " < > |`; no name on it begins with a dot, which is what the device keeps for itself (`/songs/.playing/`).
 The slots of cells pieces are not among them: they have commands of their own (above).
 

@@ -36,7 +36,7 @@ inline uint32_t port(uint8_t p) { return th::category(th::PORT_ANGLES[p < 5 ? p 
 inline uint32_t effect(int i) { return th::category(mc::color::angleOf(static_cast<float>(i), 8) + 270); }
 }  // namespace tones
 
-// fifth's own screens (Sets, Patterns, Settings, the header), as the screen's colours
+// fifth's own screens (the Library, Settings, the header), as the screen's colours
 namespace pal {
 namespace th = mc::ui::theme;
 inline const uint16_t BG = col(th::ground()), SURFACE = col(th::well()), BORDER = col(mc::color::grey(0.18f)), TEXT = col(th::ink()),

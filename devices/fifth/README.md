@@ -57,33 +57,56 @@ A clip is what one track plays: steps with their length, rate and Euclid lanes (
 A scene says which clip each track plays and for how many bars, and may set controls of its own; a track it gives no clip is silent.
 A scene starts on a bar line alone, its controls set before its first notes. A clip starts again with its scene, goes on from where it was (`resume`), or runs on all the time (`free`).
 
-**The *Song* page** has the order along the top (a tap goes to an entry, at the next bar line while it plays, at once while it stands), the scenes under it (a tap goes to where the order plays it next; the next one is outlined), and what each track plays with how far it is (a tap chooses the track).
-*After this scene* keeps the scene going round until it is let go on; *From the top* goes to the first.
-The screen above says the scene, its bar and what comes next. A song without `laps` goes round and round; one with them ends, and Play starts it again.
+**The *Song* page** has the order along the top, the scenes under it, what each track plays with how far it is, and six keys.
+A tap on an entry or a scene goes there: once the scene playing has had its bars, or at the next bar line where *A scene starts at* says so; at once while the song stands. The next one is outlined.
+A scene the order doesn't have plays by itself and comes round until another is chosen.
+The screen above says the scene, its bar and what comes next. *The song* keeps the scene going round (*stays here*) or goes on with the order (*plays on*). A song without `laps` goes round and round; one with them ends, and Play starts it again.
 
-**What is edited while a song plays stays in it.** Steps and lanes belong to the clip that plays, so a clip two scenes play changes in both. A control a scene sets itself changes in that scene, any other in the whole song. Something put on a silent track becomes a clip of the scene playing.
+**Making scenes**, while the song plays or stands:
+
+- *New scene* makes one of what plays now, the muted tracks off in it, and the song is in it from then on, nothing starting again. It comes round until it is put in the order.
+- A track's clip has two halves: its name chooses the track, its notes put the next of the clips it plays anywhere in the song there, then off. It is heard from the next bar line.
+- *Bars* is the scene's length. *Cut in two* makes a scene of its own of the rest from the bar playing on; the song sounds as before, the order has both.
+- A scene held is renamed or removed; one that plays is played to its end first.
+
+**The order**: the plus puts the scene playing at its end, *Repeat* is how often the entry playing is played, an entry slides along the strip to another place, and held it is taken out.
+With Record on, the order is written as scenes are played, each to its end; once Record or the song stops, and a scene was chosen by hand meanwhile, fifth asks whether what was played is the order now.
+
+**What is edited while a song plays stays in it.** Steps and lanes belong to the clip that plays. While *Vary* is on, a clip other scenes play too is left as it is there and the scene playing gets a copy of its own; off, it changes in all of them (*Vary* says how many scenes play the active track's). A control a scene sets itself changes in that scene, any other in the whole song. Something put on a silent track becomes a clip of the scene playing.
 A track that plays a clip of notes plays steps put on it beside them, but they are gone with the scene and not saved.
 
 **Songs on the card** are folders, `/songs/<name>/`: `song.json`, `clips/<id>.json`, and `instruments/<name>.celb` for the cells instruments in slots that its tracks play. A song that brings one no program here plays has it put in a free slot as it is loaded, also where a program has its name and sounds otherwise.
-*Songs* in the header lists them, with the details of the one chosen; *Load* asks first where the song playing has changes not saved, *Save over it* asks before it overwrites, *Save as new* asks for a name on an on-screen keyboard (the clock's offered).
 The song playing is kept in `/songs/.playing/`, the files that changed every 5 s, and plays again after a restart.
 
-**Sets** saved before there were songs (`/sets/<name>.json`, `brain/set.h`) are listed after the songs and open as a song of one scene whose clips run on, so they sound as they did. They are never written or erased; saving one keeps it as a song.
+**Sets** saved before there were songs (`/sets/<name>.json`, `brain/set.h`) are listed after the songs in the Library and open as a song of one scene whose clips run on, so they sound as they did. They are never written or erased; saving one keeps it as a song.
 
-New scenes, their bars and the order are made in the files or by a host for now; making them on fifth comes next.
-The library's `brain/conductor.h` says what plays at each bar line, `song_player.h` plays it on the tracks, `song_shelf.h` keeps it on a card; `tools/brain_song/run.sh` plays the contract's songs on the brain and hears each note. Not yet run on a Tab5.
+The library's `brain/conductor.h` says what plays at each bar line, `song_player.h` plays it on the tracks and changes it while it plays (`song_edit.h`), `song_shelf.h` keeps it on a card; `tools/brain_song/run.sh` plays the contract's songs on the brain and hears each note. Not yet run on a Tab5.
 
-The card must be FAT32 (Arduino 4.0 reads no exFAT); the Songs screen says so when none mounts. A face in `/layouts/face.json` on the card replaces the built-in one at boot, if it reads and stands (the manifest keeps the built-in one).
+The card must be FAT32 (Arduino 4.0 reads no exFAT); the Library says so when none mounts. A face in `/layouts/face.json` on the card replaces the built-in one at boot, if it reads and stands (the manifest keeps the built-in one).
 
-A host reaches the same files by path over SysEx 52 to 5F on the Config port ([protocol](../../docs/control-protocol.md#files), `src/card_files.h`): songs, sets, patterns, patches, the touch presets and the layout, listed, read, written and erased. A file is taken only where fifth's own reader takes it; touch presets that arrive play at once, a layout at the next start, the rest when it is loaded. cell-universe's Card page backs the card up and puts it back. The card's work, a host's files and the cells slots' writes, is done by a task of its own (`card`, core 1), so the brain's task answers the controller and the screen meanwhile.
+A host reaches the same files by path over SysEx 52 to 5F on the Config port ([protocol](../../docs/control-protocol.md#files), `src/card_files.h`): songs, scenes, sets, patterns, patches, the touch presets and the layout, listed, read, written and erased. A file is taken only where fifth's own reader takes it; touch presets that arrive play at once, a layout at the next start, the rest when it is loaded. cell-universe's Card page backs the card up and puts it back. The card's work, a host's files and the cells slots' writes, is done by a task of its own (`card`, core 1), so the brain's task answers the controller and the screen meanwhile.
 
-### Patterns
+### The Library
 
-*Patterns* on the Steps page opens the pattern library: five presets (Four on the floor, for a drum track; Bassline, Chord pad, Arpeggio, Melody) and the patterns saved, `/patterns/<name>.json` (`"format":"microcell-pattern"`, version 1, the library's `brain/pattern.h`: a track's steps, length and rate). A pattern chosen is shown; *Load into* gives it to the active track, *Save as new* keeps the active track's steps under a name typed on the keyboard.
+*Library* in the header is where everything fifth keeps is loaded, saved and started anew: a tab each for songs, scenes, patterns, instruments and the Touch page's presets, and on each the same list, the details of the one chosen and the same keys. *Patterns* on the Steps page and *Patches* on the Sound page open it at their tab.
 
-### Patches
+| | Load | New | Put back | Kept as |
+| --- | --- | --- | --- | --- |
+| Songs | all that plays | an empty song | | `/songs/<name>/` |
+| Scenes | a scene beside the song's own, gone to like any other | an empty scene | takes it out again | `/scenes/<name>/` |
+| Patterns | the active track's steps, length and rate | no steps | the steps before | `/patterns/<name>.json` |
+| Instruments | the active track's sound | the instrument's default | the sound before | `/patches/<what plays it>/<name>.json` |
+| Touch | the pad's settings | the built-in one in its place | the settings before | `/touch/presets.json` |
 
-*Patches* on the Sound page opens the active track's sounds. A patch is one track's sound: its program and bank, reverb and chorus sends, filter, envelope, glide and vibrato, and external gear's two macros. Its level, pan and expression stay the mix's, its route and channel the rig's, its steps the pattern's. The list starts with the default of the SAM2695's instrument the track plays, then the patches saved for what plays it: `/patches/sam2695/`, `/patches/sam2695-drums/` and `/patches/external/`, a file each. *Load* gives the chosen one to the track and stays on the screen, so the next can be tried from the keys; *Put back* gives the sound the track had when the screen was opened; *Save as* keeps the track's sound under a name typed on the keyboard, asking before it saves over one.
+The line over the list says what plays now, which is what *Save as new* and *Save over it* keep. *Save as new* asks for a name on an on-screen keyboard, *Save over it* asks before it overwrites. A load leaves the Library open, so the next can be tried while the music plays.
+
+- **A song** replaces the one playing, so where that has changes not saved, fifth asks to save it first. *New song* then asks whether the instruments stay, or all sounds and settings are as new; a track's route and channel, how it takes the keys, and the L6max stay either way. It has one scene of four bars, and what is put on a track is in it.
+- **A scene** by itself is a song of one, in the same files (`songedit::alone`). Loaded, its clips go on the tracks they were on and get names of their own; the tracks keep the sounds of the song they come into.
+- **A pattern** is a track's steps without its sound (`"format":"microcell-pattern"`, version 1, the library's `brain/pattern.h`); a track's Euclidean lanes stay as they are. Five come with fifth: Four on the floor, for a drum track, Bassline, Chord pad, Arpeggio and Melody.
+- **An instrument** is one track's sound, a patch: its program and bank, reverb and chorus sends, filter, envelope, glide and vibrato, and external gear's two macros. Its level, pan and expression stay the mix's, its route and channel the rig's. The list starts with the default of the SAM2695's instrument the track plays, then those saved for what plays the track: `sam2695`, `sam2695-drums`, `external`, `cells` or `chip`.
+- **A touch preset** has one of twelve places. A preset held on the Touch page is saved over or put back as built in, too.
+
+A kind is a row of `KINDS` in `src/brain_mode.h`: what it lists, says, loads, saves and starts anew; `src/library_view.h` draws them all alike.
 
 ```json
 {"format":"microcell-patch","version":1,"name":"Dub bass","for":"sam2695",
@@ -263,12 +286,12 @@ src/common.h            what both modes share: palette, prefs, USB-C device, UAR
 src/brain_mode.h        the brain on the Tab5's ports, its task, the snapshot, the header
 src/face_view.h         the face on the screen: drawn from the snapshot, played by touch
 src/songs.h             songs on the card, and the sets from before (list, load, new names)
-src/songs_view.h        the Songs screen: what is on the card, the chosen one's details
+src/library_view.h      the Library: tabs, a list, details, keys
+src/library_details.h   what it says of a song, a scene, a pattern, a patch
+src/header_view.h       the line over every screen: ports, the song playing, Library, Settings
 src/sets.h              the card's smaller files: patterns, patches, touch presets, the layout
-src/patterns_view.h     the pattern library screen
-src/patches_view.h      the patches screen: the instrument's default, the patches saved
 src/settings_view.h     the Settings screen: follow the controller, hardware test, about
-src/screens.h           what the screens share: a list of names, a dialog asking before a step, an on-screen keyboard
+src/screens.h           what the screens share: keys, a dialog asking before a step, an on-screen keyboard
 src/card.h              the microSD card, mounted the one way the Tab5 takes it
 src/rtc_clock.h         the RX8130: a believable date, else the build time
 src/screen.h            the screen's size and palette

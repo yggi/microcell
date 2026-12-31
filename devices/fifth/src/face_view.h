@@ -150,12 +150,17 @@ struct FaceAction {
   // never sent to the brain. TouchPreset: a preset held, to be written over (its index), the screen's own too.
   // Touch: a finger on the touch surface (index = across << 7 | up, 0 to 127 each, value the finger, 0 to 5),
   // TouchEnd: it lifted (index the finger). SongGo: the song to an entry of its order (index). SongHold: its scene comes
-  // round until it is let go on (value 1), or not (0).
+  // round until it is let go on (value 1), or not (0). SongEdit: the song made (index a SongOp, value what of it).
+  // SongMenu: a scene held (index 0) or an entry of the order (1), by its number: the screen's own, what to do with it.
   static constexpr uint16_t KEY_DRUM = 0x100;
+  // New: a scene of what plays. Add: the scene playing at the order's end. Bars, Times: so many more. Soon: a scene asked
+  // for starts at the next bar line (1) or the end of the one playing (0). Vary: 1 or 0. Cut: the scene, here. Clip: a
+  // track on its next one. Move: an entry (from * 256 + to). Out: an entry. Remove: a scene. Keep: the order as played, or not.
+  enum SongOp : uint8_t { SONG_NEW, SONG_ADD, SONG_BARS, SONG_TIMES, SONG_SOON, SONG_VARY, SONG_CUT, SONG_CLIP, SONG_MOVE, SONG_OUT, SONG_REMOVE, SONG_KEEP };
   enum : uint8_t { STEP_HOLD = 1, STEP_LET_GO = 2, STEP_STAY = 3, STEP_OPEN = 4 };
   enum class Kind : uint8_t {
     None, Set, ToggleStep, SelectTrack, Pad, Key, Turn, SelectStep, ClearStep, DrumLane, Tool, EuclidLane, EuclidFlip, EuclidMute, CellsBar,
-    StepLock, StepNote, StepOn, Open, TouchPreset, Touch, TouchEnd, SongGo, SongHold
+    StepLock, StepNote, StepOn, Open, TouchPreset, Touch, TouchEnd, SongGo, SongHold, SongEdit, SongMenu
   } kind = Kind::None;
   uint16_t index = 0;
   float value = 0;
@@ -460,7 +465,7 @@ public:
 
   const std::string& page() const { return chosen; }
 
-  // The back buffer for another screen drawn in the face's place (the Sets screen), and the way to
+  // The back buffer for another screen drawn in the face's place (the Library), and the way to
   // show a rectangle of it.
   lgfx::LovyanGFX& surface() { return gfx(); }
   void show(mc::ui::Rect r) {
@@ -1025,7 +1030,7 @@ private:
     h = mix(mix(mix(mix(h, s.playing | s.recording << 1 | s.beat << 2), s.bpm), s.ports), s.track);
     h = mix(mix(h, s.cellsLoaded | s.cellsMuted << 1 | s.transposeArmed << 2 | s.controller << 3), s.tracks[s.track].route);
     h = mixText(mixText(mixText(mixText(mixText(h, s.tracks[s.track].label), s.tracks[s.track].patch), s.transpose), s.lastLabel), s.lastValue);
-    if (chosen == SONG_PAGE && s.song.on) h = mix(mix(mix(mix(mix(h, s.song.entry), s.song.time), s.song.bar), s.song.next), s.song.held | s.song.ended << 1);
+    if (chosen == SONG_PAGE && s.song.on) h = mix(mix(mix(mix(mix(h, s.song.entry), s.song.time), s.song.bar), s.song.next), s.song.held | s.song.ended << 1 | s.song.writing << 2);
     return mixText(h, s.cellsName);
   }
 
@@ -2249,14 +2254,16 @@ private:
     }
   }
 
-  // ---- the song playing: its order, its scenes, what each track plays, and two keys. A tap on an entry or a scene goes
-  // there, at the next bar line while it plays. A page of entries and one of scenes show, those where the song is, until
-  // the key at the end turns to the next.
+  // ---- the song playing: its order, its scenes, what each track plays, and its keys. A tap on an entry or a scene goes
+  // there, an entry slid along the strip moves, either held asks what to do with it (brain_mode.h's question). A track's
+  // clip is two halves: its name chooses the track, its notes put the next of its clips there. A page of entries and one of
+  // scenes show, those where the song is, until the key at the end turns to the next.
 
   static constexpr const char* SONG_PAGE = "song";
-  static constexpr int ORDER_PAGE = 10, SCENE_PAGE = 8, SONG_MORE = 100, SONG_MORE_W = 74;
+  static constexpr int ORDER_PAGE = 9, SCENE_PAGE = 7, SONG_MORE = 100, SONG_PLUS = 101, SONG_MORE_W = 74;
   int orderTurned = 0, scenesTurned = 0;  // pages turned on from where the song is
   uint32_t songTurnedAt = 0;              // where the song was then: they come back as it goes on
+  int songPressed = -1, songTo = -1;      // the entry or scene under the finger, and the place it is slid to
 
   static uint32_t sceneTint(int i) { return mc::ui::theme::category(mc::color::angleOf(static_cast<float>(i % 8), 8) + 210); }
   // The first of the page shown
@@ -2265,13 +2272,13 @@ private:
     return pages ? (at / page + turned) % pages * page : 0;
   }
   bool turnedStill(const FaceState& s) const { return songTurnedAt == (s.song.entry | static_cast<uint32_t>(s.song.entries) << 16); }
-  int orderFirst(const FaceState& s) const { return songPage(s.song.entry, turnedStill(s) ? orderTurned : 0, s.song.entries, ORDER_PAGE); }
-  int scenesFirst(const FaceState& s) const { return songPage(s.song.entries ? s.song.order[s.song.entry].scene : 0, turnedStill(s) ? scenesTurned : 0, s.song.scenes, SCENE_PAGE); }
+  int orderFirst(const FaceState& s) const { return songPage(s.song.aside() ? 0 : s.song.entry, turnedStill(s) ? orderTurned : 0, s.song.entries, ORDER_PAGE); }
+  int scenesFirst(const FaceState& s) const { return songPage(s.song.entries ? s.song.sceneNow() : 0, turnedStill(s) ? scenesTurned : 0, s.song.scenes, SCENE_PAGE); }
 
   // An entry's place on the strip, `i` of the page: as wide as its bars, a finger at least
   static mc::ui::Rect orderCell(const mc::ui::Rect& r, const FaceState& s, int first, int i) {
     const int n = std::min<int>(ORDER_PAGE, s.song.entries - first), gap = 6, least = 84;
-    const int room = r.w - (s.song.entries > ORDER_PAGE ? SONG_MORE_W + gap : 0) - (n - 1) * gap - n * least;
+    const int room = r.w - (SONG_MORE_W + gap) * (s.song.entries > ORDER_PAGE ? 2 : 1) - (n - 1) * gap - n * least;
     long bars = 0, before = 0, own = 0;
     for (int k = 0; k < n; ++k) {
       const long b = static_cast<long>(s.song.order[first + k].times) * s.song.sceneOf(static_cast<uint16_t>(first + k)).bars;
@@ -2286,42 +2293,83 @@ private:
   }
   static mc::ui::Rect sceneCell(const mc::ui::Rect& r, const FaceState& s, int i) {
     const int w = r.w - (s.song.scenes > SCENE_PAGE ? SONG_MORE_W + 6 : 0);
-    const int each = (w - (SCENE_PAGE - 1) * 6) / SCENE_PAGE;
+    const int each = (w - SCENE_PAGE * 6) / (SCENE_PAGE + 1);
     return {r.x + i * (each + 6), r.y, each, r.h};
   }
   static mc::ui::Rect songMore(const mc::ui::Rect& r) { return {r.x + r.w - SONG_MORE_W, r.y, SONG_MORE_W, r.h}; }
+  // After the last shown: the order's plus, the scenes' New
+  static mc::ui::Rect songPlus(const mc::ui::Rect& r, const FaceState& s, bool order, int first) {
+    if (!order) return sceneCell(r, s, std::min<int>(SCENE_PAGE, s.song.scenes - first));
+    const auto last = orderCell(r, s, first, std::min<int>(ORDER_PAGE, s.song.entries - first) - 1);
+    return {last.x + last.w + 6, r.y, SONG_MORE_W, r.h};
+  }
+  // What to touch of the order or the scenes: those shown, the plus, More
+  template <typename Each>
+  int songCells(const mc::ui::Rect& r, const FaceState& s, bool order, Each each) const {
+    const int count = order ? s.song.entries : s.song.scenes, page = order ? ORDER_PAGE : SCENE_PAGE, first = order ? orderFirst(s) : scenesFirst(s);
+    const int shown = std::min(page, count - first), cells = shown + 1 + (count > page);
+    for (int i = 0; i < cells; ++i)
+      each(i, i < shown ? i : i == shown ? SONG_PLUS : SONG_MORE, i < shown ? (order ? orderCell(r, s, first, i) : sceneCell(r, s, i)) : i == shown ? songPlus(r, s, order, first) : songMore(r));
+    return cells;
+  }
 
   int songCellAt(const PlacedNode& n, int x, int y, const FaceState& s) const {
     const auto& v = s.song;
     const std::string& what = n.node->view;
-    if (what == "clips") return trackAt(n.r, x);
+    if (what == "clips") {
+      const int t = trackAt(n.r, x);
+      return t < 0 ? t : v.on && y >= n.r.y + n.r.h / 2 ? t + 8 : t;
+    }
     if (!v.on) return -1;
+    if (what == "bars" || what == "times") return x >= n.r.x + n.r.w / 2;
     const bool order = what == "order";
     if (!order && what != "scenes") return 0;
-    const int count = order ? v.entries : v.scenes, page = order ? ORDER_PAGE : SCENE_PAGE, first = order ? orderFirst(s) : scenesFirst(s);
-    const int shown = std::min(page, count - first), cells = shown + (count > page);
-    const int k = cellOf(cells, [&](int i) { return i == shown ? songMore(n.r) : order ? orderCell(n.r, s, first, i) : sceneCell(n.r, s, i); }, x, y);
-    return k < 0 ? -1 : k == shown && count > page ? SONG_MORE : k;
+    mc::ui::Rect at[16];
+    int code[16];
+    const int cells = songCells(n.r, s, order, [&](int i, int c, const mc::ui::Rect& r) { at[i] = r, code[i] = c; });
+    const int k = cellOf(cells, [&](int i) { return at[i]; }, x, y);
+    return k < 0 ? -1 : code[k];
   }
 
+  // The keys at once; the rest as the finger lifts (tapSong), for it may slide or be held
   void pressSong(PlacedNode& n, int cell, const FaceState& s) {
     const auto& v = s.song;
     const std::string& what = n.node->view;
-    if (cell < 0) return;
-    if (what == "clips") return emit({FaceAction::Kind::SelectTrack, static_cast<uint16_t>(cell), 0});
-    if (!v.on) return;
+    songPressed = songTo = -1;
+    if (cell < 0 || !v.on) return;
+    if (what == "order" || what == "scenes") {
+      if (cell < SONG_MORE) songPressed = (what == "order" ? orderFirst(s) : scenesFirst(s)) + cell;
+      return;
+    }
     if (what == "onward") return emit({FaceAction::Kind::SongHold, 0, v.held ? 0.0f : 1.0f});
-    if (what == "top") return emit({FaceAction::Kind::SongGo, 0, 0});
+    auto edit = [&](FaceAction::SongOp op, float value) { emit({FaceAction::Kind::SongEdit, op, value}); };
+    if (what == "bars") return edit(FaceAction::SONG_BARS, cell ? 1 : -1);
+    if (what == "times" && !v.aside()) return edit(FaceAction::SONG_TIMES, cell ? 1 : -1);
+    if (what == "soon") return edit(FaceAction::SONG_SOON, !v.soon);
+    if (what == "vary") return edit(FaceAction::SONG_VARY, !v.vary);
+    if (what == "cut" && v.canCut) return edit(FaceAction::SONG_CUT, 0);
+  }
+  void tapSong(PlacedNode& n, const FaceState& s) {
+    const auto& v = s.song;
+    const std::string& what = n.node->view;
+    if (pressCell < 0) return;
+    if (what == "clips") {
+      if (pressCell < 8) return emit({FaceAction::Kind::SelectTrack, static_cast<uint16_t>(pressCell), 0});
+      return emit({FaceAction::Kind::SongEdit, FaceAction::SONG_CLIP, static_cast<float>(pressCell - 8)});
+    }
     const bool order = what == "order";
-    if (cell == SONG_MORE) {
+    if (!v.on || (!order && what != "scenes")) return;
+    if (pressCell == SONG_PLUS) return emit({FaceAction::Kind::SongEdit, order ? FaceAction::SONG_ADD : FaceAction::SONG_NEW, 0});
+    if (pressCell == SONG_MORE) {
       if (!turnedStill(s)) orderTurned = scenesTurned = 0;
       songTurnedAt = v.entry | static_cast<uint32_t>(v.entries) << 16;
       ++(order ? orderTurned : scenesTurned);
       return;
     }
-    if (order) return emit({FaceAction::Kind::SongGo, static_cast<uint16_t>(orderFirst(s) + cell), 0});
-    const uint16_t entry = v.scene[scenesFirst(s) + cell].entry;
-    if (entry != mc::brain::SongView::NONE) emit({FaceAction::Kind::SongGo, entry, 0});
+    if (songPressed < 0 || songPressed >= (order ? v.entries : v.scenes)) return;
+    // (a scene the order doesn't have is played by itself)
+    const uint16_t entry = order ? static_cast<uint16_t>(songPressed) : v.scene[songPressed].entry;
+    emit({FaceAction::Kind::SongGo, entry == mc::brain::SongView::NONE ? static_cast<uint16_t>(mc::brain::SongView::ASIDE | songPressed) : entry, 0});
   }
 
   uint32_t songKey(const PlacedNode& n, const FaceState& s, uint32_t h) const {
@@ -2333,12 +2381,19 @@ private:
       for (int t = 0; t < 8; ++t) {
         h = mixText(mixText(mix(mix(h, s.tracks[t].muted), s.tracks[t].route), s.tracks[t].label), v.clip[t].name);
         h = mix(h, s.playing ? v.clip[t].at >> 2 : 0xFF);
+        h = mix(h, v.clip[t].which | v.clip[t].of << 8 | v.clip[t].joins << 16);
         for (const uint16_t c : v.clip[t].columns) h = mix(h, c);
       }
       return h;
     }
     h = mix(h, v.next);
-    if (what == "onward" || what == "top") return h;
+    h = mix(h, v.soon | v.vary << 1 | v.canCut << 2);
+    if (what == "bars") return v.on ? mix(h, v.sceneOf(v.entry).bars) : h;
+    if (what == "times") return v.on && !v.aside() ? mix(h, v.order[v.entry].times) : h;
+    if (what == "cut") return mix(h, v.bar);
+    if (what == "vary") return mix(mixText(mix(h, s.track), v.clip[s.track].name), v.clip[s.track].scenes);
+    if (what != "order" && what != "scenes") return h;
+    h = mix(h, songTo + 1);
     h = mix(mix(h, v.entries | v.scenes << 16), what == "order" ? orderFirst(s) : scenesFirst(s));
     if (what == "order") h = mix(h, v.time | v.bar << 8);
     for (int i = 0; i < v.scenes; ++i) h = mixText(mix(h, v.scene[i].bars | v.scene[i].tracks << 8), v.scene[i].name);
@@ -2353,21 +2408,23 @@ private:
     const uint16_t bg = col(0x000000);
     char buf[64];
     d.setTextDatum(top_left);
-    d.setTextColor(col(sceneTint(v.order[v.entry].scene)), bg);
+    d.setTextColor(col(sceneTint(v.sceneNow())), bg);
     if (v.ended) std::snprintf(buf, sizeof(buf), "The song has ended");
     else std::snprintf(buf, sizeof(buf), "%s, bar %u of %u", v.sceneOf(v.entry).name, v.bar + 1u, v.sceneOf(v.entry).bars);
     const int room = r.x + r.w - 190 - x;
     fit(buf, x, r.y + 12, room, 24, 18);
     if (v.ended) std::snprintf(buf, sizeof(buf), "Play starts it again");
+    else if (v.writing) std::snprintf(buf, sizeof(buf), v.next == v.entry ? "recorded, then again" : "recorded, then %s", v.next == mc::brain::SongView::NONE ? "the end" : v.sceneOf(v.next).name);
     else if (v.next == mc::brain::SongView::NONE) std::snprintf(buf, sizeof(buf), "then it ends");
-    else if (v.held && v.next == v.entry) std::snprintf(buf, sizeof(buf), "round and round");
+    else if ((v.held || v.aside()) && v.next == v.entry) std::snprintf(buf, sizeof(buf), "round and round");
     else std::snprintf(buf, sizeof(buf), v.next == v.entry ? "then again" : "then %s", v.sceneOf(v.next).name);
     d.setTextDatum(bottom_left);
     d.setTextColor(col(face.look.ink), bg);
     fit(buf, x, r.y + r.h - 12, room, 18, 12);
     d.setTextDatum(top_right);
     d.setTextColor(col(tones::QUIET), bg);
-    std::snprintf(buf, sizeof(buf), "bar %u of %u", static_cast<unsigned>(v.songBar + 1), static_cast<unsigned>(v.songBars));
+    if (v.aside()) std::snprintf(buf, sizeof(buf), "not in the order");
+    else std::snprintf(buf, sizeof(buf), "bar %u of %u", static_cast<unsigned>(v.songBar + 1), static_cast<unsigned>(v.songBars));
     fit(buf, r.x + r.w - 16, r.y + 14, 170, 18, 12);
   }
 
@@ -2378,17 +2435,7 @@ private:
     const std::string& what = n.node->view;
     d.fillRect(r.x, r.y, r.w, r.h, col(face.look.face));
     if (what == "clips") return drawClips(r, s);
-    if (what == "onward" || what == "top") {
-      const bool top = what == "top", lit = !top && v.on && v.held;
-      const uint32_t fill = lit ? accent() : face.look.key;
-      d.fillRoundRect(r.x, r.y, r.w, r.h, 8, col(fill));
-      d.setTextDatum(middle_center);
-      d.setTextColor(lit ? col(face.look.face) : col(tones::SOFT), col(fill));
-      fit(n.node->label.c_str(), r.x + r.w / 2, r.y + r.h / 2 - 16, r.w - 16, 18, 12);
-      d.setTextColor(lit ? col(face.look.face) : col(face.look.ink), col(fill));
-      fit(top ? "From the top" : lit ? "this scene again, until let go" : "the song goes on", r.x + r.w / 2, r.y + r.h / 2 + 12, r.w - 16, 24, 18);
-      return;
-    }
+    if (what != "order" && what != "scenes") return drawSongButton(n, s);
     const bool order = what == "order";
     if (!v.on) {
       if (!order) return;
@@ -2397,17 +2444,76 @@ private:
       return fit("No song yet: Songs, above, has those on the card", r.x + 8, r.y + r.h / 2, r.w - 16, 24, 18);
     }
     const int first = order ? orderFirst(s) : scenesFirst(s), count = order ? v.entries : v.scenes, page = order ? ORDER_PAGE : SCENE_PAGE;
-    for (int i = 0; i < page && first + i < count; ++i) order ? drawEntry(orderCell(r, s, first, i), first + i, s) : drawScene(sceneCell(r, s, i), first + i, s);
-    if (count > page) {
-      const auto m = songMore(r);
-      d.fillRoundRect(m.x, m.y, m.w, m.h, 8, col(face.look.key));
+    songCells(r, s, order, [&](int, int code, const mc::ui::Rect& c) {
+      if (code < SONG_MORE) return order ? drawEntry(c, first + code, s) : drawScene(c, first + code, s);
+      const bool plus = code == SONG_PLUS;
+      if (plus) d.drawRoundRect(c.x, c.y, c.w, c.h, 8, col(tones::DIM));
+      else d.fillRoundRect(c.x, c.y, c.w, c.h, 8, col(face.look.key));
+      const uint16_t on = col(plus ? face.look.face : face.look.key);
       d.setTextDatum(middle_center);
-      d.setTextColor(col(face.look.ink), col(face.look.key));
+      d.setTextColor(col(face.look.ink), on);
+      if (plus && order) {
+        d.fillRect(c.x + c.w / 2 - 14, c.y + c.h / 2 - 1, 29, 3, col(face.look.ink));
+        d.fillRect(c.x + c.w / 2 - 1, c.y + c.h / 2 - 14, 3, 29, col(face.look.ink));
+        return;
+      }
       char buf[16];
       std::snprintf(buf, sizeof(buf), "%d/%d", first / page + 1, (count + page - 1) / page);
-      fit("More", m.x + m.w / 2, m.y + m.h / 2 - 12, m.w - 8, 18, 12);
-      fit(buf, m.x + m.w / 2, m.y + m.h / 2 + 12, m.w - 8, 18, 12);
+      fit(plus ? "New scene" : "More", c.x + c.w / 2, c.y + c.h / 2 - 12, c.w - 8, plus ? 24 : 18, 12);
+      d.setTextColor(col(tones::SOFT), on);
+      fit(plus ? "of what plays" : buf, c.x + c.w / 2, c.y + c.h / 2 + 14, c.w - 8, 18, 12);
+    });
+    // where an entry slid along would go
+    if (order && songTo >= first && songTo < first + page && songTo < count && songTo != songPressed) {
+      const auto c = orderCell(r, s, first, songTo - first);
+      d.fillRect(songTo > songPressed ? c.x + c.w - 4 : c.x, c.y, 6, c.h, col(accent()));
     }
+  }
+
+  // A key of the song's: its name, what it is at, a minus and a plus where it counts, lit while it is on
+  void drawSongButton(const PlacedNode& n, const FaceState& s) {
+    auto& d = gfx();
+    const auto& r = n.r;
+    const auto& v = s.song;
+    const std::string& what = n.node->view;
+    const auto& clip = v.clip[s.track];
+    char buf[40] = "";
+    bool lit = false, off = !v.on, counts = false;
+    if (what == "onward") {
+      lit = v.on && v.held;
+      std::snprintf(buf, sizeof(buf), lit ? "stays here" : "plays on");
+    } else if (what == "bars") {
+      counts = true;
+      std::snprintf(buf, sizeof(buf), "%u", v.sceneOf(v.entry).bars);
+    } else if (what == "times") {
+      counts = !v.aside();
+      off = off || v.aside();
+      if (counts) std::snprintf(buf, sizeof(buf), "x %u", v.order[v.entry % mc::brain::SongView::ENTRIES].times);
+      else std::snprintf(buf, sizeof(buf), "+ puts it in");
+    } else if (what == "soon") {
+      std::snprintf(buf, sizeof(buf), v.soon ? "the next bar" : "this one's end");
+    } else if (what == "vary") {
+      lit = v.on && v.vary;
+      if (clip.scenes > 1) std::snprintf(buf, sizeof(buf), "%s is in %u", clip.name, clip.scenes);
+      else std::snprintf(buf, sizeof(buf), v.vary ? "on" : "off");
+    } else if (what == "cut") {
+      off = off || !v.canCut;
+      if (off) std::snprintf(buf, sizeof(buf), "at a later bar");
+      else std::snprintf(buf, sizeof(buf), "before bar %u", v.bar + 1u);
+    }
+    if (!v.on) buf[0] = 0, counts = false;
+    const uint32_t fill = lit ? accent() : face.look.key;
+    d.fillRoundRect(r.x, r.y, r.w, r.h, 8, col(fill));
+    d.setTextDatum(middle_center);
+    d.setTextColor(col(lit ? face.look.face : off ? tones::QUIET : tones::SOFT), col(fill));
+    fit(n.node->label.c_str(), r.x + r.w / 2, r.y + r.h / 2 - 16, r.w - 16, 18, 12);
+    const uint16_t ink = col(lit ? face.look.face : off ? tones::QUIET : face.look.ink);
+    d.setTextColor(ink, col(fill));
+    fit(buf, r.x + r.w / 2, r.y + r.h / 2 + 12, r.w - (counts ? 100 : 16), 24, 12);
+    if (!counts) return;
+    d.fillRect(r.x + 22, r.y + r.h / 2 + 10, 18, 3, ink);
+    d.fillRect(r.x + r.w - 40, r.y + r.h / 2 + 10, 18, 3, ink);
+    d.fillRect(r.x + r.w - 32, r.y + r.h / 2 + 2, 3, 18, ink);
   }
 
   void drawEntry(const mc::ui::Rect& r, int e, const FaceState& s) {
@@ -2442,7 +2548,7 @@ private:
     const auto& v = s.song;
     const auto& scene = v.scene[i];
     const uint32_t tint = sceneTint(i);
-    const bool on = i == v.order[v.entry].scene && !v.ended, next = !on && v.next != mc::brain::SongView::NONE && v.order[v.next].scene == i;
+    const bool on = i == v.sceneNow() && !v.ended, next = !on && v.next != mc::brain::SongView::NONE && v.indexOf(v.next) == i;
     const uint32_t fill = on ? tint : face.look.key;
     d.fillRoundRect(r.x, r.y, r.w, r.h, 8, col(fill));
     if (next)
@@ -2479,7 +2585,11 @@ private:
       d.setTextColor(quiet ? col(tones::QUIET) : col(face.look.ink), col(face.look.key));
       fit(tr.label, x + w / 2, r.y + 26, w - 12, 24, 18);
       d.setTextColor(col(on ? tones::SOFT : tones::DIM), col(face.look.key));
-      fit(on ? clip.name : s.song.on ? "silent" : "", x + w / 2, r.y + 50, w - 12, 18, 12);
+      char words[24];
+      if (clip.joins) std::snprintf(words, sizeof(words), clip.which ? "then %u of %u" : "then off", clip.which, clip.of);
+      else if (on && clip.of > 1) std::snprintf(words, sizeof(words), "%s, %u of %u", clip.name, clip.which, clip.of);
+      else std::snprintf(words, sizeof(words), "%s", on ? clip.name : clip.of ? "off" : s.song.on ? "empty" : "");
+      fit(words, x + w / 2, r.y + 50, w - 12, 18, 12);
       // its notes, and how far it is
       const mc::ui::Rect p{x + 8, r.y + 66, w - 16, r.h - 76};
       d.fillRoundRect(p.x, p.y, p.w, p.h, 4, col(tones::EMPTY));
@@ -3770,6 +3880,7 @@ private:
   bool waitsForHold(const PlacedNode& n) const {
     const std::string h = holdOf(*n.node);
     if (n.node->type == mc::ui::NodeType::Euclid && pressCell >= LANE_STEP) return false;  // its lanes alone
+    if (n.node->type == mc::ui::NodeType::Song) return songPressed >= 0 && (n.node->view == "order" || n.node->view == "scenes");
     return n.node->type == mc::ui::NodeType::Steps || (h != "none" && !(spins(*n.node) && spin));
   }
 
@@ -3826,6 +3937,10 @@ private:
       heldRelease = FaceAction{};
     }
     if (t && ev == mc::ui::Press::Event::Tap) tapNode(*t, s, now, side);
+    // an entry of the song's order slid to another's place
+    if (t && t->node->type == mc::ui::NodeType::Song && songTo >= 0 && songTo != songPressed && songPressed < s.song.entries && songTo < s.song.entries)
+      emit({FaceAction::Kind::SongEdit, FaceAction::SONG_MOVE, static_cast<float>(songPressed * 256 + songTo)});
+    songPressed = songTo = -1;
     // a step held let go: its details, unless the keys toggled its notes while it was held
     if (t && t->node->type == mc::ui::NodeType::Steps && stepHolding && heldStep >= 0)
       emit({FaceAction::Kind::SelectStep, static_cast<uint16_t>(heldStep), FaceAction::STEP_LET_GO});
@@ -3844,6 +3959,7 @@ private:
   // A tap (down and up, short and still).
   void tapNode(PlacedNode& n, const FaceState& s, uint32_t now, int side) {
     switch (n.node->type) {
+      case mc::ui::NodeType::Song: tapSong(n, s); break;
       case mc::ui::NodeType::Steps:
         if (heldStep < 0) break;
         if (!stepBrowsing) emit({FaceAction::Kind::ToggleStep, static_cast<uint16_t>(heldStep), 0});
@@ -3882,6 +3998,9 @@ private:
   void holdNode(PlacedNode& n, const FaceState& s) {
     const std::string h = holdOf(*n.node);
     switch (n.node->type) {
+      case mc::ui::NodeType::Song:
+        if (waitsForHold(n)) emit({FaceAction::Kind::SongMenu, static_cast<uint16_t>(n.node->view == "order"), static_cast<float>(songPressed)});
+        return;
       case mc::ui::NodeType::Steps:
         // held: the keys (the screen's, the controller's) toggle its notes until it is let go
         if (heldStep >= 0) {
@@ -4107,6 +4226,12 @@ private:
   // The finger moved: a value slides with it (a segmented knob's is the segment under it), a curve's
   // handle follows it, a step's gate or note does.
   void dragNode(PlacedNode& n, int x, int y, const FaceState& s) {
+    if (n.node->type == mc::ui::NodeType::Song) {
+      if (n.node->view != "order" || songPressed < 0 || press.held()) return;
+      const int k = songCellAt(n, x, y, s);
+      if (k >= 0 && k < SONG_MORE) songTo = orderFirst(s) + k;
+      return;
+    }
     if (!sliding) {
       sliding = true;
       dragFrom(n, x, y, s);

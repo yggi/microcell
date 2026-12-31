@@ -1,12 +1,17 @@
 // fifth's face played by a finger on the computer (tools/fifth_face/touch.sh): face_view.h as the
 // device runs it, a tap, a hold, a drag on each kind of control, and what each asks of the brain.
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "controls.h"
 #include "face_view.h"
+#include "header_view.h"
+#include "library_view.h"
 
 using fifth::FaceAction;
 using Kind = FaceAction::Kind;
@@ -643,30 +648,96 @@ int main(int argc, char** argv) {
     g.on = true, g.entries = 24, g.scenes = 12, g.entry = 11;
     for (int i = 0; i < 24; ++i) g.order[i] = {static_cast<uint8_t>(i % 12), 1};
     for (int i = 0; i < 12; ++i) g.scene[i].bars = 4, g.scene[i].entry = static_cast<uint16_t>(12 + i);
-    g.scene[11].entry = mc::brain::SongView::NONE;
+    g.scene[10].entry = mc::brain::SongView::NONE;
     v.draw(s);
-    fg.at("song_order 2"), fg.up();
-    check(fg.count(Kind::SongGo, 12) == 1, "song: an entry of the page the song is on");
+    fg.at("song_order 1");
+    check(fg.asked.empty(), "song: an entry waits for the finger to lift");
+    fg.up();
+    check(fg.count(Kind::SongGo, 10) == 1, "song: an entry of the page the song is on");
     fg.at("song_order 100"), fg.up();
     v.draw(s);
     fg.at("song_order 1"), fg.up();
-    check(fg.count(Kind::SongGo, 21) == 1, "song: More, and one of the next page");
+    check(fg.count(Kind::SongGo, 19) == 1, "song: More, and one of the next page");
     fg.at("song_scenes 0"), fg.up();
-    check(fg.count(Kind::SongGo, 20) == 1, "song: a scene is where the order plays it next");
+    check(fg.count(Kind::SongGo, 19) == 2, "song: a scene is where the order plays it next");
     fg.at("song_scenes 3"), fg.up();
-    check(fg.count(Kind::SongGo) == 3, "song: a scene the order never plays asks nothing");
+    check(fg.count(Kind::SongGo, 0x8000 | 10) == 1, "song: a scene the order never plays, by itself");
     g.entry = 12;
     v.draw(s);
     fg.at("song_order 0"), fg.up();
-    check(fg.count(Kind::SongGo, 10) == 1, "song: as it goes on, the pages are the song's again");
+    check(fg.count(Kind::SongGo, 9) == 1, "song: as it goes on, the pages are the song's again");
+    // slid along the strip, or held
+    const auto to = where(f, "song", "song_order");
+    fg.at("song_order 2"), fg.hold(200, to.x + 40, to.y + 30), fg.up();
+    check(fg.count(Kind::SongEdit, fifth::FaceAction::SONG_MOVE) == 1 && fg.asked.back().value == 11 * 256 + 9, "song: an entry slid to another's place");
+    fg.at("song_order 2"), fg.hold(700), fg.up();
+    check(fg.count(Kind::SongMenu, 1) == 1 && fg.asked.back().value == 11, "song: an entry held asks what to do with it");
+    fg.at("song_scenes 2"), fg.hold(700), fg.up();
+    check(fg.count(Kind::SongMenu, 0) == 1 && fg.asked.back().value == 2 && fg.count(Kind::SongGo) == 5, "song: a scene held too, and it isn't gone to");
+    fg.at("song_order 101"), fg.up();
+    fg.at("song_scenes 101"), fg.up();
+    check(fg.count(Kind::SongEdit, fifth::FaceAction::SONG_ADD) == 1 && fg.count(Kind::SongEdit, fifth::FaceAction::SONG_NEW) == 1, "song: the plus, and a new scene");
     fg.at("song_onward 0"), fg.up();
     g.held = true;
     fg.at("song_onward 0"), fg.up();
     check(fg.count(Kind::SongHold) == 2 && fg.asked[fg.asked.size() - 2].value == 1 && fg.asked.back().value == 0, "song: the scene held, and let go on");
-    fg.at("song_top 0"), fg.up();
-    check(fg.count(Kind::SongGo, 0) == 1, "song: from the top");
+    fg.at("song_bars 1"), fg.up();
+    check(fg.count(Kind::SongEdit, fifth::FaceAction::SONG_BARS) == 1 && fg.asked.back().value == 1, "song: a bar more");
+    fg.at("song_times 0"), fg.up();
+    check(fg.count(Kind::SongEdit, fifth::FaceAction::SONG_TIMES) == 1 && fg.asked.back().value == -1, "song: once less");
+    g.entry = 0x8000 | 3;
+    v.draw(s);
+    fg.at("song_times 0"), fg.up();
+    check(fg.count(Kind::SongEdit, fifth::FaceAction::SONG_TIMES) == 1, "song: a scene by itself has no repeats");
+    fg.at("song_cut 0"), fg.up();
+    check(fg.count(Kind::SongEdit, fifth::FaceAction::SONG_CUT) == 0, "song: not cut in its first bar");
+    g.canCut = true;
+    fg.at("song_cut 0"), fg.up();
+    check(fg.count(Kind::SongEdit, fifth::FaceAction::SONG_CUT) == 1, "song: cut");
     fg.at("song_clips 4"), fg.up();
-    check(fg.count(Kind::SelectTrack, 4) == 1, "song: a track's clip chooses the track");
+    check(fg.count(Kind::SelectTrack, 4) == 1, "song: a track's name chooses the track");
+    fg.at("song_clips 12"), fg.up();
+    check(fg.count(Kind::SongEdit, fifth::FaceAction::SONG_CLIP) == 1 && fg.asked.back().value == 4, "song: its notes, the next of its clips");
+  }
+  {  // the Library: every place found by where a finger lands, none smaller than one
+    namespace lib = fifth::library;
+    using Ask = lib::View::Ask;
+    lib::View l;
+    l.setBounds({0, 64, 1280, 656});
+    l.tabs({"Songs", "Scenes", "Patterns", "Instruments", "Touch"});
+    std::vector<lib::Item> all;
+    for (int i = 0; i < 8; ++i) all.push_back({"song " + std::to_string(i + 1), "", i != 1});
+    l.show(0, all, "Playing: song 3");
+    for (uint8_t k = 0; k < lib::KEYS; ++k) l.key(static_cast<lib::Key>(k), "Key", k != static_cast<uint8_t>(lib::Key::PutBack));
+    // what a tap does at each place, by its columns and rows of 4 pixels: how wide and high each thing is
+    std::map<std::string, std::array<int, 4>> found;
+    for (int y = 64; y < 720; y += 4)
+      for (int x = 0; x < 1280; x += 4) {
+        lib::View one = l;
+        const Ask a = one.tap(x, y);
+        std::string what;
+        if (a == Ask::Close) what = "close";
+        if (a == Ask::Tab) what = "tab " + std::to_string(one.tapped());
+        if (a == Ask::Key) what = "key " + std::to_string(static_cast<int>(one.asked()));
+        if (a == Ask::Choose) what = one.item()->name;
+        if (what.empty()) continue;
+        auto [at, fresh_] = found.try_emplace(what, std::array<int, 4>{x, y, x, y});
+        at->second = {std::min(at->second[0], x), std::min(at->second[1], y), std::max(at->second[2], x), std::max(at->second[3], y)};
+      }
+    bool wide = true;
+    for (const auto& [name, r] : found) wide = wide && r[2] - r[0] + 4 >= fifth::FINGER && r[3] - r[1] + 4 >= std::min(fifth::FINGER, 60);
+    check(found.size() == 1 + 4 + 4 + 6 && !found.count("key 2") && !found.count("tab 0"), "library: a tab, a key that does something, six of a list and Close");
+    check(wide, "library: each as large as a finger");
+    const auto more = [&] { return l.tap(300, 680); };
+    check(more() == Ask::None && l.tap(100, 180) == Ask::Choose && l.item()->name == "song 7", "library: More shows the next six");
+    l.show(0, all, "");
+    check(l.item()->name == "song 7", "library: the choice stays by its name");
+    all.erase(all.begin() + 6);
+    l.show(0, all, "");
+    check(l.item()->name == "song 1", "library: gone, the first is chosen");
+    l.choose("song 2", true);
+    check(l.item()->name == "song 1", "library: one of the card's own by a name, not a preset");
+    check(fifth::header::tapped(1000) == fifth::header::Tap::Library && fifth::header::tapped(1200) == fifth::header::Tap::Settings && fifth::header::tapped(700) == fifth::header::Tap::None, "header: its two keys");
   }
   return failures ? 1 : 0;
 }

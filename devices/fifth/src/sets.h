@@ -46,6 +46,7 @@ inline bool begin() {
   fs::FS& f = *card::fs();
   if (!f.exists(DIR)) f.mkdir(DIR);
   if (!f.exists("/songs")) f.mkdir("/songs");
+  if (!f.exists("/scenes")) f.mkdir("/scenes");
   if (!f.exists(PATTERNS)) f.mkdir(PATTERNS);
   if (!f.exists(PATCHES)) f.mkdir(PATCHES);
   if (!f.exists("/touch")) f.mkdir("/touch");

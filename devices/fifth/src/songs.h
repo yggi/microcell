@@ -24,6 +24,7 @@ using mc::brain::SongShelf;
 
 inline mc::files::FsDisk disk([] { return card::fs(); }, [] { return card::freeBytes(); });
 inline SongShelf shelf(disk);
+inline SongShelf scenes(disk, SongShelf::SCENES);  // scenes by themselves, a song of one each
 
 // The songs, newest name first (a new one's starts with its date), then the sets.
 inline std::vector<Kept> list() {
