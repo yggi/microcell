@@ -31,7 +31,7 @@ facts:
   - label: Ports
     value: four MIDI buses, USB-A host for the Launchkey, USB-C to cell-universe
   - label: Storage
-    value: sets and patterns as JSON on the SD card
+    value: sets, patterns and patches as JSON on the SD card
 links:
   - label: README
     href: README.md
@@ -56,6 +56,8 @@ screenshots:
     caption: Cells. The loop's bars, the one playing lit.
   - src: screenshots/sets.png
     caption: Sets. Everything the brain plays as one file on the card.
+  - src: screenshots/patches.png
+    caption: Patches. A track's sound saved and loaded, each instrument's default first.
 ---
 
 fifth grows out of companion: the Launchkey stays the hands, the Tab5 adds a screen, a USB host with room for a hub, a USB MIDI port to cell-universe, a stereo codec and a 6 to 24 V input. One image holds two modes: **the brain** and **the hardware test**.
@@ -69,6 +71,10 @@ Each control tells a tap from a hold and a drag. Knobs follow the finger, curves
 ## Sets
 
 A set is everything the brain plays, as one JSON file on the card. Load, save over, save as new with an on-screen keyboard; the set playing is auto-saved every five seconds and loaded at boot.
+
+## Patches
+
+A patch is one track's sound, as one JSON file on the card. Every instrument of the SAM2695 has a default it starts from when it is chosen; load, put back and save as sit beside the list.
 
 ## The hardware test
 

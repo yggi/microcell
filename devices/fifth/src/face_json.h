@@ -453,21 +453,10 @@ inline constexpr const char FACE_JSON[] = R"face({
        ]
       },
       {
-       "type": "switch",
-       "id": "scale_lock",
-       "label": "Scale lock",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 272,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1,
-         "follow": "track"
-        }
-       ]
+       "type": "action",
+       "id": "patches",
+       "label": "Patches",
+       "tint": "@30/62/56"
       },
       {
        "type": "switch",

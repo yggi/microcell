@@ -14,7 +14,8 @@
 // writes it to the card from loop(), loading reads it in loop() and gives it in the brain's task. The
 // set playing is kept on the card as it changes (/sets/.playing.json) and played again at boot, with
 // the name of the set it came from (prefs "set" when there is none). Patterns (microcell/brain/
-// pattern.h) go in and out of the active track the same way, from the Patterns screen. Settings: the
+// pattern.h) go in and out of the active track the same way, from the Patterns screen, and its sound
+// (patches, microcell/brain/patch.h) from the Patches screen. Settings: the
 // screen follows the controller's encoder bank (prefs "follow"), the way to the hardware test.
 // Only main.cpp includes it.
 #include <Arduino.h>
@@ -22,6 +23,7 @@
 #include <atomic>
 #include <cstdio>
 #include <microcell/brain/brain.h>
+#include <microcell/brain/patch_io.h>
 #include <microcell/brain/set_io.h>
 #include <microcell/log.h>
 #include <microcell/storage.h>
@@ -34,6 +36,7 @@
 #include "face_view.h"
 #include "rtc_clock.h"
 #include "sets.h"
+#include "patches_view.h"
 #include "patterns_view.h"
 #include "screens.h"
 #include "sets_view.h"
@@ -81,13 +84,16 @@ struct State {
   FaceAction actions[ACTIONS];
   std::atomic<uint8_t> aHead{0}, aTail{0};
 
-  // a set or a track's pattern taken from or given to the brain, in its task, one at a time
-  static constexpr uint8_t SET_TAKE = 1, SET_GIVE = 2, PATTERN_TAKE = 3, PATTERN_GIVE = 4;
+  // a set or a track's pattern or patch taken from or given to the brain, in its task, one at a time
+  static constexpr uint8_t SET_TAKE = 1, SET_GIVE = 2, PATTERN_TAKE = 3, PATTERN_GIVE = 4, PATCH_TAKE = 5, PATCH_GIVE = 6;
   std::atomic<uint8_t> setAsk{0};
   std::atomic<bool> setDone{false};
   mc::brain::Set set;
   mc::brain::Pattern pattern;
   uint8_t patternTrack = 0;
+  mc::brain::Patch patch;
+  uint8_t patchTrack = 0;
+  bool patchFits = false;  // the last PATCH_GIVE's: the track plays what the patch is for
 
   // the step the screen edits (0xFF none), the brain task's alone; let go when the track changes.
   // Held: a finger holds it (the keys toggle its notes); else its details show until stepUntil.
@@ -165,7 +171,7 @@ inline void apply(const FaceAction& a) {
                            (a.kind == FaceAction::Kind::Turn && (a.index >> 8) == ENC_STEP)))
     stepStays();
   switch (a.kind) {
-    case FaceAction::Kind::Set: b.host.set(a.index, a.value); break;
+    case FaceAction::Kind::Set: mc::brain::setByHand(b, a.index, a.value); break;
     case FaceAction::Kind::ToggleStep:
       b.surface.touchStep(static_cast<uint8_t>(a.index & 0x1F));
       b.surface.notifyExternalConfigChanged();
@@ -452,6 +458,8 @@ inline void brainTask(void*) {
         case State::SET_GIVE: mc::brain::giveSet(b, st->set); break;
         case State::PATTERN_TAKE: mc::brain::takePattern(b, st->patternTrack, st->pattern.name, st->pattern); break;
         case State::PATTERN_GIVE: mc::brain::givePattern(b, st->patternTrack, st->pattern); break;
+        case State::PATCH_TAKE: mc::brain::takePatch(b, st->patchTrack, st->patch.name, st->patch); break;
+        case State::PATCH_GIVE: st->patchFits = mc::brain::givePatch(b, st->patchTrack, st->patch); break;
         default: break;
       }
       st->setAsk.store(0);
@@ -476,16 +484,17 @@ inline void brainTask(void*) {
 
 // ---------------------------------------------------------------------------------------------------
 // The screen: a header (the ports, the set playing, Sets and Settings) over the face (layouts/face.json)
-// or one of fifth's own screens (Sets, Patterns, Settings), with a question or the on-screen keyboard
+// or one of fifth's own screens (Sets, Patterns, Patches, Settings), with a question or the on-screen keyboard
 // over them when one is asked.
 
 static constexpr int HEAD_H = 56, SETTINGS_W = 180, SETS_W = 120;
 static constexpr int SETS_X = W - SETTINGS_W - 8 - SETS_W - 12;
-enum class Screen : uint8_t { Face, Sets, Patterns, Settings };
+enum class Screen : uint8_t { Face, Sets, Patterns, Patches, Settings };
 static Screen screen = Screen::Face;
 static FaceView* view = nullptr;
 static SetsView* setsView = nullptr;
 static PatternsView* patternsView = nullptr;
+static PatchesView* patchesView = nullptr;
 static SettingsView* settingsView = nullptr;
 static ui::Dialog dialog;
 static ui::TextEntry entry;
@@ -500,12 +509,12 @@ inline mc::ui::Rect below() { return {0, HEAD_H + 8, W, H - HEAD_H - 8}; }
 // What a question or the keyboard is asked for, and the name it is about.
 enum class Pending : uint8_t {
   None, LoadSet, SaveFirstName, SaveFirstOverwrite, SaveOver, SaveNewName, SaveNewOverwrite,
-  PatternLoad, PatternName, PatternOverwrite, HardwareTest
+  PatternLoad, PatternName, PatternOverwrite, PatchName, PatchOverwrite, HardwareTest
 };
 static Pending pending = Pending::None;
 static std::string pendingName, pendingLoad;
 
-// From loop(): has the brain's task take or give st->set or st->pattern, and waits (a few ms of work).
+// From loop(): has the brain's task take or give st->set, st->pattern or st->patch, and waits (a few ms of work).
 inline bool onBrain(uint8_t ask) {
   st->setDone.store(false);
   st->setAsk.store(ask);
@@ -571,6 +580,9 @@ inline std::string trackWords(const FaceState& f) {
   return b;
 }
 
+// The patch each track last loaded or was saved as, the name offered when it is saved again.
+static std::string patchOn[8];
+
 // ---- the Sets screen
 
 // The chosen set's details: the set playing as the brain has it, a saved one as its file says.
@@ -622,6 +634,7 @@ inline void loadSet(const std::string& name) {
   if (!onBrain(State::SET_GIVE)) return setsView->say("The brain did not answer; " + name + " not loaded");
   mc::logPrintf("fifth sets: loaded %s", name.c_str());
   nowPlaying(name);
+  for (auto& n : patchOn) n.clear();
   openScreen(Screen::Face);
 }
 
@@ -742,6 +755,112 @@ inline void patternsTap(int x, int y, const FaceState& f) {
   }
 }
 
+// ---- the Patches screen: the active track's sound. What it shows follows the track and what plays it.
+
+static uint32_t patchesKey = 0;         // the track, its kind and its program the screen was filled for
+static mc::brain::Patch patchBefore;    // the track's sound when the screen was opened on it
+static mc::brain::Patch patchChosen;
+
+inline mc::brain::PatchFor patchKind(const TrackView& t) {
+  using mc::brain::PatchFor;
+  const bool sam = t.route == mc::brain::routes::Sam || t.route == mc::brain::routes::SamAndExt;
+  return !sam ? PatchFor::External : t.channel == 10 ? PatchFor::SamDrums : PatchFor::Sam;
+}
+inline uint32_t patchesKeyOf(const FaceState& f) {
+  const auto& t = f.tracks[f.track];
+  return 1u << 24 | static_cast<uint32_t>(f.track) << 16 | static_cast<uint32_t>(patchKind(t)) << 8 | t.program;
+}
+
+inline void previewPatch(const FaceState& f) {
+  const auto& t = f.tracks[f.track];
+  std::string err;
+  bool ok = patchesView->choice() >= 0;
+  if (patchesView->chosenIsDefault()) patchChosen = mc::brain::defaultPatch(t.program, patchKind(t) == mc::brain::PatchFor::SamDrums);
+  else if (ok) ok = sets::loadPatch(patchesView->chosenName(), patchKind(t), patchChosen, err);
+  patchesView->preview(patchChosen, ok);
+  if (!err.empty()) patchesView->say("Not readable: " + err);
+}
+
+// The track's own default first (external gear has none), then the card's patches for what plays it.
+inline void showPatches(const FaceState& f, const std::string& note) {
+  const auto& t = f.tracks[f.track];
+  const auto what = patchKind(t);
+  auto saved = sets::list(sets::patchDir(what).c_str());
+  std::reverse(saved.begin(), saved.end());  // by the alphabet
+  const std::string builtin =
+      what == mc::brain::PatchFor::External ? "" : mc::brain::defaultPatch(t.program, what == mc::brain::PatchFor::SamDrums).name;
+  patchesView->show(builtin, std::move(saved), trackWords(f), sets::ready(), sets::ready() ? note : card::notMountedWhy());
+  patchesKey = patchesKeyOf(f);
+  previewPatch(f);
+}
+
+// The screen opened, or the track or what plays it changed under it: what Put back gives is taken.
+inline void openPatches(const FaceState& f) {
+  st->patchTrack = f.track;
+  st->patch.name.clear();
+  const bool taken = onBrain(State::PATCH_TAKE);
+  if (taken) patchBefore = st->patch;
+  patchesView->canPutBack(false);
+  showPatches(f, taken ? "" : "The brain did not answer");
+}
+
+inline bool givePatch(const FaceState& f, const mc::brain::Patch& p) {
+  st->patch = p;
+  st->patchTrack = f.track;
+  if (!onBrain(State::PATCH_GIVE)) return patchesView->say("The brain did not answer"), false;
+  if (!st->patchFits) return patchesView->say("Another track or route by now; not loaded"), false;
+  return true;
+}
+
+inline void savePatch(const FaceState& f, const std::string& name) {
+  st->patch.name = name;
+  st->patchTrack = f.track;
+  if (!onBrain(State::PATCH_TAKE)) return patchesView->say("The brain did not answer; nothing saved");
+  std::string err;
+  if (!sets::save(name, mc::brain::writePatch(st->patch), err, sets::patchDir(st->patch.what).c_str()))
+    return patchesView->say("Not saved: " + err);
+  mc::logPrintf("fifth patches: saved %s", name.c_str());
+  patchOn[f.track] = name;
+  showPatches(f, "Saved " + name);
+  patchesView->choose(name);
+  previewPatch(f);
+}
+
+inline void patchesTap(int x, int y, const FaceState& f) {
+  switch (patchesView->tap(x, y)) {
+    case PatchesView::Ask::Choose: previewPatch(f); break;
+    case PatchesView::Ask::Load:
+      // the screen stays, so one after another can be played; Put back undoes them all
+      if (!givePatch(f, patchChosen)) break;
+      patchOn[f.track] = patchesView->chosenIsDefault() ? "" : patchesView->chosenName();
+      patchesView->canPutBack(true);
+      patchesView->say("Loaded " + patchesView->chosenName());
+      break;
+    case PatchesView::Ask::PutBack:
+      if (!givePatch(f, patchBefore)) break;
+      patchOn[f.track].clear();
+      patchesView->canPutBack(false);
+      patchesView->say("As it was before");
+      break;
+    case PatchesView::Ask::SaveNew: {
+      const auto& t = f.tracks[f.track];
+      pending = Pending::PatchName;
+      entry.begin("A name for " + trackWords(f) + "'s sound", mc::brain::setFileName(patchOn[f.track].empty() ? t.patch : patchOn[f.track]));
+      break;
+    }
+    case PatchesView::Ask::Back: openScreen(Screen::Face); break;
+    default: break;
+  }
+}
+
+// The track, its route or its program changed on the controller while the screen is open.
+inline void patchesFollow(const FaceState& f) {
+  const uint32_t key = patchesKeyOf(f);
+  if (key == patchesKey) return;
+  if (key >> 8 != patchesKey >> 8) return openPatches(f);
+  showPatches(f, patchesView->note());
+}
+
 // ---- the Settings screen
 
 inline void showSettings(const Snapshot& s) {
@@ -778,6 +897,7 @@ inline void answered(int a, const Snapshot& s) {
   pending = Pending::None;
   setsView->redraw();
   patternsView->redraw();
+  patchesView->redraw();
   settingsView->redraw();
   switch (p) {
     case Pending::LoadSet:
@@ -804,6 +924,9 @@ inline void answered(int a, const Snapshot& s) {
     case Pending::PatternOverwrite:
       if (a == 0) savePattern(s.face, pendingName);
       break;
+    case Pending::PatchOverwrite:
+      if (a == 0) savePatch(s.face, pendingName);
+      break;
     case Pending::HardwareTest:
       if (a == 0) {
         keepPlaying(true);
@@ -824,6 +947,7 @@ inline void typed(ui::TextEntry::Ask a, const Snapshot& s) {
     pending = Pending::None;
     setsView->redraw();
     patternsView->redraw();
+    patchesView->redraw();
     return;
   }
   switch (p) {
@@ -842,6 +966,22 @@ inline void typed(ui::TextEntry::Ask a, const Snapshot& s) {
       } else {
         pending = Pending::None;
         savePattern(s.face, name);
+      }
+      break;
+    }
+    case Pending::PatchName: {
+      const std::string name = mc::brain::setFileName(entry.text());
+      if (name.empty()) return;
+      entry.close();
+      patchesView->redraw();
+      if (sets::exists(name, sets::patchDir(patchKind(s.face.tracks[s.face.track])).c_str())) {
+        pending = Pending::PatchOverwrite;
+        pendingName = name;
+        dialog.ask("Save over " + name + "?", {"The card already has a patch by that name.", "It is replaced by this track's sound."},
+                   {"Save over it", "Cancel"}, true);
+      } else {
+        pending = Pending::None;
+        savePatch(s.face, name);
       }
       break;
     }
@@ -900,10 +1040,13 @@ inline void queue(int asked, const Snapshot& s) {
   for (int i = 0; i < asked; ++i) {
     const FaceAction& a = view->action(i);
     if (a.kind == FaceAction::Kind::Open) {
-      // a screen of fifth's own (SCREEN_IDS): the Patterns screen
+      // a screen of fifth's own (SCREEN_IDS)
       if (a.index == 0) {
         openScreen(Screen::Patterns);
         showPatterns(s.face, "");
+      } else if (a.index == 1) {
+        openScreen(Screen::Patches);
+        openPatches(s.face);
       }
       continue;
     }
@@ -943,6 +1086,7 @@ inline void handleTouch(const Snapshot& s) {
         if (a >= 0) answered(a, s);
       } else if (screen == Screen::Sets) setsTap(t.x, t.y);
       else if (screen == Screen::Patterns) patternsTap(t.x, t.y, s.face);
+      else if (screen == Screen::Patches) patchesTap(t.x, t.y, s.face);
       else if (screen == Screen::Settings) settingsTap(t.x, t.y, s);
       continue;
     }
@@ -1021,6 +1165,7 @@ inline void setup() {
   auto& b = st->brain;
 
   b.wire();
+  mc::brain::programsBringDefaults(b);
   b.protocol.setConfigPort(CONFIG_CABLE);
   usbMidi.onSysEx(
       [](void*, const uint8_t* d, size_t n, uint8_t port) {
@@ -1079,6 +1224,8 @@ inline void setup() {
   setsView->setBounds(below);
   patternsView = new PatternsView();
   patternsView->setBounds(below);
+  patchesView = new PatchesView();
+  patchesView->setBounds(below);
   settingsView = new SettingsView();
   settingsView->setBounds(below);
   dialog.setBounds(below);
@@ -1099,6 +1246,7 @@ inline void loop() {
     frameMs = now;
     drawHeader(s);
     followController(s);
+    if (screen == Screen::Patches && !dialog.open() && !entry.open()) patchesFollow(s.face);
     auto& d = view->surface();
     if (entry.open()) {
       if (entry.draw(d)) view->show(entry.area());
@@ -1109,6 +1257,7 @@ inline void loop() {
       bool drew = false;
       if (screen == Screen::Sets) drew = setsView->draw(d);
       else if (screen == Screen::Patterns) drew = patternsView->draw(d);
+      else if (screen == Screen::Patches) drew = patchesView->draw(d);
       else if (screen == Screen::Settings) drew = settingsView->draw(d);
       if (drew) {
         if (dialog.open()) dialog.redraw();

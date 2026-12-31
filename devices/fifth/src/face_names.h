@@ -16,7 +16,7 @@ constexpr uint16_t TOOL_COUNT = sizeof(TOOL_IDS) / sizeof(TOOL_IDS[0]);
 constexpr const char* STEP_TOOL_IDS[] = {"clear_locks", "clear_step"};
 
 // The device's own screens an action opens by its id (not the brain's: the screen's thread opens them).
-constexpr const char* SCREEN_IDS[] = {"patterns"};
+constexpr const char* SCREEN_IDS[] = {"patterns", "patches"};
 constexpr uint16_t SCREEN_COUNT = sizeof(SCREEN_IDS) / sizeof(SCREEN_IDS[0]);
 inline int screenOf(const char* id) {
   for (int i = 0; i < SCREEN_COUNT; ++i)

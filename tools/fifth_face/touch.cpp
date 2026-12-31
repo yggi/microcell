@@ -351,6 +351,13 @@ int main(int argc, char** argv) {
   }
   v.choose("sound");
   v.draw(s);
+  {  // the Patches key opens the Patches screen
+    const auto r = where(f, "sound", "patches");
+    auto fg = fresh();
+    fg.down(r.x + r.w / 2, r.y + r.h / 2);
+    fg.up();
+    check(fg.count(Kind::Open, 1) == 1 && fg.count(Kind::Set) == 0, "patches: its key opens the Patches screen");
+  }
   {  // the touch helper: on a knob held, not on a tap
     const auto r = where(f, "sound", "volume");
     auto fg = fresh();

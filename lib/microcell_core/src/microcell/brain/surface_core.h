@@ -37,6 +37,13 @@ public:
     paramReg = paramsPtr;
   }
 
+  // Called when a program is chosen on the controller, with its track (patch_io.h: the program's default).
+  using ProgramFn = void (*)(void* ctx, uint8_t track);
+  void onProgramChosen(ProgramFn fn, void* ctx) { programFn = fn; programCtx = ctx; }
+  void programTurned(uint8_t track, uint8_t was) {
+    if (programFn && seq.track(track).program != was) programFn(programCtx, track);
+  }
+
   bool cellsLoaded() const { return cellsPlayer && cellsPlayer->isLoaded(); }
 
   bool cellsMuted() const { return cellsPlayer && cellsPlayer->isMuted(); }
@@ -417,6 +424,8 @@ public:
   mc::surface::LaunchkeyMk4& lk;
   mc::EventLoopPlayer* cellsPlayer = nullptr;
   mc::ParamRegistry*   paramReg    = nullptr;
+  ProgramFn programFn  = nullptr;
+  void*     programCtx = nullptr;
 
   // --- Navigation state ---
   mc::surface::Nav<ux::BankDef, ux::BANK_COUNT, ux::MODE_COUNT> nav{ux::BANKS};  // mode, bank per mode

@@ -81,6 +81,7 @@ public:
   // Program ±1 (drum tracks: valid SAM2695 kits)
   void stepPreset(uint8_t t, int dir) {
     Track& tr = ctx.seq.track(t);
+    const uint8_t was = tr.program;
     if (ctx.isSamBus(tr.bus) && tr.midiCh == 10) {
       int k = constrain(static_cast<int>(mc::gm::drumKitIndex(tr.program)) + dir, 0, static_cast<int>(mc::gm::DRUM_KIT_COUNT) - 1);
       tr.program = mc::gm::DRUM_KITS[k];
@@ -93,12 +94,14 @@ public:
       snprintf(v, sizeof(v), "%03d %s", tr.program, ctx.trackPatchName(t));
       ctx.showPopup("Program", v);
     }
+    ctx.programTurned(t, was);
   }
 
   void applySoundEncoder(uint8_t enc, int val, bool isRel) {
     Track& tr = ctx.seq.track(ctx.activeTrack);
     bool ext = isExtRoute(tr.bus);
     bool kit = !ext && tr.midiCh == 10;
+    const uint8_t was = tr.program;
     char vBuf[24];
     switch (enc) {
       case 0:
@@ -109,6 +112,7 @@ public:
           snprintf(vBuf, sizeof(vBuf), "%03d %s", tr.program, ctx.trackPatchName(ctx.activeTrack));
           ctx.showPopup("Program", vBuf);
         }
+        ctx.programTurned(ctx.activeTrack, was);
         ctx.statDirty = ctx.padsDirty = true; // family color may change
         break;
       case 1:
@@ -125,6 +129,7 @@ public:
           ctx.voices.program(tr.bus, tr.midiCh, tr.bank, tr.program);
           ctx.showPopup(mc::gm::FAMILY_NAMES[fam], ctx.trackPatchName(ctx.activeTrack));
         }
+        ctx.programTurned(ctx.activeTrack, was);
         ctx.statDirty = ctx.padsDirty = true;
         break;
       case 2:

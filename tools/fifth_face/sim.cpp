@@ -4,6 +4,7 @@
 #include <fstream>
 #include <sstream>
 #include "face_view.h"
+#include "patches_view.h"
 #include "patterns_view.h"
 #include "sets_view.h"
 #include "settings_view.h"
@@ -13,14 +14,14 @@ int main(int argc, char** argv) {
   mc::ui::Face f; std::string err;
   if (!mc::ui::readFace(ss.str(), f, err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
   // fifth's own screens, with made-up sets and patterns: @sets, @load (its question), @name (the
-  // keyboard), @patterns, @settings
+  // keyboard), @patterns, @patches, @settings
   const std::string own = argc > 2 ? argv[2] : "";
   const mc::ui::Rect below{0, 64, 1280, 656};
   auto madeUp = []() {
     mc::brain::Set s;
     s.name = "Night drive";
     s.saved = "2026-12-15T22:41:00";
-    s.firmware = "0.0.0-next.7";
+    s.firmware = "0.0.0-next.8";
     s.controls = {{"clock.bpm", 104}, {"clock.swing", 58}, {"keys.root", 45}, {"keys.scale", 2}, {"t1.program", 4},
                   {"t2.program", 33}, {"t3.program", 89}, {"t4.channel", 10}, {"t4.program", 16}, {"t5.route", 2}};
     for (int t = 0; t < 4; ++t)
@@ -66,10 +67,23 @@ int main(int argc, char** argv) {
     pv.draw(M5.Display);
     return 0;
   }
+  if (own == "@patches") {
+    fifth::PatchesView pv;
+    pv.setBounds(below);
+    pv.show("Synth Bass 1", {"Acid", "Dub bass", "Night pad", "Wide keys"}, "T1 SAM 1", true, "Loaded Dub bass");
+    pv.choose("Dub bass");
+    auto p = mc::brain::defaultPatch(38, false);
+    const int to[] = {0, 38, 20, 0, 41, 82, 64, 50, 78, 18};
+    for (int i = 0; i < 10; ++i) p.values[i] = static_cast<int16_t>(to[i]);
+    pv.preview(p, true);
+    pv.canPutBack(true);
+    pv.draw(M5.Display);
+    return 0;
+  }
   if (own == "@settings") {
     fifth::SettingsView sv;
     sv.setBounds(below);
-    sv.show(true, {"fifth 0.0.0-next.7", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
+    sv.show(true, {"fifth 0.0.0-next.8", "Controller (USB-A): Launchkey MK4 37", "Computer (USB-C): connected", "Card: SDMMC 4-bit 40 MHz"});
     sv.draw(M5.Display);
     return 0;
   }

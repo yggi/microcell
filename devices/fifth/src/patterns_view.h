@@ -21,20 +21,21 @@ class PatternsView {
 public:
   enum class Ask : uint8_t { None, Choose, Load, SaveNew, Back };
 
-  void setBounds(mc::ui::Rect r) { bounds = r; }
+  void setBounds(mc::ui::Rect r) {
+    bounds = r;
+    list.setBounds(r);
+  }
 
   // The presets, then the card's patterns by name; the track the pattern goes to, by its words.
   void show(const std::vector<mc::brain::Pattern>& presets, std::vector<std::string> saved, const std::string& track, bool cardReady,
             const std::string& note) {
-    names.clear();
+    std::vector<std::string> names;
     for (const auto& p : presets) names.push_back(p.name);
-    presetCount = presets.size();
     for (auto& n : saved) names.push_back(std::move(n));
+    list.show(std::move(names), presets.size(), "preset");
     trackName = track;
     ready = cardReady;
     message = note;
-    if (chosen >= static_cast<int>(names.size())) chosen = 0;
-    if (page * PER_PAGE >= names.size()) page = 0;
     dirty = true;
   }
   void say(const std::string& note) {
@@ -47,9 +48,9 @@ public:
     dirty = true;
   }
   void redraw() { dirty = true; }
-  int choice() const { return chosen; }
-  bool chosenIsPreset() const { return chosen >= 0 && static_cast<size_t>(chosen) < presetCount; }
-  std::string chosenName() const { return chosen >= 0 && chosen < static_cast<int>(names.size()) ? names[chosen] : std::string(); }
+  int choice() const { return list.choice(); }
+  bool chosenIsPreset() const { return list.chosenIsMarked(); }
+  std::string chosenName() const { return list.chosenName(); }
 
   bool draw(lgfx::LovyanGFX& d) {
     if (!dirty) return false;
@@ -62,28 +63,9 @@ public:
     d.setFont(&fonts::DejaVu18);
     d.setTextColor(pal::MUTED, pal::BG);
     d.drawString(message.c_str(), bounds.x + 260, bounds.y + 40);
-    for (size_t row = 0; row < PER_PAGE; ++row) {
-      const size_t i = page * PER_PAGE + row;
-      if (i >= names.size()) break;
-      const auto r = cell(row);
-      const bool on = static_cast<int>(i) == chosen;
-      const uint16_t fill = on ? pal::AMBER : pal::SURFACE;
-      d.fillRoundRect(r.x, r.y, r.w, r.h, 10, fill);
-      if (!on) d.drawRoundRect(r.x, r.y, r.w, r.h, 10, pal::BORDER);
-      d.setFont(&fonts::DejaVu24);
-      d.setTextDatum(middle_left);
-      d.setTextColor(on ? pal::BG : pal::TEXT, fill);
-      d.drawString(names[i].c_str(), r.x + 18, r.y + r.h / 2);
-      if (i < presetCount) {
-        d.setFont(&fonts::DejaVu18);
-        d.setTextDatum(middle_right);
-        d.setTextColor(on ? pal::BG : pal::MUTED, fill);
-        d.drawString("preset", r.x + r.w - 16, r.y + r.h / 2);
-      }
-    }
-    if (names.size() > PER_PAGE) ui::key(d, pageKey(), "More");
+    list.draw(d);
     // the chosen pattern's steps
-    const auto p = detailsArea();
+    const auto p = list.detailsArea();
     d.fillRoundRect(p.x, p.y, p.w, p.h, 12, pal::SURFACE);
     d.setFont(&fonts::DejaVu24);
     d.setTextDatum(top_left);
@@ -102,41 +84,27 @@ public:
       d.drawString("Not readable", p.x + 20, p.y + 54);
     }
     std::snprintf(line, sizeof(line), "Load into %s", trackName.c_str());
-    ui::key(d, button(0), line, chosen >= 0 ? ui::Look::Main : ui::Look::Off);
+    ui::key(d, list.button(0, 3), line, list.choice() >= 0 ? ui::Look::Main : ui::Look::Off);
     std::snprintf(line, sizeof(line), "Save %s as new", trackName.substr(0, trackName.find(' ')).c_str());
-    ui::key(d, button(1), line, ready ? ui::Look::Plain : ui::Look::Off);
-    ui::key(d, button(2), "Back");
+    ui::key(d, list.button(1, 3), line, ready ? ui::Look::Plain : ui::Look::Off);
+    ui::key(d, list.button(2, 3), "Back");
     return true;
   }
   const mc::ui::Rect& area() const { return bounds; }
 
   Ask tap(int x, int y) {
-    if (ui::hit(button(2), x, y)) return Ask::Back;
-    if (ui::hit(button(0), x, y)) return chosen >= 0 && shownOk ? Ask::Load : Ask::None;
-    if (ui::hit(button(1), x, y)) return ready ? Ask::SaveNew : Ask::None;
-    for (size_t row = 0; row < PER_PAGE; ++row) {
-      const size_t i = page * PER_PAGE + row;
-      if (i >= names.size()) break;
-      if (ui::hit(cell(row), x, y)) {
-        chosen = static_cast<int>(i);
-        dirty = true;
-        return Ask::Choose;
-      }
-    }
-    if (names.size() > PER_PAGE && ui::hit(pageKey(), x, y)) {
-      page = (page + 1) * PER_PAGE < names.size() ? page + 1 : 0;
-      dirty = true;
-    }
+    if (ui::hit(list.button(2, 3), x, y)) return Ask::Back;
+    if (ui::hit(list.button(0, 3), x, y)) return list.choice() >= 0 && shownOk ? Ask::Load : Ask::None;
+    if (ui::hit(list.button(1, 3), x, y)) return ready ? Ask::SaveNew : Ask::None;
+    bool asked = false;
+    dirty = list.tap(x, y, asked) || dirty;
+    if (asked) return Ask::Choose;
     return Ask::None;
   }
 
 private:
-  static constexpr size_t PER_PAGE = 6;
-  static constexpr int LIST_W = 420, TOP = 84;
   mc::ui::Rect bounds{0, 0, W, H};
-  std::vector<std::string> names;
-  size_t presetCount = 0, page = 0;
-  int chosen = 0;
+  ui::NameList list;
   std::string trackName, message;
   bool ready = false, dirty = true, shownOk = false;
   mc::brain::Pattern shown;
@@ -177,20 +145,6 @@ private:
         d.drawString(nb, x + w / 2, y + 30);
       }
     }
-  }
-  mc::ui::Rect cell(size_t row) const {
-    const int gap = 10, h = (bounds.h - TOP - 16 - 78 - static_cast<int>(PER_PAGE) * gap) / static_cast<int>(PER_PAGE);
-    return {bounds.x + 24, bounds.y + TOP + static_cast<int>(row) * (h + gap), LIST_W, h};
-  }
-  mc::ui::Rect pageKey() const { return {bounds.x + 24, bounds.y + bounds.h - 16 - 72, LIST_W, 72}; }
-  mc::ui::Rect detailsArea() const {
-    const int x = bounds.x + 24 + LIST_W + 24;
-    return {x, bounds.y + TOP, bounds.x + bounds.w - 24 - x, bounds.h - TOP - 16 - 72 - 14};
-  }
-  mc::ui::Rect button(uint8_t b) const {
-    const auto p = detailsArea();
-    const int gap = 12, w = (p.w - 2 * gap) / 3;
-    return {p.x + b * (w + gap), bounds.y + bounds.h - 16 - 72, w, 72};
   }
 };
 
