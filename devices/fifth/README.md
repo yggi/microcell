@@ -106,6 +106,13 @@ Knobs ([plan](https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj), step 4):
 
 Patches (step 4): a track on the Cells route keeps its sound as a patch for `cells`, its program and knobs `k1` to `k8`, with the instrument its program played named beside them (`"instrument":"electric_piano"`); a load finds the program that plays that instrument now, the built-in ones first, then the slots, and refuses with its name where none does. A chip track's patch is for `chip`: its preset and the Sound and Tone pages' tone, which a preset chosen by hand puts back where the preset has it. Their folders are `/patches/cells/` and `/patches/chip/`. `test/test_set/patches.txt` holds one patch of each kind, as fifth writes it; cell-universe's translation to layers is held to the same file.
 
+Processors (step 5):
+- Every track's notes pass a chain of up to three cells processors before its route's gear, whatever that is (`src/cells/chains.h` over the library's `cells/places.h`). Each processor's notes are the next one's keys, and the last one's go to the gear on the track's route and channel. Keys come from the controller, the screen and fifth's own sequencer alike.
+- Links `t<n>.p1` to `t<n>.p3` (NRPN 0x200 + 0x20 x track + 8 + link) are each the slot of a processor a host sent, 64 to 127 among the instruments' slots; 0 is none, and a track whose chain is empty plays as before. They are kept in sets.
+- The manifest says so: `"plays":["instrument","processor"]` and `"chains":{"links":3,"control":"t{track}.p{link}"}`.
+- The cells loader's task builds them in PSRAM, a planner task on core 0 lays their notes ahead, and the brain's task plays them every millisecond, timed to the clock's ticks.
+- There is no face for them yet. cell-universe sets them.
+
 ### The built-in cells instruments
 
 Programs 0 to 31, by family. Each is written for fifth in `instruments/<name>.cells`, but for the three from cells' own seed: `acidbass`, `synthlead` and `synthpad`.

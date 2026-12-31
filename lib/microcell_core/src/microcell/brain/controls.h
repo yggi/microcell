@@ -43,6 +43,11 @@ static constexpr uint16_t TRACK_KNOB_NRPN_BASE = 0x200;
 static constexpr uint16_t TRACK_KNOB_NRPN_STRIDE = 0x20;  // (as a track's own: a face follows the track by one stride)
 static constexpr uint8_t TRACK_KNOBS = 8, CC_KNOB = 70;
 
+// A track's chain: the cells processors its notes pass, in order, before its route's gear (lib cells/places.h), each the
+// slot of one a host sent (0: none), at 0x200 + 0x20 x (track - 1) + 8 + link, listed by a device that runs them
+// (MC_BRAIN_CHAIN_ROWS).
+static constexpr uint8_t TRACK_CHAIN_AT = 8, TRACK_CHAIN = 3;
+
 // An L6max strip's controls, at 0x300 + 0x08 x (channel - 1) + offset.
 // SP_COUNT of them on every brain, then its auxes where a table lists them (MC_BRAIN_AUX_ROWS).
 enum StripParam : uint8_t { SP_LEVEL, SP_PAN, SP_MUTE, SP_SOLO, SP_COUNT, SP_AUX1 = SP_COUNT, SP_AUX2, SP_END };
@@ -88,6 +93,13 @@ static constexpr uint16_t STRIP_NRPN_STRIDE = 0x08;
 #define MC_BRAIN_KNOB_ROWS \
   MC_BRAIN_KNOBS(1), MC_BRAIN_KNOBS(2), MC_BRAIN_KNOBS(3), MC_BRAIN_KNOBS(4), \
   MC_BRAIN_KNOBS(5), MC_BRAIN_KNOBS(6), MC_BRAIN_KNOBS(7), MC_BRAIN_KNOBS(8)
+
+#define MC_BRAIN_LINK(N, K) \
+  {"t" #N ".p" #K, "Processor " #K, "Track " #N, 0, CtlType::Int, 0, 127, 0, 0x200 + 0x20 * (N - 1) + 8 + (K - 1), CTL_NO_CC, CTL_PERSIST, nullptr, 0, ""}
+#define MC_BRAIN_CHAIN(N) MC_BRAIN_LINK(N, 1), MC_BRAIN_LINK(N, 2), MC_BRAIN_LINK(N, 3)
+#define MC_BRAIN_CHAIN_ROWS \
+  MC_BRAIN_CHAIN(1), MC_BRAIN_CHAIN(2), MC_BRAIN_CHAIN(3), MC_BRAIN_CHAIN(4), \
+  MC_BRAIN_CHAIN(5), MC_BRAIN_CHAIN(6), MC_BRAIN_CHAIN(7), MC_BRAIN_CHAIN(8)
 
 #define MC_BRAIN_STRIP(N)                                                                                              \
   {"l6.ch" #N ".level", "Ch " #N " level", "L6max", 0, CtlType::Int, 0, 127, 100, 0x300 + 0x08 * (N - 1) + SP_LEVEL, CTL_NO_CC, 0, nullptr, 0, ""}, \

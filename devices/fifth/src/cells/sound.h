@@ -101,10 +101,12 @@ inline void load() {
   l.buildMs = millis() - t0;
 }
 
+inline void (*job)() = nullptr;  // a job of someone else's, lent the task (lend())
 inline void run(void*) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    load();
+    if (job) job(), job = nullptr;
+    else load();
     building.store(NONE, std::memory_order_release);
   }
 }
@@ -143,6 +145,16 @@ inline Router* begin() {
   detail::router = &router;
   if (xTaskCreatePinnedToCore(detail::run, "cells", 16 * 1024, nullptr, 1, &detail::task, 0) != pdPASS) return nullptr;
   return &router;
+}
+
+// The task and its stack lent to a job of someone else's (a chain's processor, chains.h), no instrument built meanwhile;
+// false while one is
+inline bool lend(void (*work)()) {
+  int idle = NONE;
+  if (!detail::task || !building.compare_exchange_strong(idle, PARTS)) return false;
+  detail::job = work;
+  xTaskNotifyGive(detail::task);
+  return true;
 }
 
 // A program's slot was written anew: built again wherever it plays. From the loop, as service() is.

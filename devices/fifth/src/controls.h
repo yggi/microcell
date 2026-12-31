@@ -13,14 +13,14 @@
 #include "face_json.h"
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.0-next.19"  // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.0-next.20"  // a release sets it (docs/releases.md)
 #endif
 
 namespace fifth {
 
 using namespace mc::brain;
 
-static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABCDEF), MC_BRAIN_TOUCH_ROWS, MC_BRAIN_AUX_ROWS, MC_BRAIN_KNOB_ROWS};
+static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABCDEF), MC_BRAIN_TOUCH_ROWS, MC_BRAIN_AUX_ROWS, MC_BRAIN_KNOB_ROWS, MC_BRAIN_CHAIN_ROWS};
 
 static constexpr uint16_t CONTROL_COUNT = sizeof(CONTROLS) / sizeof(CONTROLS[0]);
 
@@ -35,10 +35,12 @@ static const mc::EngineDecl ENGINE_DECLS[] = {
 };
 static_assert(cells::instruments::COUNT <= cells::SLOT_FIRST, "the built-in instruments before the slots");
 
-// What it takes from a host (cells/slots.h): instruments, of any profile cells' own library needs, into slots
-// SLOT_FIRST to PROGRAM_LAST of the same bank. No processors and no whole plays yet (the plan's steps 5 and 6).
+// What it takes from a host (cells/slots.h): instruments and processors, of any profile cells' own library needs, into
+// slots SLOT_FIRST to PROGRAM_LAST of the same bank; a processor plays in a track's chain (cells/chains.h), three links
+// a track. No whole plays.
 static const mc::CellsDecl CELLS_DECL = {
   mc::cells::bytecode::VERSION, mc::cells::bytecode::DICTIONARY_HASH, 4, cells::INSTRUMENT_VOICES, cells::BANK, cells::SLOT_FIRST, cells::PROGRAM_LAST,
+  0, 0, 0, 0, 0, 0, 0, nullptr, mc::brain::TRACK_CHAIN,  // (no processors by channel, no patterns, no whole plays: chains)
 };
 
 // What a host reaches on its card by path (card_files.h)

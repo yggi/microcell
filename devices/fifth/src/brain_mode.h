@@ -34,6 +34,7 @@
 #include "audio.h"
 #include "board_tab5.h"
 #include "card_files.h"
+#include "cells/chains.h"
 #include "cells/slots.h"
 #include "cells/sound.h"
 #include "chip_sound.h"
@@ -520,6 +521,7 @@ inline void brainTask(void*) {
     cardfiles::files.tick(now);
     if (cellsPort && audio::isRunning()) cells::service(*cellsPort, cells::slots::find);  // (here, where the slots are noted)
     cellsKnobsHeard();
+    cells::chains::service();
     mc::MidiMsg m;
     while (usbMidi.poll(m)) {
       if (m.port == CONFIG_CABLE) {
@@ -1331,6 +1333,8 @@ inline void setup() {
   auto& b = st->brain;
 
   b.wire();
+  if (!cells::chains::begin(b)) mc::logPrintf("fifth: no memory for the tracks' processors; every track plays its notes as they are");
+  cells::slots::player.chained = [](uint16_t slot) { cells::chains::Run::renew(slot); };
   mc::brain::programsBringDefaults(b);
   b.protocol.setConfigPort(CONFIG_CABLE);
   cells::slots::player.router = cellsPort;

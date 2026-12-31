@@ -181,6 +181,17 @@ public:
     keys[count] = key, velocities[count++] = velocity;
     changed = changed || fresh || over_ != Transpose::Off;
   }
+  // A key that changes at a frame of its own, ahead of what is played (another processor's note, in a chain): the take
+  // its keys ask for starts there, the one before it playing up to there
+  void noteOn(uint8_t key, uint8_t velocity, double frame) {
+    noteOn(key, velocity);
+    if (changed) cue = frame;
+  }
+  bool noteOff(uint8_t key, double frame) {
+    const bool held = noteOff(key);
+    if (changed) cue = frame;
+    return held;
+  }
   // False for a key it doesn't hold
   bool noteOff(uint8_t key) {
     const bool newest = count && keys[count - 1] == key;
@@ -377,6 +388,7 @@ private:
   bool turnSet = false, turnedOver = false;   // the tick the next piece starts at is known; it is here, that tick to come
   uint32_t turnAt = 0, before_ = 0;           // that tick, and where the top of the piece before it is
   double left[128] = {};  // of each key, the piece's frame it is left to the hand until
+  double cue = -1;        // the frame the keys asked for next change at, where they were told one (the latest)
 
   bool played() const { return count > 0 || run_ == Run::Transport; }  // it is heard
   bool drop(uint8_t key) {
@@ -442,6 +454,7 @@ private:
         fresh = false;
       }
       if (gated && sent < gate) from = gate;
+      else if (cue >= 0) from = std::max(0.0, place(last) + (cue - at) / per * TICK), until = taken;
       else if (!urgent && !fresh && over_ != Transpose::Off && over_ != Transpose::Chord) {
         const uint32_t ticks = over_ == Transpose::Beat ? BEAT : over_ == Transpose::Bar ? BAR : loop_.load(std::memory_order_acquire);
         const double unit = static_cast<double>(ticks) * TICK;
@@ -451,7 +464,7 @@ private:
       }
     }
     if (!ask(from)) return;
-    changed = urgent = fresh = false;
+    changed = urgent = fresh = false, cue = -1;
     gated = from >= 0;
     if (gated) gate = from, gateTake = asked_, before = until;
   }

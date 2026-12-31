@@ -11,6 +11,7 @@
 // Plan: https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj, step 2.
 #include <microcell/cells/instrument.h>
 #include <microcell/cells/library.h>
+#include <microcell/cells/processor.h>
 #include <microcell/cells/shelf_fs.h>
 
 #include <memory>
@@ -116,12 +117,16 @@ public:
 
   uint8_t profile() const override { return CELLS_DECL.profile; }
   uint8_t voices() const override { return CELLS_DECL.voices; }
+  // An instrument, or a processor a track's chain may play (chains.h)
   bool plays(uint16_t, const std::vector<uint8_t>& code, std::string& why) override {
     auto in = std::make_unique<mc::cells::Instrument>();
     if (in->check(code.data(), code.size())) return true;
+    std::string notProcessor;
+    if (mc::cells::Processor::check(code.data(), code.size(), notProcessor)) return true;
     why = in->why();
     return false;
   }
+  void (*chained)(uint16_t slot) = nullptr;  // a slot written anew, for the chains that play it
   void playing(mc::cells::library::Playing& out, int channel) override {
     using P = mc::cells::library::Playing;
     const int part = router ? router->partOf(channel) : NONE;
@@ -139,7 +144,10 @@ public:
       out.knobs.push_back({l.knobs[k], at, static_cast<uint16_t>(engines[part].knob(static_cast<int>(k)) * 127.0f + 0.5f)});
     }
   }
-  void changed(uint16_t slot) override { renew(slot); }  // (one erased plays on until another is chosen)
+  void changed(uint16_t slot) override {
+    renew(slot);
+    if (chained) chained(slot);
+  }  // (one erased plays on until another is chosen)
 };
 inline Player player;
 inline mc::cells::library::Library library(shelves, player, CELLS_DECL.bytecode, CELLS_DECL.dictionary);

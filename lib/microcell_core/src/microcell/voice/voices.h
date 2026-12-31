@@ -96,7 +96,17 @@ public:
     cc(r, ch, 65, on ? 127 : 0);
   }
 
+  // What a route's notes pass first, where a device has processors before its gear: `fn` takes a note on, a note off
+  // or a key's pressure (true: it is the processor's, and goes no further). What the processors play comes back by past().
+  void before(bool (*fn)(void*, uint8_t route, const MidiMsg& m), void* ctx) { beforeFn = fn, beforeCtx = ctx; }
+
   void send(uint8_t r, const MidiMsg& m) {
+    const uint8_t type = m.type();
+    if (beforeFn && (type == 0x80 || type == 0x90 || type == 0xA0) && beforeFn(beforeCtx, r, m)) return;
+    past(r, m);
+  }
+  // Straight to the route's gear, past the processors
+  void past(uint8_t r, const MidiMsg& m) {
     forPorts(r, [&](uint8_t p) {
       if (gears[p]->pass(m)) ports[p]->send(m);
     });
@@ -120,6 +130,8 @@ private:
   const Route* routes = nullptr;
   uint8_t routeCount = 0;
   uint32_t (*clockMs)() = nullptr;
+  bool (*beforeFn)(void*, uint8_t, const MidiMsg&) = nullptr;
+  void* beforeCtx = nullptr;
   volatile uint8_t lastVel[MAX_ROUTES][16] = {};
   volatile uint32_t lastMs[MAX_ROUTES][16] = {};
 
