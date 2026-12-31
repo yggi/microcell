@@ -114,6 +114,8 @@ private:
     const int prog = shown.program(), bank = std::max<int>(0, shown.values[mc::brain::PATCH_BANK]);
     if (shown.what == PatchFor::SamDrums) std::snprintf(b, sizeof(b), "SAM2695 drum kit: %s", mc::gm::drumKitName(shown.program()));
     else if (shown.what == PatchFor::External) std::snprintf(b, sizeof(b), "External gear, program %d, bank %d", prog, bank);
+    else if (shown.what == PatchFor::Cells) std::snprintf(b, sizeof(b), "Cells: %s", shown.instrument.empty() ? std::to_string(prog).c_str() : shown.instrument.c_str());
+    else if (shown.what == PatchFor::Chip) std::snprintf(b, sizeof(b), "Chip, preset %d", prog);
     else if (bank) std::snprintf(b, sizeof(b), "SAM2695, %03d of bank %d", prog, bank);
     else std::snprintf(b, sizeof(b), "SAM2695, %03d %s", prog, mc::gm::PATCH_NAMES[prog & 127]);
     return b;

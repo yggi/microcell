@@ -1,0 +1,14 @@
+{"format":"microcell-patch","version":1,"name":"Dub bass","for":"sam2695",
+"set":{"bank":0,"program":38,"reverb":12,"chorus":0,"cutoff":44,"resonance":80,"attack":64,"decay":70,"release":50,"glide":0,"vib_rate":64,"vib_depth":64,"vib_delay":64}}
+---
+{"format":"microcell-patch","version":1,"name":"Dry room","for":"sam2695-drums",
+"set":{"program":16,"reverb":10,"chorus":0,"cutoff":64,"resonance":64,"attack":64,"decay":64,"release":64,"glide":0,"vib_rate":64,"vib_depth":64,"vib_delay":64}}
+---
+{"format":"microcell-patch","version":1,"name":"Circuit pad","for":"external",
+"set":{"bank":1,"program":12,"cutoff":90,"macro1":30,"macro2":100}}
+---
+{"format":"microcell-patch","version":1,"name":"Glass keys","for":"cells","instrument":"electric_piano",
+"set":{"program":14,"k1":80,"k2":40,"k8":3}}
+---
+{"format":"microcell-patch","version":1,"name":"Bright square","for":"chip",
+"set":{"program":3,"cutoff":100,"resonance":64,"attack":20,"decay":64,"release":64,"glide":0,"vib_rate":64,"vib_depth":64,"vib_delay":64}}
