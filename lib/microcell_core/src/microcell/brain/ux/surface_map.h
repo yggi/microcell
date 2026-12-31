@@ -24,6 +24,8 @@ namespace brain {
 //   Guarded banks (routing!) only change a value while its target pad is held; turning an
 //   encoder without holding just shows the current value.
 //
+//   A device that plays songs has one bank more, Scenes, last in Sequence (BANKS_WITHOUT_SONGS).
+//
 //   Every bank row below is the complete definition of what the encoders and pads do.
 // =============================================================================================
 namespace ux {
@@ -37,8 +39,10 @@ enum class Bank : uint8_t {
   FxMaster, TrackConfig, // FX:       master FX + performance pads, guarded routing
   Steps, Euclid, Cells,  // Sequence: step sequencer, Euclidean lanes, Cells loop player
   Global,                // Global:   scale / key / transposition, system pads
+  Scenes,                // Sequence: the scenes of the song playing, on a device that plays songs (Surface::attachScenes)
 };
-constexpr uint8_t BANK_COUNT = 10;
+constexpr uint8_t BANK_COUNT = 11;
+constexpr uint8_t BANKS_WITHOUT_SONGS = 10;  // the rows below but the last
 
 // Pad layout owned by a bank (Pad ▲/▼ pages within it, '>' overlays its context layer).
 enum class Pads : uint8_t {
@@ -51,13 +55,14 @@ enum class Pads : uint8_t {
                // Func + lane = mute, hold lane + Func = clear (melodic: bottom row = lane mutes)
   CellsCue,    // top: mute / transpose-follow · bottom: bars, tap = jump, hold = loop bar
   GlobalTools, // top: system toggles
+  Scenes,      // 16 scenes a page: tap = go there (after this one, or at the next bar), Func = the other way
 };
 
 // What Pad ▲/▼ pages.
-enum class PadPage : uint8_t { None, Preset, StepPage, BarPage };
+enum class PadPage : uint8_t { None, Preset, StepPage, BarPage, ScenePage };
 
 // What '>' does in a bank: a momentary context layer (hold), or a view toggle (tap).
-enum class Context : uint8_t { None, MixerTools, StepTools, EuclidView, CellsTools };
+enum class Context : uint8_t { None, MixerTools, StepTools, EuclidView, CellsTools, SceneTools };
 constexpr bool isViewToggle(Context c) { return c == Context::EuclidView; }
 
 // Encoder safety: Guarded banks need a held target pad to commit changes.
@@ -88,6 +93,7 @@ constexpr BankDef BANKS[BANK_COUNT] = {
   {Bank::Euclid,      Mode::Sequence, "EUC2", "Seq: Euclid",    {"Lane", "Stp",  "Pls",  "Rot",  "Gate", "Prob", "Mut",  "Arp"},  Pads::Euclid,      PadPage::StepPage, Context::EuclidView,  Guard::Free},
   {Bank::Cells,       Mode::Sequence, "CEL3", "Seq: Cells",     {"Bar",  "Loop", "-",    "-",    "-",    "-",    "-",    "-"},    Pads::CellsCue,    PadPage::BarPage,  Context::CellsTools,  Guard::Free},
   {Bank::Global,      Mode::Global,   "GLOB", "Global",         {"Scale","Root", "TrQn", "-",    "-",    "-",    "-",    "-"},    Pads::GlobalTools, PadPage::None,     Context::None,        Guard::Free},
+  {Bank::Scenes,      Mode::Sequence, "SCN4", "Seq: Scenes",    {"Bars", "Rep",  "Order","Clip", "-",    "-",    "-",    "-"},    Pads::Scenes,      PadPage::ScenePage,Context::SceneTools,  Guard::Free},
 };
 // clang-format on
 
@@ -122,7 +128,8 @@ constexpr uint8_t bankIndexInMode(Bank b) {
   return 0;
 }
 
-static_assert(bankCount(Mode::Sequence) == 3, "Sequence mode has Steps / Euclid / Cells banks");
+static_assert(bankCount(Mode::Sequence) == 4, "Sequence mode has Steps / Euclid / Cells / Scenes banks");
+static_assert(BANKS[BANKS_WITHOUT_SONGS].bank == Bank::Scenes && BANKS_WITHOUT_SONGS + 1 == BANK_COUNT, "Scenes stands last, to be left out");
 static_assert(bankAt(Mode::Fx, 1) == Bank::TrackConfig, "FX bank 2 is the guarded track config");
 static_assert(bankIndexInMode(Bank::Cells) == 2, "Cells is the third Sequence bank");
 
@@ -168,6 +175,8 @@ constexpr uint8_t TOOL_ROT_RIGHT   = 3;
 constexpr uint8_t TOOL_UNMUTE_ALL  = 0; // Mixer
 constexpr uint8_t TOOL_UNSOLO_ALL  = 1; // Mixer
 constexpr uint8_t TOOL_CUE_RESET   = 0; // Cells: back to the unshifted piece position
+// Scenes (SceneDeck::Tool, in its order): new · empty · to the order · cut in two · stays here · at the next bar ·
+// keep the order as played · leave it as it was. Bottom row: each track's next clip (Func = the one before).
 } // namespace pad
 
 } // namespace ux

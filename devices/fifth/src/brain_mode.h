@@ -25,6 +25,7 @@
 #include <microcell/brain/brain.h>
 #include <microcell/brain/patch_io.h>
 #include <microcell/brain/set_io.h>
+#include <microcell/brain/song_deck.h>
 #include <microcell/brain/song_player.h>
 #include <microcell/brain/song_show.h>
 #include <microcell/brain/touch_presets.h>
@@ -79,6 +80,7 @@ struct State {
   mc::UsbDeviceCable usbConfig{usbMidi, CONFIG_CABLE};
   mc::brain::Brain brain;
   mc::brain::SongPlayer songs{brain};
+  mc::brain::SongDeck deck{songs};  // on the controller's pads
 
   // `cells`: the Cells route's port, fifth's own instruments (cells/parts.h); `chip`: the Chip route's (chip_sound.h)
   State(bool portASwapped, mc::MidiOut* cells, mc::MidiOut* chip)
@@ -1620,6 +1622,7 @@ inline const char* pageForBank(int8_t bank) {
     case Bank::Euclid: return "euclid";
     case Bank::Cells: return "cells";
     case Bank::Global: return "keys";
+    case Bank::Scenes: return "song";
     default: return nullptr;
   }
 }
@@ -1738,6 +1741,7 @@ inline void setup() {
   st->busD.begin();
   M5.Power.setExtOutput(true, m5::ext_port_mask_t::ext_USB);  // 5 V on the USB-A socket
   b.attachSong(&st->songs);
+  b.surface.attachScenes(&st->deck);
   b.start();
   b.midiClockOut.addOutput(st->usbMusic);
   st->link.begin();

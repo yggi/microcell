@@ -6,6 +6,7 @@
 #include <microcell/log.h>
 #include <microcell/storage.h>
 #include <microcell/usb_midi_host.h>
+#include <microcell/brain/song_deck.h>
 #include <microcell/brain/song_player.h>
 #include <microcell/brain/song_show.h>
 #include <sstream>
@@ -670,4 +671,123 @@ int kept() {
   return 0;
 }
 
-int main(int, char** argv) { return contract(argv[1]) || scenes() || sets() || made() || asked() || recorded() || cuts() || kept(); }
+// The song on the controller's pads (pages/scenes.h): there only once a song is given, and what each tap, turn and tool does.
+int pads() {
+  namespace ux = mc::brain::ux;
+  namespace lk4 = mc::surface::lk4;
+  Rig rig;
+  auto& s = rig.brain.surface;
+  auto down = [&] { s.onLk4DawButton(lk4::BTN_ENC_DOWN, true); };
+  auto tap = [&](uint8_t pad) { s.onLk4PadPress(pad, 100), s.onLk4PadRelease(pad); };
+  auto tool = [&](uint8_t pad) { s.onLk4DawButton(lk4::BTN_SCENE_GT, true), tap(pad), s.onLk4DawButton(lk4::BTN_SCENE_GT, false); };
+  auto func = [&](bool on) { s.onLk4DawButton(lk4::BTN_FUNC, on); };
+  auto turn = [&](uint8_t enc, int by) { s.onLk4Encoder(enc, by, true); };
+  auto lit = [&](uint32_t ms) {
+    ux::Rgb px[16];
+    s.page().render(px, 16, ms);
+    std::string out;
+    for (const auto& p : px) out += p == ux::OFF ? '.' : p.r > 60 && p.g > 60 && p.b > 60 ? 'P' : std::max({p.r, p.g, p.b}) > 80 ? 'A' : 'o';
+    return out.substr(0, out.find_last_not_of('.') + 1);
+  };
+  auto shows = [&](int i) {
+    char v[8][6];
+    s.fillActiveEncValues(v);
+    return std::string(v[i]);
+  };
+  s.onLk4EncModeReport(lk4::ENC_MODE_TRANSPORT);
+  for (int i = 0; i < 5; ++i) down();
+  TRUE(s.currentBank() == ux::Bank::Cells);  // no songs: no such bank
+  SongDeck deck{rig.songs};
+  s.attachScenes(&deck);
+  down();
+  TRUE(s.currentBank() == ux::Bank::Scenes);
+  tap(0), turn(0, 1), turn(2, 1), turn(3, 1), tool(0), tool(8);
+  SAME("No song", s.lastParamValue());
+
+  SongData d = two();
+  d.song.scenes[0].bars = 4;
+  rig.songs.play(std::move(d));
+  SAME("Po", lit(0));
+  rig.set("clock.play", 1);
+  run(rig, 100);
+  // after the scene playing, blinking until then; at the next bar line with Func, which mutes nothing
+  tap(1);
+  SAME("After this scene", s.lastParamValue());
+  SAME("P", lit(0));
+  SAME("PA", lit(256));
+  run(rig, 96 * 2);
+  TRUE(rig.songs.at().entry() == 0);
+  run(rig, 96);
+  TRUE(rig.songs.at().entry() == 1);
+  SAME("oP", lit(0));
+  func(true), tap(0), func(false);
+  SAME("At next bar", s.lastParamValue());
+  TRUE(!rig.brain.sequencer.isTrackEffectivelyMuted(s.activeTrackIdx()));
+  run(rig, 96);
+  TRUE(rig.songs.at().entry() == 0);
+  func(true), tap(1), func(false);
+  run(rig, 96);
+  TRUE(rig.songs.at().entry() == 1);
+  tap(9);  // no scene there
+  TRUE(rig.songs.at().spot().goTo == Conductor::NONE);
+  // the setting turned round, and Func with it
+  tool(5);
+  TRUE(rig.songs.isSoon());
+  tap(0);
+  SAME("At next bar", s.lastParamValue());
+  run(rig, 96);
+  TRUE(rig.songs.at().entry() == 0);
+  func(true), tap(1), func(false);
+  run(rig, 96);
+  TRUE(rig.songs.at().entry() == 0);
+  tool(5);
+  // turned: bars, how often, along the order, the track's clip
+  turn(0, 1), turn(1, 1), turn(1, 1);
+  SAME("5", shows(0));
+  SAME("3x", shows(1));
+  turn(2, 1);
+  SAME("2/2", shows(2));
+  turn(2, -1);
+  TRUE(rig.songs.at().spot().goTo == 0);
+  s.selectTrack(1);
+  SAME("OFF", shows(3));
+  turn(3, 1);
+  SAME("1/1", shows(3));
+  tool(9);  // the pad under the track
+  SAME("OFF", shows(3));
+  tool(12);
+  SAME("No clips", s.lastParamValue());
+  // held, made, put in the order, cut
+  tool(4);
+  TRUE(rig.songs.holding());
+  tool(4);
+  TRUE(!rig.songs.holding());
+  tool(0);
+  TRUE(rig.songs.song()->song.scenes.size() == 3);
+  tool(2);
+  TRUE(rig.songs.song()->song.order.size() == 3);
+  while (!deck.state().canCut) rig.tick();
+  tool(3);
+  TRUE(rig.songs.song()->song.scenes.size() == 4);
+  tool(6);
+  SAME("Nothing played", s.lastParamValue());
+  // a second page once they need one
+  TRUE(rig.songs.song()->song.scenes.size() == 4);
+  for (int i = 0; i < 14; ++i) tool(1);
+  TRUE(rig.songs.song()->song.scenes.size() == 18);
+  SAME("oP", lit(0));
+  s.onLk4DawButton(lk4::BTN_PAD_UP, true);
+  TRUE(lit(256).size() == 16);
+  s.onLk4DawButton(lk4::BTN_PAD_DOWN, true), s.onLk4DawButton(lk4::BTN_PAD_DOWN, true);
+  SAME("17-32", s.lastParamValue());
+  // while it stands, at once
+  rig.set("clock.play", 0);
+  s.onLk4DawButton(lk4::BTN_PAD_UP, true);
+  tap(1);
+  SAME("Ready", s.lastParamValue());
+  TRUE(rig.songs.at().sceneNow() == 1);
+  std::printf("pads: scenes gone to, turned, made and cut from the controller\n");
+  return 0;
+}
+
+int main(int, char** argv) { return contract(argv[1]) || scenes() || sets() || made() || asked() || recorded() || cuts() || kept() || pads(); }

@@ -386,6 +386,7 @@ public:
       case ux::Context::StepTools:   showPopup(contextShowsLanes() ? "Tracks | Lanes" : "Tracks | Dup Rot< Rot>", "Func+Pad = Clear"); break;
       case ux::Context::EuclidView:  break; // a view toggle, not a layer
       case ux::Context::CellsTools:  showPopup("Cells Tools", "1:Reset Cue"); break;
+      case ux::Context::SceneTools:  showPopup("New Mt Ord Cut|Hold Bar", "Below: clips"); break;
       case ux::Context::None: break;
     }
   }
