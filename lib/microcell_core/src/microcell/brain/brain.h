@@ -80,6 +80,9 @@ public:
     surface.attachCells(&cellsBridge.loopPlayer(), &params);
   }
 
+  // What moves the tracks from scene to scene (song_player.h), where a device plays songs: before start().
+  void attachSong(mc::ClockListener* s) { song = s; }
+
   // Once the ports are open: the gear's state, the tracks, the SAM2695's parts, the Cells loop, and the
   // 24 PPQN clock fanned out to clock out (ports B and C, and D), the keys, the tracks and the loop.
   void start() {
@@ -93,6 +96,7 @@ public:
     if (busD) midiClockOut.addOutput(*busD);
     masterClock.addListener(&midiClockOut);
     masterClock.addListener(&transposeEngine);
+    if (song) masterClock.addListener(song);
     masterClock.addListener(&sequencer);
     masterClock.addListener(&cellsBridge.loopPlayer());
     masterClock.begin();
@@ -139,6 +143,9 @@ public:
   mc::ControlTable controlTable;
   Host host;
   mc::ControlProtocol protocol;
+
+private:
+  mc::ClockListener* song = nullptr;  // hears each tick before the tracks do
 };
 
 }  // namespace brain

@@ -21,63 +21,67 @@ constexpr bool stepTicksAgree() {
 static_assert(stepTicksAgree(), "a song's steps are as long as the sequencer's");
 static_assert(StepClipboard::MAX_NOTES == SET_STEP_NOTES, "a set's step holds what the clipboard does");
 
-// A track's steps that hold anything, lowest note first in each.
-inline void takeSteps(Brain& b, uint8_t t, std::vector<SetStep>& steps) {
-  auto& seq = b.sequencer;
-  for (uint8_t i = 0; i < SET_STEPS; ++i) {
-    StepClipboard c;
-    seq.copyStep(t, i, c);
-    SetStep st;
-    st.index = i;
-    st.active = c.active;
-    st.pitchOff = c.pitchOff;
-    st.vel = c.vel;
-    st.gatePct = c.gatePct;
-    st.tieSteps = c.tieSteps;
-    st.prob = c.prob;
-    st.cutLock = c.cutLock;
-    st.resLock = c.resLock;
-    st.fxLock = c.fxLock;
-    st.ratchet = c.ratchet;
-    st.noteCount = c.noteCount;
-    // lowest note first: the sequencer keeps a step's notes newest first, a set in one order
-    for (uint8_t n = 0; n < c.noteCount; ++n) {
-      uint8_t k = n;
-      for (; k > 0 && st.notes[k - 1] > c.notes[n]; --k) {
-        st.notes[k] = st.notes[k - 1];
-        st.vels[k] = st.vels[k - 1];
-      }
-      st.notes[k] = c.notes[n];
-      st.vels[k] = c.vels[n];
+// One step as a set keeps it, its lowest note first (the sequencer keeps them newest first). It allocates nothing.
+inline SetStep takeStep(const Sequencer& seq, uint8_t t, uint8_t i) {
+  StepClipboard c;
+  seq.copyStep(t, i, c);
+  SetStep st;
+  st.index = i;
+  st.active = c.active;
+  st.pitchOff = c.pitchOff;
+  st.vel = c.vel;
+  st.gatePct = c.gatePct;
+  st.tieSteps = c.tieSteps;
+  st.prob = c.prob;
+  st.cutLock = c.cutLock;
+  st.resLock = c.resLock;
+  st.fxLock = c.fxLock;
+  st.ratchet = c.ratchet;
+  st.noteCount = c.noteCount;
+  for (uint8_t n = 0; n < c.noteCount; ++n) {
+    uint8_t k = n;
+    for (; k > 0 && st.notes[k - 1] > c.notes[n]; --k) {
+      st.notes[k] = st.notes[k - 1];
+      st.vels[k] = st.vels[k - 1];
     }
+    st.notes[k] = c.notes[n];
+    st.vels[k] = c.vels[n];
+  }
+  return st;
+}
+inline void giveStep(Sequencer& seq, uint8_t t, const SetStep& st) {
+  StepClipboard c;
+  c.valid = true;
+  c.active = st.active;
+  c.pitchOff = st.pitchOff;
+  c.vel = st.vel;
+  c.gatePct = st.gatePct;
+  c.tieSteps = st.tieSteps;
+  c.prob = st.prob;
+  c.cutLock = st.cutLock;
+  c.resLock = st.resLock;
+  c.fxLock = st.fxLock;
+  c.ratchet = st.ratchet;
+  c.noteCount = st.noteCount;
+  for (uint8_t n = 0; n < st.noteCount; ++n) {
+    c.notes[n] = st.notes[n];
+    c.vels[n] = st.vels[n];
+  }
+  seq.pasteStep(t, st.index, c);
+}
+
+// A track's steps that hold anything.
+inline void takeSteps(Brain& b, uint8_t t, std::vector<SetStep>& steps) {
+  for (uint8_t i = 0; i < SET_STEPS; ++i) {
+    const SetStep st = takeStep(b.sequencer, t, i);
     if (st.worthKeeping()) steps.push_back(st);
   }
 }
 
 // A track's steps replaced by these.
 inline void giveSteps(Brain& b, uint8_t t, const std::vector<SetStep>& steps) {
-  auto& seq = b.sequencer;
-  seq.clearTrackPattern(t);
-  for (const SetStep& st : steps) {
-    StepClipboard c;
-    c.valid = true;
-    c.active = st.active;
-    c.pitchOff = st.pitchOff;
-    c.vel = st.vel;
-    c.gatePct = st.gatePct;
-    c.tieSteps = st.tieSteps;
-    c.prob = st.prob;
-    c.cutLock = st.cutLock;
-    c.resLock = st.resLock;
-    c.fxLock = st.fxLock;
-    c.ratchet = st.ratchet;
-    c.noteCount = st.noteCount;
-    for (uint8_t n = 0; n < st.noteCount; ++n) {
-      c.notes[n] = st.notes[n];
-      c.vels[n] = st.vels[n];
-    }
-    seq.pasteStep(t, st.index, c);
-  }
+  b.sequencer.clearTrackPattern(t);
+  for (const SetStep& st : steps) giveStep(b.sequencer, t, st);
 }
 
 // (The names below are copies: they may be the ones in what is written over.)

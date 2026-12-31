@@ -26,6 +26,7 @@ struct Pattern {
   uint8_t length = 16;  // 1 to 32 steps
   uint8_t rate = 2;     // the track's rate (Sequencer::DIV_NAMES: 1/16)
   std::vector<SetStep> steps;
+  std::vector<SetLane> lanes;  // a song's clip alone has any (song.h): the pattern library leaves a track's lanes be
 
   // how many steps play
   int playing() const {
@@ -47,7 +48,13 @@ inline std::string writePattern(const Pattern& p) {
   field(out, "rate", p.rate);
   out += ",\n\"steps\":[";
   writeSteps(out, p.steps);
-  out += "]}\n";
+  out += ']';
+  if (!p.lanes.empty()) {
+    out += ",\n\"lanes\":[";
+    writeLanes(out, p.lanes);
+    out += ']';
+  }
+  out += "}\n";
   return out;
 }
 
@@ -74,6 +81,7 @@ inline bool readPattern(const std::string& text, Pattern& p, std::string& err) {
   p.length = u8(v["length"], 16, 1, SET_STEPS);
   p.rate = u8(v["rate"], 2, 0, 5);
   readSteps(v["steps"], p.steps);
+  readLanes(v["lanes"], p.lanes);
   return true;
 }
 

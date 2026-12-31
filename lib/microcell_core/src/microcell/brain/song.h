@@ -59,6 +59,9 @@ struct Song {
   std::vector<SongScene> scenes;
   std::vector<SongEntry> order;
   uint16_t parts = 0;
+  // Beside the contract, for a brain alone: when it was saved, by what, and a touch surface's motion going round.
+  std::string saved, device, firmware;
+  SetMotion motion;
 
   uint16_t barTicks() const { return static_cast<uint16_t>(beats * SONG_TICKS_PER_BEAT); }
 };
@@ -152,6 +155,10 @@ inline bool readSong(const std::string& text, Song& s, std::string& err, std::in
   if (!problems.empty()) return err = problems[0], false;
   s = Song{};
   s.name = v["name"].str();
+  s.saved = v["saved"].str();
+  s.device = v["device"].str();
+  s.firmware = v["firmware"].str();
+  setdetail::readMotion(v["motion"], s.motion);
   s.beats = static_cast<uint8_t>(v["beats"].num(4));
   s.laps = static_cast<uint8_t>(v["laps"].num(0));
   for (const auto& [id, value] : v["controls"].members) s.controls.emplace_back(id, static_cast<float>(value.num()));
@@ -197,8 +204,11 @@ inline std::string writeSong(const Song& s) {
   out += std::to_string(SONG_FORMAT_VERSION);
   out += ",\"name\":";
   esc(out, s.name);
+  for (const auto& [key, value] : {std::pair<const char*, const std::string&>{",\"saved\":", s.saved}, {",\"device\":", s.device}, {",\"firmware\":", s.firmware}})
+    if (!value.empty()) out += key, esc(out, value);
   field(out, "beats", s.beats);
   if (s.laps) field(out, "laps", s.laps);
+  writeMotion(out, s.motion);
   // one object, a member to each of `all`, `each` writing its key and value
   auto object = [&out](const char* key, const auto& all, auto each) {
     if (all.empty()) return;
