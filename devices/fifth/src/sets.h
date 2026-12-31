@@ -1,11 +1,10 @@
 #pragma once
-// fifth's sets on its card: /sets/<name>.json, one file a set (lib microcell/brain/set.h has the
-// format); the set playing kept as it changes in /sets/.playing.json (hidden from the list), so a
-// restart loses nothing; patterns in /patterns/<name>.json (microcell/brain/pattern.h); patches in
+// fifth's smaller files on its card: patterns in /patterns/<name>.json (microcell/brain/pattern.h); patches in
 // /patches/<what plays them>/<name>.json (microcell/brain/patch.h); the Touch page's
 // presets in /touch/presets.json (microcell/brain/touch_presets.h); and a layout on
 // the card that overrides the built-in one (/layouts/face.json), so a face can be tried without a
-// flash. These are read and written on core 1, never by the brain's task; a host reaches the same files by
+// flash; and the sets saved before there were songs (songs.h), /sets/<name>.json (microcell/brain/set.h), read alone.
+// These are read and written on core 1, never by the brain's task; a host reaches the same files by
 // path through the card's task (card_files.h).
 #include <Arduino.h>
 #include <FS.h>
@@ -46,6 +45,7 @@ inline bool begin() {
   }
   fs::FS& f = *card::fs();
   if (!f.exists(DIR)) f.mkdir(DIR);
+  if (!f.exists("/songs")) f.mkdir("/songs");
   if (!f.exists(PATTERNS)) f.mkdir(PATTERNS);
   if (!f.exists(PATCHES)) f.mkdir(PATCHES);
   if (!f.exists("/touch")) f.mkdir("/touch");
@@ -131,9 +131,9 @@ inline bool load(const std::string& name, mc::brain::Set& set, std::string& err)
   return mc::brain::readSet(text, set, err);
 }
 
-// A new set's name: the clock's date and minute ("2026-12-15 0612"), or "set N" without one; never
+// A new song's name: the clock's date and minute ("2026-12-15 0612"), or `without` and a number without one; never
 // one the card holds.
-inline std::string newName() {
+inline std::string newName(const std::vector<std::string>& have, const char* without) {
   m5::rtc_datetime_t dt;
   std::string base;
   if (rtc::now(dt)) {
@@ -142,11 +142,10 @@ inline std::string newName() {
                   dt.time.minutes);
     base = b;
   } else {
-    base = "set";
+    base = without;
   }
-  const auto have = list();  // never one the card holds
   auto taken = [&](const std::string& n) { return std::find(have.begin(), have.end(), n) != have.end(); };
-  if (base != "set" && !taken(base)) return base;
+  if (base != without && !taken(base)) return base;
   for (int i = 2; i < 1000; ++i) {
     const std::string n = base + " " + std::to_string(i);
     if (!taken(n)) return n;

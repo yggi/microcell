@@ -10,13 +10,13 @@
 // in layouts/face.json (face_view.h); a touch becomes an action the brain task applies: a control set
 // (the same path a set from the configuration port takes), a step toggled, a track chosen, a pad of a
 // bank's page pressed or let go and a key of the keybed played, as the Launchkey's.
-// Sets (sets.h): the header's Sets opens the Sets screen; saving takes the set in the brain's task and
-// writes it to the card from loop(), loading reads it in loop() and gives it in the brain's task. The
-// set playing is kept on the card as it changes (/sets/.playing.json) and played again at boot, with
-// the name of the set it came from (prefs "set" when there is none). Patterns (microcell/brain/
-// pattern.h) go in and out of the active track the same way, from the Patterns screen, and its sound
-// (patches, microcell/brain/patch.h) from the Patches screen; the Touch page's presets are kept there too. Settings: the
-// screen follows the controller's encoder bank (prefs "follow"), the way to the hardware test.
+// Songs (songs.h): what plays is always a song (lib microcell/brain/song_player.h), be it of one scene; the header's
+// Songs opens the Songs screen; saving takes the song in the brain's task and writes it to the card from loop(), loading
+// reads it in loop() and gives it in the brain's task. The song playing is kept on the card as it changes
+// (/songs/.playing/) and played again at boot, with the name of the one it came from (prefs "song", "songset" where that
+// is a set). Patterns (microcell/brain/pattern.h) go in and out of the active track the same way, from the Patterns
+// screen, and its sound (patches, microcell/brain/patch.h) from the Patches screen; the Touch page's presets are kept
+// there too. Settings: the screen follows the controller's encoder bank (prefs "follow"), the way to the hardware test.
 // Only main.cpp includes it.
 #include <Arduino.h>
 #include <M5Unified.h>
@@ -25,6 +25,8 @@
 #include <microcell/brain/brain.h>
 #include <microcell/brain/patch_io.h>
 #include <microcell/brain/set_io.h>
+#include <microcell/brain/song_player.h>
+#include <microcell/brain/song_show.h>
 #include <microcell/brain/touch_presets.h>
 #include <microcell/log.h>
 #include <microcell/storage.h>
@@ -46,7 +48,8 @@
 #include "patches_view.h"
 #include "patterns_view.h"
 #include "screens.h"
-#include "sets_view.h"
+#include "songs.h"
+#include "songs_view.h"
 #include "settings_view.h"
 #include "tiny_midi_link.h"
 
@@ -76,6 +79,7 @@ struct State {
   mc::UsbDeviceCable usbMusic{usbMidi, 0};
   mc::UsbDeviceCable usbConfig{usbMidi, CONFIG_CABLE};
   mc::brain::Brain brain;
+  mc::brain::SongPlayer songs{brain};
 
   // `cells`: the Cells route's port, fifth's own instruments (cells/parts.h); `chip`: the Chip route's (chip_sound.h)
   State(bool portASwapped, mc::MidiOut* cells, mc::MidiOut* chip)
@@ -92,11 +96,20 @@ struct State {
   FaceAction actions[ACTIONS];
   std::atomic<uint8_t> aHead{0}, aTail{0};
 
-  // a set or a track's pattern or patch taken from or given to the brain, in its task, one at a time
-  static constexpr uint8_t SET_TAKE = 1, SET_GIVE = 2, PATTERN_TAKE = 3, PATTERN_GIVE = 4, PATCH_TAKE = 5, PATCH_GIVE = 6, TOUCH_KEEP = 7, TOUCH_BACK = 8;
+  // a song or a track's pattern or patch taken from or given to the brain, in its task, one at a time
+  static constexpr uint8_t SONG_TAKE = 1, SONG_GIVE = 2, PATTERN_TAKE = 3, PATTERN_GIVE = 4, PATCH_TAKE = 5, PATCH_GIVE = 6, TOUCH_KEEP = 7, TOUCH_BACK = 8, SONG_FIT = 9;
   std::atomic<uint8_t> setAsk{0};
   std::atomic<bool> setDone{false};
-  mc::brain::Set set;
+  mc::brain::SongData song;
+  // the instruments it brings: on SONG_TAKE, where `whole` asks, those of its tracks that are in a slot; on SONG_FIT those
+  // no program plays yet, each with a free slot for it (0: none left); on SONG_GIVE those put there
+  struct Brought {
+    std::string name;
+    uint16_t slot = 0;
+    std::vector<uint8_t> code;
+  };
+  std::vector<Brought> brought;
+  bool whole = false;
   mc::brain::Pattern pattern;
   uint8_t patternTrack = 0;
   mc::brain::Patch patch;
@@ -257,6 +270,8 @@ inline void apply(const FaceAction& a) {
     case FaceAction::Kind::Touch:
       b.touch.finger(static_cast<uint8_t>(a.value), static_cast<uint8_t>(a.index >> 7 & 0x7F), static_cast<uint8_t>(a.index & 0x7F));
       break;
+    case FaceAction::Kind::SongGo: st->songs.go(a.index); break;
+    case FaceAction::Kind::SongHold: st->songs.hold(a.value > 0); break;
     case FaceAction::Kind::TouchEnd: b.touch.lift(static_cast<uint8_t>(a.index)); break;
     default: break;
   }
@@ -481,6 +496,7 @@ inline void publish() {
   std::snprintf(f.lastLabel, sizeof(f.lastLabel), "%s", b.surface.lastParamLabel());
   std::snprintf(f.lastValue, sizeof(f.lastValue), "%s", b.surface.lastParamValue());
   publishPattern(f);
+  mc::brain::viewSong(st->songs, b.sequencer, f.song);
   f.controller = st->link.isConnected();
   s.controller = f.controller;
   st->link.name(s.controllerName, sizeof(s.controllerName));
@@ -510,6 +526,51 @@ inline void cellsKnobsHeard() {
   }
 }
 
+// The song playing taken, with the instrument of each of its tracks on the Cells route. On the brain's task.
+inline void takeSong() {
+  auto& b = st->brain;
+  st->song = st->songs.taken();
+  auto& s = st->song.song;
+  s.device = FIFTH.id;
+  s.firmware = FIFTH_VERSION;
+  s.instruments.clear();
+  st->brought.clear();
+  for (uint8_t t = 0; t < 8; ++t) {
+    const auto& tr = b.sequencer.track(t);
+    const std::string name = tr.bus == mc::brain::routes::Cells ? cells::slots::nameOf(tr.program) : "";
+    if (name.empty()) continue;
+    s.instruments.emplace_back("t" + std::to_string(t + 1), name);
+    bool known = !st->whole || tr.program < cells::instruments::COUNT;
+    for (const auto& one : st->brought) known = known || one.name == name;
+    std::vector<uint8_t> code;
+    std::string found;
+    if (!known && cells::slots::find(tr.program, code, found)) st->brought.push_back({name, tr.program, std::move(code)});
+  }
+}
+// Its tracks' programs as they are here, where another program plays the instrument now; what none plays is `brought`.
+inline void fitSong() {
+  auto& s = st->song.song;
+  st->brought.clear();
+  uint16_t slot = cells::SLOT_FIRST;
+  for (const auto& [track, name] : s.instruments) {
+    if (mc::brain::trackOfName(track) < 0) continue;
+    std::pair<std::string, float>* program = nullptr;
+    for (auto& c : s.controls)
+      if (c.first == track + ".program") program = &c;
+    const int n = cells::slots::programOf(name, program ? static_cast<int>(program->second) : -1);
+    if (n >= 0) {
+      if (program) program->second = static_cast<float>(n);
+      else s.controls.emplace_back(track + ".program", static_cast<float>(n));
+      continue;
+    }
+    bool asked = false;
+    for (const auto& one : st->brought) asked = asked || one.name == name;
+    if (asked) continue;
+    while (slot <= cells::PROGRAM_LAST && cells::slots::shelves.find(slot)) ++slot;
+    st->brought.push_back({name, static_cast<uint16_t>(slot <= cells::PROGRAM_LAST ? slot++ : 0), {}});
+  }
+}
+
 // The brain's task: the controller, the configuration cable, the screen's writes, every millisecond.
 inline void brainTask(void*) {
   auto& b = st->brain;
@@ -522,6 +583,7 @@ inline void brainTask(void*) {
     if (cellsPort && audio::isRunning()) cells::service(*cellsPort, cells::slots::find);  // (here, where the slots are noted)
     cellsKnobsHeard();
     cells::chains::service();
+    st->songs.service();
     mc::MidiMsg m;
     while (usbMidi.poll(m)) {
       if (m.port == CONFIG_CABLE) {
@@ -531,8 +593,17 @@ inline void brainTask(void*) {
     }
     if (const uint8_t ask = st->setAsk.load()) {
       switch (ask) {
-        case State::SET_TAKE: mc::brain::takeSet(b, FIFTH.id, FIFTH_VERSION, st->set.name, st->set.saved, st->set); break;
-        case State::SET_GIVE: mc::brain::giveSet(b, st->set); break;
+        case State::SONG_TAKE: takeSong(); break;
+        case State::SONG_FIT: fitSong(); break;
+        case State::SONG_GIVE:
+          for (const auto& one : st->brought) {
+            cells::slots::shelves.note(one.slot, one.name, one.code);
+            cells::slots::player.changed(one.slot);
+          }
+          fitSong();
+          st->songs.play(std::move(st->song));
+          st->song = mc::brain::SongData{};
+          break;
         case State::PATTERN_TAKE: mc::brain::takePattern(b, st->patternTrack, st->pattern.name, st->pattern); break;
         case State::PATTERN_GIVE: mc::brain::givePattern(b, st->patternTrack, st->pattern); break;
         case State::PATCH_TAKE:
@@ -583,38 +654,39 @@ inline void brainTask(void*) {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The screen: a header (the ports, the set playing, Sets and Settings) over the face (layouts/face.json)
-// or one of fifth's own screens (Sets, Patterns, Patches, Settings), with a question or the on-screen keyboard
+// The screen: a header (the ports, the song playing, Songs and Settings) over the face (layouts/face.json)
+// or one of fifth's own screens (Songs, Patterns, Patches, Settings), with a question or the on-screen keyboard
 // over them when one is asked.
 
-static constexpr int HEAD_H = 56, SETTINGS_W = 180, SETS_W = 120;
-static constexpr int SETS_X = W - SETTINGS_W - 8 - SETS_W - 12;
-enum class Screen : uint8_t { Face, Sets, Patterns, Patches, Settings };
+static constexpr int HEAD_H = 56, SETTINGS_W = 180, SONGS_W = 120;
+static constexpr int SONGS_X = W - SETTINGS_W - 8 - SONGS_W - 12;
+enum class Screen : uint8_t { Face, Songs, Patterns, Patches, Settings };
 static Screen screen = Screen::Face;
 static FaceView* view = nullptr;
-static SetsView* setsView = nullptr;
+static SongsView* songsView = nullptr;
 static PatternsView* patternsView = nullptr;
 static PatchesView* patchesView = nullptr;
 static SettingsView* settingsView = nullptr;
 static ui::Dialog dialog;
 static ui::TextEntry entry;
-static std::string currentSet;  // the set the one playing came from, as the card names it; empty for a new one
-static std::string baseline;    // that set as the brain played it when saved or loaded (playingText's way)
-static bool changed = false;    // the set playing differs from it
-static std::string lastKept;    // the set playing as last kept on the card
+static songs::Kept current;      // what the song playing came from, as the card names it; nameless for a new one
+static uint32_t baseline = 0;   // that one's music (SongFiles::music) as the brain played it when saved or loaded
+static bool changed = false;    // the song playing differs from it
+static uint32_t lastKept = 0;   // the music last kept on the card
 static uint32_t headerGen = 0;  // bumped when the header's own text changes
 static bool follow = true;      // the screen follows the controller's encoder bank
 inline mc::ui::Rect below() { return {0, HEAD_H + 8, W, H - HEAD_H - 8}; }
 
 // What a question or the keyboard is asked for, and the name it is about.
 enum class Pending : uint8_t {
-  None, LoadSet, SaveFirstName, SaveFirstOverwrite, SaveOver, SaveNewName, SaveNewOverwrite,
+  None, LoadSong, SaveFirstName, SaveFirstOverwrite, SaveOver, SaveNewName, SaveNewOverwrite,
   PatternLoad, PatternName, PatternOverwrite, PatchName, PatchOverwrite, TouchPreset, TouchName, HardwareTest
 };
 static Pending pending = Pending::None;
-static std::string pendingName, pendingLoad;
+static std::string pendingName;
+static songs::Kept pendingLoad;
 
-// From loop(): has the brain's task take or give st->set, st->pattern or st->patch, and waits (a few ms of work).
+// From loop(): has the brain's task take or give st->song, st->pattern or st->patch, and waits (a few ms of work).
 inline bool onBrain(uint8_t ask) {
   st->setDone.store(false);
   st->setAsk.store(ask);
@@ -625,53 +697,64 @@ inline bool onBrain(uint8_t ask) {
   return false;
 }
 
-// A set as its music alone (no name, no time, no firmware): two alike are the same music.
-inline std::string musicOf(mc::brain::Set s) {
-  s.name.clear();
-  s.saved.clear();
-  s.device.clear();
-  s.firmware.clear();
-  return mc::brain::writeSet(s);
-}
-
-// The set playing now, taken in the brain's task.
-inline bool takePlaying(mc::brain::Set& out) {
-  st->set.name = currentSet;
-  st->set.saved = rtc::iso();
-  if (!onBrain(State::SET_TAKE)) return false;
-  out = st->set;
+// The song playing now as its files, taken in the brain's task; `whole` with the instruments it needs from the slots.
+inline bool takePlaying(mc::brain::SongFiles& out, const std::string& name, bool whole = false) {
+  st->whole = whole;
+  if (!onBrain(State::SONG_TAKE)) return false;
+  st->song.song.name = name;
+  st->song.song.saved = rtc::iso();
+  out = mc::brain::filesOf(st->song);
+  for (auto& one : st->brought)
+    out.all.insert(out.all.begin(), {songs::SongShelf::instrumentPath(one.name), std::move(one.code)});
+  st->brought.clear();
   return true;
 }
 
-// The set playing kept on the card when it changed (every few seconds), and whether it differs from
-// the set it came from.
+// The song playing kept on the card when it changed (every few seconds), and whether it differs from the one it came from.
 static constexpr uint32_t KEEP_MS = 5000;
 inline void keepPlaying(bool now = false) {
   static uint32_t last = 0;
   if (!now && millis() - last < KEEP_MS) return;
   last = millis();
-  mc::brain::Set s;
-  if (!takePlaying(s)) return;
-  const std::string music = musicOf(s);
+  mc::brain::SongFiles f;
+  if (!takePlaying(f, current.name)) return;
   const bool was = changed;
-  changed = music != baseline;
+  changed = f.music != baseline;
   if (was != changed) ++headerGen;
-  if (music == lastKept || !sets::ready()) return;
+  if (f.music == lastKept || !sets::ready()) return;
   std::string err;
-  if (sets::writeFile(sets::PLAYING, mc::brain::writeSet(s), err)) lastKept = music;
-  else mc::logPrintf("fifth sets: the set playing not kept: %s", err.c_str());
+  if (songs::shelf.write(songs::SongShelf::PLAYING, f, err)) lastKept = f.music;
+  else mc::logPrintf("fifth songs: the song playing not kept: %s", err.c_str());
 }
 
-// The set playing is now `name`'s, as the brain plays it.
-inline void nowPlaying(const std::string& name) {
-  currentSet = name;
-  prefs.putString("set", name.c_str());
-  mc::brain::Set s;
-  if (takePlaying(s)) baseline = lastKept = musicOf(s);
+// The song playing is now `one`'s, as the brain plays it.
+inline void nowPlaying(const songs::Kept& one) {
+  current = one;
+  prefs.putString("song", one.name.c_str());
+  prefs.putBool("songset", one.set);
   changed = false;
   ++headerGen;
+  mc::brain::SongFiles f;
   std::string err;
-  if (takePlaying(s) && sets::ready()) sets::writeFile(sets::PLAYING, mc::brain::writeSet(s), err);
+  if (!takePlaying(f, one.name)) return;
+  baseline = f.music;
+  if (sets::ready() && songs::shelf.write(songs::SongShelf::PLAYING, f, err)) lastKept = f.music;
+}
+
+// A song given to the brain: its instruments found among the programs, those none plays put in free slots first. False
+// with why it isn't played; the one playing plays on.
+inline bool giveSong(const std::string& from, mc::brain::SongData&& d, std::string& err) {
+  st->song = std::move(d);
+  if (!onBrain(State::SONG_FIT)) return err = "the brain did not answer", false;
+  for (auto& one : st->brought) {
+    std::string why;
+    if (!songs::shelf.instrument(from, one.name, one.code) || !cells::slots::player.plays(0, one.code, why))
+      return err = "no program plays " + one.name + ", and the song doesn't bring it", false;
+    if (!one.slot) return err = "no slot is free for " + one.name, false;
+  }
+  for (const auto& one : st->brought)
+    if (!cells::slots::shelves.put(one.slot, one.name, one.code)) return err = "the card did not take " + one.name, false;
+  return onBrain(State::SONG_GIVE) || (err = "the brain did not answer", false);
 }
 
 inline std::string trackWords(const FaceState& f) {
@@ -683,25 +766,25 @@ inline std::string trackWords(const FaceState& f) {
 // The patch each track last loaded or was saved as, the name offered when it is saved again.
 static std::string patchOn[8];
 
-// ---- the Sets screen
+// ---- the Songs screen
 
-// The chosen set's details: the set playing as the brain has it, a saved one as its file says.
+// The chosen one's details: the song playing as the brain has it, a saved one as its files say.
 inline void describeChosen() {
-  mc::brain::Set s;
   std::string err;
-  if (setsView->choice() < 0) {
-    if (takePlaying(s)) setsView->details(describeSet(s));
-    else setsView->details({"The brain did not answer"});
-  } else if (sets::load(setsView->chosenName(), s, err)) {
-    setsView->details(describeSet(s));
-  } else {
-    setsView->details({"Not readable: " + err});
+  if (songsView->choice() < 0) {
+    st->whole = false;
+    if (onBrain(State::SONG_TAKE)) songsView->details(describeSong(st->song.song));
+    else songsView->details({"The brain did not answer"});
+    return;
   }
+  mc::brain::SongData d;
+  if (songs::load(songsView->chosenOne(), d, err)) songsView->details(describeSong(d.song));
+  else songsView->details({"Not readable: " + err});
 }
 
-inline void showSets(const std::string& note) {
+inline void showSongs(const std::string& note) {
   keepPlaying(true);
-  setsView->show(sets::list(), currentSet, changed, sets::ready(), sets::ready() ? note : card::notMountedWhy());
+  songsView->show(songs::list(), current, changed, sets::ready(), sets::ready() ? note : card::notMountedWhy());
   describeChosen();
 }
 
@@ -715,73 +798,75 @@ inline void openScreen(Screen to) {
   if (to == Screen::Face) view->choose(view->page());  // the face again, all of it
 }
 
-inline void saveSet(const std::string& name) {
-  mc::brain::Set s;
-  if (!takePlaying(s)) return setsView->say("The brain did not answer; nothing saved");
-  s.name = name;
+inline void saveSong(const std::string& name) {
+  mc::brain::SongFiles f;
+  if (!takePlaying(f, name, true)) return songsView->say("The brain did not answer; nothing saved");
   std::string err;
-  if (!sets::save(name, mc::brain::writeSet(s), err)) return setsView->say("Not saved: " + err);
-  mc::logPrintf("fifth sets: saved %s", name.c_str());
-  nowPlaying(name);
-  showSets("Saved " + name);
-  setsView->choose(name);
+  if (!songs::shelf.write(name, f, err)) return songsView->say("Not saved: " + err);
+  mc::logPrintf("fifth songs: saved %s", name.c_str());
+  nowPlaying({name, false});
+  showSongs("Saved " + name);
+  songsView->choose({name, false});
   describeChosen();
 }
 
-inline void loadSet(const std::string& name) {
+inline void loadSong(const songs::Kept& one) {
   std::string err;
-  if (!sets::load(name, st->set, err)) return setsView->say(name + " not loaded: " + err);
-  if (!onBrain(State::SET_GIVE)) return setsView->say("The brain did not answer; " + name + " not loaded");
-  mc::logPrintf("fifth sets: loaded %s", name.c_str());
-  nowPlaying(name);
+  mc::brain::SongData d;
+  if (!songs::load(one, d, err) || !giveSong(one.set ? "" : one.name, std::move(d), err)) return songsView->say(one.name + " not loaded: " + err);
+  mc::logPrintf("fifth songs: loaded %s", one.name.c_str());
+  nowPlaying(one);
   for (auto& n : patchOn) n.clear();
   openScreen(Screen::Face);
 }
 
-// A name typed for a set: kept, or asked about first when the card already has one by that name.
+// The name offered for a song saved as new: that of the set it was, or a new one.
+inline std::string nameOffered() { return current.set && !songs::shelf.has(current.name) ? current.name : songs::newName(); }
+
+// A name typed for a song: kept, or asked about first when the card already has one by that name.
 inline void savedAs(const std::string& typed, Pending overwrite, bool thenLoad) {
-  const std::string name = mc::brain::setFileName(typed);
+  const std::string name = mc::brain::setFileName(typed.substr(std::min(typed.size(), typed.find_first_not_of(". "))));
   if (name.empty()) return;
   entry.close();
-  setsView->redraw();
-  if (sets::exists(name)) {
+  songsView->redraw();
+  if (songs::shelf.has(name)) {
     pending = overwrite;
     pendingName = name;
-    dialog.ask("Save over " + name + "?", {"The card already has a set by that name.", "It is replaced by the set playing."},
+    dialog.ask("Save over " + name + "?", {"The card already has a song by that name.", "It is replaced by the song playing."},
                {"Save over it", "Cancel"}, true);
     return;
   }
   pending = Pending::None;
-  saveSet(name);
-  if (thenLoad) loadSet(pendingLoad);
+  saveSong(name);
+  if (thenLoad) loadSong(pendingLoad);
 }
 
-inline void setsTap(int x, int y) {
-  switch (setsView->tap(x, y)) {
-    case SetsView::Ask::Choose: describeChosen(); break;
-    case SetsView::Ask::Load: {
-      const std::string name = setsView->chosenName();
+inline void songsTap(int x, int y) {
+  switch (songsView->tap(x, y)) {
+    case SongsView::Ask::Choose: describeChosen(); break;
+    case SongsView::Ask::Load: {
+      const songs::Kept one = songsView->chosenOne();
       keepPlaying(true);
-      if (!changed) return loadSet(name);
-      pending = Pending::LoadSet;
-      pendingLoad = name;
-      dialog.ask("Save the set playing first?",
-                 {currentSet.empty() ? "The set playing was never saved." : "The set playing has changes since " + currentSet + ".",
-                  "Loading " + name + " replaces it."},
+      if (!changed) return loadSong(one);
+      pending = Pending::LoadSong;
+      pendingLoad = one;
+      dialog.ask("Save the song playing first?",
+                 {current.name.empty() ? "The song playing was never saved." : "The song playing has changes since " + current.name + ".",
+                  "Loading " + one.name + " replaces it."},
                  {"Save it first", "Load without", "Cancel"});
       break;
     }
-    case SetsView::Ask::SaveOver:
+    case SongsView::Ask::SaveOver:
       pending = Pending::SaveOver;
-      pendingName = setsView->chosenName();
-      dialog.ask("Save over " + pendingName + "?", {"The set saved as " + pendingName + " is replaced", "by the set playing."},
+      pendingName = songsView->chosenOne().name;
+      dialog.ask("Save over " + pendingName + "?", {"The song saved as " + pendingName + " is replaced", "by the song playing."},
                  {"Save over it", "Cancel"}, true);
       break;
-    case SetsView::Ask::SaveNew:
+    case SongsView::Ask::SaveNew:
       pending = Pending::SaveNewName;
-      entry.begin("A name for the set playing", sets::newName());
+      entry.begin("A name for the song playing", nameOffered());
       break;
-    case SetsView::Ask::Back: openScreen(Screen::Face); break;
+    case SongsView::Ask::Back: openScreen(Screen::Face); break;
     default: break;
   }
 }
@@ -1025,7 +1110,7 @@ inline void settingsTap(int x, int y, const Snapshot& s) {
       break;
     case SettingsView::Ask::HardwareTest:
       pending = Pending::HardwareTest;
-      dialog.ask("Restart into the hardware test?", {"The brain stops until the test's header is tapped.", "The set playing is kept."},
+      dialog.ask("Restart into the hardware test?", {"The brain stops until the test's header is tapped.", "The song playing is kept."},
                  {"Restart", "Cancel"});
       break;
     case SettingsView::Ask::Back: openScreen(Screen::Face); break;
@@ -1039,28 +1124,28 @@ inline void answered(int a, const Snapshot& s) {
   dialog.close();
   const Pending p = pending;
   pending = Pending::None;
-  setsView->redraw();
+  songsView->redraw();
   patternsView->redraw();
   patchesView->redraw();
   settingsView->redraw();
   if (screen == Screen::Face) view->choose(view->page());  // what the question lay over
   switch (p) {
-    case Pending::LoadSet:
+    case Pending::LoadSong:
       if (a == 0) {
         pending = Pending::SaveFirstName;
-        entry.begin("Save the set playing as", sets::newName());
+        entry.begin("Save the song playing as", nameOffered());
       } else if (a == 1) {
-        loadSet(pendingLoad);
+        loadSong(pendingLoad);
       }
       break;
     case Pending::SaveOver:
     case Pending::SaveNewOverwrite:
-      if (a == 0) saveSet(pendingName);
+      if (a == 0) saveSong(pendingName);
       break;
     case Pending::SaveFirstOverwrite:
       if (a == 0) {
-        saveSet(pendingName);
-        loadSet(pendingLoad);
+        saveSong(pendingName);
+        loadSong(pendingLoad);
       }
       break;
     case Pending::PatternLoad:
@@ -1098,7 +1183,7 @@ inline void typed(ui::TextEntry::Ask a, const Snapshot& s) {
   if (a == ui::TextEntry::Ask::Cancel) {
     entry.close();
     pending = Pending::None;
-    setsView->redraw();
+    songsView->redraw();
     patternsView->redraw();
     patchesView->redraw();
     if (screen == Screen::Face) view->choose(view->page());
@@ -1174,19 +1259,19 @@ inline void drawHeader(const Snapshot& s) {
   d.drawString(line, 420, HEAD_H / 2);
   d.setTextColor(pal::MUTED, pal::SURFACE);
   d.drawString(FIFTH_VERSION, 600, HEAD_H / 2);
-  // the set playing, and whether it changed since it was saved or loaded
+  // the song playing, and whether it changed since it was saved or loaded
   d.setTextColor(pal::TEXT, pal::SURFACE);
-  std::string set = currentSet.empty() ? std::string("a new set") : currentSet;
-  d.drawString(set.c_str(), 740, HEAD_H / 2);
-  if (changed && !currentSet.empty()) {
+  const std::string song = current.name.empty() ? std::string("a new song") : current.name;
+  d.drawString(song.c_str(), 740, HEAD_H / 2);
+  if (changed && !current.name.empty()) {
     d.setTextColor(pal::AMBER, pal::SURFACE);
-    d.drawString("changed", 752 + d.textWidth(set.c_str()), HEAD_H / 2);
+    d.drawString("changed", 752 + d.textWidth(song.c_str()), HEAD_H / 2);
   }
-  const bool setsOn = screen == Screen::Sets, settingsOn = screen == Screen::Settings;
-  d.fillRoundRect(SETS_X, 4, SETS_W, HEAD_H - 8, 8, setsOn ? pal::CYAN : pal::DIM);
+  const bool songsOn = screen == Screen::Songs, settingsOn = screen == Screen::Settings;
+  d.fillRoundRect(SONGS_X, 4, SONGS_W, HEAD_H - 8, 8, songsOn ? pal::CYAN : pal::DIM);
   d.setTextDatum(middle_center);
-  d.setTextColor(setsOn ? pal::BG : pal::TEXT, setsOn ? pal::CYAN : pal::DIM);
-  d.drawString("Sets", SETS_X + SETS_W / 2, HEAD_H / 2);
+  d.setTextColor(songsOn ? pal::BG : pal::TEXT, songsOn ? pal::CYAN : pal::DIM);
+  d.drawString("Songs", SONGS_X + SONGS_W / 2, HEAD_H / 2);
   d.fillRoundRect(W - SETTINGS_W - 8, 4, SETTINGS_W, HEAD_H - 8, 8, settingsOn ? pal::CYAN : pal::DIM);
   d.setTextColor(settingsOn ? pal::BG : pal::TEXT, settingsOn ? pal::CYAN : pal::DIM);
   d.drawString("Settings", W - SETTINGS_W / 2 - 8, HEAD_H / 2);
@@ -1224,10 +1309,10 @@ inline void headerTap(int x, const Snapshot& s) {
     if (screen == Screen::Settings) return openScreen(Screen::Face);
     openScreen(Screen::Settings);
     showSettings(s);
-  } else if (x >= SETS_X && x < SETS_X + SETS_W) {
-    if (screen == Screen::Sets) return openScreen(Screen::Face);
-    openScreen(Screen::Sets);
-    showSets("");
+  } else if (x >= SONGS_X && x < SONGS_X + SONGS_W) {
+    if (screen == Screen::Songs) return openScreen(Screen::Face);
+    openScreen(Screen::Songs);
+    showSongs("");
   }
 }
 
@@ -1249,7 +1334,7 @@ inline void handleTouch(const Snapshot& s) {
       else if (dialog.open()) {
         const int a = dialog.tap(t.x, t.y);
         if (a >= 0) answered(a, s);
-      } else if (screen == Screen::Sets) setsTap(t.x, t.y);
+      } else if (screen == Screen::Songs) songsTap(t.x, t.y);
       else if (screen == Screen::Patterns) patternsTap(t.x, t.y, s.face);
       else if (screen == Screen::Patches) patchesTap(t.x, t.y, s.face);
       else if (screen == Screen::Settings) settingsTap(t.x, t.y, s);
@@ -1323,6 +1408,49 @@ inline mc::ui::Face loadFace() {
   return face;
 }
 
+// What the brain has at boot, as a song of one scene: what plays where the card has none.
+inline void playNew() {
+  mc::brain::Set s;
+  mc::brain::takeSet(st->brain, FIFTH.id, FIFTH_VERSION, "", "", s);
+  st->songs.play(mc::brain::songOfSet(s));
+}
+
+// The song playing at the last stop, before the brain's task runs: first the one it came from, so what changed since is
+// known. Prefs "set" names what a firmware from before songs had.
+inline void startSong() {
+  auto play = [](mc::brain::SongData&& d) {
+    st->song = std::move(d);
+    fitSong();  // (one that brings an instrument was given it when it was loaded)
+    st->brought.clear();
+    st->songs.play(std::move(st->song));
+    takeSong();
+    return mc::brain::filesOf(st->song).music;
+  };
+  mc::brain::SongData playing, from;
+  bool was = false;
+  std::string set, err;
+  const bool have = songs::loadPlaying(playing, was, set);
+  if (prefs.isKey("song")) current = {prefs.getString("song", "").c_str(), prefs.getBool("songset", false)};
+  else current = {was ? set : std::string(prefs.getString("set", "").c_str()), true};
+  if (current.name.empty()) current.set = false;
+  bool plays = false;
+  if (!current.name.empty()) {
+    if (songs::load(current, from, err)) {
+      baseline = lastKept = play(std::move(from)), plays = true;
+      mc::logPrintf("fifth songs: %s loaded at boot", current.name.c_str());
+    } else {
+      mc::logPrintf("fifth songs: %s not loaded at boot: %s", current.name.c_str(), err.c_str());
+      current = {};
+    }
+  }
+  if (have && (!plays || mc::brain::filesOf(playing).music != baseline)) {
+    lastKept = play(std::move(playing)), plays = true;
+    mc::logPrintf("fifth songs: the song playing at the last stop played again");
+  }
+  if (!plays) playNew();
+  changed = !current.name.empty() && lastKept != baseline;
+}
+
 // After main.cpp's common start (the screen, prefs, the USB-C device).
 inline void setup() {
   M5.Speaker.end();  // (started again once a track plays on the Cells or the Chip route: loop())
@@ -1361,45 +1489,27 @@ inline void setup() {
   st->busC.begin();
   st->busD.begin();
   M5.Power.setExtOutput(true, m5::ext_port_mask_t::ext_USB);  // 5 V on the USB-A socket
+  b.attachSong(&st->songs);
   b.start();
   b.midiClockOut.addOutput(st->usbMusic);
   st->link.begin();
 
-  // the clock (a believable date for sets), the card, and the set playing when fifth stopped (else
-  // the last set saved or loaded), before the brain's task runs; the set it came from played first,
+  // the clock (a believable date for songs), the card, and the song playing when fifth stopped (else
+  // the last one saved or loaded), before the brain's task runs; the one it came from played first,
   // so what changed since is known
   rtc::ensure();
   follow = prefs.getBool("follow", true);
   if (sets::begin()) {
     if (!cells::slots::begin()) mc::logPrintf("fifth: the card's /cells could not be read; no instrument can be sent");
     std::string text, err;
-    if (sets::readFile(sets::TOUCH, text)) {  // before the set, whose own settings go over the preset's
+    if (sets::readFile(sets::TOUCH, text)) {  // before the song, whose own settings go over the preset's
       mc::brain::TouchPreset presets[mc::brain::TOUCH_PRESET_COUNT];
       if (!mc::brain::readTouchPresets(text, presets, err)) mc::logPrintf("fifth touch: %s not used: %s", sets::TOUCH, err.c_str());
       for (uint8_t i = 0; i < mc::brain::TOUCH_PRESET_COUNT; ++i) b.touch.give(i, presets[i]);
     }
-    mc::brain::Set playing;
-    const bool havePlaying = sets::readFile(sets::PLAYING, text) && mc::brain::readSet(text, playing, err);
-    const std::string base = havePlaying ? playing.name : std::string(prefs.getString("set", "").c_str());
-    mc::brain::Set from;
-    if (!base.empty() && sets::load(base, from, err)) {
-      mc::brain::giveSet(b, from);
-      currentSet = base;
-      mc::brain::Set taken;
-      mc::brain::takeSet(b, FIFTH.id, FIFTH_VERSION, base, "", taken);
-      baseline = musicOf(taken);
-      mc::logPrintf("fifth sets: %s loaded at boot", base.c_str());
-    } else if (!base.empty()) {
-      mc::logPrintf("fifth sets: %s not loaded at boot: %s", base.c_str(), err.c_str());
-    }
-    if (havePlaying && musicOf(playing) != musicOf(from)) {
-      mc::brain::giveSet(b, playing);
-      mc::logPrintf("fifth sets: the set playing at the last stop played again");
-    }
-    mc::brain::Set now;
-    mc::brain::takeSet(b, FIFTH.id, FIFTH_VERSION, currentSet, "", now);
-    lastKept = musicOf(now);
-    changed = !currentSet.empty() && lastKept != baseline;
+    startSong();
+  } else {
+    playNew();
   }
   cardfiles::files.begin();
   publish();
@@ -1410,8 +1520,8 @@ inline void setup() {
   view = new FaceView(b.controlTable, loadFace());
   view->setBounds(mc::ui::Rect{0, HEAD_H + 8, W, H - HEAD_H - 8});
   const mc::ui::Rect below{0, HEAD_H + 8, W, H - HEAD_H - 8};
-  setsView = new SetsView();
-  setsView->setBounds(below);
+  songsView = new SongsView();
+  songsView->setBounds(below);
   patternsView = new PatternsView();
   patternsView->setBounds(below);
   patchesView = new PatchesView();
@@ -1457,7 +1567,7 @@ inline void loop() {
       if (dialog.open() && dialog.draw(d)) view->show(dialog.area());
     } else {
       bool drew = false;
-      if (screen == Screen::Sets) drew = setsView->draw(d);
+      if (screen == Screen::Songs) drew = songsView->draw(d);
       else if (screen == Screen::Patterns) drew = patternsView->draw(d);
       else if (screen == Screen::Patches) drew = patchesView->draw(d);
       else if (screen == Screen::Settings) drew = settingsView->draw(d);
@@ -1468,7 +1578,7 @@ inline void loop() {
       if (dialog.open() && dialog.draw(d)) view->show(dialog.area());
     }
   }
-  // the set playing kept on the card as it changes (not while a screen of fifth's own waits on it)
+  // the song playing kept on the card as it changes (not while a screen of fifth's own waits on it)
   if (screen == Screen::Face && !dialog.open() && !entry.open()) keepPlaying();
   delay(2);
 }

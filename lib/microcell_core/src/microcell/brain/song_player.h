@@ -4,7 +4,7 @@
 // what is done to a track while a scene plays is done to its clip, taken back as the scene goes and when it is saved.
 //   A steps clip is a track's steps, length, rate and Euclid lanes. A notes clip is played from here, beside a track with
 // no steps. A track no scene's clip is on is silent, and gets a clip of its own as soon as something is put on it.
-//   A new kind of clip is a member of ClipData, read in readClip, put on a track in put() and taken back in take().
+//   A new kind of clip is a member of ClipData (song_clips.h), put on a track in put() and taken back in take().
 //
 // Two tasks: the clock's (onClockStart, onClockTick, onClockStop), which allocates nothing, and the brain's (all else). The sequencer's lock is between them. The controls of a scene's tracks and the
 // tempo are set where the clock ticks, before its first notes; the rest (the gear's) by the brain's task just after.
@@ -17,104 +17,10 @@
 
 #include "conductor.h"
 #include "set_io.h"
-#include "song.h"
+#include "song_clips.h"
 
 namespace mc {
 namespace brain {
-
-// A steps clip held so that the clock's task can move it without allocating.
-struct Grid {
-  uint8_t length = 16, rate = 2;
-  bool drums = false;
-  std::array<SetStep, SET_STEPS> steps;
-  std::array<mc::seq::EuclidLane, SET_LANES> lanes;
-};
-struct ClipData {
-  std::string name;
-  std::unique_ptr<Grid> grid;  // a steps clip's; none for a notes clip
-  NotesClip notes;
-};
-// A song with what its clips hold.
-struct SongData {
-  Song song;
-  std::vector<ClipData> clips;  // as Song::clips
-};
-
-inline Pattern patternOf(const Grid& g, const std::string& name) {
-  Pattern p;
-  p.name = name;
-  p.drums = g.drums;
-  p.length = g.length;
-  p.rate = g.rate;
-  for (const SetStep& st : g.steps)
-    if (st.worthKeeping()) p.steps.push_back(st);
-  for (uint8_t i = 0; i < SET_LANES; ++i)
-    if (g.lanes[i].used) p.lanes.push_back({i, g.lanes[i]});
-  return p;
-}
-inline std::unique_ptr<Grid> gridOf(const Pattern& p) {
-  auto g = std::make_unique<Grid>();
-  g->length = p.length;
-  g->rate = p.rate;
-  g->drums = p.drums;
-  for (uint8_t i = 0; i < SET_STEPS; ++i) g->steps[i].index = i;
-  for (const SetStep& st : p.steps) g->steps[st.index] = st;
-  for (const SetLane& l : p.lanes) g->lanes[l.index] = l.lane;
-  return g;
-}
-
-// A clip's file, read as its kind; false with why not.
-inline bool readClip(const std::string& kind, const std::string& text, ClipData& c, std::string& err) {
-  if (kind == "notes") {
-    if (!readNotes(text, c.notes, err)) return false;
-    c.name = c.notes.name;
-    return true;
-  }
-  Pattern p;
-  if (!readPattern(text, p, err)) return false;
-  c.name = p.name;
-  c.grid = gridOf(p);
-  return true;
-}
-inline std::string writeClip(const ClipData& c) { return c.grid ? writePattern(patternOf(*c.grid, c.name)) : writeNotes(c.notes); }
-
-// A set (set.h) as a song: one scene, each track that holds anything a clip in it. Its clips run on as they did, never
-// started again at a bar line, so it sounds as the set did.
-inline SongData songOfSet(const Set& s) {
-  SongData d;
-  Song& g = d.song;
-  g.name = s.name;
-  g.saved = s.saved;
-  g.device = s.device;
-  g.firmware = s.firmware;
-  g.motion = s.motion;
-  for (const auto& c : s.controls) g.controls.push_back(c);
-  SongScene scene;
-  scene.id = "scene-1";
-  scene.bars = 4;
-  for (uint8_t t = 0; t < SET_TRACKS; ++t) {
-    if (s.tracks[t].steps.empty() && s.tracks[t].lanes.empty()) continue;
-    const std::string track = "t" + std::to_string(t + 1);
-    Pattern p;
-    p.name = track + "-1";
-    p.steps = s.tracks[t].steps;
-    p.lanes = s.tracks[t].lanes;
-    if (const float* v = s.control((track + ".length").c_str())) p.length = static_cast<uint8_t>(*v < 1 ? 1 : *v > SET_STEPS ? SET_STEPS : *v);
-    if (const float* v = s.control((track + ".rate").c_str())) p.rate = static_cast<uint8_t>(*v < 0 ? 0 : *v > 5 ? 5 : *v);
-    if (const float* v = s.control((track + ".channel").c_str())) p.drums = *v == 10;
-    SongPlay play;
-    play.track = static_cast<uint8_t>(g.tracks.size());
-    play.clip = static_cast<uint16_t>(g.clips.size());
-    play.part = g.parts++;
-    g.tracks.push_back(track);
-    g.clips.push_back({p.name, "steps", Restart::Free});
-    d.clips.push_back({p.name, gridOf(p), {}});
-    scene.play.push_back(play);
-  }
-  g.scenes.push_back(scene);
-  g.order.push_back({0, 1});
-  return d;
-}
 
 class SongPlayer : public mc::ClockListener {
 public:
@@ -142,7 +48,7 @@ public:
       data = std::move(d);
       inForce = nullptr;
       waiting = 0;
-      over = false;
+      over = held = false;
       mapTracks();
       conductor.begin(data->song);
       base = seq.isPlaying() ? (seq.tickCount() / 24 + 1) * 24 : 0;
@@ -373,6 +279,7 @@ private:
       const uint8_t n = waiting.load();
       if (n < later.size()) later[n] = {i, v}, waiting = static_cast<uint8_t>(n + 1);
     });
+    brain.surface.notifyExternalConfigChanged();  // (flags alone: the controller shows the steps there are now)
     inForce = &data->song.scenes[static_cast<size_t>(&scene - data->song.scenes.data())];
   }
   // The controls as they stand: the scene's own where it sets them, else the song's.

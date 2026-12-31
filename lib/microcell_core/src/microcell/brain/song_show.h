@@ -25,7 +25,7 @@ struct Drawn {
   static constexpr int HEIGHTS = SongView::HEIGHTS;
   uint8_t lo = 127, hi = 0;
   void reach(uint8_t key) { lo = std::min(lo, key), hi = std::max(hi, key); }
-  uint16_t bit(uint8_t key) const {
+  uint16_t heightOf(uint8_t key) const {
     const int span = std::max(HEIGHTS - 1, hi - lo), up = (HEIGHTS - 1 - std::min(HEIGHTS - 1, hi - lo)) / 2;
     return static_cast<uint16_t>(1u << (up + (key - lo) * (HEIGHTS - 1) / span));
   }
@@ -38,7 +38,7 @@ inline void columns(const ClipData& c, SongView::Clip& v) {
     for (const SongNote& n : c.notes.notes) {
       const int from = static_cast<int>(n.at * SongView::COLUMNS / c.notes.length);
       const int to = static_cast<int>((n.at + n.lasts - 1) * SongView::COLUMNS / c.notes.length);
-      for (int i = from; i <= std::max(from, to) && i < SongView::COLUMNS; ++i) v.columns[i] |= d.bit(n.key);
+      for (int i = from; i <= std::max(from, to) && i < SongView::COLUMNS; ++i) v.columns[i] |= d.heightOf(n.key);
     }
   }
 }
@@ -56,7 +56,7 @@ inline void columns(Sequencer& seq, uint8_t t, SongView::Clip& v) {
     const SetStep& s = steps[c * len / SongView::COLUMNS % SET_STEPS];
     v.columns[c] = 0;
     if (s.active)
-      for (uint8_t n = 0; n < s.noteCount; ++n) v.columns[c] |= d.bit(s.notes[n]);
+      for (uint8_t n = 0; n < s.noteCount; ++n) v.columns[c] |= d.heightOf(s.notes[n]);
   }
 }
 }  // namespace songview

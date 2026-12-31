@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <microcell/brain/card_files.h>
+#include <microcell/brain/song_shelf.h>
 #include <microcell/files/files.h>
 
 using namespace mc::files;
@@ -213,7 +214,7 @@ void test_what_it_takes_is_said() {
   same(Bytes{cmd::ABOUT, 1, 0, 0} + u21(0) + u21(LARGEST) + u32(3000000000u), r.ask(cmd::ABOUT_REQ));
   std::string m;
   r.table.appendManifest(m);
-  TEST_ASSERT_TRUE(m.find(",\"files\":{\"folders\":[\"/sets\",\"/patterns\",\"/patches\",\"/touch\",\"/layouts\"],\"largest\":262144}") != std::string::npos);
+  TEST_ASSERT_TRUE(m.find(",\"files\":{\"folders\":[\"/songs\",\"/sets\",\"/patterns\",\"/patches\",\"/touch\",\"/layouts\"],\"largest\":262144}") != std::string::npos);
 }
 
 void test_a_file_is_written_listed_read_back_and_erased() {
@@ -380,6 +381,80 @@ void test_the_transcript() {
   TEST_ASSERT_TRUE_MESSAGE(kept == r.log, "the conversation changed: MC_TRANSCRIPT=write keeps it, and cell-universe's copy follows");
 }
 
+// The songs on a card (brain/song_shelf.h), a folder each
+static mc::brain::SongData aSong() {
+  using namespace mc::brain;
+  SongData d;
+  d.song.name = "Pop", d.song.saved = "2026-12-31T20:00:00", d.song.tracks = {"t1", "t2"};
+  d.song.clips = {{"bass", "steps"}, {"tune", "notes"}};
+  Pattern p;
+  p.name = "Bass", p.steps = {patterndetail::step(0, {36})};
+  d.clips.push_back({"Bass", gridOf(p), {}});
+  ClipData tune;
+  tune.name = tune.notes.name = "Tune", tune.notes.length = 96, tune.notes.notes = {{0, 24, 60, 100}};
+  d.clips.push_back(std::move(tune));
+  d.song.scenes = {{"a", 1, {{0, 0, 0}, {1, 1, 1}}, {}}};
+  d.song.order = {{0, 1}};
+  d.song.parts = 2;
+  return d;
+}
+
+void test_songs_on_a_card() {
+  using namespace mc::brain;
+  MemoryDisk disk;
+  SongShelf shelf(disk);
+  std::string err;
+  SongData d = aSong(), back;
+  SongFiles f = filesOf(d);
+  const uint32_t music = f.music;
+  f.all.insert(f.all.begin(), {SongShelf::instrumentPath("my bass"), bytes("CELB")});
+  TEST_ASSERT_TRUE(shelf.write("Pop", f, err));
+  TEST_ASSERT_TRUE(shelf.write(SongShelf::PLAYING, f, err));
+  TEST_ASSERT_EQUAL_INT(1, static_cast<int>(shelf.list().size()));  // (the one playing has no name)
+  TEST_ASSERT_EQUAL_STRING("Pop", shelf.list()[0].c_str());
+  for (const char* path : {"/songs/Pop/song.json", "/songs/Pop/clips/bass.json", "/songs/Pop/clips/tune.json", "/songs/Pop/instruments/my bass.celb"})
+    TEST_ASSERT_TRUE_MESSAGE(disk.all.count(path) == 1, path);
+  TEST_ASSERT_TRUE(shelf.read("Pop", back, err));
+  TEST_ASSERT_EQUAL_UINT32(music, filesOf(back).music);
+  Bytes code;
+  TEST_ASSERT_TRUE(shelf.instrument("Pop", "my bass", code) && code == bytes("CELB"));
+  TEST_ASSERT_FALSE(shelf.instrument("Pop", "another", code));
+  // its name and time are not its music; a step is
+  back.song.name = "Other", back.song.saved = "";
+  TEST_ASSERT_EQUAL_UINT32(music, filesOf(back).music);
+  back.clips[0].grid->steps[3].active = true;
+  TEST_ASSERT_TRUE(music != filesOf(back).music);
+  // the one playing: the clip that changed and song.json alone are written, and what is no more goes
+  disk.written = 0;
+  TEST_ASSERT_TRUE(shelf.write(SongShelf::PLAYING, f, err));
+  TEST_ASSERT_EQUAL_INT(0, disk.written);
+  SongFiles g = filesOf(back);
+  g.all.erase(g.all.begin() + 1);
+  TEST_ASSERT_TRUE(shelf.write(SongShelf::PLAYING, g, err));
+  TEST_ASSERT_EQUAL_INT(2, disk.written);
+  TEST_ASSERT_TRUE(!disk.all.count("/songs/.playing/clips/tune.json") && !disk.all.count("/songs/.playing/instruments/my bass.celb"));
+  // what can't be played says why
+  disk.all.erase("/songs/Pop/clips/bass.json");
+  TEST_ASSERT_FALSE(shelf.read("Pop", back, err));
+  TEST_ASSERT_EQUAL_STRING("its clip bass is missing", err.c_str());
+  disk.fails = true;
+  TEST_ASSERT_FALSE(shelf.write("Pop", f, err));
+  disk.in = false;
+  TEST_ASSERT_TRUE(shelf.list().empty() && !shelf.write("Pop", f, err));
+}
+void test_a_host_writes_a_song() {
+  using mc::brain::card::reads;
+  std::string why;
+  const mc::brain::SongFiles f = mc::brain::filesOf(aSong());
+  for (const auto& one : f.all) TEST_ASSERT_TRUE_MESSAGE(reads("/songs/Pop/" + one.first, one.second, why), why.c_str());
+  auto strange = aSong();
+  strange.song.tracks[1] = "bass";
+  TEST_ASSERT_FALSE(reads("/songs/Pop/song.json", mc::brain::filesOf(strange).all.back().second, why));
+  TEST_ASSERT_EQUAL_STRING("no track bass here", why.c_str());
+  for (const char* path : {"/songs/song.json", "/songs/Pop/other.json", "/songs/Pop/clips/deep/a.json", "/songs/Pop/instruments/bass.txt", "/songs/Pop/instruments/bass.celb"})
+    TEST_ASSERT_FALSE_MESSAGE(reads(path, bytes("{}"), why), path);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_what_it_takes_is_said);
@@ -392,5 +467,7 @@ int main() {
   RUN_TEST(test_a_slow_disk_is_waited_for_by_the_answer_alone);
   RUN_TEST(test_a_quiet_transfer_is_dropped);
   RUN_TEST(test_the_transcript);
+  RUN_TEST(test_songs_on_a_card);
+  RUN_TEST(test_a_host_writes_a_song);
   return UNITY_END();
 }

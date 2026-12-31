@@ -54,6 +54,10 @@ int main() {
   fifth::FaceState s;
   for (uint16_t i = 0; i < table.size(); ++i) s.values[i] = table.at(i).def;
   s.cellsLoaded = true, s.cellsBars = 32;
+  // a song of more than a page of entries and of scenes
+  s.song.on = true, s.song.entries = 24, s.song.scenes = 12;
+  for (int i = 0; i < 24; ++i) s.song.order[i] = {static_cast<uint8_t>(i % 12), static_cast<uint8_t>(1 + i % 4)};
+  for (int i = 0; i < 12; ++i) s.song.scene[i].bars = static_cast<uint8_t>(1 + i * 3), s.song.scene[i].entry = static_cast<uint16_t>(i);
   for (const auto& c : f.choices) {
     v.choose(c.id);
     // a melodic track, 16 steps and 8 lanes; a drum track, 32 and 16 (its program the kits); an external one

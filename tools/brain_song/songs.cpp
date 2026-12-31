@@ -7,6 +7,7 @@
 #include <microcell/storage.h>
 #include <microcell/usb_midi_host.h>
 #include <microcell/brain/song_player.h>
+#include <microcell/brain/song_show.h>
 #include <sstream>
 #include "controls.h"
 
@@ -303,6 +304,14 @@ int scenes() {
   rig.set("clock.play", 1);
   rig.tick();
   if (notesHeard().size() != 2) return fail("it starts with the scene chosen");
+  // what a screen shows of it
+  SongView v;
+  for (int n = 1; n < 49; ++n) rig.tick();
+  viewSong(rig.songs, seq, v);
+  if (!v.on || v.entries != 2 || v.scenes != 2 || v.entry != 1 || v.next != 0 || v.songBar != 1 || v.songBars != 2) return fail("the view of the order");
+  if (v.scene[1].tracks != 3 || v.scene[0].tracks != 1 || v.scene[0].entry != 0 || v.scene[1].entry != 1 || std::string(v.sceneOf(0).name) != "A") return fail("the view of the scenes");
+  if (std::string(v.clip[1].name) != "Lead" || v.clip[2].name[0] || v.clip[1].at != seq.tickCount() * 255 / 96) return fail("the view of the clips");
+  if (!v.clip[0].columns[0] || v.clip[0].columns[2] || !v.clip[0].columns[24] || v.clip[0].columns[0] == v.clip[0].columns[24]) return fail("a clip's notes drawn");
   SongData strange = two();
   strange.song.tracks[1] = "t9";
   if (songFits(strange.song, err) || err != "no track t9 here") return fail("a track the brain lacks");
