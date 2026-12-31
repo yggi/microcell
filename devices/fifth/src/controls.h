@@ -14,7 +14,7 @@
 #include "face_json.h"
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.0-next.24"  // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.0-dev"  // never bumped by hand: the build of a push or a tag sets it (docs/releases.md)
 #endif
 
 namespace fifth {
