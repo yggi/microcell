@@ -136,6 +136,39 @@ int main() {
   s.onLk4KeybedMsg(mc::MidiMsg::noteOff(10, 38));
   check(seq.stepHasNote(3, 2, 38), "note-edit: a drum pad toggles its drum on a drum step");
   s.setEditStep(-1);
+  // the drum step off as a whole keeps its drums; a tap with one of them chosen brings all back
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOff(10, 38));
+  s.touchDrumLane(8);
+  s.touchStep(2);
+  s.touchStepOn(2, false);
+  check(!seq.track(3).steps[2].active && seq.stepNoteCount(3, 2) == 2, "a drum step off keeps its drums");
+  s.touchStep(2);
+  check(seq.stepHasNote(3, 2, 38) && seq.stepHasNote(3, 2, s.selectedDrumNote()), "a tap on it off brings its drums back");
+
+  // a melodic step off keeps its notes, tie and locks; what is edited meanwhile leaves it off
+  s.selectTrack(0);
+  s.touchStep(4);
+  const uint8_t kept = static_cast<uint8_t>(seq.stepFirstNote(0, 4));
+  seq.addStepNote(0, 4, 72, 90);
+  seq.track(0).steps[4].tieSteps = 4;
+  s.touchStep(4);
+  check(!seq.track(0).steps[4].active && seq.stepNoteCount(0, 4) == 2, "a step off keeps its notes");
+  s.touchStepLock(4, 1, -3);
+  check(!seq.track(0).steps[4].active && seq.track(0).steps[4].vel != 100, "a lock set on a step off leaves it off");
+  s.setEditStep(4);
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOn(1, 72, 90));
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOff(1, 72));
+  check(!seq.track(0).steps[4].active && seq.stepNoteCount(0, 4) == 1, "a note taken from a step off leaves it off");
+  s.touchStep(6);
+  s.touchStepOn(4, true);
+  check(seq.stepHasNote(0, 4, kept) && seq.track(0).steps[4].tieSteps == 2, "on again it is as it was, its tie up to the next step");
+  s.touchStepOn(4, false);
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOn(1, 67, 90));
+  s.onLk4KeybedMsg(mc::MidiMsg::noteOff(1, 67));
+  check(seq.stepHasNote(0, 4, kept) && seq.stepHasNote(0, 4, 67), "a note added switches it on, the others kept");
+  s.setEditStep(-1);
+  s.touchTool(Surface::Tool::ClearPattern);
+  s.selectTrack(3);
 
   // Euclid: the chosen lane's pulses, the lanes view's accent, the lane's rate; the view as it was
   s.touchEuclidLane(9);

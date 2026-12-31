@@ -191,7 +191,7 @@ public:
     }
   }
 
-  void applyStepPLockEncoder(uint8_t stepIdx, uint8_t enc, int val, bool isRel) {
+  void applyStepPLockEncoder(uint8_t stepIdx, uint8_t enc, int val, bool isRel, bool wake = true) {
     char title[24] = "";
     char vBuf[24] = "";
     bool hasBar = false, bipolar = false;
@@ -199,7 +199,7 @@ public:
     ctx.seq.withLock([&]() {
       Track& tr = ctx.seq.track(ctx.activeTrack);
       Step& st = tr.steps[stepIdx & 0x1F];
-      if (!st.active) {
+      if (!st.active && wake) {  // a step off is switched on, unless `wake` says to leave it
         st.active = true;
         if (stepIdx >= tr.length) tr.length = (stepIdx >= 16) ? 32 : static_cast<uint8_t>(stepIdx + 1);
         if (st.headNote < 0) {

@@ -349,6 +349,47 @@ public:
     return st.active;
   }
 
+  // A step switched on or off as a whole. Off it keeps all it holds (its notes, gate, tie and locks), so
+  // on again it is as it was, its tie shortened to the room there is now; one with no notes gets `note`.
+  void setStepOn(uint8_t tIdx, uint8_t sIdx, bool on, uint8_t note) {
+    Lock lk(seqMutex);
+    Track& tr = tracks[tIdx & 0x07];
+    sIdx &= 0x1F;
+    Step& st = tr.steps[sIdx];
+    if (on == st.active) return;
+    if (!on) {
+      st.active = false;
+      return;
+    }
+    if (sIdx >= tr.length) tr.length = (sIdx >= 16) ? 32 : static_cast<uint8_t>(sIdx + 1);
+    truncateOverlappingTies(tIdx, sIdx);
+    st.tieSteps = min<uint8_t>(st.tieSteps, maxTie(tIdx, sIdx));
+    if (st.headNote < 0) addStepNote(tIdx, sIdx, note, st.vel);
+    st.active = true;
+  }
+
+  // Whether a step holds a note, on or off.
+  bool stepKeepsNote(uint8_t tIdx, uint8_t sIdx, uint8_t note) const {
+    for (int16_t cur = tracks[tIdx & 0x07].steps[sIdx & 0x1F].headNote; cur >= 0; cur = notePool[cur].next)
+      if (notePool[cur].note == (note & 0x7F)) return true;
+    return false;
+  }
+
+  // A note toggled on a step whose notes are in sight, on or off: as toggleStepNote, but a step that is
+  // off keeps its other notes. One taken from it leaves it off, one added switches it on.
+  bool editStepNote(uint8_t tIdx, uint8_t sIdx, uint8_t note, uint8_t vel = 100) {
+    Lock lk(seqMutex);
+    Step& st = tracks[tIdx & 0x07].steps[sIdx & 0x1F];
+    if (st.active || st.headNote < 0) return toggleStepNote(tIdx, sIdx, note, vel);
+    if (removeStepNote(tIdx, sIdx, note)) {
+      st.active = false;
+      return false;
+    }
+    setStepOn(tIdx, sIdx, true, note);
+    addStepNote(tIdx, sIdx, note, vel);
+    return true;
+  }
+
   // Trim any earlier active step's tie tail so it stops cleanly right before `sIdx`.
   void truncateOverlappingTies(uint8_t tIdx, uint8_t sIdx) {
     Track& tr = tracks[tIdx & 0x07];
