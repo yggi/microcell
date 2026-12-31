@@ -31,7 +31,7 @@ facts:
   - label: Ports
     value: four MIDI buses, USB-A host for the Launchkey, USB-C to cell-universe
   - label: Storage
-    value: sets, patterns and patches as JSON on the SD card
+    value: songs, patterns and patches as JSON on the SD card
 links:
   - label: README
     href: README.md
@@ -40,6 +40,8 @@ links:
 screenshots:
   - src: screenshots/play.png
     caption: Play. The track's keys and its steps, the transport along the top.
+  - src: screenshots/song.png
+    caption: Song. The order, its scenes, and what each track plays in the one playing.
   - src: screenshots/touch.png
     caption: Touch. A scale's notes across, the chords over them up.
   - src: screenshots/shape.png
@@ -58,8 +60,8 @@ screenshots:
     caption: FX. The voice's reverb and chorus, and the effects a touch plays.
   - src: screenshots/cells.png
     caption: Cells. The loop's bars, the one playing lit.
-  - src: screenshots/sets.png
-    caption: Sets. Everything the brain plays as one file on the card.
+  - src: screenshots/songs.png
+    caption: Songs. A folder each on the card, the sets from before after them.
   - src: screenshots/patches.png
     caption: Patches. A track's sound saved and loaded, each instrument's default first.
 ---
@@ -68,7 +70,7 @@ fifth grows out of companion: the Launchkey stays the hands, the Tab5 adds a scr
 
 ## The brain
 
-Companion's engine (clock, eight tracks, keys, the Cells loop, the gear on its buses, the Launchkey's pages) with the screen as its face. The face is data in cell-universe's DeviceFace shape, so cell-universe draws the same pages. A key a page: *Play*, *Touch*, *Sound*, *Tone*, *Steps*, *Euclid*, *Cells*, *Mixer*, *L6max*, *FX*, *Keys* and *Routes*.
+Companion's engine (clock, eight tracks, keys, the Cells loop, the gear on its buses, the Launchkey's pages) with the screen as its face. The face is data in cell-universe's DeviceFace shape, so cell-universe draws the same pages. A key a page: *Play*, *Song*, *Touch*, *Sound*, *Tone*, *Steps*, *Euclid*, *Cells*, *Mixer*, *L6max*, *FX*, *Keys* and *Routes*.
 
 Each control tells a tap from a hold and a drag. Knobs follow the finger, curves are played by their handles, and a touch helper shows the control large above the finger while it is held. Steps take their gate, tie and note from a drag.
 
@@ -78,9 +80,11 @@ A surface whose two ways, across and up, each set something of your choosing: th
 
 Twelve presets, from notes and chords to the filter and the mixer's sends, are a tap each, and any of them can be saved over with your own. Motion loops what the finger did over one, two or four bars, notes included.
 
-## Sets
+## Songs
 
-A set is everything the brain plays, as one JSON file on the card. Load, save over, save as new with an on-screen keyboard; the set playing is auto-saved every five seconds and loaded at boot.
+A song is clips of steps or free notes, put together as scenes, the scenes in an order. A scene changes on the bar line, brings its own sounds along, and can be tapped, held or left to the song. What is edited while it plays stays in its clip.
+
+Each song is a folder of small JSON files on the card. Load, save over, save as new with an on-screen keyboard; the song playing is kept every five seconds and plays again after a restart. A set saved before there were songs opens as a song of one scene.
 
 ## Patches
 

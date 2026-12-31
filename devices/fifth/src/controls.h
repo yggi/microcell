@@ -2,18 +2,19 @@
 // fifth's controls: the brain's (microcell/brain/controls.h, where the NRPN blocks are named). Its own
 // (bus D among a track's routes; the screen, the host, the card) come with its pages, in blocks no brain control uses. The
 // manifest and what cell-universe's driver reads come from this table. Pure.
-#include <microcell/brain/card_files.h>
+#include <microcell/brain/card_folders.h>
 #include <microcell/brain/controls.h>
 #include <microcell/brain/touch_rows.h>
 #include <microcell/cells/dictionary.h>
 #include <microcell/chip/presets.h>
+#include <microcell/files/files.h>
 
 #include "cells/instruments.h"
 #include "cells/parts.h"
 #include "face_json.h"
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.0-next.21"  // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.0-next.22"  // a release sets it (docs/releases.md)
 #endif
 
 namespace fifth {
@@ -43,8 +44,8 @@ static const mc::CellsDecl CELLS_DECL = {
   0, 0, 0, 0, 0, 0, 0, nullptr, mc::brain::TRACK_CHAIN, mc::brain::TRACK_CHAIN_STEPS,  // (no processors by channel, no patterns, no whole plays: chains)
 };
 
-// What a host reaches on its card by path (card_files.h)
-static const mc::FilesDecl FILES_DECL = {mc::brain::card::folders(), mc::brain::card::KIND_COUNT, mc::files::LARGEST};
+// What a host reaches on its card by path (card_folders.h)
+static const mc::FilesDecl FILES_DECL = {mc::brain::card::FOLDERS, mc::brain::card::KIND_COUNT, mc::files::LARGEST};
 
 // Identity model 6 in the microcell family (ChromaField 1, ChipCell 2, SoundPal 3, 4 held by
 // the touchscreen proposal, companion 5). No program banks, as companion.

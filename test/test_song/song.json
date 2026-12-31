@@ -1,0 +1,8 @@
+{"format":"microcell-song","version":1,"name":"Night drive","beats":4,"laps":1,
+"controls":{"clock.bpm":124,"t1.cutoff":100,"t1.route":5},
+"instruments":{"t1":"electric-bass"},
+"clips":{"bass":{"kind":"steps"},"lead":{"kind":"notes","restart":"resume"},"drums":{"kind":"steps"}},
+"scenes":{
+"intro":{"bars":4,"play":{"t1":"bass"},"set":{"t1.cutoff":40}},
+"verse":{"bars":8,"play":{"t1":"bass","t2":"lead","t8":"drums"}}},
+"order":["intro",["verse",2],"intro"]}

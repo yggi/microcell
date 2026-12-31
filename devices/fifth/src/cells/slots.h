@@ -83,15 +83,23 @@ inline std::string nameOf(int n) {
   return e ? e->name : "";
 }
 
+// Whether program `n` is the very bytecode that hashes to `hash`
+inline bool isCode(int n, uint32_t hash) {
+  if (n >= 0 && n < instruments::COUNT) return mc::cells::library::hashOf(instruments::SEEDS[n].bytecode, instruments::SEEDS[n].size) == hash;
+  const mc::cells::library::Entry* e = n >= SLOT_FIRST && n <= PROGRAM_LAST ? shelves.find(static_cast<uint16_t>(n)) : nullptr;
+  return e && e->hash == hash;
+}
+
 // The program that plays instrument `name` now, `hint` first (where a patch had it), then the built-in ones, then the
-// slots; -1 where none does
-inline int programOf(const std::string& name, int hint) {
+// slots; -1 where none does. With `hash`, only one of that bytecode: another may have the name.
+inline int programOf(const std::string& name, int hint, const uint32_t* hash = nullptr) {
   if (name.empty()) return hint;
-  if (nameOf(hint) == name) return hint;
+  const auto is = [&](int n) { return nameOf(n) == name && (!hash || isCode(n, *hash)); };
+  if (is(hint)) return hint;
   for (int n = 0; n < instruments::COUNT; ++n)
-    if (name == instruments::SEEDS[n].id) return n;
+    if (is(n)) return n;
   for (int n = SLOT_FIRST; n <= PROGRAM_LAST; ++n)
-    if (const auto* e = shelves.find(static_cast<uint16_t>(n)); e && e->name == name) return n;
+    if (is(n)) return n;
   return -1;
 }
 
