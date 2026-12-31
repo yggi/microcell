@@ -304,7 +304,8 @@ struct Cell {
   std::string chanceBy;  // (chance=&p: the cell)
   std::vector<std::pair<std::string, Value>> params;
   std::vector<std::pair<std::string, ParamCell>> paramCells;
-  std::vector<std::pair<std::string, Step>> paramClocks;
+  std::vector<std::pair<std::string, Step>> paramClocks;  // a length given as a time, until its seconds are written (lengths.h)
+  bool timed = false;  // (one was)
   bool blank = true;  // no braid
   std::vector<Atom> braid;
   // profile 1: a table read (`over=`), a cell's laps (`laps=`), a meter's steps a beat (meter(…)), a scale's
@@ -388,6 +389,11 @@ inline void spelled(const Spell& s, std::vector<Atom>* out) {
   if (out->empty()) out->push_back(rest);
 }
 
+// (lengths.h)
+bool settleLengths(std::vector<Cell>& cells, std::string* why);
+bool isLength(const std::string& key, bool envelope);
+bool isClocked(const std::string& key);
+
 class Parser {
  public:
   // euclid(k, n, r)'s steps, for a call the planner fills (declare.ts meters)
@@ -396,7 +402,10 @@ class Parser {
   static void evenOf(int k, int n, int phase, std::vector<double>* steps) { evenSteps(k, n, phase, steps); }
   // Parses every line of `b` into `cells` (each line's cell, then its unnamed cells). False and `error()` where a line
   // holds a form this parser doesn't read.
-  bool parse(const bytecode::Bytecode& b) {
+  // The lengths it gives as times are then their seconds (lengths.h).
+  bool parse(const bytecode::Bytecode& b) { return read(b) && settleLengths(cells, &error_); }
+  // As written: each time still its clock (`Cell::paramClocks`), as cells' own parser gives it.
+  bool read(const bytecode::Bytecode& b) {
     b_ = &b;
     cells.clear();
     error_.clear();
@@ -823,6 +832,20 @@ class Parser {
         attribute(c, key);
         continue;
       }
+      // (an envelope's lengths in their order, given as times: `map=adsr .01 8n 0 4n`, decision 154)
+      if (c.map == "adsr" && adsr.empty() && c.braid.size() < 4 && c.braid.size() != 2) {
+        static const char* SLOTS[] = {"attack", "decay", "sustain", "release"};
+        const std::string slot = SLOTS[c.braid.size()];
+        const size_t had = c.params.size();
+        if (length(c, slot)) {
+          Atom at;
+          if (c.params.size() > had) at.value = c.params.back().second.number, c.params.pop_back();
+          c.braid.push_back(at);
+          c.blank = false;
+          continue;
+        }
+        if (!ok()) return;
+      }
       if ((a->t->kind == Token::Word || a->t->kind == Token::PoolWord) && (a->spelled == "ramp" || a->spelled == "hold" || a->spelled == "edge" || a->spelled == "off" ||
                                            a->spelled == "mirror" || a->spelled == "gaps" || a->spelled == "lead" || a->spelled == "each")) {
         if (a->spelled == "ramp") ramp = true;
@@ -1181,6 +1204,15 @@ class Parser {
     st.whole = whole;
     const At* a = peek();
     double v;
+    // (a rate in its unit, step=120bpm: units.ts perSecond)
+    size_t n = 0;
+    std::string unit;
+    if (isNumber(a) && numberIn(together(0, &n), &v, &unit) && (unit == "bpm" || unit == "hz") && v > 0) {
+      i_ += n;
+      st.kind = Step::Rate;
+      st.perSecond = unit == "hz" ? v : v / 60;
+      return;
+    }
     if (isNumber(a) && !(peek(1) && touching(a, peek(1)) && (peek(1)->t->kind == Token::PoolWord || peek(1)->t->kind == Token::Word))) {
       number(&v);
       st.kind = Step::Rate;
@@ -1230,13 +1262,7 @@ class Parser {
         st.name = a->spelled;
         i_++;
       }
-      while ((isMark(peek(), "*") || isMark(peek(), "/")) && touching(&line_->tokens[i_ - 1], peek())) {
-        const char op = peek()->spelled[0];
-        i_++;
-        if ((!freeNumber("param", "by", false, false, &v) && !number(&v)) || !(v > 0)) { fail("a positive number after * or /"); return; }
-        st.chain.emplace_back(op, v);
-        st.ratio = op == '*' ? st.ratio * v : st.ratio / v;
-      }
+      if (!chain(st)) return;
       // %n: from its top every n steps; a tap's %nm, every n bars
       if (isMark(peek(), "%") && touching(&line_->tokens[i_ - 1], peek())) {
         i_++;
@@ -1297,25 +1323,88 @@ class Parser {
     fail(std::string(whole ? "loop=" : "step=") + (a ? a->spelled : "") + " is not profile 0");
   }
 
+  // A time's chain, `*2`, `/4*3`: each written against what is before it.
+  bool chain(Step& st) {
+    while ((isMark(peek(), "*") || isMark(peek(), "/")) && touching(&line_->tokens[i_ - 1], peek())) {
+      const char op = peek()->spelled[0];
+      i_++;
+      double v;
+      if ((!freeNumber("param", "by", false, false, &v) && !number(&v)) || !(v > 0)) { fail("a positive number after * or /"); return false; }
+      st.chain.emplace_back(op, v);
+      st.ratio = op == '*' ? st.ratio * v : st.ratio / v;
+    }
+    return true;
+  }
+
+  // The tokens written together from the k-th on, but for the marks of a chain, as one word (`8n.`, `120bpm`); `n`, how many.
+  std::string together(size_t k, size_t* n) const {
+    std::string w;
+    *n = 0;
+    for (const At* a = peek(k); a && (!*n || touching(peek(k + *n - 1), a)) && (a->t->kind != Token::Mark || a->spelled == "."); a = peek(k + *n)) w += a->spelled, ++*n;
+    return w;
+  }
+  // A word that is a number and the unit after it.
+  static bool numberIn(const std::string& w, double* v, std::string* unit) {
+    size_t k = 0;
+    while (k < w.size() && (std::isdigit(static_cast<unsigned char>(w[k])) || w[k] == '.')) k++;
+    if (!k || k == w.size()) return false;
+    *v = std::strtod(w.substr(0, k).c_str(), nullptr);
+    *unit = w.substr(k);
+    return true;
+  }
+  static bool isTap(const std::string& w) { return w == "pulse" || w == "beat" || w == "1m" || noteWhole(w) > 0; }
+
+  // A length given as a time (cell.ts readLength, decision 154): a tap (8n, &bar:4n), a cell's step (&bar*2) or its lap
+  // (cycle(&bar)), kept as its clock, or a number with its unit, its seconds. False, reading nothing, for a plain number
+  // or what moves it.
+  bool length(Cell& c, const std::string& key) {
+    const At* a = peek();
+    Step st;
+    size_t n = 0;
+    const std::string w = together(0, &n);
+    if (isTap(w)) {
+      st.kind = Step::Tap;
+      st.name = w;
+      i_ += n;
+    } else if (isWord(a, "cycle") && isMark(peek(1), "(") && touching(a, peek(1))) {
+      i_ += 2;
+      st.kind = Step::Driven;
+      st.cycle = true;
+      if (!ref(&st.driver) || !isMark(peek(), ")")) { if (ok()) fail("cycle(&x): as long as &x takes to come round"); return false; }
+      i_++;
+    } else if (a->t->kind == Token::Name && isMark(peek(1), ":") && touching(a, peek(1))) {
+      const std::string tap = together(2, &n);
+      if (!isTap(tap)) { fail(key + "=" + a->spelled + ":" + tap + ": a meter's pulse, beat or note value"); return false; }
+      st.kind = Step::Tap;
+      st.name = tap;
+      st.hasMeter = true;
+      ref(&st.meter);
+      i_ += 1 + n;
+    } else if (a->t->kind == Token::Name && (isClocked(key) || ((isMark(peek(1), "*") || isMark(peek(1), "/")) && touching(a, peek(1)) && (isNumber(peek(2)) || isWord(peek(2), "free"))))) {
+      st.kind = Step::Driven;
+      ref(&st.driver);
+    } else {
+      double v;
+      std::string unit;
+      if (!numberIn(w, &v, &unit) || (unit != "s" && unit != "hz" && unit != "bpm")) return false;
+      if (unit != "s" && !(v > 0)) { fail(key + "=" + w + ": a rate is above 0"); return false; }
+      i_ += n;
+      c.params.emplace_back(key, Value{true, unit == "s" ? v : unit == "hz" ? 1 / v : 1 / (v / 60), ""});
+      return true;
+    }
+    if (!ok() || !chain(st)) return false;
+    c.paramClocks.emplace_back(key, st);
+    return true;
+  }
+
   // readParam: a parameter's value.
   void param(Cell& c, const std::string& key) {
     const At* a = peek();
     if (!a) { fail("Expected a value after " + key + "="); return; }
-    // a time driven by a cell: delaytime=&time, times its chain, &bar*4/3
-    if (a->t->kind == Token::Name && key == "delaytime") {
-      Step st;
-      st.kind = Step::Driven;
-      ref(&st.driver);
-      while ((isMark(peek(), "*") || isMark(peek(), "/")) && touching(&line_->tokens[i_ - 1], peek())) {
-        const char op = peek()->spelled[0];
-        i_++;
-        double v;
-        if (!number(&v) || !(v > 0)) { fail("a positive number after * or /"); return; }
-        st.chain.emplace_back(op, v);
-        st.ratio = op == '*' ? st.ratio * v : st.ratio / v;
-      }
-      c.paramClocks.emplace_back(key, st);
-      return;
+    // a length given as a time (decision 154): glide=8n, attack=120bpm, delaytime=&bar*2
+    if (isLength(key, c.map == "adsr")) {
+      const bool taken = length(c, key);
+      if (taken || !ok()) return;
     }
     // a blend of two waves: s=tri..square * &x
     if (key == "s" && (a->t->kind == Token::Word || a->t->kind == Token::PoolWord) && isMark(peek(1), "..") && peek(2) &&
@@ -1419,18 +1508,13 @@ class Parser {
       word += peek()->spelled;
       i_++;
     }
-    // (a time as the meter's tap, `delaytime=8n.`, `=1m`, `=beat`: a parameter's clock, not read yet)
+    // (a time as the meter's tap, `delaytime=8n.`, `=1m`, `=beat`: where it is no length)
     {
       size_t k = 0;
       while (k < word.size() && std::isdigit(static_cast<unsigned char>(word[k]))) k++;
       const std::string unit = word.substr(k);
       if (key != "s" && (word == "pulse" || word == "beat" || (k && (unit == "n" || unit == "n." || unit == "t" || unit == "m")))) {
-        // (delaytime=8n.: one of the main meter's taps as a length, clocks.ts paramClocks; another time so, not yet)
-        if (key != "delaytime" || (unit == "m" && word != "1m")) { fail(key + "=" + word + ", a time read from the meter, is not read yet"); return; }
-        Step st;
-        st.kind = Step::Tap;
-        st.name = word;
-        c.paramClocks.emplace_back(key, st);
+        fail(key + "=" + word + ", a time read from the meter, is not read yet");
         return;
       }
     }
@@ -2614,3 +2698,5 @@ class Parser {
 };
 
 }  // namespace mc::cells
+
+#include "lengths.h"

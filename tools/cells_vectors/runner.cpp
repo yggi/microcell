@@ -1125,12 +1125,16 @@ int main(int argc, char** argv) {
     }
     mc::cells::Parser parser;
     const bool instrument = kind == "instrument";
-    if (!parser.parse(b)) {
-      if (instrument || b.profile <= 1) { std::printf("FAIL %s: %s\n", id.c_str(), parser.error().c_str()); failed++; }
+    // (its tree as written, each time still a clock; then its lengths in seconds, as `parse` leaves them)
+    const bool parsed = parser.read(b);
+    const std::string written = parsed ? tree(parser.cells) : "";
+    std::string unread;
+    if (!parsed || !mc::cells::settleLengths(parser.cells, &unread)) {
+      if (instrument || b.profile <= 1) { std::printf("FAIL %s: %s\n", id.c_str(), (parsed ? unread : parser.error()).c_str()); failed++; }
       else refused[instrument]++;
-      if (verbose) std::printf("  refused %s (profile %d): %s\n", id.c_str(), b.profile, parser.error().c_str());
+      if (verbose) std::printf("  refused %s (profile %d): %s\n", id.c_str(), b.profile, (parsed ? unread : parser.error()).c_str());
     } else {
-      const std::string want = canon(value(json, "tree")), got = canon(tree(parser.cells));
+      const std::string want = canon(value(json, "tree")), got = canon(written);
       if (want != got) {
         size_t i = 0;
         while (i < want.size() && i < got.size() && want[i] == got[i]) i++;

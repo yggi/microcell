@@ -42,10 +42,7 @@ inline bool stands(const std::string& k) {
 }
 
 inline bool writes(const Cell& c, const std::string& k) {
-  if (c.param(k) || c.paramCell(k)) return true;
-  for (const auto& [key, st] : c.paramClocks)
-    if (key == k) return true;
-  return false;
+  return c.param(k) || c.paramCell(k);
 }
 
 // The linear keys a cell writes, as written.
@@ -59,7 +56,6 @@ inline std::vector<std::string> linearKeys(const Cell& c) {
   };
   for (const auto& [k, v] : c.params) add(k);
   for (const auto& [k, pc] : c.paramCells) add(k);
-  for (const auto& [k, st] : c.paramClocks) add(k);
   return out;
 }
 
@@ -139,8 +135,6 @@ inline Cell asPlayed(const std::vector<Cell>& cells, const Cell& voice) {
   for (const auto& [k, inst] : inherited(cells, voice)) {
     if (const Value* v = inst->param(k)) out.params.emplace_back(k, *v);
     if (const ParamCell* pc = inst->paramCell(k)) out.paramCells.emplace_back(k, *pc);
-    for (const auto& [key, st] : inst->paramClocks)
-      if (key == k) out.paramClocks.emplace_back(key, st);
   }
   return out;
 }
