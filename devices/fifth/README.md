@@ -111,7 +111,10 @@ Processors (step 5):
 - Links `t<n>.p1` to `t<n>.p3` (NRPN 0x200 + 0x20 x track + 8 + link) are each the slot of a processor a host sent, 64 to 127 among the instruments' slots; 0 is none, and a track whose chain is empty plays as before. They are kept in sets.
 - The manifest says so: `"plays":["instrument","processor"]` and `"chains":{"links":3,"control":"t{track}.p{link}"}`.
 - The cells loader's task builds them in PSRAM, a planner task on core 0 lays their notes ahead, and the brain's task plays them every millisecond, timed to the clock's ticks.
-- There is no face for them yet. cell-universe sets them.
+- A link of value 1 plays the track's own steps in cells' Sequencer instead of a slot's piece (step 6, lib `brain/track_cells.h`). It plays them by the clock, over no key, so fifth's sequencer's notes for the track become its keys and no longer sound. Its notes are transposed, scale-locked and muted as the sequencer's are. Every 50 ms the steps are checked for a change, made by hand, by a set or by a song, and the piece is rebuilt beside the one playing.
+- It carries each step's notes, velocity (of its first note), gate, tie, probability and ratchets, and the track's length, rate and swing. It does not carry step locks (the sequencer still sends them) or the track's probability bias (cells#1315). The sequencer swings pairs of its own steps, cells its sixteenths, so a swing matches only at 1/16.
+- `tools/brain_steps/run.sh` plays nine patterns by both and finds each note's pitch and velocity the same, its start within a tick (cells times to the frame, the sequencer to its tick) and its length within a step.
+- There is no face for them yet. cell-universe sets them, and the manifest's `"chains"` says `"steps":1`.
 
 ### The built-in cells instruments
 

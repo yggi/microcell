@@ -72,7 +72,8 @@ struct Control {
   bool whole = false;   // a whole number: a count, an index, a turn
   bool log = false;     // a knob that multiplies as it turns
   double value = 0, lo = 0, hi = 0;
-  uint32_t highAt = 0, highEnd = 0;  // where its `hi` stands in the bytecode, for who writes it anew (steps.h)
+  uint32_t valueAt = 0, valueEnd = 0;  // where its `value` stands in the bytecode, for who writes it anew (steps.h)
+  uint32_t highAt = 0, highEnd = 0;    // and its `hi`
   View unit;
   std::vector<View> choices;  // a choice's or a note's names
   View braid;                 // a braid's steps as written
@@ -130,7 +131,9 @@ class Bytecode {
       c.played = flags & 1;
       c.whole = flags & 2;
       c.log = flags & 4;
+      c.valueAt = static_cast<uint32_t>(p_ - begin_);
       c.value = number();
+      c.valueEnd = static_cast<uint32_t>(p_ - begin_);
       c.lo = number();
       c.highAt = static_cast<uint32_t>(p_ - begin_);
       c.hi = number();

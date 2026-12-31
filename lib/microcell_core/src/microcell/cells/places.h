@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <new>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "../engine/port.h"
@@ -83,6 +84,14 @@ struct Places {
   static inline bool running = false;  // the device's planner runs step(): set by it once it does
 
   static inline bool on(int part) { return places[part].on.load(std::memory_order_acquire); }
+
+  // A piece's bytecode and name: `find(slot, code)`, or `find(link, slot, code)` where the device's piece depends on the
+  // link it is for (fifth's own steps of a track)
+  template <typename Find>
+  static std::string ask(Find& find, int link, uint16_t slot, std::vector<uint8_t>& code) {
+    if constexpr (std::is_invocable_v<Find&, int, uint16_t, std::vector<uint8_t>&>) return find(link, slot, code);
+    else return find(slot, code);
+  }
 
   static inline int next = 0;  // the part the loader's task builds for, and the piece
   static inline std::vector<uint8_t> code;
@@ -213,7 +222,7 @@ struct Places {
     }
     if (b == Beside::None) {
       if (at.tight) return false;
-      at.name = find(want, code);
+      at.name = ask(find, part, want, code);
       if (code.empty()) return false;
       next = part, at.next = want, at.error.clear();
       H::keep(part, want);
@@ -264,7 +273,7 @@ struct Places {
       }
       if (s == State::Ready) at.state.store(State::Renewing, std::memory_order_release);
       if (s != State::Empty && s != State::Waiting) continue;
-      at.name = find(want, code);
+      at.name = ask(find, part, want, code);
       at.slot = want, at.renew = false, at.error.clear();
       if (code.empty()) {
         at.error = "nothing was sent for it";

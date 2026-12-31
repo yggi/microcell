@@ -16,6 +16,7 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <microcell/brain/brain.h>
+#include <microcell/brain/track_cells.h>
 #include <microcell/cells/places.h>
 #include <microcell/engine/port.h>
 #include <microcell/log.h>
@@ -24,6 +25,7 @@
 #include <cstdarg>
 #include <new>
 
+#include "instruments.h"
 #include "slots.h"
 #include "sound.h"
 
@@ -33,6 +35,10 @@ static constexpr int TRACKS = mc::brain::Sequencer::NUM_TRACKS, LINKS = mc::brai
 static constexpr size_t SPARE = 256 * 1024;  // PSRAM left past a built one, for the instruments and the notes
 static constexpr double RATE = 48000;        // the frames a chain's notes are timed in, from the device's microseconds
 static constexpr double AHEAD = 256;         // frames played ahead of now (the queue sends each at its own)
+// A link that plays the track's own steps in cells' Sequencer (lib brain/track_cells.h) instead of a slot's piece: by
+// the clock, over no key, so fifth's sequencer's notes for the track are its keys and sound no more
+static constexpr uint16_t STEPS = mc::brain::TRACK_CHAIN_STEPS;
+static constexpr uint32_t STEPS_EVERY_MS = 50;  // how often a track's steps are looked at for a change
 
 namespace detail {
 struct Host {
@@ -64,6 +70,11 @@ inline mc::engine::Events queues[TRACKS];
 inline mc::engine::FrameClock clock;
 inline mc::engine::Port* ports = nullptr;
 inline std::atomic<bool> running{false};
+inline uint32_t stepsHash[TRACKS] = {}, stepsAt = 0;
+inline bool byClock[TRACKS * LINKS] = {};  // a link told to play by the clock over no key (its own steps)
+// What a track's chain plays sent past it: its notes transposed as the sequencer's are (the note an off lets go the
+// one its on struck), none struck while the track is muted
+inline uint8_t struck[TRACKS][128] = {};
 
 struct Held {
   Held() { xSemaphoreTake(lock, portMAX_DELAY); }
@@ -129,6 +140,24 @@ inline bool begin(mc::brain::Brain& b) {
   return true;
 }
 
+// A link's piece: the track's own steps written into cells' Sequencer, or a slot's from the card
+inline std::string find(int link, uint16_t slot, std::vector<uint8_t>& code) {
+  code.clear();
+  if (slot == STEPS) {
+    mc::cells::steps::Sequence s;
+    if (!mc::brain::trackSequence(detail::brain->sequencer, static_cast<uint8_t>(link / LINKS), s)) return "Steps";
+    static const std::vector<uint8_t> seed(instruments::SEQUENCER, instruments::SEQUENCER + sizeof(instruments::SEQUENCER));
+    mc::cells::steps::Editor e;
+    code = e.write(seed, s);
+    if (code.empty()) mc::logPrintf("chains: track %d's steps: %s", link / LINKS + 1, e.error().c_str());
+    return "Steps";
+  }
+  std::string name;
+  if (!slots::shelves.read(slot, code)) code.clear();
+  if (const auto* e = slots::shelves.find(slot)) name = e->name;
+  return name;
+}
+
 // The slot a link wants: what its control says, where that slot holds a piece
 inline uint16_t wanted(int link) { return detail::brain->host.link(static_cast<uint8_t>(link / LINKS), static_cast<uint8_t>(link % LINKS)); }
 
@@ -136,12 +165,32 @@ inline uint16_t wanted(int link) { return detail::brain->host.link(static_cast<u
 // has come due sent past the chains on the track's route and channel
 inline void service() {
   if (!detail::lock) return;
-  Run::service(wanted, [](uint16_t slot, std::vector<uint8_t>& code) {
-    std::string name;
-    if (!slots::shelves.read(slot, code)) code.clear();
-    if (const auto* e = slots::shelves.find(slot)) name = e->name;
-    return name;
-  });
+  // (a track's own steps changed, by a hand, a set or a song: played anew where a link plays them)
+  if (const uint32_t ms = ::millis(); ms - detail::stepsAt >= STEPS_EVERY_MS) {
+    detail::stepsAt = ms;
+    for (int t = 0; t < TRACKS; ++t) {
+      bool plays = false;
+      for (int k = 0; k < LINKS; ++k) plays = plays || wanted(t * LINKS + k) == STEPS;
+      if (!plays) continue;
+      const uint32_t h = mc::brain::trackStepsHash(detail::brain->sequencer, static_cast<uint8_t>(t));
+      if (h == detail::stepsHash[t]) continue;
+      detail::stepsHash[t] = h;
+      for (int k = 0; k < LINKS; ++k)
+        if (wanted(t * LINKS + k) == STEPS && Run::places[t * LINKS + k].slot == STEPS) Run::places[t * LINKS + k].renew = true;
+    }
+  }
+  Run::service(wanted, [](int link, uint16_t slot, std::vector<uint8_t>& code) { return find(link, slot, code); });
+  for (int k = 0; k < TRACKS * LINKS; ++k) {
+    const bool own = Run::on(k) && Run::places[k].slot == STEPS;
+    if (own == detail::byClock[k] || !Run::on(k)) {
+      if (!Run::on(k)) detail::byClock[k] = false;
+      continue;
+    }
+    detail::Held h;
+    using P = mc::cells::Processor;
+    Run::follow(k, static_cast<uint8_t>(own ? P::Run::Transport : P::Run::Triggered), static_cast<uint8_t>(own ? P::Transpose::Off : P::Transpose::Chord));
+    detail::byClock[k] = own;
+  }
   const double now = detail::now();
   detail::clock.rendered.store(static_cast<uint32_t>(static_cast<uint64_t>(now)), std::memory_order_release);
   {
@@ -151,10 +200,21 @@ inline void service() {
   const auto due = static_cast<uint32_t>(static_cast<uint64_t>(now));
   for (int t = 0; t < TRACKS; ++t) {
     const auto& tr = detail::brain->sequencer.track(static_cast<uint8_t>(t));
+    auto& seq = detail::brain->sequencer;
     for (mc::engine::Event e; detail::queues[t].peek(&e) && !mc::engine::before(due, e.frame);) {
       detail::queues[t].pop(&e);
       mc::MidiMsg m = e.msg;
       m.status = static_cast<uint8_t>((m.status & 0xF0) | ((tr.midiCh - 1) & 0x0F));
+      if (m.isNoteOn()) {
+        if (seq.isTrackEffectivelyMuted(static_cast<uint8_t>(t))) continue;
+        const uint8_t key = m.data1;
+        m.data1 = seq.transposer().transform(key, tr.transposeFollow, tr.scaleLock);
+        detail::struck[t][key] = static_cast<uint8_t>(m.data1 + 1);
+      } else if (m.isNoteOff()) {
+        if (!detail::struck[t][m.data1]) continue;  // (one struck while muted)
+        const uint8_t key = m.data1;
+        m.data1 = static_cast<uint8_t>(detail::struck[t][key] - 1), detail::struck[t][key] = 0;
+      }
       detail::brain->voices.past(tr.bus, m);
     }
   }
