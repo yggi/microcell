@@ -20,6 +20,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <memory>
 #include <optional>
 #include <set>
@@ -427,6 +428,7 @@ class Planner {
       if (c.isLambda || c.map == "adsr" || c.map == "amp" || c.map == "sample" || c.map == "midi" || c.map == "ratios" || c.map == "lin" || c.map == "style" || c.map == "role" || c.map.empty()) continue;
       return fail("&" + c.name + ": map=" + c.map + " is not laid by the planner yet");
     }
+    if (!readsNotes(cells)) return false;
     // (the piece's grooves read through one kit of all their voices, in the order first written: declare.ts voiceGrooves)
     kit_.clear();
     for (const Cell& c : cells)
@@ -1372,6 +1374,126 @@ class Planner {
     }
   }
 
+  // A pitch sum's terms added to a term's: its lines pitch terms, its numbers semitones, a named sum of notes its own.
+  bool addUp(const Expr& e, int sign, Term& p, int depth) {
+    if (p.pitches.size() > 8 || depth > 8) return fail("a pitch sum of more than eight terms is not read yet");
+    for (size_t i = 0; i < e.items.size(); i++) {
+      const Expr& x = e.items[i];
+      const int by = sign * e.signs[i];
+      if (x.kind == Expr::Num) {
+        p.offset += by * x.value;
+        continue;
+      }
+      const Cell* c = x.kind == Expr::Cellref ? find(x.ref) : nullptr;
+      if (c && depth > 0 && numberCell(*c)) {
+        p.offset += by * c->braid[0].value;
+        continue;
+      }
+      if (c && !x.ref.moved() && notesSum(*c)) {
+        if (!addUp(c->braid[0].terms[0], by, p, depth + 1)) return false;
+        continue;
+      }
+      // (a braid turning at an audio rate is a line here, its steps the sum's: sorts.ts reads it by where it is)
+      if (!c || (isVoice(*c) && !(isWave(*c) && !c->hasEnv)) || isMix(*c) || !(c->map.empty() || c->map == "lin") || c->blank)
+        return fail("a pitch sum of lines and numbers is read; " + (c ? "&" + c->name : std::string("this term")) + " in one is not yet");
+      p.pitches.push_back({c, by});
+    }
+    return true;
+  }
+
+  // Is a cell a line of values (valuesum.ts isValueLine): numbers, and cells spliced that carry a value, read through no
+  // table? A stack, a table or a line spliced makes it notes.
+  bool valueLine(const Cell& c, int depth) const {
+    if (depth > 8 || isVoice(c) || c.param("play") || c.hasOver) return false;
+    if (isMix(c)) return valueSum(c.braid[0].terms[0], depth + 1);
+    if (!(c.map.empty() || c.map == "amp" || c.map == "lin") || c.blank) return false;
+    std::function<bool(const std::vector<Atom>&)> values = [&](const std::vector<Atom>& atoms) {
+      for (const Atom& a : atoms) {
+        if (a.kind == Atom::Note || a.kind == Atom::Rest || a.kind == Atom::Choice) continue;
+        if (a.kind == Atom::Mix && a.terms.size() == 1 && valueSum(a.terms[0], depth + 1)) continue;
+        if (a.kind == Atom::Seq) {
+          for (const auto& l : a.layers)
+            if (!values(l)) return false;
+          continue;
+        }
+        const Cell* r = a.kind == Atom::Cellref && !a.moved() ? find(a.ref.name) : nullptr;
+        if (!r || !carriesValue(*r, depth + 1)) return false;
+      }
+      return true;
+    };
+    return values(c.braid);
+  }
+  // Does a cell spliced carry a value into the line that splices it (carriesValue): a number, a level, a sum of values, or
+  // a line that splices one? A plain line doesn't.
+  bool carriesValue(const Cell& c, int depth) const {
+    if (depth > 8) return false;
+    if (numberCell(c)) return true;
+    if (!valueLine(c, depth)) return false;
+    if (isMix(c) || c.map == "amp" || c.map == "lin") return true;
+    return std::any_of(c.braid.begin(), c.braid.end(), [](const Atom& a) { return a.kind == Atom::Cellref || a.kind == Atom::Mix; });
+  }
+  // Is a cell a named sum of notes (decision 153, compiler/sumlines.ts): one sum of lines and numbers, a line of notes among
+  // them? A mix that names it plays its parentheses; what else reads it reads the line it is, not laid yet (`readsNotes`).
+  bool notesSum(const Cell& c, int depth = 0) const {
+    if (depth > 8 || !isMix(c) || c.hasStep || !c.map.empty() || c.hasOver || c.param("play") || c.braid[0].terms.size() != 1) return false;
+    const Expr& e = c.braid[0].terms[0];
+    if (e.kind != Expr::Sum) return false;
+    bool notes = false;
+    for (const Expr& x : e.items) {
+      if (x.kind == Expr::Num) continue;
+      const Cell* t = x.kind == Expr::Cellref && !x.hasLevel && x.ref.slot.empty() ? find(x.ref.name) : nullptr;
+      if (!t || isVoice(*t) || t->param("play") || !(t->map.empty() || t->map == "lin")) return false;
+      if (isMix(*t)) {
+        if (!notesSum(*t, depth + 1)) return false;
+        notes = true;
+      } else if (!numberCell(*t)) notes = notes || !valueLine(*t, 0);
+    }
+    return notes;
+  }
+
+  // What reads a line reads the notes it plays (decisions 152 and 153). Refused by name, where this planner would read
+  // the numbers written instead: a named sum of notes, and a line whose words place its chords (`lead`, `each`, `on=`),
+  // each read by another line.
+  bool readsNotes(const std::vector<Cell>& cells) {
+    for (const Cell& c : cells) {
+      auto sum = [&](const std::string& name, const char* how) {
+        const Cell* t = find(name);
+        return !t || !notesSum(*t) || fail("&" + c.name + ": " + how + "&" + name + ", a named sum of notes, is not read yet");
+      };
+      auto placed = [&](const std::string& name, const char* how) {
+        const Cell* t = find(name);
+        return !t || !(t->lead || t->each || t->hasOn) || fail("&" + c.name + ": " + how + "&" + name + ", a line whose chords are led or built on another's notes, is not read yet");
+      };
+      if (c.hasOver && !(sum(c.over.name, "over=") && placed(c.over.name, "over="))) return false;
+      if (c.hasOn && !(sum(c.on.name, "on=") && placed(c.on.name, "on="))) return false;
+      if (c.hasStep && c.step.kind == mc::cells::Step::Driven && !sum(c.step.driver.name, "step=")) return false;
+      for (const auto& [k, v] : c.params)
+        if (!v.isNumber && (k == "play" || k == "write") && !sum(v.text, k == "play" ? "play=" : "write=")) return false;
+      for (const auto& [k, pc] : c.paramCells)
+        for (const Ref& r : pc.factors)
+          if (!sum(r.name, (k + "=").c_str())) return false;
+      if (c.map == "sample" || c.map == "midi") continue;
+      std::function<bool(const std::vector<Atom>&)> splices = [&](const std::vector<Atom>& atoms) {
+        for (const Atom& a : atoms) {
+          if (a.kind == Atom::Cellref && !(sum(a.ref.name, "") && placed(a.ref.name, ""))) return false;
+          for (const auto& l : a.layers)
+            if (!splices(l)) return false;
+        }
+        return true;
+      };
+      if (!splices(c.braid)) return false;
+    }
+    return true;
+  }
+
+  // Is a mix's term cells that carry a value, multiplied (`&n [&sum * &lev]`): a level.
+  bool levelsProduct(const Expr& e, int depth) const {
+    return depth < 8 && e.kind == Expr::Prod && std::all_of(e.items.begin(), e.items.end(), [&](const Expr& x) {
+      const Cell* c = x.kind == Expr::Cellref && !x.hasLevel && !x.ref.moved() && x.ref.slot.empty() ? find(x.ref.name) : nullptr;
+      return x.kind == Expr::Num || (c && carriesValue(*c, depth));
+    });
+  }
+
   // A term multiplied out into products of one line, one voice, a gain and levels; a mix inside it distributes.
   void expand(const Expr& e, Term t, const std::string& instrument, int depth, std::vector<Term>& out) {
     if (depth > 8) return void(fail("mixes nest too deep"));
@@ -1391,20 +1513,7 @@ class Planner {
         }
         if (f->kind == Expr::Sum) {
           // a pitch sum, `(&tune + &bass - 12)`: its lines pitch terms, its numbers semitones
-          if (p.pitches.size() > 8) return void(fail("a pitch sum of more than eight terms is not read yet"));
-          for (size_t i = 0; i < f->items.size(); i++) {
-            const Expr& x = f->items[i];
-            const int sign = f->signs[i];
-            if (x.kind == Expr::Num) {
-              p.offset += sign * x.value;
-              continue;
-            }
-            const Cell* c = x.kind == Expr::Cellref ? find(x.ref) : nullptr;
-            // (a braid turning at an audio rate is a line here, its steps the sum's: sorts.ts reads it by where it is)
-            if (!c || (isVoice(*c) && !(isWave(*c) && !c->hasEnv)) || isMix(*c) || !(c->map.empty() || c->map == "lin") || c->blank)
-              return void(fail("a pitch sum of lines and numbers is read; " + (c ? "&" + c->name : std::string("this term")) + " in one is not yet"));
-            p.pitches.push_back({c, sign});
-          }
+          if (!addUp(*f, 1, p, 0)) return;
           next.push_back(p);
           continue;
         }
@@ -1414,6 +1523,12 @@ class Planner {
         // (a cell that is one number, `&vol .4`: that number, a gain in a product, decision 088, valuesum.ts numberCellOf)
         if (!f->ref.moved() && f->ref.slot.empty() && !f->hasLevel && numberCell(*c)) {
           p.gain *= c->braid[0].value;
+          next.push_back(p);
+          continue;
+        }
+        // (a named sum of notes, `&c [&shape + &roots]`: its parentheses, decision 153)
+        if (!f->ref.moved() && f->ref.slot.empty() && !f->hasLevel && notesSum(*c)) {
+          if (!addUp(c->braid[0].terms[0], 1, p, 0)) return;
           next.push_back(p);
           continue;
         }
@@ -1450,8 +1565,10 @@ class Planner {
             p.lock = c;
           }
           for (const Expr& inner : c->braid[0].terms) {
-            if (inner.kind == Expr::Sum || (inner.kind == Expr::Num && c->braid[0].terms.size() == 1)) {
-              // (a sum of a line and numbers, or a number: a level)
+            // (levels multiplied, `&n [&sum * &lev]`, are a level: they start no notes, decision 151)
+            const bool levels = c->braid[0].terms.size() == 1 && levelsProduct(inner, 0);
+            if (levels || inner.kind == Expr::Sum || (inner.kind == Expr::Num && c->braid[0].terms.size() == 1)) {
+              // (a sum of values, levels multiplied, or a number: a level)
               p.levels.push_back(c);
               next.push_back(p);
               break;
@@ -1695,6 +1812,8 @@ class Planner {
     p.line = p.pitches[best].first;
     p.pitches.erase(p.pitches.begin() + best);
     for (const Mod& m : p.pitches) {
+      // (held under another it plays as it does alone, decision 152: led from chord to chord, not laid here)
+      if (m.first->lead || m.first->each) return fail("&" + m.first->name + ": a line whose chords are led or built on another's notes, held in a pitch sum, is not read yet");
       Line l;
       if (!flatten(*m.first, l, 1, 0)) return fail("&" + m.first->name + ": a step it holds is not read yet");
       for (const Step& x : l.steps)
@@ -2787,6 +2906,9 @@ class Planner {
   bool degreeOn(const Cell& line, const Cell& table, double at, double* degree, std::string* why) const {
     const Cell* on = find(line.on.name);
     if (!on) return *why = "&" + line.on.name + " is no cell of this piece", false;
+    // (where the line rests, none is held: a rest, unlatched)
+    const Step* now = nullptr;
+    if (on->hasStep && stepsAt(*on, at, &now) && (!now || now->rest)) return *why = "", false;
     std::vector<Step> chord;
     double struck;
     if (!chordInForce(*on, at, &chord, &struck, why)) return false;
@@ -3092,6 +3214,8 @@ class Planner {
     return false;
   }
 
+  static bool holdsThen(double a, const std::string& op, double b) { return op == ">=" ? a >= b : op == ">" ? a > b : op == "<=" ? a <= b : a < b; }
+
   bool exprAt(const Expr& e, double t, double* v, int depth) const {
     if (e.kind == Expr::Num) return *v = e.value, true;
     if (e.kind == Expr::Cellref) {
@@ -3105,8 +3229,7 @@ class Planner {
       // (a comparison: 1 where it holds then, 0 where it doesn't, valuesum.ts holdsGate)
       double a, b;
       if (!exprAt(e.items[0], t, &a, depth + 1) || !exprAt(e.items[1], t, &b, depth + 1)) return false;
-      const bool holds = e.op == ">=" ? a >= b : e.op == ">" ? a > b : e.op == "<=" ? a <= b : a < b;
-      return *v = holds ? 1 : 0, true;
+      return *v = holdsThen(a, e.op, b) ? 1 : 0, true;
     }
     double acc = e.kind == Expr::Prod ? 1 : 0;
     for (size_t i = 0; i < e.items.size(); i++) {
@@ -3159,8 +3282,9 @@ class Planner {
     if (e.kind == Expr::Num) return true;
     if (e.kind == Expr::Cellref) {
       const Cell* c = find(e.ref.name);
-      return c && !isVoice(*c) && !c->param("play") && (c->map.empty() || c->map == "amp") && (!isMix(*c) || valueSum(c->braid[0].terms[0], depth + 1));
+      return c && !notesSum(*c) && !isVoice(*c) && !c->param("play") && (c->map.empty() || c->map == "amp") && (!isMix(*c) || valueSum(c->braid[0].terms[0], depth + 1));
     }
+    if (e.kind == Expr::Cmp) return depth > 0 && valueSum(e.items[0], depth + 1) && valueSum(e.items[1], depth + 1);  // (1 or 0: exprAt)
     if (e.kind != Expr::Sum && e.kind != Expr::Prod) return false;
     if (e.kind == Expr::Prod && depth == 0) {
       bool num = false;
@@ -3474,7 +3598,7 @@ class Planner {
     const double s0 = std::ceil(from / sps - 1e-9) + off, s1 = std::ceil(to / sps - 1e-9) + off;
     if (!t.voice) return void(unlaid("&" + t.line->name + ": a stream with no voice of its own is not laid yet"));
     if (!t.mods.empty() || t.offset != 0 || t.lock || t.gate ||
-        std::any_of(t.path.begin(), t.path.end(), [](const Cell* m) { return !m->params.empty() || !m->paramCells.empty() || !m->paramClocks.empty(); }))
+        std::any_of(t.path.begin(), t.path.end(), [](const Cell* m) { return !m->params.empty() || !m->paramCells.empty(); }))
       return void(unlaid("&" + t.line->name + ": a stream played this way is not laid yet"));
     const double base = baseFreq(*t.voice);
     const Value* vg = t.voice->param("gain");
@@ -3934,38 +4058,27 @@ class Planner {
         // (its level lines over the note: where one steps under it, its level there, the product at each time any of
         // them moves, realize.ts: each set where it falls, or ramped to)
         std::vector<std::vector<Pt>> under;
-        std::vector<int> seriesOf;  // (each level's series under the note, its index in `under`; -1, none)
+        double still = level;  // (those that don't move under it)
         for (const Cell* lc : t.levels) {
           double v;
           if (!levelAt(*lc, at, &v)) v = 1;
           level *= v;
           std::vector<Pt> moves;
-          seriesOf.push_back(-1);
-          if (factorSeries(*lc, "", at, at + n.dur, &moves) && moves.size() > 1) seriesOf.back() = static_cast<int>(under.size()), under.push_back(std::move(moves));
-        }
-        if (!under.empty()) {
-          std::vector<double> times;
-          for (const auto& u : under)
-            for (const Pt& x : u)
-              if (x.at > at + SERIES_EPS) times.push_back(x.at);
-          std::sort(times.begin(), times.end());
-          times.erase(std::unique(times.begin(), times.end(), [](double a, double b) { return std::fabs(a - b) < SERIES_EPS; }), times.end());
-          for (double time : times) {
-            double l = s.level * (t.ampLed ? std::max(0.0, s.value + s.alter) : 1);
-            bool ramp = false;
-            for (size_t k = 0; k < t.levels.size(); k++) {
-              // (a level with a series under the note read from it, as series.ts does: its last point just before the end)
-              double v;
-              if (seriesOf[k] >= 0) v = valueThen(under[static_cast<size_t>(seriesOf[k])], time);
-              else if (!levelAt(*t.levels[k], time, &v)) v = 1;
-              l *= v;
+          const bool read = factorSeries(*lc, "", at, at + n.dur, &moves);
+          // (never held still unsaid: one whose moves aren't read here, a cell turned or a line of sums among its own, is
+          // looked at through the note, and refuses the piece where it moves)
+          if (!read && isMix(*lc))
+            for (int k = 1; k <= LOOKS; k++) {
+              double x;
+              if (levelAt(*lc, at + n.dur * k / LOOKS - 1e-6, &x) && std::fabs(x - v) > 1e-9)
+                return void(unlaid("&" + lc->name + ": a level of cells that move this way is not read yet"));
             }
-            for (const auto& u : under)
-              for (const Pt& x : u)
-                if (x.ramp && std::fabs(x.at - time) < SERIES_EPS) ramp = true;
-            n.levels.push_back({time, l, ramp});
-          }
+          if (read && moves.size() > 1) under.push_back(std::move(moves));
+          else still *= v;
         }
+        if (!under.empty())
+          for (const Pt& x : joined(under, [&](const std::vector<double>& v) { return std::accumulate(v.begin(), v.end(), still, std::multiplies<double>()); }, at))
+            if (x.at > at + SERIES_EPS) n.levels.push_back({x.at, x.v, x.ramp});
         bool heard = level != 0;
         for (const Note::Level& x : n.levels) heard = heard || x.level != 0;
         if (!heard) return;
@@ -4071,7 +4184,6 @@ class Planner {
       std::vector<std::string> keys;
       for (const auto& [k, v] : m.params) keys.push_back(k);
       for (const auto& [k, pc] : m.paramCells) keys.push_back(k);
-      for (const auto& [k, st] : m.paramClocks) keys.push_back(k);
       bool sound = false;
       for (const std::string& k : keys) {
         if (!instruments::voiceParam(k)) continue;
@@ -4153,6 +4265,7 @@ class Planner {
     bool ramp;
   };
   static constexpr double SERIES_EPS = 1e-9;  // (clocking.ts EPS)
+  static constexpr int LOOKS = 16;  // how often a level whose series isn't read is looked at under a note
 
   // series.ts valueThen
   static double valueThen(const std::vector<Pt>& s, double time) {
@@ -4161,6 +4274,84 @@ class Planner {
       if (s[k].at <= time + SERIES_EPS) i = k;
     if (i + 1 >= s.size() || !s[i + 1].ramp || std::fabs(s[i].at - time) < SERIES_EPS) return s[i].v;
     return s[i].v + (s[i + 1].v - s[i].v) * (time - s[i].at) / std::max(SERIES_EPS, s[i + 1].at - s[i].at);
+  }
+
+  // Several series over one span as one (series.ts joined): `combine` of their values at each moment any of them changes,
+  // ramped where one ramps there; a step one takes while another is on its way stays a step, there up to it and from it on.
+  template <typename Combine>
+  static std::vector<Pt> joined(const std::vector<std::vector<Pt>>& parts, const Combine& combine, double from) {
+    std::vector<Pt> out;
+    if (parts.empty()) return out.push_back({from, combine(std::vector<double>()), false}), out;
+    std::vector<double> times;
+    for (const auto& s : parts)
+      for (const Pt& x : s) times.push_back(x.at);
+    std::sort(times.begin(), times.end());
+    times.erase(std::unique(times.begin(), times.end()), times.end());
+    std::vector<size_t> last(parts.size(), 0);
+    std::vector<double> now(parts.size()), before(parts.size());
+    for (double at : times) {
+      bool ramp = false;
+      for (size_t k = 0; k < parts.size(); k++) {
+        const std::vector<Pt>& s = parts[k];
+        size_t i = last[k];
+        const Pt* to = nullptr;
+        while (i + 1 < s.size() && s[i + 1].at <= at + SERIES_EPS) {
+          i++;
+          if (s[i].ramp && std::fabs(s[i].at - at) < SERIES_EPS) to = &s[i];
+        }
+        const bool next = i + 1 < s.size() && s[i + 1].ramp, under = next && std::fabs(s[i].at - at) >= SERIES_EPS;
+        now[k] = under ? s[i].v + (s[i + 1].v - s[i].v) * (at - s[i].at) / std::max(SERIES_EPS, s[i + 1].at - s[i].at) : s[i].v;
+        ramp = ramp || to || under;
+        before[k] = to ? to->v : under ? now[k] : s[last[k]].v;
+        last[k] = i;
+      }
+      const double value = combine(now);
+      if (ramp && !out.empty()) {
+        const double to = combine(before);
+        out.push_back({at, to, true});
+        if (to == value) continue;
+      }
+      out.push_back({at, value, false});
+    }
+    return out;
+  }
+
+  // A sum of values, or levels multiplied, over [from, to) (series.ts levelSeries of a `sum`): each cell it reads its own
+  // series, a sum among them read signed in turn, and the expression worked out at each change of any. False where one
+  // isn't read.
+  bool valueSeries(const Expr& e, double from, double to, std::vector<Pt>* out, int depth = 0) const {
+    std::vector<std::vector<Pt>> parts;
+    if (depth > 8 || !valueParts(e, from, to, &parts, depth)) return false;
+    *out = joined(parts, [&](const std::vector<double>& v) { size_t k = 0; return worked(e, v, &k); }, from);
+    return true;
+  }
+  bool valueParts(const Expr& e, double from, double to, std::vector<std::vector<Pt>>* parts, int depth) const {
+    if (e.kind == Expr::Num) return true;
+    if (e.kind != Expr::Cellref) return std::all_of(e.items.begin(), e.items.end(), [&](const Expr& x) { return valueParts(x, from, to, parts, depth); });
+    if (e.ref.moved() || !e.ref.slot.empty() || e.hasLevel) return false;
+    const Cell* c = find(e.ref);
+    if (!c) return false;
+    std::vector<Pt> pts;
+    if (isMix(*c) ? c->braid[0].terms.size() != 1 || !valueSeries(c->braid[0].terms[0], from, to, &pts, depth + 1) : !factorSeries(*c, "", from, to, &pts)) return false;
+    // (a line read signed: one below 0 isn't laid yet)
+    if (pts.empty() || (!isMix(*c) && std::any_of(pts.begin(), pts.end(), [](const Pt& q) { return q.v < 0; }))) return false;
+    parts->push_back(std::move(pts));
+    return true;
+  }
+  static double worked(const Expr& e, const std::vector<double>& v, size_t* k) {
+    if (e.kind == Expr::Num) return e.value;
+    if (e.kind == Expr::Cellref) return v[(*k)++];
+    if (e.kind == Expr::Cmp) {
+      const double a = worked(e.items[0], v, k), b = worked(e.items[1], v, k);
+      return holdsThen(a, e.op, b) ? 1 : 0;
+    }
+    double acc = e.kind == Expr::Prod ? 1 : 0;
+    for (size_t i = 0; i < e.items.size(); i++) {
+      const double x = worked(e.items[i], v, k);
+      if (e.kind == Expr::Prod) acc *= x;
+      else acc += (i < e.signs.size() ? e.signs[i] : 1) * x;
+    }
+    return acc;
   }
 
   // A note's parameter `key` from its cells: an envelope (its peak the other factors where the note starts), or points
@@ -4203,30 +4394,27 @@ class Planner {
         if (!(ones && zero[i])) p *= valueThen(series[i], time);
       return p;
     };
-    auto product = [&](double time) { return productOf(time, false); };
     if (env) {
-      n.params.push_back({key, pc.lo, scaled(product(n.at)), {env->braid[0].value, env->braid[1].value, env->braid[2].value, env->braid[3].value}, anyZero,
+      n.params.push_back({key, pc.lo, scaled(productOf(n.at, false)), {env->braid[0].value, env->braid[1].value, env->braid[2].value, env->braid[3].value}, anyZero,
                           scaled(productOf(n.at, true))});
       return true;
     }
-    std::vector<double> times;
-    for (const auto& s : series)
-      for (const Pt& x : s) times.push_back(x.at);
-    std::sort(times.begin(), times.end());
-    times.erase(std::unique(times.begin(), times.end()), times.end());
-    if (times.empty()) times.push_back(n.at);
     PointParam m;
     m.key = key;
-    for (double time : times) {
-      bool ramp = false;
-      for (const auto& s : series)
-        for (const Pt& x : s)
-          if (x.ramp && std::fabs(x.at - time) < SERIES_EPS) ramp = true;
-      const double v = scaled(product(time));
-      if (!std::isfinite(v)) return false;
-      m.points.push_back({time, v, ramp});
-      if (anyZero) m.unit.push_back({time, scaled(productOf(time, true)), ramp});
+    auto track = [&](bool ones) {
+      return joined(series, [&](const std::vector<double>& v) {
+        double p = 1;
+        for (size_t i = 0; i < v.size(); i++)
+          if (!(ones && zero[i])) p *= v[i];
+        return scaled(p);
+      }, n.at);
+    };
+    for (const Pt& x : track(false)) {
+      if (!std::isfinite(x.v)) return false;
+      m.points.push_back({x.at, x.v, x.ramp});
     }
+    if (anyZero)
+      for (const Pt& x : track(true)) m.unit.push_back({x.at, x.v, x.ramp});
     n.moves.push_back(std::move(m));
     return true;
   }
@@ -4330,51 +4518,12 @@ class Planner {
       for (Pt& p : *out) p.v = std::max(0.0, va + (vb - va) * p.v);
       return true;
     }
-    if (slot.empty() && isMix(written) && written.braid[0].terms.size() == 1 && written.braid[0].terms[0].kind == Expr::Sum) {
-      // (a sum of values, decision 079: its terms' levels by their weights and its constant, at each change of any
-      // term, held at 0 below, and to 0…1 where a range reads it as its share, decision 151, series.ts levelSeries; a term
-      // a line times a number, or a number)
-      const Expr& sum = written.braid[0].terms[0];
-      double constant = 0;
-      std::vector<std::pair<double, std::vector<Pt>>> parts;
-      for (size_t i = 0; i < sum.items.size(); i++) {
-        const Expr& x = sum.items[i];
-        const double sign = i < sum.signs.size() ? sum.signs[i] : 1;
-        if (x.kind == Expr::Num) { constant += sign * x.value; continue; }
-        const Expr* ref = x.kind == Expr::Cellref ? &x : nullptr;
-        double w = sign;
-        if (x.kind == Expr::Prod) {
-          for (const Expr& f : x.items) {
-            if (f.kind == Expr::Num) w *= f.value;
-            else if (f.kind == Expr::Cellref && !ref) ref = &f;
-            else return false;
-          }
-        }
-        if (!ref || ref->ref.moved() || !ref->ref.slot.empty() || ref->hasLevel) return false;
-        const Cell* t = find(ref->ref.name);
-        if (!t || isMix(*t)) return false;
-        parts.emplace_back(w, std::vector<Pt>{});
-        if (!factorSeries(*t, "", from, to, &parts.back().second) || parts.back().second.empty()) return false;
-        // (a term read signed: one below 0 isn't laid yet)
-        for (const Pt& q : parts.back().second)
-          if (q.v < 0) return false;
-      }
-      std::vector<double> times;
-      for (const auto& [w, ps] : parts)
-        for (const Pt& q : ps) times.push_back(q.at);
-      std::sort(times.begin(), times.end());
-      times.erase(std::unique(times.begin(), times.end(), [](double a, double b) { return std::fabs(a - b) < SERIES_EPS; }), times.end());
-      if (times.empty()) times.push_back(from);
-      for (double at : times) {
-        double level = constant;
-        bool ramp = false;
-        for (const auto& [w, ps] : parts) {
-          level += w * valueThen(ps, at);
-          for (const Pt& q : ps) ramp = ramp || (q.ramp && std::fabs(q.at - at) < SERIES_EPS);
-        }
-        level = std::max(0.0, level);
-        out->push_back({at, share ? std::min(1.0, level) : level, ramp});
-      }
+    if (slot.empty() && isMix(written) && written.braid[0].terms.size() == 1) {
+      // (a sum of values, decision 079, or levels multiplied, 151: held at 0 below, and to 0…1 where a range reads it as
+      // its share, series.ts levelSeries)
+      const Expr& e = written.braid[0].terms[0];
+      if (!(e.kind == Expr::Num || e.kind == Expr::Sum || levelsProduct(e, 0)) || !valueSeries(e, from, to, out)) return false;
+      for (Pt& p : *out) p.v = share ? std::min(1.0, std::max(0.0, p.v)) : std::max(0.0, p.v);
       return true;
     }
     const Cell& c = *styled(&written);
