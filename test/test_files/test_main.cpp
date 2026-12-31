@@ -81,14 +81,14 @@ struct Host : mc::ControlHost {
   bool slotValue(uint8_t, uint8_t, uint16_t, float&) override { return false; }
 };
 static const mc::Control NONE[] = {{"a", "A", "G", 0, mc::CtlType::Float, 0, 1, 0, 1, mc::CTL_NO_CC, 0, nullptr, 0, ""}};
-static const mc::FilesDecl FILES = {mc::brain::card::folders(), mc::brain::card::KIND_COUNT, LARGEST};
+static const mc::FilesDecl FILES = {mc::brain::card::FOLDERS, mc::brain::card::KIND_COUNT, LARGEST};
 static const mc::DeviceDecl DECL = {"x", "X", "1.0.0", 7, NONE, 1, nullptr, 0, {0, 0, false}, nullptr, 0, nullptr, 0, nullptr, nullptr, nullptr, &FILES};
 
 struct Rig {
   MemoryDisk disk;
   TestKeeper keeper;
   Later worker;
-  Files files{disk, keeper, worker, mc::brain::card::folders(), mc::brain::card::KIND_COUNT};
+  Files files{disk, keeper, worker, mc::brain::card::FOLDERS, mc::brain::card::KIND_COUNT};
   mc::ControlTable table{DECL};
   Host host;
   mc::ControlProtocol protocol{table, host};

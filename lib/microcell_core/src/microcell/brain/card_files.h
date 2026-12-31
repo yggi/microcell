@@ -1,13 +1,14 @@
 #pragma once
 // The files a brain keeps on its card, as a host may reach them (files/files.h, docs/control-protocol.md "Files"): one
 // row a kind, its folder and what reads it. A file is taken only where the brain's own reader takes it, so what a host
-// writes, the screen can load. A new kind of file is a row here. Pure.
+// writes, the screen can load. A new kind of file is a row here and its folder in card_folders.h. Pure.
 #include <memory>
 #include <string>
 
 #include "../cells/instrument.h"
 #include "../files/files.h"
 #include "../ui/face.h"
+#include "card_folders.h"
 #include "patch.h"
 #include "pattern.h"
 #include "set.h"
@@ -90,19 +91,12 @@ inline constexpr Kind KINDS[] = {
   {"/touch", "Touch presets", detail::touch},
   {"/layouts", "Layout", detail::layout},
 };
-inline constexpr uint8_t KIND_COUNT = sizeof(KINDS) / sizeof(KINDS[0]);
-
-// Their folders alone, as files.h and the manifest take them
-inline const char* const* folders() {
-  struct All {
-    const char* at[KIND_COUNT];
-    All() {
-      for (uint8_t i = 0; i < KIND_COUNT; ++i) at[i] = KINDS[i].folder;
-    }
-  };
-  static const All all;
-  return all.at;
-}
+static_assert(sizeof(KINDS) / sizeof(KINDS[0]) == KIND_COUNT, "a row a folder of card_folders.h");
+namespace detail {
+constexpr bool same(const char* a, const char* b) { return *a == *b && (*a == 0 || same(a + 1, b + 1)); }
+constexpr bool inOrder(uint8_t i = 0) { return i == KIND_COUNT || (same(KINDS[i].folder, FOLDERS[i]) && inOrder(i + 1)); }
+}  // namespace detail
+static_assert(detail::inOrder(), "the rows in card_folders.h's order");
 
 inline bool reads(const std::string& path, const files::Bytes& data, std::string& why) {
   for (const Kind& k : KINDS) {

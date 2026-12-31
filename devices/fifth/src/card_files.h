@@ -37,7 +37,7 @@ public:
   }
 };
 inline Keeper keeper;
-inline mc::files::Files files(disk, keeper, worker, mc::brain::card::folders(), mc::brain::card::KIND_COUNT);
+inline mc::files::Files files(disk, keeper, worker, mc::brain::card::FOLDERS, mc::brain::card::KIND_COUNT);
 
 // Before a message is answered. Core 1, taking turns with the screen's loop; the readers of a
 // song and a face take the stack.
