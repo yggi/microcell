@@ -93,6 +93,7 @@ struct State {
   // Held: a finger holds it (the keys toggle its notes); else its details show until stepUntil.
   uint8_t step = 0xFF, stepTrack = 0;
   bool stepHeld = false;
+  bool stepBack = false;  // held while details showed: they come back when it is let go
   uint32_t stepUntil = 0;
   uint8_t stepToggles = 0;  // the keys' toggles on it last seen
 };
@@ -123,13 +124,14 @@ inline void letStepGo() {
 inline void stepStays() { st->stepUntil = millis() + DETAILS_MS; }
 
 // A step chosen (FaceAction::SelectStep): held, let go (the details show, unless the keys toggled
-// its notes while it was held: that was a note-edit, and the view is as it was), kept a while
-// longer, or none.
+// its notes while it was held: that was a note-edit, and the view is as it was: details that showed
+// come back), opened (its details show at once), kept a while longer, or none.
 inline void selectStep(const FaceAction& a) {
   auto& sf = st->brain.surface;
   if (a.index >= 32) return letStepGo();
   switch (static_cast<uint8_t>(a.value)) {
     case FaceAction::STEP_HOLD:
+      st->stepBack = st->step != 0xFF && !st->stepHeld;
       st->step = static_cast<uint8_t>(a.index);
       st->stepTrack = sf.activeTrackIdx();
       st->stepHeld = true;
@@ -138,8 +140,12 @@ inline void selectStep(const FaceAction& a) {
       break;
     case FaceAction::STEP_LET_GO:
       if (st->step != a.index) break;
+      if (sf.editToggleCount() && !st->stepBack) return letStepGo();
+      [[fallthrough]];
+    case FaceAction::STEP_OPEN:
+      st->step = static_cast<uint8_t>(a.index);
+      st->stepTrack = sf.activeTrackIdx();
       st->stepHeld = false;
-      if (sf.editToggleCount()) return letStepGo();
       sf.setEditStep(static_cast<int8_t>(a.index));  // the details' keys count from here
       st->stepToggles = 0;
       stepStays();
@@ -155,13 +161,17 @@ inline void apply(const FaceAction& a) {
   auto& b = st->brain;
   // what is done to the step whose details show keeps them a while longer
   if (st->step != 0xFF && (a.kind == FaceAction::Kind::StepLock || a.kind == FaceAction::Kind::StepNote ||
-                           a.kind == FaceAction::Kind::ClearStep || a.kind == FaceAction::Kind::Key ||
+                           a.kind == FaceAction::Kind::StepOn || a.kind == FaceAction::Kind::ClearStep || a.kind == FaceAction::Kind::Key ||
                            (a.kind == FaceAction::Kind::Turn && (a.index >> 8) == ENC_STEP)))
     stepStays();
   switch (a.kind) {
     case FaceAction::Kind::Set: b.host.set(a.index, a.value); break;
     case FaceAction::Kind::ToggleStep:
       b.surface.touchStep(static_cast<uint8_t>(a.index & 0x1F));
+      b.surface.notifyExternalConfigChanged();
+      break;
+    case FaceAction::Kind::StepOn:
+      b.surface.touchStepOn(static_cast<uint8_t>(a.index & 0x1F), a.value > 0);
       b.surface.notifyExternalConfigChanged();
       break;
     case FaceAction::Kind::SelectTrack: b.surface.selectTrack(static_cast<uint8_t>(a.index)); break;
@@ -252,7 +262,7 @@ inline void publishStep(FaceState& f) {
     std::snprintf(f.stepNote, sizeof(f.stepNote), "Step %u  %s%s", f.step + 1u, b.surface.selectedDrumName(),
                   b.sequencer.stepHasNote(f.track, f.step, b.surface.selectedDrumNote()) ? " on" : "");
   } else if (!sp.active) {
-    std::snprintf(f.stepNote, sizeof(f.stepNote), "Step %u  rest", f.step + 1u);
+    std::snprintf(f.stepNote, sizeof(f.stepNote), "Step %u  %s", f.step + 1u, b.sequencer.stepNoteCount(f.track, f.step) ? "off" : "rest");
   } else {
     const uint8_t nc = b.sequencer.stepNoteCount(f.track, f.step);
     char nb[8] = "---";

@@ -106,7 +106,8 @@ int main(int argc, char** argv) {
     if (s.drums) sv.flags |= i % 4 == 0 ? fifth::StepView::LANE : fifth::StepView::GHOST;
   }
   s.stepViews[4].flags = fifth::StepView::ACTIVE | fifth::StepView::LOCKS; s.stepViews[4].tie = 2; s.stepViews[5].flags = fifth::StepView::TIE;
-  // step 5 being edited when FIFTH_STEP says so: "held" (a finger on it), "details" (let go)
+  // step 5 being edited when FIFTH_STEP says so: "held" (a finger on it), "details" (let go), "off" (its details,
+  // the step switched off)
   const char* stepMode = std::getenv("FIFTH_STEP");
   s.step = stepMode ? 4 : 0xFF;
   s.stepHeld = stepMode && std::string(stepMode) == "held";
@@ -149,6 +150,10 @@ int main(int argc, char** argv) {
     }
     s.stepViews[12].tie = 3; s.stepViews[13].flags = fifth::StepView::TIE; s.stepViews[14].flags = fifth::StepView::TIE;
     s.stepViews[15].flags &= ~fifth::StepView::ACTIVE;
+  }
+  if (stepMode && std::string(stepMode) == "off") {
+    s.stepViews[4].flags = 0;
+    if (!s.drums) s.stepViews[5].flags = 0;
   }
   for (int t = 0; t < 8; ++t) { s.tracks[t].hasSteps = t < 4; s.tracks[t].hasLanes = t == 1 || t == 3; }
   s.tracks[5].solo = true;
