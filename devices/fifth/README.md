@@ -75,7 +75,7 @@ Not yet: the DIN ins (Port A RX, M5-Bus G7) and the music cable's input do nothi
 
 ## Engines
 
-fifth's own sound will come from engines it runs, chip and the cells interpreter, reached by route as the gear on its cables is ([plan](https://claude.ai/artifact/D5VUxiGTG6FwKNf6GAPoGX)). The library's `engine/` holds what they share: an engine's interface, a port the voices send to (each message stamped with the frame it is due at and queued for the audio task), and the stage that renders up to four engines, applies each message at its frame and mixes them to stereo. `src/audio.h` runs the stage on core 1 and streams it through M5Unified's speaker. The brain's Cells route (`CEL`, route 5) plays fifth's own cells instruments on it ([plan](https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj), step 2):
+fifth's own sound will come from engines it runs, chip and the cells interpreter, reached by route as the gear on its cables is ([plan](https://claude.ai/artifact/D5VUxiGTG6FwKNf6GAPoGX)). The library's `engine/` holds what they share: an engine's interface, a port the voices send to (each message stamped with the frame it is due at and queued for the audio task), and the stage that renders its engines, applies each message at its frame and mixes them to stereo. `src/audio.h` runs the stage on core 1 and streams it through M5Unified's speaker. The brain's Cells route (`CEL`, route 5) plays fifth's own cells instruments on it ([plan](https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj), step 2):
 
 - A track on the Cells route sends to port E (`src/cells/parts.h`), which gives each MIDI channel a part of its own, up to 8; a channel past them is refused.
 - The track's program picks the instrument: the 52 standalone seed instruments of cells at microcell's pin, in the order of their ids (`src/cells/instruments.h`, written by `tools/cells_instruments.py`; program 0 accordion, 16 ensemble_keys, 41 synthlead).
@@ -85,7 +85,14 @@ fifth's own sound will come from engines it runs, chip and the cells interpreter
 
 The cells bench on a Tab5 (2026-12-31, `tools/cells_bench`, env `p4`): a note costs 1.5 % of core 1 (a kit's 3.7 %), a voice 2 to 9 % more, PSRAM as fast as internal RAM; 20 to 32 notes of one instrument fit half the core. - Programs 64 to 127 are slots a host fills over SysEx 70 to 7D on the Config port (lib `cells/library.h`, `src/cells/slots.h`), kept on the card as `/cells/<slot>.celb`; the manifest's `cells` block says so (bytecode, dictionary, profile 4, 16 voices, bank 1, slots 64 to 127) and its `engines` names the built-in ones, so cell-universe's Slots and "Send to a device" reach fifth as they reach protocell. A slot written anew is built again on every part that plays it. Without a card nothing can be sent, and the built-in ones still play.
 
-The knobs come next; chip after them.
+The brain's Chip route (`CHP`, route 6) plays the chip, as ChipCell has it, on the stage's last slot (`src/chip_sound.h`, lib `chip/engine.h`; [plan](https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj), step 3):
+
+- A track on the Chip route sends to port F, one chip of four voices shared by every track on it.
+- On channel 10 a note is a hit of chip_rhythm's kit and a program its kit's preset; on any other channel a note is chip_melody's and a program its preset. Volume (CC 7) is the chip's; pan isn't read yet.
+- The chip runs at the stage's 48 kHz (`MC_CHIP_RATE`, lib `chip/osc.h`); ChipCell keeps 32 kHz, and the chip's tests run at both.
+- The manifest's `engines` names chip_melody and chip_rhythm beside cells, on banks 2 and 3 of their own (the route, not the bank, chooses the engine on fifth).
+
+The knobs come next, for cells instruments and the chip on the Sound and Tone pages (step 4).
 
 ## Build and flash
 

@@ -47,7 +47,7 @@ inline uint32_t noteHint(int n) { return mc::color::tone(mc::color::pitchAngle(n
 // The routes' angles (mc::brain::routes: SAM, L6M, EXT, A+C, D, CEL), and the ports' that carry them (the
 // controller, Bus A, Bus B, Bus C, Bus D): Bus A carries the SAM, Bus B the L6max, Bus C and D the outside;
 // CEL, the device's own cells instruments, is heard on no bus.
-static constexpr float ROUTE_ANGLES[6] = {210, 300, 60, 150, 100, 20};
+static constexpr float ROUTE_ANGLES[7] = {210, 300, 60, 150, 100, 20, 340};
 static constexpr float PORT_ANGLES[5] = {150, 210, 300, 60, 100};
 
 }  // namespace mc::ui::theme

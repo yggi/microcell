@@ -15,9 +15,9 @@ using mc::CtlType;
 using mc::CTL_NO_CC;
 using mc::CTL_PERSIST;
 
-inline constexpr const char* ROUTE_NAMES[] = {"SAM", "L6M", "EXT", "A+C", "D", "CEL"};
+inline constexpr const char* ROUTE_NAMES[] = {"SAM", "L6M", "EXT", "A+C", "D", "CEL", "CHP"};
 // How many of them a device offers: without a port D, with one, or with one and engines of its own.
-static constexpr uint8_t ROUTES_ABC = 4, ROUTES_ABCD = 5, ROUTES_ABCDE = 6;
+static constexpr uint8_t ROUTES_ABC = 4, ROUTES_ABCD = 5, ROUTES_ABCDE = 6, ROUTES_ABCDEF = 7;
 inline constexpr const char* SCALES[] = {"Chromatic", "Major", "Minor", "Dorian", "Mixolydian", "Pentatonic"};
 inline constexpr const char* QUANTIZE[] = {"Immediately", "On the beat", "On the bar"};
 inline constexpr const char* RATES[] = {"1/4", "1/8", "1/16", "1/32", "1/8T", "1/16T"};

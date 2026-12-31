@@ -18,8 +18,8 @@ namespace {
 struct Rig {
   mc::Storage storage{"fifth.brain"};
   mc::UsbMidiHost usbMidi;
-  golden::TapePort busA{"A"}, busB{"B"}, busC{"C"}, busD{"D"}, busE{"E"};
-  mc::brain::Brain brain{storage, busA, busB, busC, usbMidi, fifth::FIFTH, &busD, &busE};
+  golden::TapePort busA{"A"}, busB{"B"}, busC{"C"}, busD{"D"}, busE{"E"}, busF{"F"};
+  mc::brain::Brain brain{storage, busA, busB, busC, usbMidi, fifth::FIFTH, &busD, &busE, &busF};
   Rig() {
     brain.wire();
     brain.start();
@@ -47,7 +47,7 @@ int main() {
   {
     const auto& b = r.brain;
     const int route = b.controlTable.indexOf("t8.route");
-    check(b.controlTable.at(static_cast<uint16_t>(route)).hi == mc::brain::routes::Cells, "bus D and the Cells route are among the routes");
+    check(b.controlTable.at(static_cast<uint16_t>(route)).hi == mc::brain::routes::Chip, "bus D, the Cells and the Chip route are among the routes");
     r.brain.host.set(static_cast<uint16_t>(route), mc::brain::routes::ExtD);
     check(seq.track(7).bus == mc::brain::routes::ExtD, "a track on bus D");
     const size_t at = golden::tape().size();
@@ -75,6 +75,22 @@ int main() {
     bool onE = false;
     for (size_t i = clk; i < golden::tape().size(); ++i) onE = onE || golden::tape().at(i).find(" E.") != std::string::npos;
     check(!onE, "no clock on port E");
+  }
+
+  // the Chip route, fifth's chip: a track's notes on port F alone, and no clock there
+  {
+    const int route = r.brain.controlTable.indexOf("t6.route");
+    r.brain.host.set(static_cast<uint16_t>(route), mc::brain::routes::Chip);
+    check(seq.track(5).bus == mc::brain::routes::Chip, "a track on the Chip route");
+    const size_t at = golden::tape().size();
+    r.brain.voices.noteOn(seq.track(5).bus, 10, 36, 100);
+    check(golden::tape().size() == at + 1 && golden::tape().last().find(" F.0 99 24 64") != std::string::npos, "a hit on port F, and nowhere else");
+    r.brain.voices.noteOff(seq.track(5).bus, 10, 36);
+    const size_t clk = golden::tape().size();
+    r.brain.midiClockOut.onClockTick(0);
+    bool onF = false;
+    for (size_t i = clk; i < golden::tape().size(); ++i) onF = onF || golden::tape().at(i).find(" F.") != std::string::npos;
+    check(!onF, "no clock on port F");
   }
 
   // a melodic track: a tap switches a step, a lock turns it on with the track's note

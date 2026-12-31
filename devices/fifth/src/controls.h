@@ -5,26 +5,32 @@
 #include <microcell/brain/controls.h>
 #include <microcell/brain/touch_rows.h>
 #include <microcell/cells/dictionary.h>
+#include <microcell/chip/presets.h>
 
 #include "cells/instruments.h"
 #include "cells/parts.h"
 #include "face_json.h"
 
 #ifndef FIFTH_VERSION
-#define FIFTH_VERSION "0.0.0-next.13"  // a release sets it (docs/releases.md)
+#define FIFTH_VERSION "0.0.0-next.14"  // a release sets it (docs/releases.md)
 #endif
 
 namespace fifth {
 
 using namespace mc::brain;
 
-static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABCDE), MC_BRAIN_TOUCH_ROWS, MC_BRAIN_AUX_ROWS};
+static const mc::Control CONTROLS[] = {MC_BRAIN_CONTROL_ROWS_FOR(ROUTES_ABCDEF), MC_BRAIN_TOUCH_ROWS, MC_BRAIN_AUX_ROWS};
 
 static constexpr uint16_t CONTROL_COUNT = sizeof(CONTROLS) / sizeof(CONTROLS[0]);
 
-// Its own sound: the Cells route's instruments, the built-in ones bank 1's first programs (cells/instruments.h)
+// Its own sound: the Cells route's instruments, the built-in ones bank 1's first programs (cells/instruments.h), and the
+// Chip route's two engines, chip_melody's presets on any channel but 10 and chip_rhythm's kits on 10 (chip_sound.h). On
+// fifth the route chooses the engine and no bank is read; the chip's banks are 2 and 3 here so that no two engines of
+// one manifest share one (ChipCell's are 1 and 2).
 static const mc::EngineDecl ENGINE_DECLS[] = {
   {"cells", "Cells", cells::BANK, cells::instruments::COUNT, cells::instruments::NAMES},
+  {"chip_melody", "Chip melody", 2, mc::chip::MELODY_PRESET_COUNT, mc::chip::MELODY_PRESET_NAMES},
+  {"chip_rhythm", "Chip rhythm", 3, mc::chip::RHYTHM_PRESET_COUNT, mc::chip::RHYTHM_PRESET_NAMES},
 };
 static_assert(cells::instruments::COUNT <= cells::SLOT_FIRST, "the built-in instruments before the slots");
 
@@ -38,7 +44,7 @@ static const mc::CellsDecl CELLS_DECL = {
 // the touchscreen proposal, companion 5). No program banks, as companion.
 static const mc::DeviceDecl FIFTH = {
   "fifth", "fifth", FIFTH_VERSION, 0x06,
-  CONTROLS, CONTROL_COUNT, ENGINE_DECLS, 1, {0, 0, false}, nullptr, 0, nullptr, 0,
+  CONTROLS, CONTROL_COUNT, ENGINE_DECLS, sizeof(ENGINE_DECLS) / sizeof(ENGINE_DECLS[0]), {0, 0, false}, nullptr, 0, nullptr, 0,
   FACE_JSON,  // layouts/face.json: the manifest carries it as "layouts":{"face":...}
   &CELLS_DECL,
 };

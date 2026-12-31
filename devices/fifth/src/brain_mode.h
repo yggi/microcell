@@ -34,6 +34,7 @@
 #include "board_tab5.h"
 #include "cells/slots.h"
 #include "cells/sound.h"
+#include "chip_sound.h"
 #include "common.h"
 #include "controls.h"
 #include "face_view.h"
@@ -73,11 +74,11 @@ struct State {
   mc::UsbDeviceCable usbConfig{usbMidi, CONFIG_CABLE};
   mc::brain::Brain brain;
 
-  // `cells`: the Cells route's port, fifth's own instruments (cells/parts.h)
-  State(bool portASwapped, mc::MidiOut* cells)
+  // `cells`: the Cells route's port, fifth's own instruments (cells/parts.h); `chip`: the Chip route's (chip_sound.h)
+  State(bool portASwapped, mc::MidiOut* cells, mc::MidiOut* chip)
       : busA(mc::UartMidiConfig{&uartA, portASwapped ? board::BUS_A_RX : board::BUS_A_TX,
                                 portASwapped ? board::BUS_A_TX : board::BUS_A_RX, 512, 31250, "BusA"}),
-        brain(storage, busA, busB, busC, link, FIFTH, &busD, cells) {}
+        brain(storage, busA, busB, busC, link, FIFTH, &busD, cells, chip) {}
 
   Snapshot snaps[2];
   std::atomic<uint8_t> front{0};
@@ -114,6 +115,8 @@ static constexpr uint32_t DETAILS_MS = 5000;
 static State* st = nullptr;
 // What the Cells route plays on: null where its loader couldn't start (then the route plays nothing)
 static cells::Router* cellsPort = nullptr;
+// What the Chip route plays on
+static mc::engine::Port* chipPort = nullptr;
 
 // From the screen (core 1): queue what a touch asks; dropped if the brain is 32 behind.
 inline bool ask(const FaceAction& act) {
@@ -396,6 +399,7 @@ inline void publish() {
     auto& v = f.tracks[t];
     std::snprintf(v.label, sizeof(v.label), "%s", tr.label);
     if (tr.bus == mc::brain::routes::Cells) std::snprintf(v.patch, sizeof(v.patch), "%s", cells::slots::nameOf(tr.program).c_str());
+    else if (tr.bus == mc::brain::routes::Chip) std::snprintf(v.patch, sizeof(v.patch), "%s", chipsound::presetName(tr.midiCh, tr.program));
     else std::snprintf(v.patch, sizeof(v.patch), "%s", b.surface.trackPatchName(t));
     v.route = tr.bus;
     v.channel = tr.midiCh;
@@ -1192,10 +1196,11 @@ inline mc::ui::Face loadFace() {
 
 // After main.cpp's common start (the screen, prefs, the USB-C device).
 inline void setup() {
-  M5.Speaker.end();  // (started again once a track plays on the Cells route: loop())
+  M5.Speaker.end();  // (started again once a track plays on the Cells or the Chip route: loop())
   cellsPort = cells::begin();
   if (!cellsPort) mc::logPrintf("fifth: the cells instruments' loader did not start");
-  st = new State(prefs.getBool("porta_swap", false), cellsPort);
+  chipPort = chipsound::begin();
+  st = new State(prefs.getBool("porta_swap", false), cellsPort, chipPort);
   auto& b = st->brain;
 
   b.wire();
@@ -1272,14 +1277,14 @@ inline void setup() {
   mc::logPrintf("fifth %s: brain up", FIFTH_VERSION);
 }
 
-// fifth's own sound, from the first message a track sends on the Cells route (the brain's task then has the parts'
-// instruments built as asked)
+// fifth's own sound, from the first message a track sends on the Cells or the Chip route (the brain's task then has the
+// parts' instruments built as asked)
 inline void cellsLoop() {
-  if (!cellsPort) return;
   if (!audio::isRunning()) {
     static bool failed = false;
-    if (failed || !cellsPort->isActive(0, 0)) return;
-    if (!audio::start()) return failed = true, mc::logPrintf("fifth: the speaker did not start; the Cells route stays silent");
+    const bool asked = (cellsPort && cellsPort->isActive(0, 0)) || (chipPort && chipPort->isActive(0, 0));
+    if (failed || !asked) return;
+    if (!audio::start()) return failed = true, mc::logPrintf("fifth: the speaker did not start; the Cells and Chip routes stay silent");
   }
 }
 
