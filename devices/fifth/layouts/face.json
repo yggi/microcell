@@ -286,42 +286,70 @@
     {
      "group": "song",
      "label": "Song",
-     "columns": 8,
+     "columns": 24,
      "children": [
       {
        "type": "song",
        "id": "song_order",
        "label": "Order",
        "view": "order",
-       "size": 8
+       "size": 24
       },
       {
        "type": "song",
        "id": "song_scenes",
        "label": "Scenes",
        "view": "scenes",
-       "size": 8
+       "size": 24
       },
       {
        "type": "song",
        "id": "song_clips",
        "label": "Clips",
        "view": "clips",
-       "size": 8,
+       "size": 24,
        "rows": 2
       },
       {
        "type": "song",
        "id": "song_onward",
-       "label": "After this scene",
+       "label": "The song",
        "view": "onward",
        "size": 4
       },
       {
        "type": "song",
-       "id": "song_top",
-       "label": "Song",
-       "view": "top",
+       "id": "song_bars",
+       "label": "Bars",
+       "view": "bars",
+       "size": 4
+      },
+      {
+       "type": "song",
+       "id": "song_times",
+       "label": "Repeat",
+       "view": "times",
+       "size": 4
+      },
+      {
+       "type": "song",
+       "id": "song_soon",
+       "label": "A scene starts at",
+       "view": "soon",
+       "size": 4
+      },
+      {
+       "type": "song",
+       "id": "song_vary",
+       "label": "Vary",
+       "view": "vary",
+       "size": 4
+      },
+      {
+       "type": "song",
+       "id": "song_cut",
+       "label": "Cut in two",
+       "view": "cut",
        "size": 4
       }
      ]

@@ -10,13 +10,13 @@
 // in layouts/face.json (face_view.h); a touch becomes an action the brain task applies: a control set
 // (the same path a set from the configuration port takes), a step toggled, a track chosen, a pad of a
 // bank's page pressed or let go and a key of the keybed played, as the Launchkey's.
-// Songs (songs.h): what plays is always a song (lib microcell/brain/song_player.h), be it of one scene; the header's
-// Songs opens the Songs screen; saving takes the song in the brain's task and writes it to the card from loop(), loading
-// reads it in loop() and gives it in the brain's task. The song playing is kept on the card as it changes
-// (/songs/.playing/) and played again at boot, with the name of the one it came from (prefs "song", "songset" where that
-// is a set). Patterns (microcell/brain/pattern.h) go in and out of the active track the same way, from the Patterns
-// screen, and its sound (patches, microcell/brain/patch.h) from the Patches screen; the Touch page's presets are kept
-// there too. Settings: the screen follows the controller's encoder bank (prefs "follow"), the way to the hardware test.
+// Songs (songs.h): what plays is always a song (lib microcell/brain/song_player.h), be it of one scene. The song playing
+// is kept on the card as it changes (/songs/.playing/) and played again at boot, with the name of the one it came from
+// (prefs "song", "songset" where that is a set).
+// The Library (library_view.h), from the header: songs, scenes, patterns, instruments' sounds and touch presets listed,
+// loaded, put back, saved and made new, the same way each. A row of KINDS says what a kind does; what is saved is taken in
+// the brain's task and written from loop(), what is loaded read in loop() and given in the brain's task.
+// Settings: the screen follows the controller's encoder bank (prefs "follow"), the way to the hardware test.
 // Only main.cpp includes it.
 #include <Arduino.h>
 #include <M5Unified.h>
@@ -43,13 +43,12 @@
 #include "common.h"
 #include "controls.h"
 #include "face_view.h"
+#include "header_view.h"
+#include "library_view.h"
 #include "rtc_clock.h"
 #include "sets.h"
-#include "patches_view.h"
-#include "patterns_view.h"
 #include "screens.h"
 #include "songs.h"
-#include "songs_view.h"
 #include "settings_view.h"
 #include "tiny_midi_link.h"
 
@@ -97,10 +96,15 @@ struct State {
   std::atomic<uint8_t> aHead{0}, aTail{0};
 
   // a song or a track's pattern or patch taken from or given to the brain, in its task, one at a time
-  static constexpr uint8_t SONG_TAKE = 1, SONG_GIVE = 2, PATTERN_TAKE = 3, PATTERN_GIVE = 4, PATCH_TAKE = 5, PATCH_GIVE = 6, TOUCH_KEEP = 7, TOUCH_BACK = 8, SONG_FIT = 9;
+  static constexpr uint8_t SONG_TAKE = 1, SONG_GIVE = 2, PATTERN_TAKE = 3, PATTERN_GIVE = 4, PATCH_TAKE = 5, PATCH_GIVE = 6, TOUCH_KEEP = 7, TOUCH_BACK = 8, SONG_FIT = 9, SCENE_NAME = 10, SCENE_PUT = 11, SCENE_NEW = 12, SCENE_GONE = 13;
   std::atomic<uint8_t> setAsk{0};
   std::atomic<bool> setDone{false};
   mc::brain::SongData song;
+  // SCENE_NAME: a scene of the song playing, its name as typed, and whether it took it; after SONG_TAKE the scene playing.
+  // SCENE_PUT (from `song`) and SCENE_NEW say the name of the one there is now, SCENE_GONE which goes.
+  uint16_t scene = 0;
+  std::string sceneName;
+  bool sceneNamed = false;
   // the instruments it brings: on SONG_TAKE, where `whole` asks, those of its tracks that are in a slot; on SONG_FIT those
   // no program plays yet, each with a free slot for it (0: none left); on SONG_GIVE those put there
   struct Brought {
@@ -198,6 +202,30 @@ inline void selectStep(const FaceAction& a) {
   }
 }
 
+// The song made (FaceAction::SongOp). What can't be done does nothing.
+inline void editSong(FaceAction::SongOp op, int v) {
+  auto& p = st->songs;
+  if (!p.song()) return;
+  switch (op) {
+    case FaceAction::SONG_NEW: p.newScene(); break;
+    case FaceAction::SONG_ADD: p.addToOrder(); break;
+    case FaceAction::SONG_BARS: p.setBars(p.at().scene().bars + v); break;
+    case FaceAction::SONG_TIMES:
+      if (!mc::brain::Conductor::isAside(p.at().entry())) p.setTimes(p.song()->song.order[p.at().entry()].times + v);
+      break;
+    case FaceAction::SONG_SOON: p.soon(v > 0); break;
+    case FaceAction::SONG_VARY: p.vary(v > 0); break;
+    case FaceAction::SONG_CUT: p.cutHere(); break;
+    case FaceAction::SONG_CLIP: p.switchClip(static_cast<uint8_t>(v)); break;
+    case FaceAction::SONG_MOVE: p.moveEntry(static_cast<uint16_t>(v >> 8), static_cast<uint16_t>(v & 0xFF)); break;
+    case FaceAction::SONG_OUT: p.takeOut(static_cast<uint16_t>(v)); break;
+    case FaceAction::SONG_REMOVE: p.removeScene(static_cast<uint16_t>(v)); break;
+    case FaceAction::SONG_KEEP: p.keepPlayed(v > 0); break;
+    default: break;
+  }
+}
+
+
 // In the brain task: what the screen asked.
 inline void apply(const FaceAction& a) {
   auto& b = st->brain;
@@ -278,6 +306,7 @@ inline void apply(const FaceAction& a) {
       break;
     case FaceAction::Kind::SongGo: st->songs.go(a.index); break;
     case FaceAction::Kind::SongHold: st->songs.hold(a.value > 0); break;
+    case FaceAction::Kind::SongEdit: editSong(static_cast<FaceAction::SongOp>(a.index), static_cast<int>(a.value)); break;
     case FaceAction::Kind::TouchEnd: b.touch.lift(static_cast<uint8_t>(a.index)); break;
     default: break;
   }
@@ -547,6 +576,7 @@ inline void cellsKnobsHeard() {
 inline void takeSong() {
   auto& b = st->brain;
   st->song = st->songs.taken();
+  st->scene = st->songs.at().sceneNow();
   auto& s = st->song.song;
   s.device = FIFTH.id;
   s.firmware = FIFTH_VERSION;
@@ -617,6 +647,13 @@ inline void brainTask(void*) {
       switch (ask) {
         case State::SONG_TAKE: takeSong(); break;
         case State::SONG_FIT: fitSong(); break;
+        case State::SCENE_PUT:
+          st->sceneName = st->songs.addScene(std::move(st->song));
+          st->song = mc::brain::SongData{};
+          break;
+        case State::SCENE_NEW: st->sceneName = st->songs.newScene(true) ? st->songs.at().scene().id : ""; break;
+        case State::SCENE_GONE: st->sceneNamed = st->songs.removeScene(st->sceneName); break;
+        case State::SCENE_NAME: st->sceneNamed = st->songs.renameScene(st->scene, st->sceneName); break;
         case State::SONG_GIVE:
           for (const auto& one : st->brought) {
             cells::slots::shelves.note(one.slot, one.name, one.code);
@@ -676,18 +713,15 @@ inline void brainTask(void*) {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The screen: a header (the ports, the song playing, Songs and Settings) over the face (layouts/face.json)
-// or one of fifth's own screens (Songs, Patterns, Patches, Settings), with a question or the on-screen keyboard
+// The screen: a header (header_view.h: the ports, the song playing, Library and Settings) over the face (layouts/face.json)
+// or one of fifth's own screens (the Library, Settings), with a question or the on-screen keyboard
 // over them when one is asked.
 
-static constexpr int HEAD_H = 56, SETTINGS_W = 180, SONGS_W = 120;
-static constexpr int SONGS_X = W - SETTINGS_W - 8 - SONGS_W - 12;
-enum class Screen : uint8_t { Face, Songs, Patterns, Patches, Settings };
+static constexpr int HEAD_H = header::HEIGHT;
+enum class Screen : uint8_t { Face, Library, Settings };
 static Screen screen = Screen::Face;
 static FaceView* view = nullptr;
-static SongsView* songsView = nullptr;
-static PatternsView* patternsView = nullptr;
-static PatchesView* patchesView = nullptr;
+static library::View* libraryView = nullptr;
 static SettingsView* settingsView = nullptr;
 static ui::Dialog dialog;
 static ui::TextEntry entry;
@@ -701,12 +735,10 @@ inline mc::ui::Rect below() { return {0, HEAD_H + 8, W, H - HEAD_H - 8}; }
 
 // What a question or the keyboard is asked for, and the name it is about.
 enum class Pending : uint8_t {
-  None, LoadSong, SaveFirstName, SaveFirstOverwrite, SaveOver, SaveNewName, SaveNewOverwrite,
-  PatternLoad, PatternName, PatternOverwrite, PatchName, PatchOverwrite, TouchPreset, TouchName, HardwareTest
+  None, SaveFirst, FreshSong, FirstName, FirstOver, SaveOver, NewName, NewOver, TouchPreset, TouchName, SceneMenu, SceneName, EntryMenu, KeepOrder, HardwareTest
 };
 static Pending pending = Pending::None;
 static std::string pendingName;
-static songs::Kept pendingLoad;
 
 // From loop(): has the brain's task take or give st->song, st->pattern or st->patch, and waits (a few ms of work).
 inline bool onBrain(uint8_t ask) {
@@ -787,37 +819,6 @@ inline bool giveSong(const std::string& from, mc::brain::SongData&& d, std::stri
   return onBrain(State::SONG_GIVE) || (err = "the brain did not answer", false);
 }
 
-inline std::string trackWords(const FaceState& f) {
-  char b[24];
-  std::snprintf(b, sizeof(b), "T%u %s", f.track + 1u, f.tracks[f.track].label);
-  return b;
-}
-
-// The patch each track last loaded or was saved as, the name offered when it is saved again.
-static std::string patchOn[8];
-
-// ---- the Songs screen
-
-// The chosen one's details: the song playing as the brain has it, a saved one as its files say.
-inline void describeChosen() {
-  std::string err;
-  if (songsView->choice() < 0) {
-    st->whole = false;
-    if (onBrain(State::SONG_TAKE)) songsView->details(describeSong(st->song.song));
-    else songsView->details({"The brain did not answer"});
-    return;
-  }
-  mc::brain::SongData d;
-  if (songs::load(songsView->chosenOne(), d, err)) songsView->details(describeSong(d.song));
-  else songsView->details({"Not readable: " + err});
-}
-
-inline void showSongs(const std::string& note) {
-  keepPlaying(true);
-  songsView->show(songs::list(), current, changed, sets::ready(), sets::ready() ? note : card::notMountedWhy());
-  describeChosen();
-}
-
 inline void openScreen(Screen to) {
   screen = to;
   dialog.close();
@@ -828,257 +829,6 @@ inline void openScreen(Screen to) {
   if (to == Screen::Face) view->choose(view->page());  // the face again, all of it
 }
 
-inline void saveSong(const std::string& name) {
-  mc::brain::SongFiles f;
-  if (!takePlaying(f, name, true)) return songsView->say("The brain did not answer; nothing saved");
-  std::string err;
-  if (!songs::shelf.write(name, f, err)) return songsView->say("Not saved: " + err);
-  mc::logPrintf("fifth songs: saved %s", name.c_str());
-  nowPlaying({name, false});
-  showSongs("Saved " + name);
-  songsView->choose({name, false});
-  describeChosen();
-}
-
-inline void loadSong(const songs::Kept& one) {
-  std::string err;
-  mc::brain::SongData d;
-  if (!songs::load(one, d, err) || !giveSong(one.set ? "" : one.name, std::move(d), err)) return songsView->say(one.name + " not loaded: " + err);
-  mc::logPrintf("fifth songs: loaded %s", one.name.c_str());
-  nowPlaying(one);
-  for (auto& n : patchOn) n.clear();
-  openScreen(Screen::Face);
-}
-
-// The name offered for a song saved as new: that of the set it was, or a new one.
-inline std::string nameOffered() { return current.set && !songs::shelf.has(current.name) ? current.name : songs::newName(); }
-
-// A name typed for a song: kept, or asked about first when the card already has one by that name.
-inline void savedAs(const std::string& typed, Pending overwrite, bool thenLoad) {
-  const std::string name = mc::brain::setFileName(typed.substr(std::min(typed.size(), typed.find_first_not_of(". "))));
-  if (name.empty()) return;
-  entry.close();
-  songsView->redraw();
-  if (songs::shelf.has(name)) {
-    pending = overwrite;
-    pendingName = name;
-    dialog.ask("Save over " + name + "?", {"The card already has a song by that name.", "It is replaced by the song playing."},
-               {"Save over it", "Cancel"}, true);
-    return;
-  }
-  pending = Pending::None;
-  saveSong(name);
-  if (thenLoad) loadSong(pendingLoad);
-}
-
-inline void songsTap(int x, int y) {
-  switch (songsView->tap(x, y)) {
-    case SongsView::Ask::Choose: describeChosen(); break;
-    case SongsView::Ask::Load: {
-      const songs::Kept one = songsView->chosenOne();
-      keepPlaying(true);
-      if (!changed) return loadSong(one);
-      pending = Pending::LoadSong;
-      pendingLoad = one;
-      dialog.ask("Save the song playing first?",
-                 {current.name.empty() ? "The song playing was never saved." : "The song playing has changes since " + current.name + ".",
-                  "Loading " + one.name + " replaces it."},
-                 {"Save it first", "Load without", "Cancel"});
-      break;
-    }
-    case SongsView::Ask::SaveOver:
-      pending = Pending::SaveOver;
-      pendingName = songsView->chosenOne().name;
-      dialog.ask("Save over " + pendingName + "?", {"The song saved as " + pendingName + " is replaced", "by the song playing."},
-                 {"Save over it", "Cancel"}, true);
-      break;
-    case SongsView::Ask::SaveNew:
-      pending = Pending::SaveNewName;
-      entry.begin("A name for the song playing", nameOffered());
-      break;
-    case SongsView::Ask::Back: openScreen(Screen::Face); break;
-    default: break;
-  }
-}
-
-// ---- the Patterns screen
-
-inline void previewPattern() {
-  if (patternsView->chosenIsPreset()) {
-    const auto presets = mc::brain::presetPatterns();
-    patternsView->preview(presets[patternsView->choice()], true);
-    return;
-  }
-  mc::brain::Pattern p;
-  std::string err;
-  const bool ok = sets::loadPattern(patternsView->chosenName(), p, err);
-  patternsView->preview(p, ok);
-  if (!ok) patternsView->say(err);
-}
-
-inline void showPatterns(const FaceState& f, const std::string& note) {
-  patternsView->show(mc::brain::presetPatterns(), sets::list(sets::PATTERNS), trackWords(f), sets::ready(),
-                     sets::ready() ? note : card::notMountedWhy());
-  previewPattern();
-}
-
-inline bool chosenPattern(mc::brain::Pattern& p) {
-  if (patternsView->chosenIsPreset()) {
-    p = mc::brain::presetPatterns()[patternsView->choice()];
-    return true;
-  }
-  std::string err;
-  return sets::loadPattern(patternsView->chosenName(), p, err);
-}
-
-inline void loadPattern(const FaceState& f) {
-  if (!chosenPattern(st->pattern)) return patternsView->say("Not readable");
-  st->patternTrack = f.track;
-  if (!onBrain(State::PATTERN_GIVE)) return patternsView->say("The brain did not answer");
-  mc::logPrintf("fifth patterns: %s into track %u", st->pattern.name.c_str(), f.track + 1u);
-  openScreen(Screen::Face);
-}
-
-inline void savePattern(const FaceState& f, const std::string& name) {
-  st->pattern.name = name;
-  st->patternTrack = f.track;
-  if (!onBrain(State::PATTERN_TAKE)) return patternsView->say("The brain did not answer; nothing saved");
-  std::string err;
-  if (!sets::save(name, mc::brain::writePattern(st->pattern), err, sets::PATTERNS)) return patternsView->say("Not saved: " + err);
-  showPatterns(f, "Saved " + name);
-}
-
-inline void patternsTap(int x, int y, const FaceState& f) {
-  switch (patternsView->tap(x, y)) {
-    case PatternsView::Ask::Choose: previewPattern(); break;
-    case PatternsView::Ask::Load: {
-      bool any = false;
-      for (const auto& v : f.stepViews) any = any || (v.flags & StepView::ACTIVE);
-      if (!any) return loadPattern(f);
-      pending = Pending::PatternLoad;
-      dialog.ask("Replace " + trackWords(f) + "'s steps?", {"Its steps, length and rate become " + patternsView->chosenName() + "'s.",
-                                                            "Its sound and its Euclidean lanes stay."},
-                 {"Replace", "Cancel"}, true);
-      break;
-    }
-    case PatternsView::Ask::SaveNew:
-      pending = Pending::PatternName;
-      entry.begin("A name for " + trackWords(f) + "'s pattern", std::string(f.tracks[f.track].label) + " pattern");
-      break;
-    case PatternsView::Ask::Back: openScreen(Screen::Face); break;
-    default: break;
-  }
-}
-
-// ---- the Patches screen: the active track's sound. What it shows follows the track and what plays it.
-
-static uint32_t patchesKey = 0;         // the track, its kind and its program the screen was filled for
-static mc::brain::Patch patchBefore;    // the track's sound when the screen was opened on it
-static mc::brain::Patch patchChosen;
-
-inline mc::brain::PatchFor patchKind(const TrackView& t) {
-  using mc::brain::PatchFor;
-  if (t.route == mc::brain::routes::Cells) return PatchFor::Cells;
-  if (t.route == mc::brain::routes::Chip) return PatchFor::Chip;
-  const bool sam = t.route == mc::brain::routes::Sam || t.route == mc::brain::routes::SamAndExt;
-  return !sam ? PatchFor::External : t.channel == 10 ? PatchFor::SamDrums : PatchFor::Sam;
-}
-inline uint32_t patchesKeyOf(const FaceState& f) {
-  const auto& t = f.tracks[f.track];
-  return 1u << 24 | static_cast<uint32_t>(f.track) << 16 | static_cast<uint32_t>(patchKind(t)) << 8 | t.program;
-}
-
-inline void previewPatch(const FaceState& f) {
-  const auto& t = f.tracks[f.track];
-  std::string err;
-  bool ok = patchesView->choice() >= 0;
-  if (patchesView->chosenIsDefault()) patchChosen = mc::brain::defaultPatch(t.program, patchKind(t) == mc::brain::PatchFor::SamDrums);
-  else if (ok) ok = sets::loadPatch(patchesView->chosenName(), patchKind(t), patchChosen, err);
-  patchesView->preview(patchChosen, ok);
-  if (!err.empty()) patchesView->say("Not readable: " + err);
-}
-
-// The track's own default first (external gear has none), then the card's patches for what plays it.
-inline void showPatches(const FaceState& f, const std::string& note) {
-  const auto& t = f.tracks[f.track];
-  const auto what = patchKind(t);
-  auto saved = sets::list(sets::patchDir(what).c_str());
-  std::reverse(saved.begin(), saved.end());  // by the alphabet
-  const bool rom = what == mc::brain::PatchFor::Sam || what == mc::brain::PatchFor::SamDrums;  // (the others have no default)
-  const std::string builtin =
-      !rom ? "" : mc::brain::defaultPatch(t.program, what == mc::brain::PatchFor::SamDrums).name;
-  patchesView->show(builtin, std::move(saved), trackWords(f), sets::ready(), sets::ready() ? note : card::notMountedWhy());
-  patchesKey = patchesKeyOf(f);
-  previewPatch(f);
-}
-
-// The screen opened, or the track or what plays it changed under it: what Put back gives is taken.
-inline void openPatches(const FaceState& f) {
-  st->patchTrack = f.track;
-  st->patch.name.clear();
-  const bool taken = onBrain(State::PATCH_TAKE);
-  if (taken) patchBefore = st->patch;
-  patchesView->canPutBack(false);
-  showPatches(f, taken ? "" : "The brain did not answer");
-}
-
-inline bool givePatch(const FaceState& f, const mc::brain::Patch& p) {
-  st->patch = p;
-  st->patchTrack = f.track;
-  if (!onBrain(State::PATCH_GIVE)) return patchesView->say("The brain did not answer"), false;
-  if (!st->patchFits) return patchesView->say(st->patchWhy.empty() ? "Another track or route by now; not loaded" : st->patchWhy), false;
-  return true;
-}
-
-inline void savePatch(const FaceState& f, const std::string& name) {
-  st->patch.name = name;
-  st->patchTrack = f.track;
-  if (!onBrain(State::PATCH_TAKE)) return patchesView->say("The brain did not answer; nothing saved");
-  std::string err;
-  if (!sets::save(name, mc::brain::writePatch(st->patch), err, sets::patchDir(st->patch.what).c_str()))
-    return patchesView->say("Not saved: " + err);
-  mc::logPrintf("fifth patches: saved %s", name.c_str());
-  patchOn[f.track] = name;
-  showPatches(f, "Saved " + name);
-  patchesView->choose(name);
-  previewPatch(f);
-}
-
-inline void patchesTap(int x, int y, const FaceState& f) {
-  switch (patchesView->tap(x, y)) {
-    case PatchesView::Ask::Choose: previewPatch(f); break;
-    case PatchesView::Ask::Load:
-      // the screen stays, so one after another can be played; Put back undoes them all
-      if (!givePatch(f, patchChosen)) break;
-      patchOn[f.track] = patchesView->chosenIsDefault() ? "" : patchesView->chosenName();
-      patchesView->canPutBack(true);
-      patchesView->say("Loaded " + patchesView->chosenName());
-      break;
-    case PatchesView::Ask::PutBack:
-      if (!givePatch(f, patchBefore)) break;
-      patchOn[f.track].clear();
-      patchesView->canPutBack(false);
-      patchesView->say("As it was before");
-      break;
-    case PatchesView::Ask::SaveNew: {
-      const auto& t = f.tracks[f.track];
-      pending = Pending::PatchName;
-      entry.begin("A name for " + trackWords(f) + "'s sound", mc::brain::setFileName(patchOn[f.track].empty() ? t.patch : patchOn[f.track]));
-      break;
-    }
-    case PatchesView::Ask::Back: openScreen(Screen::Face); break;
-    default: break;
-  }
-}
-
-// The track, its route or its program changed on the controller while the screen is open.
-inline void patchesFollow(const FaceState& f) {
-  const uint32_t key = patchesKeyOf(f);
-  if (key == patchesKey) return;
-  if (key >> 8 != patchesKey >> 8) return openPatches(f);
-  showPatches(f, patchesView->note());
-}
-
 // ---- the Touch page's presets: one held is written over, or put back
 
 static uint8_t touchSlot = 0;
@@ -1086,17 +836,17 @@ static uint8_t touchSlot = 0;
 // The name of a way a preset sets, short enough for two of them.
 inline std::string wayName(uint8_t axis) { return mc::brain::TOUCH_AXES[axis % static_cast<uint8_t>(mc::brain::TouchAxis::COUNT)]; }
 
+inline float valueOf(const FaceState& f, uint16_t nrpn) {
+  const int i = st->brain.controlTable.indexOfNrpn(nrpn);
+  return i < 0 ? 0 : f.values[i];
+}
 inline void askTouchPreset(uint8_t slot, const FaceState& f) {
-  auto value = [&](uint16_t n) {
-    const int i = st->brain.controlTable.indexOfNrpn(n);
-    return static_cast<uint8_t>(i < 0 ? 0 : f.values[i]);
-  };
   touchSlot = slot % mc::brain::TOUCH_PRESET_COUNT;
   pending = Pending::TouchPreset;
   const uint8_t* was = f.pad.ways[touchSlot];
   dialog.ask("Preset " + std::to_string(touchSlot + 1) + ", " + f.pad.presets[touchSlot],
              {"It sets " + wayName(was[0]) + " across and " + wayName(was[1]) + " up.",
-              "Now set: " + wayName(value(mc::brain::N_TOUCH_X)) + " across, " + wayName(value(mc::brain::N_TOUCH_Y)) + " up."},
+              "Now set: " + wayName(static_cast<uint8_t>(valueOf(f, mc::brain::N_TOUCH_X))) + " across, " + wayName(static_cast<uint8_t>(valueOf(f, mc::brain::N_TOUCH_Y))) + " up."},
              {"Save what is set", "Built-in back", "Cancel"});
 }
 
@@ -1106,6 +856,51 @@ inline std::string touchNameFor(const FaceState& f) {
   const uint8_t x = static_cast<uint8_t>(f.values[t.indexOfNrpn(mc::brain::N_TOUCH_X)]), y = static_cast<uint8_t>(f.values[t.indexOfNrpn(mc::brain::N_TOUCH_Y)]);
   if (f.pad.ways[touchSlot][0] == x && f.pad.ways[touchSlot][1] == y) return f.pad.presets[touchSlot];
   return (wayName(x).substr(0, 5) + " " + wayName(y).substr(0, 6)).substr(0, mc::brain::TOUCH_PRESET_NAME);
+}
+
+// ---- the song made: a scene or an entry of the order held, the order as it was played
+
+static uint16_t held = 0;            // the scene, or the entry
+static std::string heldName;         // its scene's name
+
+inline void askSongMenu(bool entry_, uint16_t which, const mc::brain::SongView& v) {
+  if (which >= (entry_ ? v.entries : v.scenes)) return;
+  held = which;
+  char line[64];
+  if (entry_) {
+    const auto& e = v.order[which];
+    heldName = v.sceneOf(which).name;
+    pending = Pending::EntryMenu;
+    std::snprintf(line, sizeof(line), "Place %u of %u in the order, played %u time%s.", which + 1u, v.entries, e.times, e.times == 1 ? "" : "s");
+    if (v.entries > 1) dialog.ask(heldName, {line, "Taken out, the scene stays in the song."}, {"Take it out", "Cancel"});
+    else dialog.ask(heldName, {line, "It is the only one."}, {"OK"});
+    return;
+  }
+  heldName = v.scene[which].name;
+  pending = Pending::SceneMenu;
+  int places = 0;
+  for (int i = 0; i < v.entries; ++i) places += v.order[i].scene == which;
+  std::snprintf(line, sizeof(line), "%u bar%s, %d time%s in the order.", v.scene[which].bars, v.scene[which].bars == 1 ? "" : "s", places, places == 1 ? "" : "s");
+  if (v.scenes > 1) dialog.ask(heldName, {line, "Removed, it goes from the order too" + std::string(which == v.sceneNow() ? ", once it has been played." : ".")}, {"Rename", "Remove", "Cancel"});
+  else dialog.ask(heldName, {line}, {"Rename", "Cancel"});
+}
+inline void nameScene(const std::string& typed) {
+  if (mc::brain::songedit::nameFrom(typed).empty()) return;
+  entry.close();
+  pending = Pending::None;
+  view->choose(view->page());
+  st->scene = held;
+  st->sceneName = typed;
+  if (!onBrain(State::SCENE_NAME) || !st->sceneNamed) dialog.ask("Still " + heldName, {"Another scene has that name."}, {"OK"});
+}
+// Once Record or the song stops: whether the scenes played by hand are the order now.
+inline void offerOrder(const mc::brain::SongView& v) {
+  static bool asked = false;
+  if (!v.offered) asked = false;
+  if (!v.offered || asked || screen != Screen::Face || dialog.open() || entry.open()) return;
+  asked = true;
+  pending = Pending::KeepOrder;
+  dialog.ask("Keep the order you played?", {std::to_string(v.offered) + (v.offered == 1 ? " scene" : " scenes") + " in a row, with their repeats.", "It takes the place of the order there is."}, {"Keep it", "No"});
 }
 
 // In the brain's task (written over with what is set, or its default), then on the card.
@@ -1118,6 +913,489 @@ inline void writeTouchPreset(uint8_t ask, const std::string& name) {
     mc::logPrintf("fifth touch: presets not kept: %s", err.c_str());
     dialog.ask("Kept until fifth is switched off", {"The card did not take the presets: " + err + "."}, {"OK"});
   }
+}
+
+// ---- the Library (library_view.h): a row a kind of thing fifth keeps, what it lists and what each key does
+
+using library::Details;
+using library::Item;
+using library::Key;
+static bool thenLoads = false;            // what a song saved first makes way for: the one chosen, or an empty one
+static std::vector<songs::Kept> songsListed;
+static std::string patchOn[8];            // the patch each track last loaded or was saved as: the name offered next
+// What Put back gives: each as it was before the first load since the Library opened or the track changed; the scenes
+// put in the song, the last one first.
+static std::optional<mc::brain::Pattern> patternBefore;
+static std::optional<mc::brain::Patch> patchBefore;
+static std::optional<mc::brain::TouchPreset> touchBefore;
+static std::vector<std::string> scenesPut;
+
+inline std::string trackWords(const FaceState& f) {
+  char b[24];
+  std::snprintf(b, sizeof(b), "T%u %s", f.track + 1u, f.tracks[f.track].label);
+  return b;
+}
+inline bool silent(std::string& err) { return err = "the brain did not answer", false; }
+
+namespace kinds {
+
+// ---- songs: all that plays
+
+inline std::vector<Item> songItems(const FaceState&) {
+  keepPlaying(true);  // (so what changed is known)
+  songsListed = songs::list();
+  std::vector<Item> out;
+  for (const auto& k : songsListed) out.push_back({k.name, k == current ? "playing" : k.set ? "set" : "", !k.set});
+  return out;
+}
+inline std::string songNow(const FaceState&) {
+  return "Playing: " + (current.name.empty() ? std::string("a new song, not saved") : current.name + (changed ? ", changed since it was saved" : ""));
+}
+inline void songDescribe(const FaceState&, int i, Details& d) {
+  std::string err;
+  mc::brain::SongData s;
+  if ((d.ok = songs::load(songsListed[i], s, err))) d.lines = library::describeSong(s.song);
+  else d.lines = {"Not readable: " + err};
+}
+inline bool songLoad(const FaceState&, int i, std::string& err) {
+  const songs::Kept one = songsListed[i];
+  mc::brain::SongData d;
+  if (!songs::load(one, d, err) || !giveSong(one.set ? "" : one.name, std::move(d), err)) return false;
+  mc::logPrintf("fifth songs: loaded %s", one.name.c_str());
+  nowPlaying(one);
+  for (auto& n : patchOn) n.clear();
+  scenesPut.clear();
+  return true;
+}
+inline bool songSave(const FaceState&, int, const std::string& name, std::string& err) {
+  mc::brain::SongFiles f;
+  if (!takePlaying(f, name, true)) return silent(err);
+  if (!songs::shelf.write(name, f, err)) return false;
+  mc::logPrintf("fifth songs: saved %s", name.c_str());
+  nowPlaying({name, false});
+  return true;
+}
+// Empty, the tracks' sounds and the mix as they are, or as new (songedit::fresh says what stays then)
+inline bool songFresh(bool asNew, std::string& err) {
+  mc::brain::SongData d = mc::brain::songedit::empty();
+  d.song.controls = mc::brain::songedit::fresh(st->brain.controlTable, asNew);
+  if (!giveSong("", std::move(d), err)) return false;
+  nowPlaying({});
+  for (auto& n : patchOn) n.clear();
+  scenesPut.clear();
+  return true;
+}
+inline std::string songOffered(const FaceState&) { return current.set && !songs::shelf.has(current.name) ? current.name : songs::newName(); }
+
+// ---- scenes: a song of one, put in the song playing beside its own
+
+inline std::vector<Item> sceneItems(const FaceState&) {
+  std::vector<Item> out;
+  auto names = songs::scenes.list();
+  std::sort(names.begin(), names.end());
+  for (auto& n : names) out.push_back({std::move(n), "", true});
+  return out;
+}
+inline std::string sceneNow(const FaceState& f) {
+  if (!f.song.on) return "";
+  const auto& one = f.song.scene[f.song.sceneNow()];
+  return "Playing: " + std::string(one.name) + ", " + std::to_string(one.bars) + (one.bars == 1 ? " bar" : " bars");
+}
+inline void sceneDescribe(const FaceState&, int, Details& d) {
+  std::string err;
+  mc::brain::SongData s;
+  if ((d.ok = songs::scenes.read(libraryView->item()->name, s, err))) d.lines = library::describeScene(s);
+  else d.lines = {"Not readable: " + err};
+}
+inline bool sceneLoad(const FaceState&, int, std::string& err) {
+  const std::string name = libraryView->item()->name;
+  if (!songs::scenes.read(name, st->song, err)) return false;
+  const std::string id = mc::brain::songedit::nameFrom(name);  // (by the name it has on the card now)
+  if (!id.empty()) st->song.song.scenes[0].id = id;
+  if (!onBrain(State::SCENE_PUT)) return silent(err);
+  if (st->sceneName.empty()) return err = "the song has as many scenes as it can", false;
+  scenesPut.push_back(st->sceneName);
+  return true;
+}
+inline bool sceneSave(const FaceState&, int, const std::string& name, std::string& err) {
+  st->whole = false;
+  if (!onBrain(State::SONG_TAKE)) return silent(err);
+  mc::brain::SongData one = mc::brain::songedit::alone(std::move(st->song), st->scene);
+  one.song.name = name;
+  one.song.saved = rtc::iso();
+  return songs::scenes.write(name, mc::brain::filesOf(one), err);
+}
+inline bool sceneFresh(const FaceState&, int, std::string& err) {
+  if (!onBrain(State::SCENE_NEW)) return silent(err);
+  if (st->sceneName.empty()) return err = "the song has as many scenes as it can", false;
+  scenesPut.push_back(st->sceneName);
+  return true;
+}
+inline bool sceneBack(const FaceState&, std::string& err) {
+  st->sceneName = scenesPut.back();
+  if (!onBrain(State::SCENE_GONE)) return silent(err);
+  if (!st->sceneNamed) return err = "another is still being played to its end, or it is gone", false;
+  scenesPut.pop_back();
+  return true;
+}
+inline std::string sceneOffered(const FaceState& f) { return f.song.on ? f.song.scene[f.song.sceneNow()].name : "scene"; }
+
+// ---- patterns: the active track's steps, length and rate
+
+inline bool patternAt(int i, mc::brain::Pattern& p, std::string& err) {
+  const auto presets = mc::brain::presetPatterns();
+  if (i < static_cast<int>(presets.size())) return p = presets[i], true;
+  return sets::loadPattern(libraryView->item()->name, p, err);
+}
+inline std::vector<Item> patternItems(const FaceState&) {
+  std::vector<Item> out;
+  for (const auto& p : mc::brain::presetPatterns()) out.push_back({p.name, "preset", false});
+  for (auto& n : sets::list(sets::PATTERNS)) out.push_back({std::move(n), "", true});
+  return out;
+}
+inline std::string patternNow(const FaceState& f) {
+  int n = 0;
+  for (const auto& v : f.stepViews) n += (v.flags & StepView::ACTIVE) != 0;
+  return trackWords(f) + ": " + (n ? std::to_string(n) + (n == 1 ? " step" : " steps") : std::string("no steps"));
+}
+inline void patternDescribe(const FaceState&, int i, Details& d) {
+  mc::brain::Pattern p;
+  std::string err;
+  if (!(d.ok = patternAt(i, p, err))) return d.lines = {"Not readable: " + err}, void();
+  d.lines = {library::describePattern(p)};
+  d.steps = std::move(p);
+}
+inline bool givePattern(const FaceState& f, const mc::brain::Pattern& p, std::string& err) {
+  st->patternTrack = f.track;
+  if (!patternBefore) {
+    st->pattern.name.clear();
+    if (!onBrain(State::PATTERN_TAKE)) return silent(err);
+    patternBefore = st->pattern;
+  }
+  st->pattern = p;
+  return onBrain(State::PATTERN_GIVE) || silent(err);
+}
+inline bool patternLoad(const FaceState& f, int i, std::string& err) {
+  mc::brain::Pattern p;
+  return patternAt(i, p, err) && givePattern(f, p, err);
+}
+inline bool patternSave(const FaceState& f, int, const std::string& name, std::string& err) {
+  st->pattern.name = name;
+  st->patternTrack = f.track;
+  if (!onBrain(State::PATTERN_TAKE)) return silent(err);
+  return sets::save(name, mc::brain::writePattern(st->pattern), err, sets::PATTERNS);
+}
+inline bool patternFresh(const FaceState& f, int, std::string& err) { return givePattern(f, mc::brain::Pattern{}, err); }
+inline bool patternBack(const FaceState& f, std::string& err) {
+  if (!givePattern(f, *patternBefore, err)) return false;
+  return patternBefore.reset(), true;
+}
+inline std::string patternOffered(const FaceState& f) { return std::string(f.tracks[f.track].label) + " pattern"; }
+
+// ---- instruments: the active track's sound (a patch), for what plays it
+
+inline mc::brain::PatchFor patchKind(const TrackView& t) {
+  using mc::brain::PatchFor;
+  if (t.route == mc::brain::routes::Cells) return PatchFor::Cells;
+  if (t.route == mc::brain::routes::Chip) return PatchFor::Chip;
+  const bool sam = t.route == mc::brain::routes::Sam || t.route == mc::brain::routes::SamAndExt;
+  return !sam ? PatchFor::External : t.channel == 10 ? PatchFor::SamDrums : PatchFor::Sam;
+}
+// Whether what it plays has a default: the SAM2695's instruments alone
+inline bool hasDefault(const TrackView& t) { return patchKind(t) == mc::brain::PatchFor::Sam || patchKind(t) == mc::brain::PatchFor::SamDrums; }
+inline mc::brain::Patch defaultOf(const TrackView& t) { return mc::brain::defaultPatch(t.program, patchKind(t) == mc::brain::PatchFor::SamDrums); }
+inline std::string patchDirOf(const FaceState& f) { return sets::patchDir(patchKind(f.tracks[f.track])); }
+
+inline bool patchAt(const FaceState& f, int i, mc::brain::Patch& p, std::string& err) {
+  const auto& t = f.tracks[f.track];
+  if (i == 0 && hasDefault(t)) return p = defaultOf(t), true;
+  return sets::loadPatch(libraryView->item()->name, patchKind(t), p, err);
+}
+inline std::vector<Item> patchItems(const FaceState& f) {
+  const auto& t = f.tracks[f.track];
+  std::vector<Item> out;
+  if (hasDefault(t)) out.push_back({defaultOf(t).name, "default", false});
+  auto names = sets::list(patchDirOf(f).c_str());
+  std::reverse(names.begin(), names.end());  // by the alphabet
+  for (auto& n : names) out.push_back({n, n == patchOn[f.track] ? "loaded" : "", true});
+  return out;
+}
+inline std::string patchNow(const FaceState& f) { return trackWords(f) + ": " + f.tracks[f.track].patch; }
+inline void patchDescribe(const FaceState& f, int i, Details& d) {
+  mc::brain::Patch p;
+  std::string err;
+  if (!(d.ok = patchAt(f, i, p, err))) return d.lines = {"Not readable: " + err}, void();
+  d.lines = {library::instrumentOf(p)};
+  d.sound = p;
+}
+inline bool givePatch(const FaceState& f, const mc::brain::Patch& p, std::string& err) {
+  st->patchTrack = f.track;
+  if (!patchBefore) {
+    st->patch.name.clear();
+    if (!onBrain(State::PATCH_TAKE)) return silent(err);
+    patchBefore = st->patch;
+  }
+  st->patch = p;
+  if (!onBrain(State::PATCH_GIVE)) return silent(err);
+  return st->patchFits || (err = st->patchWhy.empty() ? "another track or route by now" : st->patchWhy, false);
+}
+inline bool patchLoad(const FaceState& f, int i, std::string& err) {
+  mc::brain::Patch p;
+  if (!patchAt(f, i, p, err) || !givePatch(f, p, err)) return false;
+  return patchOn[f.track] = libraryView->item()->own ? libraryView->item()->name : "", true;
+}
+inline bool patchSave(const FaceState& f, int, const std::string& name, std::string& err) {
+  st->patch.name = name;
+  st->patchTrack = f.track;
+  if (!onBrain(State::PATCH_TAKE)) return silent(err);
+  if (!sets::save(name, mc::brain::writePatch(st->patch), err, sets::patchDir(st->patch.what).c_str())) return false;
+  mc::logPrintf("fifth patches: saved %s", name.c_str());
+  return patchOn[f.track] = name, true;
+}
+inline bool patchFresh(const FaceState& f, int, std::string& err) {
+  if (!givePatch(f, defaultOf(f.tracks[f.track]), err)) return false;
+  return patchOn[f.track].clear(), true;
+}
+inline bool patchBack(const FaceState& f, std::string& err) {
+  if (!givePatch(f, *patchBefore, err)) return false;
+  return patchBefore.reset(), patchOn[f.track].clear(), true;
+}
+inline std::string patchOffered(const FaceState& f) { return patchOn[f.track].empty() ? f.tracks[f.track].patch : patchOn[f.track]; }
+
+// ---- the Touch page's presets: twelve places
+
+inline std::vector<Item> touchItems(const FaceState& f) {
+  std::vector<Item> out;
+  for (uint8_t i = 0; i < mc::brain::TOUCH_PRESET_COUNT; ++i) out.push_back({f.pad.presets[i], std::to_string(i + 1), true});
+  return out;
+}
+inline std::string touchNow(const FaceState& f) {
+  return "Set now: " + wayName(static_cast<uint8_t>(valueOf(f, mc::brain::N_TOUCH_X))) + " across, " + wayName(static_cast<uint8_t>(valueOf(f, mc::brain::N_TOUCH_Y))) + " up";
+}
+inline void touchDescribe(const FaceState& f, int i, Details& d) {
+  d.lines = {"Across|" + wayName(f.pad.ways[i][0]), "Up|" + wayName(f.pad.ways[i][1])};
+}
+inline void setTouch(uint16_t nrpn, float v) { ask({FaceAction::Kind::Set, static_cast<uint16_t>(st->brain.controlTable.indexOfNrpn(nrpn)), v}); }
+inline bool touchLoad(const FaceState& f, int i, std::string&) {
+  if (!touchBefore) {
+    touchBefore.emplace();
+    for (uint8_t k = 0; k < mc::brain::TOUCH_FIELD_COUNT; ++k) touchBefore->values[k] = static_cast<uint8_t>(valueOf(f, mc::brain::TOUCH_PRESET_FIELDS[k]));
+  }
+  return setTouch(mc::brain::N_TOUCH_PRESET, static_cast<float>(i + 1)), true;
+}
+inline bool touchSave(const FaceState&, int i, const std::string& name, std::string&) {
+  touchSlot = static_cast<uint8_t>(i);
+  return writeTouchPreset(State::TOUCH_KEEP, name), true;  // (it says itself where the card doesn't take it)
+}
+inline bool touchFresh(const FaceState&, int i, std::string&) {
+  touchSlot = static_cast<uint8_t>(i);
+  return writeTouchPreset(State::TOUCH_BACK, ""), true;
+}
+inline bool touchBack(const FaceState&, std::string&) {
+  for (uint8_t k = 0; k < mc::brain::TOUCH_FIELD_COUNT; ++k) setTouch(mc::brain::TOUCH_PRESET_FIELDS[k], touchBefore->values[k]);
+  return touchBefore.reset(), true;
+}
+
+inline bool always(const FaceState&) { return true; }
+inline bool never() { return false; }
+
+struct Kind {
+  const char *tab, *one, *fresh;  // its tab, one of it in a sentence, the words on New
+  const char* playing;            // what is saved, in a sentence
+  bool ofTrack;                   // the active track's
+  bool places;                    // a fixed number of them: saved over, never as new
+  std::vector<Item> (*items)(const FaceState&);
+  std::string (*now)(const FaceState&);
+  void (*describe)(const FaceState&, int, Details&);
+  bool (*load)(const FaceState&, int, std::string& err);
+  bool (*save)(const FaceState&, int, const std::string& name, std::string& err);
+  bool (*has)(const FaceState&, const std::string& name);
+  std::string (*offered)(const FaceState&);
+  bool (*canFresh)(const FaceState&);
+  bool (*make)(const FaceState&, int, std::string& err);  // null: asks first (a song)
+  bool (*canBack)();
+  bool (*back)(const FaceState&, std::string& err);
+};
+static constexpr uint8_t SONGS = 0, PATTERNS = 2, INSTRUMENTS = 3;
+static const Kind KINDS[] = {
+    {"Songs", "song", "New song", "the song playing", false, false, songItems, songNow, songDescribe, songLoad, songSave,
+     [](const FaceState&, const std::string& n) { return songs::shelf.has(n); }, songOffered, always, nullptr, never, nullptr},
+    {"Scenes", "scene", "New scene", "the scene playing", false, false, sceneItems, sceneNow, sceneDescribe, sceneLoad, sceneSave,
+     [](const FaceState&, const std::string& n) { return songs::scenes.has(n); }, sceneOffered, always, sceneFresh,
+     [] { return !scenesPut.empty(); }, sceneBack},
+    {"Patterns", "pattern", "New pattern", "this track's steps", true, false, patternItems, patternNow, patternDescribe, patternLoad, patternSave,
+     [](const FaceState&, const std::string& n) { return sets::exists(n, sets::PATTERNS); }, patternOffered, always, patternFresh,
+     [] { return patternBefore.has_value(); }, patternBack},
+    {"Instruments", "instrument", "New", "this track's sound", true, false, patchItems, patchNow, patchDescribe, patchLoad, patchSave,
+     [](const FaceState& f, const std::string& n) { return sets::exists(n, patchDirOf(f).c_str()); }, patchOffered,
+     [](const FaceState& f) { return hasDefault(f.tracks[f.track]); }, patchFresh, [] { return patchBefore.has_value(); }, patchBack},
+    {"Touch", "preset", "Built-in back", "what is set", false, true, touchItems, touchNow, touchDescribe, touchLoad, touchSave,
+     [](const FaceState&, const std::string&) { return false; }, [](const FaceState& f) { return touchNameFor(f); }, always, touchFresh,
+     [] { return touchBefore.has_value(); }, touchBack},
+};
+static constexpr uint8_t COUNT = sizeof(KINDS) / sizeof(KINDS[0]);
+
+}  // namespace kinds
+
+static uint8_t kindAt = 0;        // the tab, kept while the Library is closed
+static uint32_t libraryKey = 0;   // what the tab was filled for: the track and what plays it, or the presets' names
+static std::string libraryNow;
+
+inline const kinds::Kind& kind() { return kinds::KINDS[kindAt]; }
+inline uint32_t libraryKeyOf(const FaceState& f) {
+  if (kind().places) return mc::files::hashOf(reinterpret_cast<const uint8_t*>(f.pad.presets), sizeof(f.pad.presets));
+  if (!kind().ofTrack) return 0;
+  const auto& t = f.tracks[f.track];
+  return static_cast<uint32_t>(f.track) << 16 | static_cast<uint32_t>(kinds::patchKind(t)) << 8 | t.program;
+}
+
+// The chosen one's details, and which keys do something with it
+inline void describeChosen(const FaceState& f) {
+  const auto& k = kind();
+  Details d;
+  const Item* one = libraryView->item();
+  if (one) k.describe(f, libraryView->chosen(), d);
+  const bool card = sets::ready(), reads = one && d.ok;
+  libraryView->details(std::move(d));
+  libraryView->key(Key::New, k.fresh, k.canFresh(f));
+  libraryView->key(Key::Load, k.ofTrack ? "Load into T" + std::to_string(f.track + 1) : "Load", reads);
+  libraryView->key(Key::PutBack, "Put back", k.canBack());
+  libraryView->key(Key::SaveOver, "Save over it", one && one->own && (card || k.places));
+  libraryView->key(Key::SaveNew, k.places ? "" : "Save as new", card && !k.places);
+}
+inline void showLibrary(const FaceState& f, const std::string& note = "", bool wrong = false) {
+  const auto& k = kind();
+  libraryKey = libraryKeyOf(f);
+  auto items = k.items(f);
+  libraryView->show(kindAt, std::move(items), libraryNow = k.now(f));
+  if (note.empty() && !sets::ready()) libraryView->say(card::notMountedWhy(), true);
+  else libraryView->say(note, wrong);
+  describeChosen(f);
+}
+inline void openLibrary(uint8_t which, const FaceState& f) {
+  openScreen(Screen::Library);
+  kindAt = which;
+  patternBefore.reset(), patchBefore.reset(), touchBefore.reset(), scenesPut.clear();
+  showLibrary(f);
+}
+// What a key did, said over the list
+inline void did(const FaceState& f, bool ok, const std::string& what, const std::string& err) {
+  showLibrary(f, ok ? what : "Nothing done: " + err, !ok);
+}
+inline void loadChosen(const FaceState& f) {
+  const std::string name = libraryView->item()->name;
+  std::string err;
+  const bool ok = kind().load(f, libraryView->chosen(), err);
+  did(f, ok, "Loaded " + name, err);
+}
+inline bool saveAs(const FaceState& f, const std::string& name) {
+  std::string err;
+  const bool ok = kind().save(f, libraryView->chosen(), name, err);
+  did(f, ok, "Saved " + name, err);
+  if (ok) libraryView->choose(name, true), describeChosen(f);
+  return ok;
+}
+inline void askFresh() {
+  pending = Pending::FreshSong;
+  dialog.ask("Start an empty song?", {"One scene of 4 bars with nothing on its tracks.", "Keep the instruments, or have all sounds and settings as new;", "routes, channels and the L6max stay either way."},
+             {"Keep instruments", "All as new", "Cancel"});
+}
+// The song playing makes way: saved first, if the person says so
+inline void makeWay(bool loads, const FaceState& f) {
+  thenLoads = loads;
+  if (!loads) return askFresh();
+  loadChosen(f);
+}
+
+inline void libraryKeyTap(Key key, const FaceState& f) {
+  const auto& k = kind();
+  std::string err;
+  switch (key) {
+    case Key::New:
+    case Key::Load:
+      if (kindAt == kinds::SONGS) {
+        keepPlaying(true);
+        if (!changed) return makeWay(key == Key::Load, f);
+        thenLoads = key == Key::Load;
+        pending = Pending::SaveFirst;
+        return dialog.ask("Save the song playing first?",
+                          {current.name.empty() ? "The song playing was never saved." : "The song playing has changes since " + current.name + ".",
+                           thenLoads ? "Loading " + libraryView->item()->name + " replaces it." : "A new song replaces it."},
+                          {"Save it first", "Don't save", "Cancel"});
+      }
+      if (key == Key::Load) return loadChosen(f);
+      {
+        const bool ok = k.make(f, libraryView->chosen(), err);
+        return did(f, ok, k.places ? "As built in" : std::string("A new ") + k.one, err);
+      }
+    case Key::PutBack: {
+      const bool ok = k.back(f, err);
+      return did(f, ok, "As it was before", err);
+    }
+    case Key::SaveOver:
+      pendingName = libraryView->item()->name;
+      if (k.places) {  // (a place is named with what it is given)
+        touchSlot = static_cast<uint8_t>(libraryView->chosen());
+        pending = Pending::TouchName;
+        return entry.begin("A name for preset " + std::to_string(touchSlot + 1) + " (12 letters)", k.offered(f));
+      }
+      pending = Pending::SaveOver;
+      return dialog.ask("Save over " + pendingName + "?", {std::string("The ") + k.one + " kept as " + pendingName, std::string("is replaced by ") + k.playing + "."}, {"Save over it", "Cancel"}, true);
+    case Key::SaveNew:
+      pending = Pending::NewName;
+      return entry.begin(std::string("A name for ") + k.playing, mc::brain::setFileName(k.offered(f)));
+    default: break;
+  }
+}
+inline void libraryTap(int x, int y, const FaceState& f) {
+  switch (libraryView->tap(x, y)) {
+    case library::View::Ask::Close: openScreen(Screen::Face); break;
+    case library::View::Ask::Tab:
+      kindAt = libraryView->tapped();
+      showLibrary(f);
+      break;
+    case library::View::Ask::Choose:
+      libraryView->say("");
+      describeChosen(f);
+      break;
+    case library::View::Ask::Key: libraryKeyTap(libraryView->asked(), f); break;
+    default: break;
+  }
+}
+// Saved; what was to come after a song saved first comes then: the one that was chosen, or an empty one.
+inline void savedFirst(const std::string& name, bool first, const FaceState& f) {
+  const songs::Kept one = first && thenLoads ? songsListed[libraryView->chosen()] : songs::Kept{};
+  if (!saveAs(f, name) || !first) return;
+  if (thenLoads)
+    for (size_t i = 0; i < songsListed.size(); ++i)
+      if (songsListed[i] == one) libraryView->chooseAt(i);
+  makeWay(thenLoads, f);
+}
+// A name typed for what is saved: kept, or asked about where the card has one by it. `first`: a song that makes way.
+inline void named(const std::string& typed, bool first, const FaceState& f) {
+  const std::string name = mc::brain::setFileName(typed.substr(std::min(typed.size(), typed.find_first_not_of(". "))));
+  if (name.empty()) return;
+  entry.close();
+  libraryView->redraw();
+  if (kind().has(f, name)) {
+    pending = first ? Pending::FirstOver : Pending::NewOver;
+    pendingName = name;
+    return dialog.ask("Save over " + name + "?", {std::string("The card already has a ") + kind().one + " by that name.", std::string("It is replaced by ") + kind().playing + "."},
+                      {"Save over it", "Cancel"}, true);
+  }
+  pending = Pending::None;
+  savedFirst(name, first, f);
+}
+
+// The track, its route or its program changed on the controller while the Library is open, or what plays went on.
+inline void libraryFollows(const FaceState& f) {
+  const uint32_t key = libraryKeyOf(f);
+  if (key != libraryKey) {
+    if (kind().ofTrack && key >> 8 != libraryKey >> 8) patternBefore.reset(), patchBefore.reset();
+    return showLibrary(f, libraryView->said(), libraryView->wrong());
+  }
+  std::string now = kind().now(f);
+  if (now != libraryNow) libraryView->now(libraryNow = std::move(now));
 }
 
 // ---- the Settings screen
@@ -1154,38 +1432,31 @@ inline void answered(int a, const Snapshot& s) {
   dialog.close();
   const Pending p = pending;
   pending = Pending::None;
-  songsView->redraw();
-  patternsView->redraw();
-  patchesView->redraw();
+  libraryView->redraw();
   settingsView->redraw();
   if (screen == Screen::Face) view->choose(view->page());  // what the question lay over
   switch (p) {
-    case Pending::LoadSong:
+    case Pending::SaveFirst:
       if (a == 0) {
-        pending = Pending::SaveFirstName;
-        entry.begin("Save the song playing as", nameOffered());
+        pending = Pending::FirstName;
+        entry.begin("A name for the song playing", mc::brain::setFileName(kind().offered(s.face)));
       } else if (a == 1) {
-        loadSong(pendingLoad);
+        makeWay(thenLoads, s.face);
+      }
+      break;
+    case Pending::FreshSong:
+      if (a == 0 || a == 1) {
+        std::string err;
+        const bool ok = kinds::songFresh(a == 1, err);
+        did(s.face, ok, "A new song", err);
       }
       break;
     case Pending::SaveOver:
-    case Pending::SaveNewOverwrite:
-      if (a == 0) saveSong(pendingName);
+    case Pending::NewOver:
+      if (a == 0) saveAs(s.face, pendingName);
       break;
-    case Pending::SaveFirstOverwrite:
-      if (a == 0) {
-        saveSong(pendingName);
-        loadSong(pendingLoad);
-      }
-      break;
-    case Pending::PatternLoad:
-      if (a == 0) loadPattern(s.face);
-      break;
-    case Pending::PatternOverwrite:
-      if (a == 0) savePattern(s.face, pendingName);
-      break;
-    case Pending::PatchOverwrite:
-      if (a == 0) savePatch(s.face, pendingName);
+    case Pending::FirstOver:
+      if (a == 0) savedFirst(pendingName, true, s.face);
       break;
     case Pending::TouchPreset:
       if (a == 0) {
@@ -1195,6 +1466,18 @@ inline void answered(int a, const Snapshot& s) {
         writeTouchPreset(State::TOUCH_BACK, "");
       }
       break;
+    case Pending::EntryMenu:
+      if (a == 0 && s.face.song.entries > 1) ask({FaceAction::Kind::SongEdit, FaceAction::SONG_OUT, static_cast<float>(held)});
+      break;
+    case Pending::SceneMenu:
+      if (a == 0) {
+        pending = Pending::SceneName;
+        entry.begin("A name for this scene (letters, numbers, spaces)", heldName);
+      } else if (a == 1 && s.face.song.scenes > 1) {
+        ask({FaceAction::Kind::SongEdit, FaceAction::SONG_REMOVE, static_cast<float>(held)});
+      }
+      break;
+    case Pending::KeepOrder: ask({FaceAction::Kind::SongEdit, FaceAction::SONG_KEEP, a == 0 ? 1.0f : 0.0f}); break;
     case Pending::HardwareTest:
       if (a == 0) {
         keepPlaying(true);
@@ -1213,54 +1496,22 @@ inline void typed(ui::TextEntry::Ask a, const Snapshot& s) {
   if (a == ui::TextEntry::Ask::Cancel) {
     entry.close();
     pending = Pending::None;
-    songsView->redraw();
-    patternsView->redraw();
-    patchesView->redraw();
+    libraryView->redraw();
     if (screen == Screen::Face) view->choose(view->page());
     return;
   }
   switch (p) {
-    case Pending::SaveNewName: savedAs(entry.text(), Pending::SaveNewOverwrite, false); break;
-    case Pending::SaveFirstName: savedAs(entry.text(), Pending::SaveFirstOverwrite, true); break;
-    case Pending::PatternName: {
-      const std::string name = mc::brain::setFileName(entry.text());
-      if (name.empty()) return;
-      entry.close();
-      patternsView->redraw();
-      if (sets::exists(name, sets::PATTERNS)) {
-        pending = Pending::PatternOverwrite;
-        pendingName = name;
-        dialog.ask("Save over " + name + "?", {"The card already has a pattern by that name.", "It is replaced by this track's."},
-                   {"Save over it", "Cancel"}, true);
-      } else {
-        pending = Pending::None;
-        savePattern(s.face, name);
-      }
-      break;
-    }
-    case Pending::PatchName: {
-      const std::string name = mc::brain::setFileName(entry.text());
-      if (name.empty()) return;
-      entry.close();
-      patchesView->redraw();
-      if (sets::exists(name, sets::patchDir(patchKind(s.face.tracks[s.face.track])).c_str())) {
-        pending = Pending::PatchOverwrite;
-        pendingName = name;
-        dialog.ask("Save over " + name + "?", {"The card already has a patch by that name.", "It is replaced by this track's sound."},
-                   {"Save over it", "Cancel"}, true);
-      } else {
-        pending = Pending::None;
-        savePatch(s.face, name);
-      }
-      break;
-    }
+    case Pending::NewName: named(entry.text(), false, s.face); break;
+    case Pending::FirstName: named(entry.text(), true, s.face); break;
     case Pending::TouchName:
       if (entry.text().empty()) return;
       entry.close();
       pending = Pending::None;
-      view->choose(view->page());
+      if (screen == Screen::Face) view->choose(view->page());
       writeTouchPreset(State::TOUCH_KEEP, entry.text());
+      if (screen == Screen::Library) showLibrary(s.face, "Saved " + entry.text());
       break;
+    case Pending::SceneName: nameScene(entry.text()); break;
     default: entry.close(); break;
   }
 }
@@ -1270,41 +1521,11 @@ inline void typed(ui::TextEntry::Ask a, const Snapshot& s) {
 inline void drawHeader(const Snapshot& s) {
   static uint32_t last = ~0u;
   const uint32_t key = (s.controller ? 1u : 0u) | (s.usbMounted ? 2u : 0u) | (static_cast<uint32_t>(s.controllerName[3]) << 8) |
-                       (s.configMessages ? 4u : 0u) | (static_cast<uint32_t>(screen) << 4) | (headerGen << 16);
+                       (static_cast<uint32_t>(screen) << 4) | (headerGen << 16);
   if (key == last) return;
   last = key;
-  auto& d = M5.Display;
-  d.fillRect(0, 0, W, HEAD_H, pal::SURFACE);
-  d.setFont(&fonts::DejaVu24);
-  d.setTextColor(pal::TEXT, pal::SURFACE);
-  d.setTextDatum(middle_left);
-  d.drawString("fifth", 24, HEAD_H / 2);
-  d.setFont(&fonts::DejaVu18);
-  char line[96];
-  d.setTextColor(s.controller ? pal::GREEN : pal::AMBER, pal::SURFACE);
-  std::snprintf(line, sizeof(line), "USB-A %s", s.controller ? s.controllerName : "no controller");
-  d.drawString(line, 120, HEAD_H / 2);
-  d.setTextColor(s.usbMounted ? pal::GREEN : pal::MUTED, pal::SURFACE);
-  std::snprintf(line, sizeof(line), "USB-C %s", s.usbMounted ? "connected" : "-");
-  d.drawString(line, 420, HEAD_H / 2);
-  d.setTextColor(pal::MUTED, pal::SURFACE);
-  d.drawString(FIFTH_VERSION, 600, HEAD_H / 2);
-  // the song playing, and whether it changed since it was saved or loaded
-  d.setTextColor(pal::TEXT, pal::SURFACE);
-  const std::string song = current.name.empty() ? std::string("a new song") : current.name;
-  d.drawString(song.c_str(), 740, HEAD_H / 2);
-  if (changed && !current.name.empty()) {
-    d.setTextColor(pal::AMBER, pal::SURFACE);
-    d.drawString("changed", 752 + d.textWidth(song.c_str()), HEAD_H / 2);
-  }
-  const bool songsOn = screen == Screen::Songs, settingsOn = screen == Screen::Settings;
-  d.fillRoundRect(SONGS_X, 4, SONGS_W, HEAD_H - 8, 8, songsOn ? pal::CYAN : pal::DIM);
-  d.setTextDatum(middle_center);
-  d.setTextColor(songsOn ? pal::BG : pal::TEXT, songsOn ? pal::CYAN : pal::DIM);
-  d.drawString("Songs", SONGS_X + SONGS_W / 2, HEAD_H / 2);
-  d.fillRoundRect(W - SETTINGS_W - 8, 4, SETTINGS_W, HEAD_H - 8, 8, settingsOn ? pal::CYAN : pal::DIM);
-  d.setTextColor(settingsOn ? pal::BG : pal::TEXT, settingsOn ? pal::CYAN : pal::DIM);
-  d.drawString("Settings", W - SETTINGS_W / 2 - 8, HEAD_H / 2);
+  header::draw(M5.Display, {s.controller ? s.controllerName : "", s.usbMounted, FIFTH_VERSION, current.name, changed && !current.name.empty(),
+                            screen == Screen::Library, screen == Screen::Settings});
 }
 
 // ---- touch: the first finger plays the face as before; every other one plays only the keys and the
@@ -1317,17 +1538,15 @@ inline void queue(int asked, const Snapshot& s) {
     const FaceAction& a = view->action(i);
     if (a.kind == FaceAction::Kind::Open) {
       // a screen of fifth's own (SCREEN_IDS)
-      if (a.index == 0) {
-        openScreen(Screen::Patterns);
-        showPatterns(s.face, "");
-      } else if (a.index == 1) {
-        openScreen(Screen::Patches);
-        openPatches(s.face);
-      }
+      openLibrary(a.index == 0 ? kinds::PATTERNS : kinds::INSTRUMENTS, s.face);
       continue;
     }
     if (a.kind == FaceAction::Kind::TouchPreset) {
       askTouchPreset(static_cast<uint8_t>(a.index), s.face);
+      continue;
+    }
+    if (a.kind == FaceAction::Kind::SongMenu) {
+      askSongMenu(a.index, static_cast<uint16_t>(a.value), s.face.song);
       continue;
     }
     ask(a);
@@ -1335,14 +1554,15 @@ inline void queue(int asked, const Snapshot& s) {
 }
 
 inline void headerTap(int x, const Snapshot& s) {
-  if (x >= W - SETTINGS_W - 16) {
-    if (screen == Screen::Settings) return openScreen(Screen::Face);
-    openScreen(Screen::Settings);
-    showSettings(s);
-  } else if (x >= SONGS_X && x < SONGS_X + SONGS_W) {
-    if (screen == Screen::Songs) return openScreen(Screen::Face);
-    openScreen(Screen::Songs);
-    showSongs("");
+  switch (header::tapped(x)) {
+    case header::Tap::Settings:
+      if (screen == Screen::Settings) return openScreen(Screen::Face);
+      openScreen(Screen::Settings);
+      return showSettings(s);
+    case header::Tap::Library:
+      if (screen == Screen::Library) return openScreen(Screen::Face);
+      return openLibrary(kindAt, s.face);
+    default: return;
   }
 }
 
@@ -1364,9 +1584,7 @@ inline void handleTouch(const Snapshot& s) {
       else if (dialog.open()) {
         const int a = dialog.tap(t.x, t.y);
         if (a >= 0) answered(a, s);
-      } else if (screen == Screen::Songs) songsTap(t.x, t.y);
-      else if (screen == Screen::Patterns) patternsTap(t.x, t.y, s.face);
-      else if (screen == Screen::Patches) patchesTap(t.x, t.y, s.face);
+      } else if (screen == Screen::Library) libraryTap(t.x, t.y, s.face);
       else if (screen == Screen::Settings) settingsTap(t.x, t.y, s);
       continue;
     }
@@ -1550,12 +1768,11 @@ inline void setup() {
   view = new FaceView(b.controlTable, loadFace());
   view->setBounds(mc::ui::Rect{0, HEAD_H + 8, W, H - HEAD_H - 8});
   const mc::ui::Rect below{0, HEAD_H + 8, W, H - HEAD_H - 8};
-  songsView = new SongsView();
-  songsView->setBounds(below);
-  patternsView = new PatternsView();
-  patternsView->setBounds(below);
-  patchesView = new PatchesView();
-  patchesView->setBounds(below);
+  libraryView = new library::View();
+  libraryView->setBounds(below);
+  std::vector<std::string> tabs;
+  for (const auto& k : kinds::KINDS) tabs.push_back(k.tab);
+  libraryView->tabs(std::move(tabs));
   settingsView = new SettingsView();
   settingsView->setBounds(below);
   dialog.setBounds(below);
@@ -1582,13 +1799,14 @@ inline void loop() {
   static Snapshot s;
   s = st->snaps[st->front.load()];  // a copy: the brain may write the other one meanwhile
   handleTouch(s);
+  offerOrder(s.face.song);
   static uint32_t frameMs = 0;
   const uint32_t now = millis();
   if (now - frameMs >= 16) {
     frameMs = now;
     drawHeader(s);
     followController(s);
-    if (screen == Screen::Patches && !dialog.open() && !entry.open()) patchesFollow(s.face);
+    if (screen == Screen::Library && !dialog.open() && !entry.open()) libraryFollows(s.face);
     auto& d = view->surface();
     if (entry.open()) {
       if (entry.draw(d)) view->show(entry.area());
@@ -1597,9 +1815,7 @@ inline void loop() {
       if (dialog.open() && dialog.draw(d)) view->show(dialog.area());
     } else {
       bool drew = false;
-      if (screen == Screen::Songs) drew = songsView->draw(d);
-      else if (screen == Screen::Patterns) drew = patternsView->draw(d);
-      else if (screen == Screen::Patches) drew = patchesView->draw(d);
+      if (screen == Screen::Library) drew = libraryView->draw(d);
       else if (screen == Screen::Settings) drew = settingsView->draw(d);
       if (drew) {
         if (dialog.open()) dialog.redraw();
@@ -1608,8 +1824,8 @@ inline void loop() {
       if (dialog.open() && dialog.draw(d)) view->show(dialog.area());
     }
   }
-  // the song playing kept on the card as it changes (not while a screen of fifth's own waits on it)
-  if (screen == Screen::Face && !dialog.open() && !entry.open()) keepPlaying();
+  // the song playing kept on the card as it changes
+  if (!dialog.open() && !entry.open()) keepPlaying();
   delay(2);
 }
 

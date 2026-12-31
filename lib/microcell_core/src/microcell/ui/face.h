@@ -30,7 +30,8 @@ struct Rect {
 // latched), Encoder (an encoder of one of the controller's banks, `bank` and `enc`, turned as the
 // controller's), Drums (the drum lanes to choose from), Euclid (the Euclidean lanes and the chosen
 // one's steps), Cells (the Cells piece's bars), Song (the song playing, `view` saying
-// what of it: "order", "scenes", "clips", or a key, "onward" or "top"), Action (a tool, by its id) and Curve (a shape drawn
+// what of it: "order", "scenes", "clips", or a key: "onward", "bars", "times", "soon",
+// "vary", "cut"), Action (a tool, by its id) and Curve (a shape drawn
 // from several controls, each binding's `role` saying which, dragged by its handles) are a
 // brain's, and a face that cell-universe draws shows them as it shows any type it doesn't know.
 enum class NodeType : uint8_t { Knob, Fader, Button, Switch, Xy, Pads, Keyboard, Touchpad, Steps, Tracks, Program, Perform, Encoder, Drums, Euclid, Cells, Song, Action, Curve, Label, Unknown };

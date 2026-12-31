@@ -1,5 +1,5 @@
 #pragma once
-// One of the songs a card holds, as the Songs screen lists it (songs_view.h) and the card's code finds it (songs.h). Pure.
+// One of the songs a card holds, as the Library lists it (library_view.h) and the card's code finds it (songs.h). Pure.
 #include <string>
 
 namespace fifth::songs {

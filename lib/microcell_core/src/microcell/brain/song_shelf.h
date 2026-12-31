@@ -39,15 +39,16 @@ inline SongFiles filesOf(const SongData& d) {
 class SongShelf {
 public:
   static constexpr const char* DIR = "/songs";
+  static constexpr const char* SCENES = "/scenes";  // a scene by itself is a song of one, kept the same way
   static constexpr const char* PLAYING = ".playing";  // (a name no song has: files.h)
 
-  explicit SongShelf(files::Disk& d) : disk(d) {}
+  explicit SongShelf(files::Disk& d, const char* in = DIR) : disk(d), dir(in) {}
 
   // The songs there, by name
   std::vector<std::string> list() {
     std::vector<files::Entry> in;
     std::vector<std::string> out;
-    if (disk.there()) disk.list(DIR, in);
+    if (disk.there()) disk.list(dir, in);
     for (const auto& e : in)
       if (e.folder && files::nameFits(e.name) && has(e.name)) out.push_back(e.name);
     return out;
@@ -61,7 +62,7 @@ public:
   bool read(const std::string& name, SongData& d, std::string& err) {
     d = SongData{};
     std::string text;
-    if (!slurp(at(name, "song.json"), text)) return err = "no such song on the card", false;
+    if (!slurp(at(name, "song.json"), text)) return err = "it is not on the card", false;
     if (!readSong(text, d.song, err) || !songFits(d.song, err)) return false;
     for (const SongClip& c : d.song.clips) {
       d.clips.emplace_back();
@@ -107,9 +108,10 @@ public:
 
 private:
   files::Disk& disk;
+  const char* dir;
   std::map<std::string, uint32_t> kept;  // what the one playing's folder holds: each file's hash, by its path
 
-  static std::string at(const std::string& name, const std::string& path) { return std::string(DIR) + "/" + name + "/" + path; }
+  std::string at(const std::string& name, const std::string& path) const { return std::string(dir) + "/" + name + "/" + path; }
   bool slurp(const std::string& path, std::string& text) {
     uint32_t n = 0;
     files::Bytes b;
