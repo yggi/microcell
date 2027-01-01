@@ -200,8 +200,9 @@ private:
   }
 
   // The locks' lines, where a voice reads them (`cc74=&cutoff`: a braid left free, its own length), written from `s` where
-  // it is `locked`: a step's lock; the sequence's own value at the step after a lock, where it ends (as fifth's sequencer
-  // puts it back); a rest everywhere else, which sends nothing (cells#1252). A piece with none has nothing written
+  // it is `locked`: a step's lock, and the sequence's own value on every other step (as fifth's sequencer puts it back
+  // after one; a controller is sent where its value changes, so alike); a line with no lock rests throughout, which sends
+  // nothing (cells#1252). A piece with none has nothing written
   bool locks(const std::vector<uint8_t>& code, const bytecode::Bytecode& b, const Parser& p, const std::vector<const Roles*>& lanes, const Sequence& s,
              std::vector<Splice>& splices) {
     const auto aLane = [&](const Cell* c) {
@@ -219,11 +220,13 @@ private:
       if (!isFree(at) || aLane(at) || std::find(written, written + k, at) != written + k) continue;
       written[k] = at;
       std::string t;
+      bool any = false;
+      for (int i = 0; i < s.size; ++i) any = any || s.steps[i].locks[k] >= 0;
       for (int i = 0; i < s.size; ++i) {
-        const float v = s.steps[i].locks[k], before = s.steps[(i + s.size - 1) % s.size].locks[k];
+        const float v = s.steps[i].locks[k];
         t += i ? " " : "";
         if (v >= 0) t += number(std::clamp(v, 0.0f, 1.0f));
-        else if (before >= 0) t += number(std::clamp(s.sound[k], 0.0f, 1.0f));
+        else if (any) t += number(std::clamp(s.sound[k], 0.0f, 1.0f));
         else t += '~';
       }
       if (!put(code, b, at->name, t, s.size, splices)) return false;

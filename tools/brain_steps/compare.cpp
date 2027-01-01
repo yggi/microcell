@@ -235,7 +235,9 @@ int main() {
       const auto& tr = seq.track(0);
       const int at = static_cast<int>(std::lround(got[i].at / step)) % tr.length;
       const int want = tr.steps[at].cutLock != 0xFF ? tr.steps[at].cutLock : tr.cutoff;
-      if (std::abs(got[i].cutoff - want) > 1) wrong = "note " + std::to_string(i) + ": cutoff " + std::to_string(got[i].cutoff) + ", its step's " + std::to_string(want);
+      // (none sent yet: the gear's own, the track's, which the brain sends it)
+      const int heard = got[i].cutoff >= 0 ? got[i].cutoff : tr.cutoff;
+      if (std::abs(heard - want) > 1) wrong = "note " + std::to_string(i) + ": cutoff " + std::to_string(heard) + ", its step's " + std::to_string(want);
     }
     if (getenv("SHOW")) for (size_t i = 0; i < std::max(want.size(), got.size()); ++i) std::printf("  %6.2f %3d %3d | %6.2f %3d %3d cutoff %d\n", i < want.size() ? want[i].at : -1, i < want.size() ? want[i].key : -1, i < want.size() ? want[i].velocity : -1, i < got.size() ? got[i].at : -1, i < got.size() ? got[i].key : -1, i < got.size() ? got[i].velocity : -1, i < got.size() ? got[i].cutoff : -1);
     std::printf("%s  %-22s %zu notes%s%s\n", wrong.empty() ? "ok  " : "FAIL", p.name, want.size(), wrong.empty() ? "" : ": ", wrong.c_str());
