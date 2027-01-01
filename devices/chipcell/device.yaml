@@ -1,0 +1,59 @@
+# ChipCell, declared. tools/declare turns this into its plain form (device.json) and writes src/declared.h,
+# src/declared_board.h, platformio.ini and its builds in tools/release/targets.json from that (tools/declare/README.md).
+microcell: 1
+
+device:
+  id: chipcell
+  label: ChipCell
+  version: 0.1.0
+  model: 2  # its identity in the family (docs/control-protocol.md)
+  about: |
+    ChipCell: a four-voice retro chip synth (microcell device). MIDI in on DIN (and USB on the S3),
+    audio from one GPIO as 1-bit PDM: an RC filter for line out, or a piezo (see README.md for wiring).
+
+network:
+  host: chipcell
+
+build:
+  platform: 53.03.13
+  partitions: default.csv  # the table every unit so far was flashed with: two 1.25 MB app slots, otadata, SPIFFS
+  rollback_tests: true
+  native_tests: true
+
+boards:
+  s3-devkitc:
+    env: esp32-s3
+    pins: {audio_a: 4, audio_b: 5, midi_rx: 11, midi_tx: 12}
+  s3-supermini:
+    pins: s3-devkitc
+  c3-devkitm:
+    env: esp32-c3
+    pins:
+      audio_a: 4
+      audio_b: 5
+      midi_rx: {gpio: 20, note: "the boot log goes out on the other one"}
+      midi_tx: {gpio: 21, note: "the boot log reaches what is plugged in at power-on"}
+
+snapshots: 8
+
+engines: [chip]
+
+# Addresses (nrpn) are pinned: never renumber or reuse one, add new ones at the end of their block (the device's is 0x000
+# to 0x0FF). A control gone from here goes under `retired`.
+controls:
+  out.mode: {nrpn: 0x001, label: Output, group: Output, options: [Line out, Piezo, Piezo bridged]}
+  out.volume: {nrpn: 0x002, label: Volume, group: Output, range: [0, 1], default: 0.7, cc: 7}
+  chip.frame_clock: {nrpn: 0x010, label: Frame clock, group: Chip, options: ["60 Hz (NTSC)", "50 Hz (PAL)", MIDI clock]}
+  chip.crush_bits: {nrpn: 0x011, label: Crush bits, group: Chip, type: int, range: [1, 16], default: 16, unit: bits}
+  chip.crush_hold: {nrpn: 0x012, label: Crush rate, group: Chip, type: int, range: [1, 8], default: 1, unit: x}
+  chip.melody_voices: {nrpn: 0x013, label: Melody voices, group: Chip, type: int, range: [1, 4], default: 3}
+  chip.steal: {nrpn: 0x014, label: Rhythm steals, group: Chip, options: [Own voices only, Borrow last melody voice, Borrow quietest], default: Borrow last melody voice}
+  midi.management_channel: {nrpn: 0x020, label: Management channel, group: MIDI, options: channels or off}
+  midi.melody_channel: {nrpn: 0x021, label: Melody channel, group: MIDI, type: int, range: [1, 16], default: 1}
+  midi.rhythm_channel: {nrpn: 0x022, label: Rhythm channel, group: MIDI, type: int, range: [1, 16], default: 10}
+  midi.thru: {nrpn: 0x023, label: DIN thru, group: MIDI, type: bool, default: true}
+  play.panic: {nrpn: 0x030, label: All sound off, group: Play, type: trigger}
+  hw.audio_pin_a: {nrpn: 0x0F0, label: Audio pin A, group: Hardware, type: int, range: [0, 48], default: pin.audio_a, restart: true}
+  hw.audio_pin_b: {nrpn: 0x0F1, label: Audio pin B (bridged), group: Hardware, type: int, range: [0, 48], default: pin.audio_b, restart: true}
+  hw.midi_rx_pin: {nrpn: 0x0F2, label: MIDI RX pin, group: Hardware, type: int, range: [0, 48], default: pin.midi_rx, restart: true}
+  hw.midi_tx_pin: {nrpn: 0x0F3, label: MIDI TX pin, group: Hardware, type: int, range: [0, 48], default: pin.midi_tx, restart: true}

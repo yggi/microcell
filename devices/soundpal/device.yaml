@@ -1,0 +1,89 @@
+# SoundPal, declared. tools/declare turns this into its plain form (device.json) and writes src/declared.h,
+# src/declared_board.h, platformio.ini and its builds in tools/release/targets.json from that (tools/declare/README.md).
+microcell: 1
+
+device:
+  id: soundpal
+  label: SoundPal
+  version: 0.1.0
+  model: 3  # its identity in the family (docs/control-protocol.md)
+  about: |
+    SoundPal: a handheld microcell on an ESP32-S3 Super Mini. Five touch pads, a joystick and a
+    push encoder play the chip synth through a piezo or line out; an 8x8 WS2812 matrix shows the
+    chroma field. USB MIDI out of the hands, USB MIDI in plays it. Wiring in README.md.
+
+network:
+  host: soundpal
+
+build:
+  platform: 53.03.13
+  partitions: min_spiffs.csv  # two 1.9 MB app slots on 4 MB of flash
+  native_tests: true
+
+# The Super Mini brings out fifteen pins, and every one is spoken for, so none is settable from the web page.
+boards:
+  s3-supermini:
+    env: esp32-s3
+    pins:
+      joy_x: 1
+      joy_y: 2
+      audio_b: {gpio: 3, note: "the bridged piezo's second leg; a strapping pin: an output only after boot"}
+      battery: {gpio: 4, note: "the cell through 2 x 100 kOhm"}
+      joy_click: 5
+      enc_a: 6
+      enc_b: 7
+      enc_push: 8
+      pad: [9, 10, 11, 12, 13]
+      audio_a: {gpio: 43, note: "U0TXD: the boot ROM's log clicks here at power-on"}
+      matrix: {gpio: 44, note: "U0RXD, which nothing sends to"}
+    define: {MATRIX_W: 8, MATRIX_H: 8}
+
+snapshots: 8
+
+# The signals the hands make, in a fixed order (play.h's InputIndex): new ones go at the end.
+inputs:
+  pad: {is: touch, pins: pad, count: 5, label: Pad}
+  joy.x: {is: analog, pin: joy_x, kind: bipolar, label: Joystick X}
+  joy.y: {is: analog, pin: joy_y, kind: bipolar, label: Joystick Y}
+  joy.click: {is: button, pin: joy_click, label: Joystick click}
+  enc.turn: {is: encoder, pins: [enc_a, enc_b], label: Encoder}
+  enc.push: {is: button, pin: enc_push, label: Encoder push}
+
+# What SoundPal sends as a controller and, with local play on, plays itself. A host edits the live table (SysEx 30 to 35).
+routes:
+  - {from: pad.*, to: [note, poly_pressure]}
+  - {from: joy.x, to: bend}
+  - {from: joy.y, to: cc 1, range: [-1, 1]}  # Motion, pushed up
+  - {from: enc.turn, to: cc_relative 16}
+
+engines: [chip]
+
+# Addresses (nrpn) are pinned: never renumber or reuse one, add new ones at the end of their block (the device's is 0x000
+# to 0x0FF, its numbers ChipCell's where the control is the same). A control gone from here goes under `retired`.
+controls:
+  out.mode: {nrpn: 0x001, label: Output, group: Output, options: [Line out, Piezo, Piezo bridged], default: Piezo bridged}
+  out.volume: {nrpn: 0x002, label: Volume, group: Output, range: [0, 1], default: 0.6, cc: 7}
+  chip.frame_clock: {nrpn: 0x010, label: Frame clock, group: Chip, options: ["60 Hz (NTSC)", "50 Hz (PAL)", MIDI clock]}
+  chip.crush_bits: {nrpn: 0x011, label: Crush bits, group: Chip, type: int, range: [1, 16], default: 16, unit: bits}
+  chip.crush_hold: {nrpn: 0x012, label: Crush rate, group: Chip, type: int, range: [1, 8], default: 1, unit: x}
+  chip.melody_voices: {nrpn: 0x013, label: Melody voices, group: Chip, type: int, range: [1, 4], default: 3}
+  chip.steal: {nrpn: 0x014, label: Rhythm steals, group: Chip, options: [Own voices only, Borrow last melody voice, Borrow quietest], default: Borrow last melody voice}
+  midi.management_channel: {nrpn: 0x020, label: Management channel, group: MIDI, options: channels or off}
+  midi.melody_channel: {nrpn: 0x021, label: Melody channel, group: MIDI, type: int, range: [1, 16], default: 1}
+  midi.rhythm_channel: {nrpn: 0x022, label: Rhythm channel, group: MIDI, type: int, range: [1, 16], default: 10}
+  play.panic: {nrpn: 0x030, label: All sound off, group: Play, type: trigger}
+  play.local: {nrpn: 0x040, label: Local play, group: Play, type: bool, default: true, cc: 122}
+  play.pads: {nrpn: 0x041, label: Pads play, group: Play, options: [Melody, Rhythm]}
+  play.root: {nrpn: 0x042, label: Root, group: Play, options: notes}
+  play.scale: {nrpn: 0x043, label: Scale, group: Play, options: [Major pentatonic, Minor pentatonic, Suspended, Hirajoshi, In]}
+  play.octave: {nrpn: 0x044, label: Octave, group: Play, type: int, range: [-3, 3], default: 0}
+  play.transpose: {nrpn: 0x045, label: Transpose, group: Play, type: int, range: [-12, 12], default: 0, unit: st}
+  play.latch: {nrpn: 0x046, label: Latch, group: Play, type: bool, keep: false}
+  play.pressure_tone: {nrpn: 0x047, label: Pressure to Tone, group: Play, range: [-1, 1], default: 0.5}
+  light.brightness: {nrpn: 0x050, label: Brightness, group: Light, type: int, range: [0, 255], default: 40}
+  light.gamma: {nrpn: 0x051, label: Gamma, group: Light, range: [0.85, 2.7], default: 1.5}
+  light.scene: {nrpn: 0x052, label: Scene, group: Light, options: [Scene 1, Scene 2, Scene 3, Scene 4, Scene 5, Scene 6]}
+  light.auto_scene: {nrpn: 0x053, label: Scene follows the music, group: Light, type: bool, default: true}
+  light.max_ma: {nrpn: 0x054, label: Current limit, group: Light, type: int, range: [100, 1500], default: 400, unit: mA}
+  light.color_order: {nrpn: 0x055, label: Colour order, group: Light, options: [RGB, GRB, BRG, GBR, BGR, RBG], default: GRB}
+  light.test: {nrpn: 0x056, label: Test pattern, group: Light, type: trigger}

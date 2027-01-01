@@ -184,13 +184,6 @@ public:
   const char* slotName(uint8_t, uint8_t) override { return ""; }
   bool slotValue(uint8_t, uint8_t, uint16_t, float&) override { return false; }
 
-  void versionBytes(uint8_t b[4]) override {
-    int v[3] = {0, 0, 0};
-    sscanf(table.device().version, "%d.%d.%d", &v[0], &v[1], &v[2]);
-    for (int k = 0; k < 3; ++k) b[k] = static_cast<uint8_t>(v[k] & 0x7F);
-    b[3] = 0;
-  }
-
   // Knob `k` of track `t` as its instrument has it, once built (sent nowhere: it is where the instrument already is).
   void knobHeard(uint8_t t, uint8_t k, uint8_t v) {
     if (t >= Sequencer::NUM_TRACKS || k >= TRACK_KNOBS || knobs[t][k] == v) return;

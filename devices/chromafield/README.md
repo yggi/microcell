@@ -4,11 +4,10 @@ ESP32-S3 / ESP32-C3 WS2812 LED visualizer for MIDI, built on microcell. It takes
 
 ## Geometry
 
-Set the field size with build flags in `platformio.ini`:
+Set the field size in [`device.yaml`](device.yaml), under the board, and write `platformio.ini` from it ([tools/declare](../../tools/declare/README.md)):
 
-```ini
--DMATRIX_W=20
--DMATRIX_H=20
+```yaml
+define: {MATRIX_W: 20, MATRIX_H: 20}
 ```
 
 - **Matrix:** any `W×H`. Motion speed, blob size and brightness are normalised to the 20×20 reference, so the same scenes look similar at 8×8, 32×8 or 64×64.
@@ -36,7 +35,7 @@ You can also upload a `.bin` in the Web UI under *Matrix Layout … & Firmware �
 
 The engine itself is the library's `mc::chroma::Field` (`lib/microcell_core/src/microcell/chroma/field.h`) on a light output (`out/light.h`); `src/engine.h` sets the geometry from `MATRIX_W`/`MATRIX_H`, sends the output through FastLED and draws the boot rainbow. `tools/chroma_golden/run.sh` checks that it draws what it drew when it lived here.
 
-Every control is declared once in `src/controls.h` (63 of them: the LEDs, playing, MIDI, the hardware pins, and the two engines, `chroma_melody` for the melodic foreground and `chroma_rhythm` for the percussive background). The web UI's engine sliders, `/api/manifest`, `/api/params` and the MIDI control protocol all come from it ([docs/control-protocol.md](../../docs/control-protocol.md)).
+Every control is declared once in [`device.yaml`](device.yaml) (63 of them, the engines' in the library's `engines/chroma.yaml`: the LEDs, playing, MIDI, the hardware pins, and the two engines, `chroma_melody` for the melodic foreground and `chroma_rhythm` for the percussive background). The web UI's engine sliders, `/api/manifest`, `/api/params` and the MIDI control protocol all come from it ([docs/control-protocol.md](../../docs/control-protocol.md)).
 
 - **USB** shows two ports: *ChromaField* (music) and *ChromaField Config* (control on every channel: NRPN, Bank Select + Program Change, SysEx).
 - **Management channel**: off by default. Set it in the web UI (MIDI Control) or by NRPN 0x020 on the config port, and that channel of the main port and DIN becomes control.

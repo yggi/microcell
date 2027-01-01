@@ -1,0 +1,54 @@
+# The chroma field's two engines (microcell/chroma/field.h), carried by a device that says `engines: [chroma]`. Addresses
+# are pinned: chroma_melody 0x100 to 0x1FF, chroma_rhythm 0x200 to 0x2FF; new ones go at the end.
+engines:
+  chroma_melody:
+    label: Melody
+    bank: 1
+    factory: [Oscilloscope, Spectrogram, Waterfall Lin, Harmonograph, Circular Halo, Raindrops, Fireworks, Flames]
+    controls:
+      morph_x: {nrpn: 0x100, label: Morph X, group: Morph, range: [0, 1], default: 0.5, cc: 1}
+      morph_y: {nrpn: 0x101, label: Morph Y, group: Morph, range: [0, 1], default: 0.5, cc: 74}
+      orbit: {nrpn: 0x102, label: Orbit, group: Morph, type: bool, preset: false}
+      wave_extent: {nrpn: 0x110, label: Wave Extent, group: Physics, range: [0, 1], default: 0}
+      harm_amount: {nrpn: 0x111, label: Harm Amount, group: Physics, range: [0, 1], default: 0}
+      harm_ratio: {nrpn: 0x112, label: Harm Ratio, group: Physics, range: [0.5, 3], default: 1.5}
+      harmonic_glow: {nrpn: 0x113, label: Harmonic Glow, group: Physics, range: [0, 1], default: 0, cc: 77}
+      emit_y: {nrpn: 0x114, label: Emit Y, group: Physics, range: [0, 1], default: 0.5}
+      sustain_drive: {nrpn: 0x115, label: Sustain Drive, group: Physics, range: [0, 1], default: 0.5}
+      fuse_delay: {nrpn: 0x116, label: Fuse Delay, group: Physics, range: [0, 1.2], default: 0}
+      burst_sparks: {nrpn: 0x117, label: Burst Sparks, group: Physics, range: [0, 1], default: 0}
+      xy_jitter: {nrpn: 0x118, label: Xy Jitter, group: Physics, range: [0, 1], default: 0}
+      gravity: {nrpn: 0x119, label: Gravity, group: Physics, range: [-0.6, 1], default: 0}
+      flow_x: {nrpn: 0x11A, label: Flow X, group: Physics, range: [-1, 1], default: 0}
+      flow_y: {nrpn: 0x11B, label: Flow Y, group: Physics, range: [-1, 1], default: 0}
+      radial_flow: {nrpn: 0x11C, label: Radial Flow, group: Physics, range: [-1, 1], default: 0}
+      swirl: {nrpn: 0x11D, label: Swirl, group: Physics, range: [-1, 1], default: 0}
+      trigger_origin: {nrpn: 0x11E, label: Trigger Origin, group: Physics, range: [0, 1], default: 0}
+      ripple: {nrpn: 0x11F, label: Ripple, group: Physics, range: [0, 1], default: 0}
+      diffusion: {nrpn: 0x120, label: Diffusion, group: Physics, range: [0, 1], default: 0.1}
+      turbulence: {nrpn: 0x121, label: Turbulence, group: Physics, range: [0, 1], default: 0}
+      decay: {nrpn: 0x122, label: Decay, group: Physics, range: [0.55, 0.985], default: 0.88}
+      heat_shift: {nrpn: 0x123, label: Heat Shift, group: Physics, range: [0, 1], default: 0.18}
+      symmetry: {nrpn: 0x124, label: Symmetry, group: Physics, range: [0, 1], default: 0}
+  chroma_rhythm:
+    label: Rhythm
+    bank: 2
+    factory: [Velvet Breath, Horizon Bars, Liquid Pulse, Strobe Matrix, Aurora Drift, Heartbeat, Shockwave, Prism Scatter]
+    controls:
+      morph_x: {nrpn: 0x200, label: Morph X, group: Morph, range: [0, 1], default: 0.5, cc: 71}
+      morph_y: {nrpn: 0x201, label: Morph Y, group: Morph, range: [0, 1], default: 0.5, cc: 72}
+      orbit: {nrpn: 0x202, label: Orbit, group: Morph, type: bool, preset: false}
+      bg_level: {nrpn: 0x210, label: Bg Level, group: Physics, range: [0, 1], default: 0.68, cc: 73}
+      spatial_sharp: {nrpn: 0x211, label: Spatial Sharp, group: Physics, range: [0, 1], default: 0.25}
+      geo_axis: {nrpn: 0x212, label: Geo Axis, group: Physics, range: [0, 1], default: 0.25}
+      ring_wave: {nrpn: 0x213, label: Ring Wave, group: Physics, range: [0, 1], default: 0.35}
+      hat_shimmer: {nrpn: 0x214, label: Hat Shimmer, group: Physics, range: [0, 1], default: 0.55}
+      bg_drift: {nrpn: 0x215, label: Bg Drift, group: Physics, range: [-1, 1], default: 0.2}
+      bg_decay: {nrpn: 0x216, label: Bg Decay, group: Physics, range: [0.55, 0.97], default: 0.86}
+      color_harm: {nrpn: 0x217, label: Color Harm, group: Physics, range: [0, 1], default: 0.45}
+      bg_sat: {nrpn: 0x218, label: Bg Sat, group: Physics, range: [0, 1], default: 0.65}
+      fg_masking: {nrpn: 0x219, label: Fg Masking, group: Physics, range: [0, 1], default: 0.58}
+      fg_gamma_pump: {nrpn: 0x21A, label: Fg Gamma Pump, group: Physics, range: [-0.6, 0.8], default: 0.35, cc: 75}
+      fg_hue_kick: {nrpn: 0x21B, label: Fg Hue Kick, group: Physics, range: [-1, 1], default: 0}
+      fg_shock_push: {nrpn: 0x21C, label: Fg Shock Push, group: Physics, range: [0, 1], default: 0.45, cc: 76}
+      fg_sidechain: {nrpn: 0x21D, label: Fg Sidechain, group: Physics, range: [-0.5, 0.5], default: 0.16}

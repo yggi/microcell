@@ -11,9 +11,12 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <microcell/chip/chip.h>
+#include <microcell/chip/programs.h>
 #include <microcell/control_protocol.h>
 #include <microcell/controls.h>
+#include <microcell/kept.h>
 #include <microcell/log.h>
+#include <microcell/net_control_api.h>
 #include <microcell/net_http_sync.h>
 #include <microcell/net_shell.h>
 #include <microcell/ota/health_esp.h>
@@ -21,11 +24,12 @@
 #include <microcell/out/audio_pdm.h>
 #include <microcell/setup_sysex_esp.h>
 #include <microcell/storage.h>
+#include <microcell/sysex_inbox.h>
 #include <microcell/uart_midi.h>
 #include <microcell/usb_device_midi.h>
 
-#include "board_chipcell.h"
 #include "controls.h"
+#include "declared_board.h"
 #include "web_ui.h"
 
 using namespace chipcell;
@@ -52,15 +56,10 @@ MC_OTA_UPDATES("chipcell", 2);
 // ---- device settings the chip doesn't hold -------------------------------------------------------
 static uint8_t melodyChannel = 1, rhythmChannel = 10;
 static bool thru = true;
-static float pins[4] = {AUDIO_PIN_A, AUDIO_PIN_B, MIDI_RX_PIN, MIDI_TX_PIN};
+static float pins[4] = {AUDIO_A_PIN, AUDIO_B_PIN, MIDI_RX_PIN, MIDI_TX_PIN};
 
 // ---- snapshots (bank 0) ----------------------------------------------------------------------------
-struct Snapshot {
-  uint8_t valid;
-  float mp[MP_COUNT];
-  float rp[RP_COUNT];
-};
-static Snapshot snaps[SNAPSHOTS];
+static Programs<SNAPSHOTS> programs(chip);
 
 // ---- what Core 0 asks of the audio task ------------------------------------------------------------
 enum CmdType : uint8_t { CMD_SET = 1, CMD_PROGRAM, CMD_NOTE, CMD_HIT };
@@ -83,29 +82,25 @@ class ChipHost : public mc::ControlHost {
 public:
   float get(uint16_t i) override {
     const uint16_t n = controlTable.at(i).nrpn;
-    if (n >= MELODY_PARAMS && n < MELODY_PARAMS + MP_COUNT) return chip.melodyParam(n - MELODY_PARAMS);
-    if (n >= RHYTHM_PARAMS && n < RHYTHM_PARAMS + RP_COUNT) return chip.rhythmParam(n - RHYTHM_PARAMS);
+    float v;
+    if (programs.get(n, v)) return v;
     switch (n) {
-      case MELODY_MACROS + 0:  return chip.toneMacro();
-      case MELODY_MACROS + 1:  return chip.motionMacro();
-      case RHYTHM_MACROS + 0:  return chip.punchMacro();
-      case RHYTHM_MACROS + 1:  return chip.lengthMacro();
-      case N_OUTPUT:           return chip.outputMode();
-      case N_VOLUME:           return chip.masterVolume();
-      case N_FRAME_CLOCK:      return chip.frameClock();
-      case N_CRUSH_BITS:       return chip.crushBitCount();
-      case N_CRUSH_HOLD:       return chip.crushHoldCount();
-      case N_MELODY_VOICES:    return chip.melodyVoiceCount();
-      case N_STEAL:            return chip.stealPolicy();
-      case N_MGMT_CHANNEL:     return protocolMgmt();
-      case N_MELODY_CHANNEL:   return melodyChannel;
-      case N_RHYTHM_CHANNEL:   return rhythmChannel;
-      case N_THRU:             return thru ? 1 : 0;
-      case N_PIN_A:            return pins[0];
-      case N_PIN_B:            return pins[1];
-      case N_RX_PIN:           return pins[2];
-      case N_TX_PIN:           return pins[3];
-      default:                 return 0;
+      case N_OUT_MODE:                return chip.outputMode();
+      case N_OUT_VOLUME:              return chip.masterVolume();
+      case N_CHIP_FRAME_CLOCK:        return chip.frameClock();
+      case N_CHIP_CRUSH_BITS:         return chip.crushBitCount();
+      case N_CHIP_CRUSH_HOLD:         return chip.crushHoldCount();
+      case N_CHIP_MELODY_VOICES:      return chip.melodyVoiceCount();
+      case N_CHIP_STEAL:              return chip.stealPolicy();
+      case N_MIDI_MANAGEMENT_CHANNEL: return protocolMgmt();
+      case N_MIDI_MELODY_CHANNEL:     return melodyChannel;
+      case N_MIDI_RHYTHM_CHANNEL:     return rhythmChannel;
+      case N_MIDI_THRU:               return thru ? 1 : 0;
+      case N_HW_AUDIO_PIN_A:          return pins[0];
+      case N_HW_AUDIO_PIN_B:          return pins[1];
+      case N_HW_MIDI_RX_PIN:          return pins[2];
+      case N_HW_MIDI_TX_PIN:          return pins[3];
+      default:                        return 0;
     }
   }
 
@@ -116,92 +111,45 @@ public:
     v = mc::clampControl(c, v);
     const uint16_t n = c.nrpn;
     const uint8_t u8 = static_cast<uint8_t>(v);
-    if (n >= MELODY_PARAMS && n < MELODY_PARAMS + MP_COUNT) chip.setMelodyParam(n - MELODY_PARAMS, v);
-    else if (n >= RHYTHM_PARAMS && n < RHYTHM_PARAMS + RP_COUNT) chip.setRhythmParam(n - RHYTHM_PARAMS, v);
-    else switch (n) {
-      case MELODY_MACROS + 0:  chip.setTone(v); break;
-      case MELODY_MACROS + 1:  chip.setMotion(v); break;
-      case RHYTHM_MACROS + 0:  chip.setPunch(v); break;
-      case RHYTHM_MACROS + 1:  chip.setLength(v); break;
-      case N_OUTPUT:           chip.setOutput(u8); audio.setBridged(u8 == OUT_PIEZO_BRIDGED); break;
-      case N_VOLUME:           chip.setVolume(v); break;
-      case N_FRAME_CLOCK:      chip.setFrameClock(u8); break;
-      case N_CRUSH_BITS:       chip.setCrush(u8, chip.crushHoldCount()); break;
-      case N_CRUSH_HOLD:       chip.setCrush(chip.crushBitCount(), u8); break;
-      case N_MELODY_VOICES:    chip.setMelodyVoices(u8); break;
-      case N_STEAL:            chip.setSteal(u8); break;
-      case N_MGMT_CHANNEL:     setProtocolMgmt(u8); break;
-      case N_MELODY_CHANNEL:   chip.allNotesOff(); melodyChannel = u8; break;
-      case N_RHYTHM_CHANNEL:   rhythmChannel = u8; break;
-      case N_THRU:             thru = v >= 0.5f; break;
-      case N_PANIC:            if (v >= 0.5f) chip.allSoundOff(); break;
-      case N_PIN_A:            pins[0] = v; break; // restart-only: the web page's "Save pins & restart"
-      case N_PIN_B:            pins[1] = v; break;
-      case N_RX_PIN:           pins[2] = v; break;
-      case N_TX_PIN:           pins[3] = v; break;
-      default:                 return;
+    if (!programs.set(n, v)) switch (n) {
+      case N_OUT_MODE:                chip.setOutput(u8); audio.setBridged(u8 == OUT_PIEZO_BRIDGED); break;
+      case N_OUT_VOLUME:              chip.setVolume(v); break;
+      case N_CHIP_FRAME_CLOCK:        chip.setFrameClock(u8); break;
+      case N_CHIP_CRUSH_BITS:         chip.setCrush(u8, chip.crushHoldCount()); break;
+      case N_CHIP_CRUSH_HOLD:         chip.setCrush(chip.crushBitCount(), u8); break;
+      case N_CHIP_MELODY_VOICES:      chip.setMelodyVoices(u8); break;
+      case N_CHIP_STEAL:              chip.setSteal(u8); break;
+      case N_MIDI_MANAGEMENT_CHANNEL: setProtocolMgmt(u8); break;
+      case N_MIDI_MELODY_CHANNEL:     chip.allNotesOff(); melodyChannel = u8; break;
+      case N_MIDI_RHYTHM_CHANNEL:     rhythmChannel = u8; break;
+      case N_MIDI_THRU:               thru = v >= 0.5f; break;
+      case N_PLAY_PANIC:              if (v >= 0.5f) chip.allSoundOff(); break;
+      case N_HW_AUDIO_PIN_A:          pins[0] = v; break; // restart-only: the web page's "Save pins & restart"
+      case N_HW_AUDIO_PIN_B:          pins[1] = v; break;
+      case N_HW_MIDI_RX_PIN:          pins[2] = v; break;
+      case N_HW_MIDI_TX_PIN:          pins[3] = v; break;
+      default:                        return;
     }
     if (c.flags & (mc::CTL_PERSIST | mc::CTL_PRESET)) stateDirtyAtMs = millis() | 1;
   }
 
   bool recall(uint8_t bank, uint8_t slot) override {
-    if (bank == 0) {
-      if (slot >= SNAPSHOTS || !snaps[slot].valid) return false;
-      for (uint8_t k = 0; k < MP_COUNT; ++k) chip.setMelodyParam(k, snaps[slot].mp[k]);
-      for (uint8_t k = 0; k < RP_COUNT; ++k) chip.setRhythmParam(k, snaps[slot].rp[k]);
-    } else if (bank == 1 && slot < MELODY_PRESET_COUNT) {
-      applyMelodyPreset(chip, slot);
-    } else if (bank == 2 && slot < RHYTHM_PRESET_COUNT) {
-      applyRhythmPreset(chip, slot);
-    } else {
-      return false;
-    }
+    if (!programs.recall(bank, slot)) return false;
     stateDirtyAtMs = millis() | 1;
     return true;
   }
 
-  // Any core: a copy of the engines' parameters (floats, read whole) and a save on Core 0.
+  // Any core; saved on Core 0.
   bool store(uint8_t bank, uint8_t slot) override {
-    if (bank != 0 || slot >= SNAPSHOTS) return false; // factory presets are read-only
-    Snapshot& s = snaps[slot];
-    for (uint8_t k = 0; k < MP_COUNT; ++k) s.mp[k] = chip.melodyParam(k);
-    for (uint8_t k = 0; k < RP_COUNT; ++k) s.rp[k] = chip.rhythmParam(k);
-    s.valid = 1;
+    if (!programs.store(bank, slot)) return false;
     snapsDirty = true;
     return true;
   }
 
-  uint8_t slotCount(uint8_t bank) override {
-    return bank == 0 ? SNAPSHOTS : bank == 1 ? MELODY_PRESET_COUNT : bank == 2 ? RHYTHM_PRESET_COUNT : 0;
-  }
-
-  const char* slotName(uint8_t bank, uint8_t slot) override {
-    static const char* const SNAP_NAMES[SNAPSHOTS] = {"Snapshot 1", "Snapshot 2", "Snapshot 3", "Snapshot 4",
-                                                     "Snapshot 5", "Snapshot 6", "Snapshot 7", "Snapshot 8"};
-    if (bank == 0 && slot < SNAPSHOTS) return SNAP_NAMES[slot];
-    if (bank == 1 && slot < MELODY_PRESET_COUNT) return MELODY_PRESET_NAMES[slot];
-    if (bank == 2 && slot < RHYTHM_PRESET_COUNT) return RHYTHM_PRESET_NAMES[slot];
-    return "";
-  }
-
+  uint8_t slotCount(uint8_t bank) override { return programs.count(bank); }
+  const char* slotName(uint8_t bank, uint8_t slot) override { return programs.name(bank, slot); }
   bool slotValue(uint8_t bank, uint8_t slot, uint16_t i, float& out) override {
-    const uint16_t n = controlTable.at(i).nrpn;
-    const bool mel = n >= MELODY_PARAMS && n < MELODY_PARAMS + MP_COUNT;
-    const bool rhy = n >= RHYTHM_PARAMS && n < RHYTHM_PARAMS + RP_COUNT;
-    if (bank == 0 && slot < SNAPSHOTS && snaps[slot].valid) {
-      if (mel) { out = snaps[slot].mp[n - MELODY_PARAMS]; return true; }
-      if (rhy) { out = snaps[slot].rp[n - RHYTHM_PARAMS]; return true; }
-    }
-    if (bank == 1 && slot < MELODY_PRESET_COUNT && mel) { out = melodyPresetValue(slot, n - MELODY_PARAMS); return true; }
-    if (bank == 2 && slot < RHYTHM_PRESET_COUNT && rhy) { out = rhythmPresetValue(slot, n - RHYTHM_PARAMS); return true; }
-    return false;
-  }
-
-  void versionBytes(uint8_t out[4]) override {
-    int v[3] = {0, 0, 0};
-    sscanf(CHIPCELL_VERSION, "%d.%d.%d", &v[0], &v[1], &v[2]);
-    for (int k = 0; k < 3; ++k) out[k] = static_cast<uint8_t>(v[k] & 0x7F);
-    out[3] = 0;
+    return programs.value(bank, slot, controlTable.at(i).nrpn, out);
   }
 
 private:
@@ -217,40 +165,20 @@ void ChipHost::setProtocolMgmt(uint8_t ch) { protocol.setManagementChannel(ch); 
 // ============================================================================
 // NVS: every kept control's value in table order, under a hash of the table's ids; the snapshots
 // ============================================================================
-static uint32_t tableKey() {
-  uint32_t h = 2166136261u;
-  for (uint16_t i = 0; i < controlTable.size(); ++i) {
-    for (const char* p = controlTable.at(i).id; *p; ++p) { h ^= static_cast<uint8_t>(*p); h *= 16777619u; }
-    h ^= 0xFF; h *= 16777619u;
-  }
-  return h;
-}
-
-struct SavedState {
-  uint32_t key;
-  float v[CONTROL_COUNT];
-};
+static mc::KeptValues<CONTROL_COUNT> kept;
 
 static void saveState() {
-  static SavedState s;
-  s.key = tableKey();
-  for (uint16_t i = 0; i < CONTROL_COUNT; ++i) s.v[i] = host.get(i);
-  appStore.putBytes("state", &s, sizeof(s));
+  kept.take(controlTable, host);
+  appStore.putBytes("state", &kept, sizeof(kept));
 }
 
 static void loadState() {
-  static SavedState s;
-  if (appStore.getBytes("state", &s, sizeof(s)) && s.key == tableKey()) {
-    for (uint16_t i = 0; i < CONTROL_COUNT; ++i) {
-      const mc::Control& c = controlTable.at(i);
-      if (c.flags & (mc::CTL_PERSIST | mc::CTL_PRESET)) host.set(i, s.v[i]);
-    }
-  } else {
-    for (uint16_t i = 0; i < CONTROL_COUNT; ++i) host.set(i, controlTable.at(i).def);
+  if (!appStore.getBytes("state", &kept, sizeof(kept)) || !kept.give(controlTable, host)) {
+    mc::setDefaults(controlTable, host);
     applyMelodyPreset(chip, 0);
     applyRhythmPreset(chip, 0);
   }
-  if (!appStore.getBytes("snaps", snaps, sizeof(snaps))) memset(snaps, 0, sizeof(snaps));
+  if (!appStore.getBytes("snaps", programs.snaps, sizeof(programs.snaps))) memset(programs.snaps, 0, sizeof(programs.snaps));
   stateDirtyAtMs = 0;
 }
 
@@ -264,16 +192,6 @@ struct DinOut : mc::MidiOut {
   void writeRaw(const uint8_t* d, size_t n, bool = true) override { Serial1.write(d, n); }
 };
 static DinOut dinOut;
-
-// A performance CC: the control of this scope (or the device's) that has it as its default CC.
-static void performanceCc(uint8_t scope, uint8_t cc, uint8_t value) {
-  for (uint16_t i = 0; i < controlTable.size(); ++i) {
-    const mc::Control& c = controlTable.at(i);
-    if (c.cc != cc || (c.scope != scope && c.scope != DEVICE)) continue;
-    host.set(i, c.lo + (c.hi - c.lo) * (value / 127.0f));
-    return;
-  }
-}
 
 static void handleMidi(const mc::MidiMsg& m, bool fromDin) {
   if (fromDin && thru) dinOut.send(m, false);
@@ -294,26 +212,14 @@ static void handleMidi(const mc::MidiMsg& m, bool fromDin) {
   if (m.isCc()) {
     if (m.data1 == 120) { chip.allSoundOff(); return; }
     if (m.data1 == 123) { chip.allNotesOff(); return; }
-    performanceCc(mel ? MELODY : RHYTHM, m.data1, m.data2);
+    mc::performanceCc(controlTable, host, mel ? MELODY : RHYTHM, m.data1, m.data2);
   }
 }
 
 // SysEx is answered on Core 0: a manifest is many messages, and DIN sends 3 bytes a millisecond.
-struct SysExReq {
-  uint8_t src;
-  uint8_t len;
-  uint8_t data[mc::SysExAssembler::CAP];
-};
-static QueueHandle_t sysexQueue = nullptr;
+static mc::SysExInbox sysexInbox;
 
-static void queueSysEx(void* ctx, const uint8_t* d, size_t n, uint8_t port) {
-  if (!sysexQueue || n > sizeof(SysExReq::data)) return;
-  SysExReq r;
-  r.src = ctx ? port : SRC_DIN;
-  r.len = static_cast<uint8_t>(n);
-  memcpy(r.data, d, n);
-  xQueueSend(sysexQueue, &r, 0);
-}
+static void queueSysEx(void* ctx, const uint8_t* d, size_t n, uint8_t port) { sysexInbox.put(ctx ? port : SRC_DIN, d, n); }
 
 struct ReplyOut : mc::MidiOut {
   uint8_t src = 0;
@@ -367,44 +273,16 @@ static void audioTask(void*) {
 // ============================================================================
 static void enqueue(const Cmd& c) { if (cmdQueue) xQueueSend(cmdQueue, &c, pdMS_TO_TICKS(20)); }
 
+struct WebAsk {
+  void control(uint16_t i, float v) { enqueue({CMD_SET, 0, 0, i, v}); }
+  void program(uint8_t bank, uint8_t slot) { enqueue({CMD_PROGRAM, bank, slot, 0, 0}); }
+  void note(uint8_t n, uint8_t vel) { enqueue({CMD_NOTE, n, vel, 0, 0}); }
+  void hit(uint8_t n, uint8_t vel) { enqueue({CMD_HIT, n, vel, 0, 0}); }
+};
+static WebAsk webAsk;
+
 static void mountRoutes(WebServer& s, mc::NetShell&, void*) {
-  s.on("/api/manifest", HTTP_GET, [&s]() {
-    String j;
-    j.reserve(controlTable.manifestLength() + 16);
-    controlTable.appendManifest(j);
-    s.send(200, "application/json", j);
-  });
-  s.on("/api/values", HTTP_GET, [&s]() {
-    String j = "[";
-    for (uint16_t i = 0; i < controlTable.size(); ++i) {
-      if (i) j += ',';
-      j += String(host.get(i), 4);
-    }
-    j += ']';
-    s.send(200, "application/json", j);
-  });
-  s.on("/api/control", HTTP_POST, [&s]() {
-    const int i = controlTable.indexOf(s.arg("id").c_str());
-    if (i < 0 || (controlTable.at(i).flags & mc::CTL_REBOOT)) { s.send(404, "text/plain", "Unknown control"); return; }
-    enqueue({CMD_SET, 0, 0, static_cast<uint16_t>(i), s.arg("v").toFloat()});
-    s.send(200, "text/plain", "OK");
-  });
-  s.on("/api/program", HTTP_POST, [&s]() {
-    enqueue({CMD_PROGRAM, static_cast<uint8_t>(s.arg("bank").toInt()), static_cast<uint8_t>(s.arg("slot").toInt()), 0, 0});
-    s.send(200, "text/plain", "OK");
-  });
-  s.on("/api/store", HTTP_POST, [&s]() {
-    const bool ok = host.store(0, static_cast<uint8_t>(s.arg("slot").toInt()));
-    s.send(ok ? 200 : 400, "text/plain", ok ? "OK" : "No such snapshot");
-  });
-  s.on("/api/note", HTTP_POST, [&s]() {
-    enqueue({CMD_NOTE, static_cast<uint8_t>(s.arg("note").toInt() & 0x7F), static_cast<uint8_t>(s.arg("vel").toInt() & 0x7F), 0, 0});
-    s.send(200, "text/plain", "OK");
-  });
-  s.on("/api/hit", HTTP_POST, [&s]() {
-    enqueue({CMD_HIT, static_cast<uint8_t>(s.arg("note").toInt() & 0x7F), static_cast<uint8_t>(s.arg("vel").toInt() & 0x7F), 0, 0});
-    s.send(200, "text/plain", "OK");
-  });
+  mc::mountControlApi(s, controlTable, host, webAsk);
   // The restart-only controls: written straight to the saved state, then a restart.
   s.on("/api/pins", HTTP_POST, [&s]() {
     for (uint16_t i = 0; i < controlTable.size(); ++i) {
@@ -430,7 +308,7 @@ void setup() {
   health.begin();
   delay(100);
   cmdQueue = xQueueCreate(32, sizeof(Cmd));
-  sysexQueue = xQueueCreate(8, sizeof(SysExReq));
+  sysexInbox.begin(8);
 
   const int bad = controlTable.firstProblem();
   if (bad >= 0) mc::logPrintf("controls.h: control %d (%s) is malformed", bad, controlTable.at(bad).id);
@@ -472,8 +350,8 @@ void setup() {
 void loop() {
   health.step();
   mc::ota::serviceUpdates(updates, health);
-  SysExReq rq;
-  while (sysexQueue && xQueueReceive(sysexQueue, &rq, 0) == pdTRUE) {
+  mc::SysExInbox::Request rq;
+  while (sysexInbox.take(rq)) {
     replyOut.src = rq.src;
     protocol.handleSysEx(rq.data, rq.len, replyOut, rq.src);
   }
@@ -484,7 +362,7 @@ void loop() {
   }
   if (snapsDirty) {
     snapsDirty = false;
-    appStore.putBytes("snaps", snaps, sizeof(snaps));
+    appStore.putBytes("snaps", programs.snaps, sizeof(programs.snaps));
   }
   if (rebootRequested) {
     delay(300);

@@ -2,14 +2,14 @@
 
 Lean, hard-real-time firmware core for **musical microcontroller devices** (ESP32 family), part of the [cells](https://github.com/yggi/cells) ecosystem.
 
-Today microcell is a header-only C++ library (`mc::`) plus the devices built on it. The goal is an esphome-style **declarative firmware generator**: you describe a device (board, MIDI transports, controllers, sound/light engines, parameters), and microcell generates and builds the firmware.
+Today microcell is a header-only C++ library (`mc::`) plus the devices built on it. The goal is an esphome-style **declarative firmware generator**: you describe a device (board, MIDI transports, controllers, sound/light engines, parameters), and microcell generates and builds the firmware. ChipCell, SoundPal and ChromaField are there by half: each one's `device.yaml` declares its boards, pins, controls, inputs and routes, and its tables and build files are written from it ([tools/declare](tools/declare/README.md)); its `main.cpp` is by hand.
 
 ## Layout
 
 ```
 shell.nix                 shared Nix (FHS) dev env: PlatformIO, esptool, node 22, …
 platformio.ini            native env → unit tests for the library
-lib/microcell_core/       the library (src/microcell/*.h)
+lib/microcell_core/       the library (src/microcell/*.h), and its engines' controls declared (engines/*.yaml)
 test/test_microcell_core/ library unit tests (native)
 devices/
   companion/              AtomS3R + Launchkey Mini MK4 + SAM2695 suitcase companion
@@ -26,6 +26,7 @@ examples/
 tools/
   chroma_golden/          replays one session on ChromaField's engine at a commit and now, compares every frame
   companion_golden/       plays one session on companion at a commit and now, compares every byte it sends
+  declare/                a device's device.yaml into its plain form, and its tables, boards and build files from that
   release/                what CI builds, checks and publishes as a release (docs/releases.md)
 web/
   site/                   the homepage (on Pages at /): a card a device and a page each, from devices/*/device.md
@@ -77,13 +78,15 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `ui/magnify.h`, `ui/slide.h`, `ui/finger.h` | a control drawn large while a finger works on it, by its node's `magnify`; a value slid by a finger so that both its ends are in reach at a screen's edge too; a touch target's size in millimetres, and the control a finger beside it means; pure |
 | `params.h` | `mc::ParamRegistry`: named parameters, NVS persistence, CC hooks (the companion) |
 | `controls.h` | `mc::Control`, `mc::ControlTable`: a device's controls declared once, its manifest |
+| `kept.h` | `mc::KeptValues`: every control's value as one blob for NVS, refused by a firmware with other controls; defaults; a performance CC to its control; pure |
+| `sysex_inbox.h`, `net_control_api.h` | SysEx taken on the MIDI task and answered on another; the web page's `/api/manifest`, `/api/values`, `/api/control` and programs for any control table |
 | `control_protocol.h` | `mc::ControlProtocol`: NRPN, Bank Select + Program Change and SysEx on a config port or management channel ([docs/control-protocol.md](docs/control-protocol.md)) |
 | `storage.h` | `mc::Storage` (NVS) |
 | `net_shell.h`, `net_http_sync.h` | on-demand Core-0 Wi-Fi/HTTP/OTA shell, `/api/params` |
 | `setup_about_esp.h` | what a device without a network answers the flasher's setup with: its chip, flash and MAC |
 | `log.h` | `mc::RemoteLog` (UDP :5555; `MC_LOG_UDP=0` keeps the ring buffer alone and links no Wi-Fi) |
 | `chip/osc.h`, `chip/kits.h`, `chip/chip.h` | `mc::chip::Chip`: four chip voices (pulse, 4-bit triangle, saw, wavetable, pitched LFSR noise; ring, sync, xor), a frame clock stepping envelopes, arps and sweeps, a melody and a rhythm engine, filter and crush; pure, integer at audio rate |
-| `chip/controls.h`, `chip/presets.h` | the chip engines' control rows (`MC_CHIP_ENGINE_CONTROLS`, pinned NRPN 0x100-0x2FF), their engine declarations and factory patches and kits, shared by every device that carries the chip |
+| `chip/controls.h`, `chip/presets.h`, `chip/programs.h` | the chip engines' blocks of addresses (pinned NRPN 0x100-0x2FF, their rows in `engines/chip.yaml`), factory patches and kits, and `mc::chip::Programs`: the parameters by address, snapshots and the factory as a device's program banks; shared by every device that carries the chip |
 | `rhythm/tap_rhythm.h` | `mc::rhythm::TapRhythm`: tap tempo's next generation: a rhythm recovered from taps on a few channels as its shortest description (MDL: a grid with swing and drift, a loop, each channel's chance of a hit per step), the clock followed tap by tap, the player's stop noticed, the model written as cells text; pure ([docs/tap-rhythm.md](docs/tap-rhythm.md)) |
 | `sig/` (`sig.h`) | the signal layer, pure: `Calibration` and `RangeLearner` (unipolar or centred, deadzone), `OnePole` and `OneEuro` smoothing, response curves, `Steps` with hysteresis and `degreeNote` (scale degrees to notes), `Hysteresis`, `Debounce` and `Gestures` (tap, double, hold, long), `TouchSignal` (a pad's baseline, gate, strike velocity and pressure), `sense.h` (a bare pin with anything wired to it, read by touch, charge time or resistance, and the `Learner` that finds which fits; `in/sense_pin.h` reads it, `in/sense_round.h` several pins all three ways in turn), `contact.h` (the three ways joined into one touch), `approach.h` (how near a hand is to a bare pin, its zone learned from the touches), encoder `Quadrature`, `Detents` and `Acceleration`, `Axis` (one continuous input's whole chain) and `Ribbon` |
 | `in/touch.h`, `in/analog.h`, `in/encoder.h`, `in/button.h` | input drivers, thin: touch pads (S2/S3 touch channels), oversampled ADC reads in millivolts, an encoder by the pulse counter (by interrupt where there is none, as on the C3), a button with gestures |

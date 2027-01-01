@@ -1,0 +1,15 @@
+{
+  "name": "@microcell/declare",
+  "private": true,
+  "version": "0.1.0",
+  "description": "A device declared in YAML, turned into its plain form (device.json), and its tables, boards and build files written from that",
+  "type": "module",
+  "scripts": {
+    "write": "node declare.mjs",
+    "check": "node declare.mjs --check",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  }
+}

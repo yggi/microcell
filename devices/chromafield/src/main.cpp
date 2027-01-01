@@ -14,6 +14,7 @@
 #include <microcell/control_protocol.h>
 #include <microcell/controls.h>
 #include <microcell/storage.h>
+#include <microcell/sysex_inbox.h>
 #include <microcell/uart_midi.h>
 #include <microcell/usb_device_midi.h>
 
@@ -220,27 +221,27 @@ public:
     if (engineGet(n, engine.bg, chroma::RHYTHM_MORPH, chroma::RHYTHM_PARAMS, BG_PARAM_COUNT, v)) return v;
     const MatrixConfig& c = engine.cfg;
     switch (n) {
-      case chroma::N_BRIGHTNESS:   return c.brightness;
-      case chroma::N_GAMMA:        return c.baseGamma;
-      case chroma::N_COLOR_ORDER:  return c.colorOrder;
-      case chroma::N_ORIGIN:       return c.origin;
-      case chroma::N_VERTICAL:     return c.verticalAxis ? 1 : 0;
-      case chroma::N_SERPENTINE:   return c.serpentine ? 1 : 0;
-      case chroma::N_AUTO:         return engine.autoMode ? 1 : 0;
-      case chroma::N_DEMO_ARP:     return engine.demoArpOn ? 1 : 0;
-      case chroma::N_BEAT:         return engine.percBeatOn ? 1 : 0;
-      case chroma::N_TEST:         return engine.testPatternOn ? 1 : 0;
-      case chroma::N_BPM:          return c.bpm;
-      case chroma::N_BEAT_PATTERN: return c.beatPattern;
-      case chroma::N_PERC_SOURCE:  return c.percSource;
-      case chroma::N_BASE_OCTAVE:  return c.baseOctave;
-      case chroma::N_KEY_LOW:      return c.keyLow;
-      case chroma::N_KEY_HIGH:     return c.keyHigh;
-      case chroma::N_MGMT_CHANNEL: return protocol.managementChannel();
-      case chroma::N_PC_ANY:       return engine.pcAnyChannel ? 1 : 0;
-      case chroma::N_LED_PIN:      return c.ledPin;
-      case chroma::N_RX_PIN:       return c.midiRxPin;
-      case chroma::N_TX_PIN:       return c.midiTxPin;
+      case chroma::N_LED_BRIGHTNESS:           return c.brightness;
+      case chroma::N_LED_GAMMA:                return c.baseGamma;
+      case chroma::N_LED_COLOR_ORDER:          return c.colorOrder;
+      case chroma::N_LED_ORIGIN:               return c.origin;
+      case chroma::N_LED_VERTICAL:             return c.verticalAxis ? 1 : 0;
+      case chroma::N_LED_SERPENTINE:           return c.serpentine ? 1 : 0;
+      case chroma::N_PLAY_AUTO:                return engine.autoMode ? 1 : 0;
+      case chroma::N_PLAY_DEMO_ARP:            return engine.demoArpOn ? 1 : 0;
+      case chroma::N_PLAY_BEAT:                return engine.percBeatOn ? 1 : 0;
+      case chroma::N_PLAY_TEST_PATTERN:        return engine.testPatternOn ? 1 : 0;
+      case chroma::N_PLAY_BPM:                 return c.bpm;
+      case chroma::N_PLAY_BEAT_PATTERN:        return c.beatPattern;
+      case chroma::N_PLAY_PERC_SOURCE:         return c.percSource;
+      case chroma::N_PLAY_BASE_OCTAVE:         return c.baseOctave;
+      case chroma::N_PLAY_KEY_LOW:             return c.keyLow;
+      case chroma::N_PLAY_KEY_HIGH:            return c.keyHigh;
+      case chroma::N_MIDI_MANAGEMENT_CHANNEL:  return protocol.managementChannel();
+      case chroma::N_MIDI_PC_ANY_CHANNEL:      return engine.pcAnyChannel ? 1 : 0;
+      case chroma::N_HW_LED_PIN:               return c.ledPin;
+      case chroma::N_HW_MIDI_RX_PIN:           return c.midiRxPin;
+      case chroma::N_HW_MIDI_TX_PIN:           return c.midiTxPin;
       default:                     return 0;
     }
   }
@@ -261,25 +262,25 @@ public:
       MatrixConfig& c = engine.cfg;
       bool lut = false;
       switch (n) {
-        case chroma::N_BRIGHTNESS:   c.brightness = u8; FastLED.setBrightness(u8); break;
-        case chroma::N_GAMMA:        c.baseGamma = v; break;
-        case chroma::N_COLOR_ORDER:  c.colorOrder = u8; break;
-        case chroma::N_ORIGIN:       c.origin = u8; lut = true; break;
-        case chroma::N_VERTICAL:     c.verticalAxis = on; lut = true; break;
-        case chroma::N_SERPENTINE:   c.serpentine = on; lut = true; break;
-        case chroma::N_AUTO:         engine.autoMode = on; break;
-        case chroma::N_DEMO_ARP:     engine.demoArpOn = on; break;
-        case chroma::N_BEAT:         engine.percBeatOn = on; break;
-        case chroma::N_TEST:         engine.testPatternOn = on; break;
-        case chroma::N_BPM:          c.bpm = u8; break;
-        case chroma::N_BEAT_PATTERN: c.beatPattern = u8; break;
-        case chroma::N_PERC_SOURCE:  c.percSource = u8; break;
-        case chroma::N_BASE_OCTAVE:  c.baseOctave = u8; break;
-        case chroma::N_KEY_LOW:      c.keyLow = u8; break;
-        case chroma::N_KEY_HIGH:     c.keyHigh = u8; break;
-        case chroma::N_CLEAR:        if (on) engine.clearField(); break;
-        case chroma::N_MGMT_CHANNEL: protocol.setManagementChannel(u8); break;
-        case chroma::N_PC_ANY:       engine.pcAnyChannel = on; break;
+        case chroma::N_LED_BRIGHTNESS:           c.brightness = u8; FastLED.setBrightness(u8); break;
+        case chroma::N_LED_GAMMA:                c.baseGamma = v; break;
+        case chroma::N_LED_COLOR_ORDER:          c.colorOrder = u8; break;
+        case chroma::N_LED_ORIGIN:               c.origin = u8; lut = true; break;
+        case chroma::N_LED_VERTICAL:             c.verticalAxis = on; lut = true; break;
+        case chroma::N_LED_SERPENTINE:           c.serpentine = on; lut = true; break;
+        case chroma::N_PLAY_AUTO:                engine.autoMode = on; break;
+        case chroma::N_PLAY_DEMO_ARP:            engine.demoArpOn = on; break;
+        case chroma::N_PLAY_BEAT:                engine.percBeatOn = on; break;
+        case chroma::N_PLAY_TEST_PATTERN:        engine.testPatternOn = on; break;
+        case chroma::N_PLAY_BPM:                 c.bpm = u8; break;
+        case chroma::N_PLAY_BEAT_PATTERN:        c.beatPattern = u8; break;
+        case chroma::N_PLAY_PERC_SOURCE:         c.percSource = u8; break;
+        case chroma::N_PLAY_BASE_OCTAVE:         c.baseOctave = u8; break;
+        case chroma::N_PLAY_KEY_LOW:             c.keyLow = u8; break;
+        case chroma::N_PLAY_KEY_HIGH:            c.keyHigh = u8; break;
+        case chroma::N_PLAY_CLEAR:               if (on) engine.clearField(); break;
+        case chroma::N_MIDI_MANAGEMENT_CHANNEL:  protocol.setManagementChannel(u8); break;
+        case chroma::N_MIDI_PC_ANY_CHANNEL:      engine.pcAnyChannel = on; break;
         default: return; // the hardware pins: only through the web UI's Save Pins & Reboot
       }
       if (lut) {
@@ -323,8 +324,8 @@ public:
   const char* slotName(uint8_t bank, uint8_t slot) override {
     static const char* const SNAPSHOTS[6] = {"Snapshot 1", "Snapshot 2", "Snapshot 3", "Snapshot 4", "Snapshot 5", "Snapshot 6"};
     if (bank == 0 && slot < 6) return SNAPSHOTS[slot];
-    if (bank == 1 && slot < 8) return chroma::MELODY_PRESETS[slot];
-    if (bank == 2 && slot < 8) return chroma::RHYTHM_PRESETS[slot];
+    if (bank == 1 && slot < 8) return chroma::FACTORY_CHROMA_MELODY[slot];
+    if (bank == 2 && slot < 8) return chroma::FACTORY_CHROMA_RHYTHM[slot];
     return "";
   }
 
@@ -344,14 +345,6 @@ public:
       return pick(n, chroma::RHYTHM_MORPH, chroma::RHYTHM_PARAMS, BG_PARAM_COUNT, a.x, a.y, a.p, out);
     }
     return false;
-  }
-
-  void versionBytes(uint8_t out[4]) override {
-    // "major.minor.patch" -> four bytes, the last 0
-    int v[3] = {0, 0, 0};
-    sscanf(CHROMAFIELD_VERSION, "%d.%d.%d", &v[0], &v[1], &v[2]);
-    for (int k = 0; k < 3; ++k) out[k] = static_cast<uint8_t>(v[k] & 0x7F);
-    out[3] = 0;
   }
 
 private:
@@ -408,21 +401,9 @@ static bool requestControl(const char* id, float v) {
 
 // SysEx from the USB cables and DIN, assembled on the render core, answered on Core 0.
 static constexpr uint8_t SRC_UART = 0x80;
-struct SysExReq {
-  uint8_t src;
-  uint8_t len;
-  uint8_t data[mc::SysExAssembler::CAP];
-};
-static QueueHandle_t sysexQueue = nullptr;
+static mc::SysExInbox sysexInbox;
 
-static void queueSysEx(void* ctx, const uint8_t* d, size_t n, uint8_t port) {
-  if (!sysexQueue || n > sizeof(SysExReq::data)) return;
-  SysExReq r;
-  r.src = ctx ? port : SRC_UART;
-  r.len = static_cast<uint8_t>(n);
-  memcpy(r.data, d, n);
-  xQueueSend(sysexQueue, &r, 0);
-}
+static void queueSysEx(void* ctx, const uint8_t* d, size_t n, uint8_t port) { sysexInbox.put(ctx ? port : SRC_UART, d, n); }
 
 // Replies leave by the port the request came on: its USB cable, or the DIN out.
 struct ReplyOut : mc::MidiOut {
@@ -894,7 +875,7 @@ void setup() {
   delay(150);
   cmdQueue = xQueueCreate(48, sizeof(UiCommand));
 
-  sysexQueue = xQueueCreate(8, sizeof(SysExReq));
+  sysexInbox.begin(8);
   // cable 0 the main port, cable 1 the configuration port (every channel is control there)
   midiUsb.begin(board::chromafield::USB_PRODUCT_NAME, board::chromafield::USB_MANUFACTURER, 2,
                 board::chromafield::USB_CABLE_NAMES);
@@ -952,8 +933,8 @@ void loop() {
   uint32_t now = millis();
 
   // SysEx requests of the control protocol, answered from Core 0 by the port they came on
-  SysExReq rq;
-  while (sysexQueue && xQueueReceive(sysexQueue, &rq, 0) == pdTRUE) {
+  mc::SysExInbox::Request rq;
+  while (sysexInbox.take(rq)) {
     replyOut.src = rq.src;
     protocol.handleSysEx(rq.data, rq.len, replyOut, rq.src);
   }

@@ -1,6 +1,6 @@
 # The microcell control protocol (version 1)
 
-A device declares every control once, in a `constexpr` table of `mc::Control` (`lib/microcell_core/src/microcell/controls.h`).
+A device declares every control once, in a `constexpr` table of `mc::Control` (`lib/microcell_core/src/microcell/controls.h`), written by hand or from its `device.yaml` ([tools/declare](../tools/declare/README.md)).
 From that table come the manifest, the NRPN each control answers to, the device's `/api/params`, what a preset holds and the web UI's widgets.
 `mc::ControlProtocol` (`control_protocol.h`) speaks it; both are pure and tested natively (`test/test_controls`).
 
@@ -30,7 +30,7 @@ CC 0 picks the bank, Program Change the slot.
 Bank 0 is the device's snapshots (every `preset` control of every engine); each engine has a bank of its own (`bank` in the manifest) for its presets.
 ChromaField: bank 0 six snapshots (storable), bank 1 `chroma_melody`'s eight factory presets, bank 2 `chroma_rhythm`'s eight; factory presets are read-only.
 ChipCell: bank 0 eight snapshots (storable), bank 1 `chip_melody`'s twelve patches, bank 2 `chip_rhythm`'s six kits; on its main port a Program Change on the melody or rhythm channel picks that engine's preset without Bank Select.
-SoundPal: the same banks as ChipCell (the chip's rows and presets are the library's, `chip/controls.h`); its encoder picks a patch and sends that Program Change on its main port.
+SoundPal: the same banks as ChipCell (the chip's rows and presets are the library's, `engines/chip.yaml` and `chip/presets.h`); its encoder picks a patch and sends that Program Change on its main port.
 Companion: no banks; its controls are its clock, keys, gear (SAM2695 effects, Circuit Tracks filter, L6max strips) and eight tracks, and a set sends what the surface's encoder for it sends.
 
 ## SysEx

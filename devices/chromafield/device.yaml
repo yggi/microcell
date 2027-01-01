@@ -1,0 +1,79 @@
+# ChromaField, declared. tools/declare turns this into its plain form (device.json) and writes src/declared.h,
+# src/declared_board.h, platformio.ini and its builds in tools/release/targets.json from that (tools/declare/README.md).
+microcell: 1
+
+device:
+  id: chromafield
+  label: ChromaField
+  version: 0.2.0
+  model: 1  # its identity in the family (docs/control-protocol.md)
+  namespace: chroma
+  about: |
+    ChromaField: an LED matrix or strip that shows what is played (microcell device).
+    Geometry: MATRIX_W x MATRIX_H (any size down to a 1D strip: MATRIX_W=<leds>, MATRIX_H=1), in device.yaml.
+
+usb:
+  maker: ChromaField
+
+network:
+  host: chromafield
+  power_save: false  # the page mirrors the field with little delay
+  updates: [http, espota]
+
+build:
+  platform: 53.03.13
+  # Two 1.875 MB app slots (its app outgrew default.csv's 1.25 MB), otadata, a 128 KB SPIFFS it doesn't use; nvs where
+  # default.csv has it, so settings survived the change
+  partitions: min_spiffs.csv
+  optimize: 3
+  rollback_tests: true
+  libraries:
+    - fastled/FastLED@~3.9.4
+    - bblanchon/ArduinoJson@^7.2.1
+    - ESP32Async/AsyncTCP@^3.3.2
+    - ESP32Async/ESPAsyncWebServer@^3.6.0
+
+boards:
+  s3-devkitc:
+    env: esp32-s3
+    pins: {led_data: 13, midi_rx: 11, midi_tx: 12}
+    define: {MATRIX_W: 20, MATRIX_H: 20}
+  s3-supermini:
+    pins: s3-devkitc
+  c3-devkitm:
+    env: esp32-c3
+    pins:
+      led_data: {gpio: 2, note: "a strapping pin: an output only after boot"}
+      midi_rx: {gpio: 20, note: "the boot log goes out on the other one"}
+      midi_tx: {gpio: 21, note: "the boot log reaches what is plugged in at power-on"}
+    define: {MATRIX_W: 20, MATRIX_H: 20}
+
+snapshots: 6
+
+engines: [chroma]
+
+# Addresses (nrpn) are pinned: never renumber or reuse one, add new ones at the end of their block (the device's is 0x000
+# to 0x0FF). A control gone from here goes under `retired`.
+controls:
+  led.brightness: {nrpn: 0x001, label: Brightness, group: LEDs, type: int, range: [10, 255], default: 160}
+  led.gamma: {nrpn: 0x002, label: Gamma, group: LEDs, range: [0.5, 3], default: 1.5}
+  led.color_order: {nrpn: 0x003, label: Color order, group: LEDs, options: [GRB, RGB, BRG, RBG, GBR, BGR]}
+  led.origin: {nrpn: 0x004, label: Origin corner, group: LEDs, options: [Top-Left, Bottom-Left, Top-Right, Bottom-Right]}
+  led.vertical: {nrpn: 0x005, label: Vertical scan, group: LEDs, type: bool}
+  led.serpentine: {nrpn: 0x006, label: Serpentine, group: LEDs, type: bool, default: true}
+  play.auto: {nrpn: 0x010, label: Auto channels, group: Play, type: bool, default: true}
+  play.demo_arp: {nrpn: 0x011, label: Demo arp, group: Play, type: bool, keep: false}
+  play.beat: {nrpn: 0x012, label: Internal beat, group: Play, type: bool, keep: false}
+  play.test_pattern: {nrpn: 0x013, label: Test pattern, group: Play, type: bool, keep: false}
+  play.bpm: {nrpn: 0x014, label: Beat tempo, group: Play, type: int, range: [40, 220], default: 118, unit: bpm}
+  play.beat_pattern: {nrpn: 0x015, label: Groove pattern, group: Play, options: [House 4/4, Breakbeat, Driving Techno, Ambient]}
+  play.perc_source: {nrpn: 0x016, label: Percussion source, group: Play, options: [Ch 10 + low notes, Ch 10 only, All notes, "Off"]}
+  play.base_octave: {nrpn: 0x017, label: Base octave, group: Play, type: int, range: [2, 5], default: 4}
+  play.key_low: {nrpn: 0x018, label: Lowest key, group: Play, type: int, range: [0, 127], default: 36}
+  play.key_high: {nrpn: 0x019, label: Highest key, group: Play, type: int, range: [0, 127], default: 96}
+  play.clear: {nrpn: 0x01A, label: Clear field, group: Play, type: trigger}
+  midi.management_channel: {nrpn: 0x020, label: Management channel, group: MIDI, options: channels or off}
+  midi.pc_any_channel: {nrpn: 0x021, label: Program change on any channel, group: MIDI, type: bool, default: true}
+  hw.led_pin: {nrpn: 0x0F0, label: LED data pin, group: Hardware, type: int, range: [0, 48], default: pin.led_data, restart: true}
+  hw.midi_rx_pin: {nrpn: 0x0F1, label: MIDI RX pin, group: Hardware, type: int, range: [0, 48], default: pin.midi_rx, restart: true}
+  hw.midi_tx_pin: {nrpn: 0x0F2, label: MIDI TX pin, group: Hardware, type: int, range: [0, 48], default: pin.midi_tx, restart: true}
