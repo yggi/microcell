@@ -1,0 +1,58 @@
+# The chip synth's two engines (microcell/chip/), carried by a device that says `engines: [chip]`. Addresses are pinned on
+# every device alike: chip_melody 0x100 to 0x1FF, chip_rhythm 0x200 to 0x2FF, parameter n at its block's 0x10 + n in the
+# order of chip.h's MelodyParam and RhythmParam; new ones go at the end. The ranges and the factory names are the
+# core's (chip.h, presets.h): ChipCell's tests compare them. `preset: false`: played, not kept in a program.
+engines:
+  chip_melody:
+    label: Melody
+    bank: 1
+    factory: [NES Lead, Square Echo, Triangle Bass, Periodic Bass, C64 Chord Arp, SID Sync Lead, SID Filter Bass, PWM Strings, Game Boy Wave, Ring Bell, Power Fifths, "1-bit Beeper"]
+    controls:
+      tone: {nrpn: 0x100, label: Tone, group: Macros, range: [-1, 1], default: 0, cc: 74, preset: false}
+      motion: {nrpn: 0x101, label: Motion, group: Macros, range: [0, 1], default: 0, cc: 1, preset: false}
+      play_mode: {nrpn: 0x110, label: Play mode, group: Voice, options: [Poly, Mono, Chord arp, Echo, Unison]}
+      wave: {nrpn: 0x111, label: Wave, group: Tone, options: [Pulse, Triangle, Saw, Wavetable, Noise, Metal noise]}
+      duty: {nrpn: 0x112, label: Pulse width, group: Tone, range: [0.03, 0.5], default: 0.25}
+      wavetable: {nrpn: 0x113, label: Wavetable, group: Tone, options: [Sine, Soft bass, Organ, Buzz, Hollow, Vox, Double pulse, Bell]}
+      mod: {nrpn: 0x114, label: Ring / sync, group: Tone, options: ["Off", Ring, Sync, XOR]}
+      mod_pitch: {nrpn: 0x115, label: Mod pitch, group: Tone, range: [-24, 24], default: 7, unit: st, cc: 70}
+      attack: {nrpn: 0x116, label: Attack, group: Envelope, type: int, range: [0, 30], default: 0, unit: frames, cc: 73}
+      decay: {nrpn: 0x117, label: Decay, group: Envelope, type: int, range: [0, 60], default: 12, unit: frames, cc: 75}
+      sustain: {nrpn: 0x118, label: Sustain, group: Envelope, type: int, range: [0, 15], default: 10}
+      release: {nrpn: 0x119, label: Release, group: Envelope, type: int, range: [0, 60], default: 6, unit: frames, cc: 72}
+      arp: {nrpn: 0x11A, label: Arp, group: Motion, options: ["Off", Octave, Fifth, Major, Minor, Sus4, Maj7, Min7]}
+      arp_speed: {nrpn: 0x11B, label: Arp speed, group: Motion, type: int, range: [1, 6], default: 2, unit: frames}
+      sweep: {nrpn: 0x11C, label: Sweep, group: Motion, range: [-24, 24], default: 0, unit: st}
+      sweep_time: {nrpn: 0x11D, label: Sweep time, group: Motion, type: int, range: [1, 60], default: 6, unit: frames}
+      vibrato_depth: {nrpn: 0x11E, label: Vibrato, group: Motion, range: [0, 2], default: 0, unit: st}
+      vibrato_delay: {nrpn: 0x11F, label: Vibrato delay, group: Motion, type: int, range: [0, 60], default: 15, unit: frames}
+      vibrato_rate: {nrpn: 0x120, label: Vibrato rate, group: Motion, range: [1, 12], default: 5.5, unit: Hz, cc: 76}
+      pwm_depth: {nrpn: 0x121, label: PWM depth, group: Motion, range: [0, 0.45], default: 0}
+      pwm_rate: {nrpn: 0x122, label: PWM rate, group: Motion, range: [0.1, 8], default: 1, unit: Hz}
+      filter: {nrpn: 0x123, label: Filter, group: Filter, options: ["Off", LED, Low-pass, Band-pass, High-pass]}
+      cutoff: {nrpn: 0x124, label: Cutoff, group: Filter, range: [0, 1], default: 0.75}
+      resonance: {nrpn: 0x125, label: Resonance, group: Filter, range: [0, 1], default: 0.2, cc: 71}
+      glide: {nrpn: 0x126, label: Glide, group: Performance, range: [0, 0.5], default: 0, unit: s, cc: 5}
+      bend_range: {nrpn: 0x127, label: Bend range, group: Performance, type: int, range: [1, 12], default: 2, unit: st}
+      bend_steps: {nrpn: 0x128, label: Stepped bend, group: Performance, type: bool}
+      velocity: {nrpn: 0x129, label: Velocity, group: Performance, range: [0, 1], default: 0.5}
+      echo_delay: {nrpn: 0x12A, label: Echo delay, group: Voice, type: int, range: [1, 30], default: 9, unit: frames}
+      detune: {nrpn: 0x12B, label: Unison detune, group: Voice, range: [0, 50], default: 12, unit: cents}
+      level: {nrpn: 0x12C, label: Level, group: Voice, range: [0, 1], default: 0.8}
+      filter_env: {nrpn: 0x12D, label: Filter envelope, group: Filter, range: [-1, 1], default: 0}
+      crush: {nrpn: 0x12E, label: Crush, group: Tone, range: [0, 1], default: 0}
+  chip_rhythm:
+    label: Rhythm
+    bank: 2
+    factory: [NES Kit, C64 Kit, Arcade SFX, Sci-Fi, Beeper Kit, Amiga Crunch]
+    controls:
+      punch: {nrpn: 0x200, label: Punch, group: Macros, range: [-1, 1], default: 0, cc: 71, preset: false}
+      length: {nrpn: 0x201, label: Length, group: Macros, range: [-1, 1], default: 0, cc: 72, preset: false}
+      kit: {nrpn: 0x210, label: Kit, group: Kit, options: [NES, C64, Arcade, Sci-Fi, Beeper, Amiga crunch]}
+      pitch: {nrpn: 0x211, label: Pitch, group: Kit, range: [-24, 24], default: 0, unit: st, cc: 74}
+      decay: {nrpn: 0x212, label: Decay, group: Kit, range: [-1, 1], default: 0}
+      snap: {nrpn: 0x213, label: Snap, group: Kit, range: [0, 2], default: 1}
+      noise_color: {nrpn: 0x214, label: Noise colour, group: Kit, range: [-1, 1], default: 0}
+      tone_noise: {nrpn: 0x215, label: Tone vs noise, group: Kit, range: [0, 1], default: 0.5}
+      crush: {nrpn: 0x216, label: Crush, group: Kit, range: [0, 1], default: 0}
+      level: {nrpn: 0x217, label: Level, group: Kit, range: [0, 1], default: 0.9}

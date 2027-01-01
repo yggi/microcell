@@ -1,0 +1,1162 @@
+{
+  "microcell": 1,
+  "device": {
+    "id": "soundpal",
+    "label": "SoundPal",
+    "version": "0.1.0",
+    "model": 3,
+    "namespace": "soundpal",
+    "about": "SoundPal: a handheld microcell on an ESP32-S3 Super Mini. Five touch pads, a joystick and a\npush encoder play the chip synth through a piezo or line out; an 8x8 WS2812 matrix shows the\nchroma field. USB MIDI out of the hands, USB MIDI in plays it. Wiring in README.md."
+  },
+  "usb": {
+    "name": "SoundPal",
+    "maker": "microcell",
+    "ports": ["SoundPal", "SoundPal Config"]
+  },
+  "network": {
+    "host": "soundpal",
+    "access_point": "SoundPal-Setup",
+    "password": "12345678",
+    "power_save": true,
+    "updates": ["http"]
+  },
+  "build": {
+    "platform": "53.03.13",
+    "partitions": "min_spiffs.csv",
+    "optimize": 2,
+    "libraries": [],
+    "rollback_tests": false,
+    "native_tests": true
+  },
+  "boards": [
+    {
+      "board": "s3-supermini",
+      "env": "esp32-s3",
+      "chip": "esp32s3",
+      "platformio": "esp32-s3-devkitc-1",
+      "usb": "device",
+      "flash": "4MB",
+      "pins": {
+        "joy_x": {
+          "gpio": 1
+        },
+        "joy_y": {
+          "gpio": 2
+        },
+        "audio_b": {
+          "gpio": 3,
+          "note": "the bridged piezo's second leg; a strapping pin: an output only after boot"
+        },
+        "battery": {
+          "gpio": 4,
+          "note": "the cell through 2 x 100 kOhm"
+        },
+        "joy_click": {
+          "gpio": 5
+        },
+        "enc_a": {
+          "gpio": 6
+        },
+        "enc_b": {
+          "gpio": 7
+        },
+        "enc_push": {
+          "gpio": 8
+        },
+        "pad": {
+          "gpio": [9, 10, 11, 12, 13]
+        },
+        "audio_a": {
+          "gpio": 43,
+          "note": "U0TXD: the boot ROM's log clicks here at power-on"
+        },
+        "matrix": {
+          "gpio": 44,
+          "note": "U0RXD, which nothing sends to"
+        }
+      },
+      "define": {
+        "MATRIX_W": 8,
+        "MATRIX_H": 8
+      }
+    }
+  ],
+  "snapshots": 8,
+  "drivers": [
+    {
+      "id": "pad",
+      "is": "touch",
+      "pins": ["pad"]
+    },
+    {
+      "id": "joy.x",
+      "is": "analog",
+      "pins": ["joy_x"]
+    },
+    {
+      "id": "joy.y",
+      "is": "analog",
+      "pins": ["joy_y"]
+    },
+    {
+      "id": "joy.click",
+      "is": "button",
+      "pins": ["joy_click"]
+    },
+    {
+      "id": "enc.turn",
+      "is": "encoder",
+      "pins": ["enc_a", "enc_b"]
+    },
+    {
+      "id": "enc.push",
+      "is": "button",
+      "pins": ["enc_push"]
+    }
+  ],
+  "inputs": [
+    {
+      "id": "pad.1",
+      "label": "Pad 1",
+      "kind": "pad"
+    },
+    {
+      "id": "pad.2",
+      "label": "Pad 2",
+      "kind": "pad"
+    },
+    {
+      "id": "pad.3",
+      "label": "Pad 3",
+      "kind": "pad"
+    },
+    {
+      "id": "pad.4",
+      "label": "Pad 4",
+      "kind": "pad"
+    },
+    {
+      "id": "pad.5",
+      "label": "Pad 5",
+      "kind": "pad"
+    },
+    {
+      "id": "joy.x",
+      "label": "Joystick X",
+      "kind": "bipolar"
+    },
+    {
+      "id": "joy.y",
+      "label": "Joystick Y",
+      "kind": "bipolar"
+    },
+    {
+      "id": "joy.click",
+      "label": "Joystick click",
+      "kind": "gate"
+    },
+    {
+      "id": "enc.turn",
+      "label": "Encoder",
+      "kind": "relative"
+    },
+    {
+      "id": "enc.push",
+      "label": "Encoder push",
+      "kind": "gate"
+    }
+  ],
+  "routes": [
+    {
+      "source": "pad.1",
+      "target": "note",
+      "channel": 1,
+      "number": "signal",
+      "lo": 0,
+      "hi": 1
+    },
+    {
+      "source": "pad.1",
+      "target": "poly_pressure",
+      "channel": 1,
+      "number": "signal",
+      "lo": 0,
+      "hi": 1
+    },
+    {
+      "source": "pad.2",
+      "target": "note",
+      "channel": 1,
+      "number": "signal",
+      "lo": 0,
+      "hi": 1
+    },
+    {
+      "source": "pad.2",
+      "target": "poly_pressure",
+      "channel": 1,
+      "number": "signal",
+      "lo": 0,
+      "hi": 1
+    },
+    {
+      "source": "pad.3",
+      "target": "note",
+      "channel": 1,
+      "number": "signal",
+      "lo": 0,
+      "hi": 1
+    },
+    {
+      "source": "pad.3",
+      "target": "poly_pressure",
+      "channel": 1,
+      "number": "signal",
+      "lo": 0,
+      "hi": 1
+    },
+    {
+      "source": "pad.4",
+      "target": "note",
+      "channel": 1,
+      "number": "signal",
+      "lo": 0,
+      "hi": 1
+    },
+    {
+      "source": "pad.4",
+      "target": "poly_pressure",
+      "channel": 1,
+      "number": "signal",
+      "lo": 0,
+      "hi": 1
+    },
+    {
+      "source": "pad.5",
+      "target": "note",
+      "channel": 1,
+      "number": "signal",
+      "lo": 0,
+      "hi": 1
+    },
+    {
+      "source": "pad.5",
+      "target": "poly_pressure",
+      "channel": 1,
+      "number": "signal",
+      "lo": 0,
+      "hi": 1
+    },
+    {
+      "source": "joy.x",
+      "target": "bend",
+      "channel": 1,
+      "lo": 0,
+      "hi": 1
+    },
+    {
+      "source": "joy.y",
+      "target": "cc",
+      "channel": 1,
+      "number": 1,
+      "lo": -1,
+      "hi": 1
+    },
+    {
+      "source": "enc.turn",
+      "target": "cc_relative",
+      "channel": 1,
+      "number": 16,
+      "lo": 0,
+      "hi": 1
+    }
+  ],
+  "engines": [
+    {
+      "id": "chip_melody",
+      "label": "Melody",
+      "bank": 1,
+      "factory": ["NES Lead", "Square Echo", "Triangle Bass", "Periodic Bass", "C64 Chord Arp", "SID Sync Lead", "SID Filter Bass", "PWM Strings", "Game Boy Wave", "Ring Bell", "Power Fifths", "1-bit Beeper"]
+    },
+    {
+      "id": "chip_rhythm",
+      "label": "Rhythm",
+      "bank": 2,
+      "factory": ["NES Kit", "C64 Kit", "Arcade SFX", "Sci-Fi", "Beeper Kit", "Amiga Crunch"]
+    }
+  ],
+  "controls": [
+    {
+      "id": "out.mode",
+      "label": "Output",
+      "group": "Output",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 2,
+      "def": 2,
+      "options": ["Line out", "Piezo", "Piezo bridged"],
+      "nrpn": 1,
+      "persist": true
+    },
+    {
+      "id": "out.volume",
+      "label": "Volume",
+      "group": "Output",
+      "scope": "device",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.6,
+      "nrpn": 2,
+      "cc": 7,
+      "persist": true
+    },
+    {
+      "id": "chip.frame_clock",
+      "label": "Frame clock",
+      "group": "Chip",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 2,
+      "def": 0,
+      "options": ["60 Hz (NTSC)", "50 Hz (PAL)", "MIDI clock"],
+      "nrpn": 16,
+      "persist": true
+    },
+    {
+      "id": "chip.crush_bits",
+      "label": "Crush bits",
+      "group": "Chip",
+      "scope": "device",
+      "type": "int",
+      "lo": 1,
+      "hi": 16,
+      "def": 16,
+      "nrpn": 17,
+      "unit": "bits",
+      "persist": true
+    },
+    {
+      "id": "chip.crush_hold",
+      "label": "Crush rate",
+      "group": "Chip",
+      "scope": "device",
+      "type": "int",
+      "lo": 1,
+      "hi": 8,
+      "def": 1,
+      "nrpn": 18,
+      "unit": "x",
+      "persist": true
+    },
+    {
+      "id": "chip.melody_voices",
+      "label": "Melody voices",
+      "group": "Chip",
+      "scope": "device",
+      "type": "int",
+      "lo": 1,
+      "hi": 4,
+      "def": 3,
+      "nrpn": 19,
+      "persist": true
+    },
+    {
+      "id": "chip.steal",
+      "label": "Rhythm steals",
+      "group": "Chip",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 2,
+      "def": 1,
+      "options": ["Own voices only", "Borrow last melody voice", "Borrow quietest"],
+      "nrpn": 20,
+      "persist": true
+    },
+    {
+      "id": "midi.management_channel",
+      "label": "Management channel",
+      "group": "MIDI",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 16,
+      "def": 0,
+      "options": ["Off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"],
+      "nrpn": 32,
+      "persist": true
+    },
+    {
+      "id": "midi.melody_channel",
+      "label": "Melody channel",
+      "group": "MIDI",
+      "scope": "device",
+      "type": "int",
+      "lo": 1,
+      "hi": 16,
+      "def": 1,
+      "nrpn": 33,
+      "persist": true
+    },
+    {
+      "id": "midi.rhythm_channel",
+      "label": "Rhythm channel",
+      "group": "MIDI",
+      "scope": "device",
+      "type": "int",
+      "lo": 1,
+      "hi": 16,
+      "def": 10,
+      "nrpn": 34,
+      "persist": true
+    },
+    {
+      "id": "play.panic",
+      "label": "All sound off",
+      "group": "Play",
+      "scope": "device",
+      "type": "trigger",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 48
+    },
+    {
+      "id": "play.local",
+      "label": "Local play",
+      "group": "Play",
+      "scope": "device",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 1,
+      "nrpn": 64,
+      "cc": 122,
+      "persist": true
+    },
+    {
+      "id": "play.pads",
+      "label": "Pads play",
+      "group": "Play",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "options": ["Melody", "Rhythm"],
+      "nrpn": 65,
+      "persist": true
+    },
+    {
+      "id": "play.root",
+      "label": "Root",
+      "group": "Play",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 11,
+      "def": 0,
+      "options": ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"],
+      "nrpn": 66,
+      "persist": true
+    },
+    {
+      "id": "play.scale",
+      "label": "Scale",
+      "group": "Play",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 4,
+      "def": 0,
+      "options": ["Major pentatonic", "Minor pentatonic", "Suspended", "Hirajoshi", "In"],
+      "nrpn": 67,
+      "persist": true
+    },
+    {
+      "id": "play.octave",
+      "label": "Octave",
+      "group": "Play",
+      "scope": "device",
+      "type": "int",
+      "lo": -3,
+      "hi": 3,
+      "def": 0,
+      "nrpn": 68,
+      "persist": true
+    },
+    {
+      "id": "play.transpose",
+      "label": "Transpose",
+      "group": "Play",
+      "scope": "device",
+      "type": "int",
+      "lo": -12,
+      "hi": 12,
+      "def": 0,
+      "nrpn": 69,
+      "unit": "st",
+      "persist": true
+    },
+    {
+      "id": "play.latch",
+      "label": "Latch",
+      "group": "Play",
+      "scope": "device",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 70
+    },
+    {
+      "id": "play.pressure_tone",
+      "label": "Pressure to Tone",
+      "group": "Play",
+      "scope": "device",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0.5,
+      "nrpn": 71,
+      "persist": true
+    },
+    {
+      "id": "light.brightness",
+      "label": "Brightness",
+      "group": "Light",
+      "scope": "device",
+      "type": "int",
+      "lo": 0,
+      "hi": 255,
+      "def": 40,
+      "nrpn": 80,
+      "persist": true
+    },
+    {
+      "id": "light.gamma",
+      "label": "Gamma",
+      "group": "Light",
+      "scope": "device",
+      "type": "float",
+      "lo": 0.85,
+      "hi": 2.7,
+      "def": 1.5,
+      "nrpn": 81,
+      "persist": true
+    },
+    {
+      "id": "light.scene",
+      "label": "Scene",
+      "group": "Light",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 5,
+      "def": 0,
+      "options": ["Scene 1", "Scene 2", "Scene 3", "Scene 4", "Scene 5", "Scene 6"],
+      "nrpn": 82,
+      "persist": true
+    },
+    {
+      "id": "light.auto_scene",
+      "label": "Scene follows the music",
+      "group": "Light",
+      "scope": "device",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 1,
+      "nrpn": 83,
+      "persist": true
+    },
+    {
+      "id": "light.max_ma",
+      "label": "Current limit",
+      "group": "Light",
+      "scope": "device",
+      "type": "int",
+      "lo": 100,
+      "hi": 1500,
+      "def": 400,
+      "nrpn": 84,
+      "unit": "mA",
+      "persist": true
+    },
+    {
+      "id": "light.color_order",
+      "label": "Colour order",
+      "group": "Light",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 5,
+      "def": 1,
+      "options": ["RGB", "GRB", "BRG", "GBR", "BGR", "RBG"],
+      "nrpn": 85,
+      "persist": true
+    },
+    {
+      "id": "light.test",
+      "label": "Test pattern",
+      "group": "Light",
+      "scope": "device",
+      "type": "trigger",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 86
+    },
+    {
+      "id": "chip_melody.tone",
+      "label": "Tone",
+      "group": "Macros",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 256,
+      "cc": 74
+    },
+    {
+      "id": "chip_melody.motion",
+      "label": "Motion",
+      "group": "Macros",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 257,
+      "cc": 1
+    },
+    {
+      "id": "chip_melody.play_mode",
+      "label": "Play mode",
+      "group": "Voice",
+      "scope": "chip_melody",
+      "type": "enum",
+      "lo": 0,
+      "hi": 4,
+      "def": 0,
+      "options": ["Poly", "Mono", "Chord arp", "Echo", "Unison"],
+      "nrpn": 272,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.wave",
+      "label": "Wave",
+      "group": "Tone",
+      "scope": "chip_melody",
+      "type": "enum",
+      "lo": 0,
+      "hi": 5,
+      "def": 0,
+      "options": ["Pulse", "Triangle", "Saw", "Wavetable", "Noise", "Metal noise"],
+      "nrpn": 273,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.duty",
+      "label": "Pulse width",
+      "group": "Tone",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0.03,
+      "hi": 0.5,
+      "def": 0.25,
+      "nrpn": 274,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.wavetable",
+      "label": "Wavetable",
+      "group": "Tone",
+      "scope": "chip_melody",
+      "type": "enum",
+      "lo": 0,
+      "hi": 7,
+      "def": 0,
+      "options": ["Sine", "Soft bass", "Organ", "Buzz", "Hollow", "Vox", "Double pulse", "Bell"],
+      "nrpn": 275,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.mod",
+      "label": "Ring / sync",
+      "group": "Tone",
+      "scope": "chip_melody",
+      "type": "enum",
+      "lo": 0,
+      "hi": 3,
+      "def": 0,
+      "options": ["Off", "Ring", "Sync", "XOR"],
+      "nrpn": 276,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.mod_pitch",
+      "label": "Mod pitch",
+      "group": "Tone",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": -24,
+      "hi": 24,
+      "def": 7,
+      "nrpn": 277,
+      "cc": 70,
+      "unit": "st",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.attack",
+      "label": "Attack",
+      "group": "Envelope",
+      "scope": "chip_melody",
+      "type": "int",
+      "lo": 0,
+      "hi": 30,
+      "def": 0,
+      "nrpn": 278,
+      "cc": 73,
+      "unit": "frames",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.decay",
+      "label": "Decay",
+      "group": "Envelope",
+      "scope": "chip_melody",
+      "type": "int",
+      "lo": 0,
+      "hi": 60,
+      "def": 12,
+      "nrpn": 279,
+      "cc": 75,
+      "unit": "frames",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.sustain",
+      "label": "Sustain",
+      "group": "Envelope",
+      "scope": "chip_melody",
+      "type": "int",
+      "lo": 0,
+      "hi": 15,
+      "def": 10,
+      "nrpn": 280,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.release",
+      "label": "Release",
+      "group": "Envelope",
+      "scope": "chip_melody",
+      "type": "int",
+      "lo": 0,
+      "hi": 60,
+      "def": 6,
+      "nrpn": 281,
+      "cc": 72,
+      "unit": "frames",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.arp",
+      "label": "Arp",
+      "group": "Motion",
+      "scope": "chip_melody",
+      "type": "enum",
+      "lo": 0,
+      "hi": 7,
+      "def": 0,
+      "options": ["Off", "Octave", "Fifth", "Major", "Minor", "Sus4", "Maj7", "Min7"],
+      "nrpn": 282,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.arp_speed",
+      "label": "Arp speed",
+      "group": "Motion",
+      "scope": "chip_melody",
+      "type": "int",
+      "lo": 1,
+      "hi": 6,
+      "def": 2,
+      "nrpn": 283,
+      "unit": "frames",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.sweep",
+      "label": "Sweep",
+      "group": "Motion",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": -24,
+      "hi": 24,
+      "def": 0,
+      "nrpn": 284,
+      "unit": "st",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.sweep_time",
+      "label": "Sweep time",
+      "group": "Motion",
+      "scope": "chip_melody",
+      "type": "int",
+      "lo": 1,
+      "hi": 60,
+      "def": 6,
+      "nrpn": 285,
+      "unit": "frames",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.vibrato_depth",
+      "label": "Vibrato",
+      "group": "Motion",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 2,
+      "def": 0,
+      "nrpn": 286,
+      "unit": "st",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.vibrato_delay",
+      "label": "Vibrato delay",
+      "group": "Motion",
+      "scope": "chip_melody",
+      "type": "int",
+      "lo": 0,
+      "hi": 60,
+      "def": 15,
+      "nrpn": 287,
+      "unit": "frames",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.vibrato_rate",
+      "label": "Vibrato rate",
+      "group": "Motion",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 1,
+      "hi": 12,
+      "def": 5.5,
+      "nrpn": 288,
+      "cc": 76,
+      "unit": "Hz",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.pwm_depth",
+      "label": "PWM depth",
+      "group": "Motion",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 0.45,
+      "def": 0,
+      "nrpn": 289,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.pwm_rate",
+      "label": "PWM rate",
+      "group": "Motion",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0.1,
+      "hi": 8,
+      "def": 1,
+      "nrpn": 290,
+      "unit": "Hz",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.filter",
+      "label": "Filter",
+      "group": "Filter",
+      "scope": "chip_melody",
+      "type": "enum",
+      "lo": 0,
+      "hi": 4,
+      "def": 0,
+      "options": ["Off", "LED", "Low-pass", "Band-pass", "High-pass"],
+      "nrpn": 291,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.cutoff",
+      "label": "Cutoff",
+      "group": "Filter",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.75,
+      "nrpn": 292,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.resonance",
+      "label": "Resonance",
+      "group": "Filter",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.2,
+      "nrpn": 293,
+      "cc": 71,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.glide",
+      "label": "Glide",
+      "group": "Performance",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 0.5,
+      "def": 0,
+      "nrpn": 294,
+      "cc": 5,
+      "unit": "s",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.bend_range",
+      "label": "Bend range",
+      "group": "Performance",
+      "scope": "chip_melody",
+      "type": "int",
+      "lo": 1,
+      "hi": 12,
+      "def": 2,
+      "nrpn": 295,
+      "unit": "st",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.bend_steps",
+      "label": "Stepped bend",
+      "group": "Performance",
+      "scope": "chip_melody",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 296,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.velocity",
+      "label": "Velocity",
+      "group": "Performance",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.5,
+      "nrpn": 297,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.echo_delay",
+      "label": "Echo delay",
+      "group": "Voice",
+      "scope": "chip_melody",
+      "type": "int",
+      "lo": 1,
+      "hi": 30,
+      "def": 9,
+      "nrpn": 298,
+      "unit": "frames",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.detune",
+      "label": "Unison detune",
+      "group": "Voice",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 50,
+      "def": 12,
+      "nrpn": 299,
+      "unit": "cents",
+      "preset": true
+    },
+    {
+      "id": "chip_melody.level",
+      "label": "Level",
+      "group": "Voice",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.8,
+      "nrpn": 300,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.filter_env",
+      "label": "Filter envelope",
+      "group": "Filter",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 301,
+      "preset": true
+    },
+    {
+      "id": "chip_melody.crush",
+      "label": "Crush",
+      "group": "Tone",
+      "scope": "chip_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 302,
+      "preset": true
+    },
+    {
+      "id": "chip_rhythm.punch",
+      "label": "Punch",
+      "group": "Macros",
+      "scope": "chip_rhythm",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 512,
+      "cc": 71
+    },
+    {
+      "id": "chip_rhythm.length",
+      "label": "Length",
+      "group": "Macros",
+      "scope": "chip_rhythm",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 513,
+      "cc": 72
+    },
+    {
+      "id": "chip_rhythm.kit",
+      "label": "Kit",
+      "group": "Kit",
+      "scope": "chip_rhythm",
+      "type": "enum",
+      "lo": 0,
+      "hi": 5,
+      "def": 0,
+      "options": ["NES", "C64", "Arcade", "Sci-Fi", "Beeper", "Amiga crunch"],
+      "nrpn": 528,
+      "preset": true
+    },
+    {
+      "id": "chip_rhythm.pitch",
+      "label": "Pitch",
+      "group": "Kit",
+      "scope": "chip_rhythm",
+      "type": "float",
+      "lo": -24,
+      "hi": 24,
+      "def": 0,
+      "nrpn": 529,
+      "cc": 74,
+      "unit": "st",
+      "preset": true
+    },
+    {
+      "id": "chip_rhythm.decay",
+      "label": "Decay",
+      "group": "Kit",
+      "scope": "chip_rhythm",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 530,
+      "preset": true
+    },
+    {
+      "id": "chip_rhythm.snap",
+      "label": "Snap",
+      "group": "Kit",
+      "scope": "chip_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 2,
+      "def": 1,
+      "nrpn": 531,
+      "preset": true
+    },
+    {
+      "id": "chip_rhythm.noise_color",
+      "label": "Noise colour",
+      "group": "Kit",
+      "scope": "chip_rhythm",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 532,
+      "preset": true
+    },
+    {
+      "id": "chip_rhythm.tone_noise",
+      "label": "Tone vs noise",
+      "group": "Kit",
+      "scope": "chip_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.5,
+      "nrpn": 533,
+      "preset": true
+    },
+    {
+      "id": "chip_rhythm.crush",
+      "label": "Crush",
+      "group": "Kit",
+      "scope": "chip_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 534,
+      "preset": true
+    },
+    {
+      "id": "chip_rhythm.level",
+      "label": "Level",
+      "group": "Kit",
+      "scope": "chip_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.9,
+      "nrpn": 535,
+      "preset": true
+    }
+  ],
+  "retired": {}
+}

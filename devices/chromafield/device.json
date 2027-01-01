@@ -1,0 +1,897 @@
+{
+  "microcell": 1,
+  "device": {
+    "id": "chromafield",
+    "label": "ChromaField",
+    "version": "0.2.0",
+    "model": 1,
+    "namespace": "chroma",
+    "about": "ChromaField: an LED matrix or strip that shows what is played (microcell device).\nGeometry: MATRIX_W x MATRIX_H (any size down to a 1D strip: MATRIX_W=<leds>, MATRIX_H=1), in device.yaml."
+  },
+  "usb": {
+    "name": "ChromaField",
+    "maker": "ChromaField",
+    "ports": ["ChromaField", "ChromaField Config"]
+  },
+  "network": {
+    "host": "chromafield",
+    "access_point": "ChromaField-Setup",
+    "password": "12345678",
+    "power_save": false,
+    "updates": ["http", "espota"]
+  },
+  "build": {
+    "platform": "53.03.13",
+    "partitions": "min_spiffs.csv",
+    "optimize": 3,
+    "libraries": ["fastled/FastLED@~3.9.4", "bblanchon/ArduinoJson@^7.2.1", "ESP32Async/AsyncTCP@^3.3.2", "ESP32Async/ESPAsyncWebServer@^3.6.0"],
+    "rollback_tests": true,
+    "native_tests": false
+  },
+  "boards": [
+    {
+      "board": "s3-devkitc",
+      "env": "esp32-s3",
+      "chip": "esp32s3",
+      "platformio": "esp32-s3-devkitc-1",
+      "usb": "device",
+      "pins": {
+        "led_data": {
+          "gpio": 13
+        },
+        "midi_rx": {
+          "gpio": 11
+        },
+        "midi_tx": {
+          "gpio": 12
+        }
+      },
+      "define": {
+        "MATRIX_W": 20,
+        "MATRIX_H": 20
+      }
+    },
+    {
+      "board": "s3-supermini",
+      "env": "s3-supermini",
+      "chip": "esp32s3",
+      "platformio": "esp32-s3-devkitc-1",
+      "usb": "device",
+      "flash": "4MB",
+      "pins": {
+        "led_data": {
+          "gpio": 13
+        },
+        "midi_rx": {
+          "gpio": 11
+        },
+        "midi_tx": {
+          "gpio": 12
+        }
+      },
+      "define": {
+        "MATRIX_W": 20,
+        "MATRIX_H": 20
+      }
+    },
+    {
+      "board": "c3-devkitm",
+      "env": "esp32-c3",
+      "chip": "esp32c3",
+      "platformio": "esp32-c3-devkitm-1",
+      "usb": "serial",
+      "pins": {
+        "led_data": {
+          "gpio": 2,
+          "note": "a strapping pin: an output only after boot"
+        },
+        "midi_rx": {
+          "gpio": 20,
+          "note": "the boot log goes out on the other one"
+        },
+        "midi_tx": {
+          "gpio": 21,
+          "note": "the boot log reaches what is plugged in at power-on"
+        }
+      },
+      "define": {
+        "MATRIX_W": 20,
+        "MATRIX_H": 20
+      }
+    }
+  ],
+  "snapshots": 6,
+  "drivers": [],
+  "inputs": [],
+  "routes": [],
+  "engines": [
+    {
+      "id": "chroma_melody",
+      "label": "Melody",
+      "bank": 1,
+      "factory": ["Oscilloscope", "Spectrogram", "Waterfall Lin", "Harmonograph", "Circular Halo", "Raindrops", "Fireworks", "Flames"]
+    },
+    {
+      "id": "chroma_rhythm",
+      "label": "Rhythm",
+      "bank": 2,
+      "factory": ["Velvet Breath", "Horizon Bars", "Liquid Pulse", "Strobe Matrix", "Aurora Drift", "Heartbeat", "Shockwave", "Prism Scatter"]
+    }
+  ],
+  "controls": [
+    {
+      "id": "led.brightness",
+      "label": "Brightness",
+      "group": "LEDs",
+      "scope": "device",
+      "type": "int",
+      "lo": 10,
+      "hi": 255,
+      "def": 160,
+      "nrpn": 1,
+      "persist": true
+    },
+    {
+      "id": "led.gamma",
+      "label": "Gamma",
+      "group": "LEDs",
+      "scope": "device",
+      "type": "float",
+      "lo": 0.5,
+      "hi": 3,
+      "def": 1.5,
+      "nrpn": 2,
+      "persist": true
+    },
+    {
+      "id": "led.color_order",
+      "label": "Color order",
+      "group": "LEDs",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 5,
+      "def": 0,
+      "options": ["GRB", "RGB", "BRG", "RBG", "GBR", "BGR"],
+      "nrpn": 3,
+      "persist": true
+    },
+    {
+      "id": "led.origin",
+      "label": "Origin corner",
+      "group": "LEDs",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 3,
+      "def": 0,
+      "options": ["Top-Left", "Bottom-Left", "Top-Right", "Bottom-Right"],
+      "nrpn": 4,
+      "persist": true
+    },
+    {
+      "id": "led.vertical",
+      "label": "Vertical scan",
+      "group": "LEDs",
+      "scope": "device",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 5,
+      "persist": true
+    },
+    {
+      "id": "led.serpentine",
+      "label": "Serpentine",
+      "group": "LEDs",
+      "scope": "device",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 1,
+      "nrpn": 6,
+      "persist": true
+    },
+    {
+      "id": "play.auto",
+      "label": "Auto channels",
+      "group": "Play",
+      "scope": "device",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 1,
+      "nrpn": 16,
+      "persist": true
+    },
+    {
+      "id": "play.demo_arp",
+      "label": "Demo arp",
+      "group": "Play",
+      "scope": "device",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 17
+    },
+    {
+      "id": "play.beat",
+      "label": "Internal beat",
+      "group": "Play",
+      "scope": "device",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 18
+    },
+    {
+      "id": "play.test_pattern",
+      "label": "Test pattern",
+      "group": "Play",
+      "scope": "device",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 19
+    },
+    {
+      "id": "play.bpm",
+      "label": "Beat tempo",
+      "group": "Play",
+      "scope": "device",
+      "type": "int",
+      "lo": 40,
+      "hi": 220,
+      "def": 118,
+      "nrpn": 20,
+      "unit": "bpm",
+      "persist": true
+    },
+    {
+      "id": "play.beat_pattern",
+      "label": "Groove pattern",
+      "group": "Play",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 3,
+      "def": 0,
+      "options": ["House 4/4", "Breakbeat", "Driving Techno", "Ambient"],
+      "nrpn": 21,
+      "persist": true
+    },
+    {
+      "id": "play.perc_source",
+      "label": "Percussion source",
+      "group": "Play",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 3,
+      "def": 0,
+      "options": ["Ch 10 + low notes", "Ch 10 only", "All notes", "Off"],
+      "nrpn": 22,
+      "persist": true
+    },
+    {
+      "id": "play.base_octave",
+      "label": "Base octave",
+      "group": "Play",
+      "scope": "device",
+      "type": "int",
+      "lo": 2,
+      "hi": 5,
+      "def": 4,
+      "nrpn": 23,
+      "persist": true
+    },
+    {
+      "id": "play.key_low",
+      "label": "Lowest key",
+      "group": "Play",
+      "scope": "device",
+      "type": "int",
+      "lo": 0,
+      "hi": 127,
+      "def": 36,
+      "nrpn": 24,
+      "persist": true
+    },
+    {
+      "id": "play.key_high",
+      "label": "Highest key",
+      "group": "Play",
+      "scope": "device",
+      "type": "int",
+      "lo": 0,
+      "hi": 127,
+      "def": 96,
+      "nrpn": 25,
+      "persist": true
+    },
+    {
+      "id": "play.clear",
+      "label": "Clear field",
+      "group": "Play",
+      "scope": "device",
+      "type": "trigger",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 26
+    },
+    {
+      "id": "midi.management_channel",
+      "label": "Management channel",
+      "group": "MIDI",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 16,
+      "def": 0,
+      "options": ["Off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"],
+      "nrpn": 32,
+      "persist": true
+    },
+    {
+      "id": "midi.pc_any_channel",
+      "label": "Program change on any channel",
+      "group": "MIDI",
+      "scope": "device",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 1,
+      "nrpn": 33,
+      "persist": true
+    },
+    {
+      "id": "hw.led_pin",
+      "label": "LED data pin",
+      "group": "Hardware",
+      "scope": "device",
+      "type": "int",
+      "lo": 0,
+      "hi": 48,
+      "def": {
+        "pin": "led_data"
+      },
+      "nrpn": 240,
+      "persist": true,
+      "reboot": true
+    },
+    {
+      "id": "hw.midi_rx_pin",
+      "label": "MIDI RX pin",
+      "group": "Hardware",
+      "scope": "device",
+      "type": "int",
+      "lo": 0,
+      "hi": 48,
+      "def": {
+        "pin": "midi_rx"
+      },
+      "nrpn": 241,
+      "persist": true,
+      "reboot": true
+    },
+    {
+      "id": "hw.midi_tx_pin",
+      "label": "MIDI TX pin",
+      "group": "Hardware",
+      "scope": "device",
+      "type": "int",
+      "lo": 0,
+      "hi": 48,
+      "def": {
+        "pin": "midi_tx"
+      },
+      "nrpn": 242,
+      "persist": true,
+      "reboot": true
+    },
+    {
+      "id": "chroma_melody.morph_x",
+      "label": "Morph X",
+      "group": "Morph",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.5,
+      "nrpn": 256,
+      "cc": 1,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.morph_y",
+      "label": "Morph Y",
+      "group": "Morph",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.5,
+      "nrpn": 257,
+      "cc": 74,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.orbit",
+      "label": "Orbit",
+      "group": "Morph",
+      "scope": "chroma_melody",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 258
+    },
+    {
+      "id": "chroma_melody.wave_extent",
+      "label": "Wave Extent",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 272,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.harm_amount",
+      "label": "Harm Amount",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 273,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.harm_ratio",
+      "label": "Harm Ratio",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0.5,
+      "hi": 3,
+      "def": 1.5,
+      "nrpn": 274,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.harmonic_glow",
+      "label": "Harmonic Glow",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 275,
+      "cc": 77,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.emit_y",
+      "label": "Emit Y",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.5,
+      "nrpn": 276,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.sustain_drive",
+      "label": "Sustain Drive",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.5,
+      "nrpn": 277,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.fuse_delay",
+      "label": "Fuse Delay",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1.2,
+      "def": 0,
+      "nrpn": 278,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.burst_sparks",
+      "label": "Burst Sparks",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 279,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.xy_jitter",
+      "label": "Xy Jitter",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 280,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.gravity",
+      "label": "Gravity",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": -0.6,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 281,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.flow_x",
+      "label": "Flow X",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 282,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.flow_y",
+      "label": "Flow Y",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 283,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.radial_flow",
+      "label": "Radial Flow",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 284,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.swirl",
+      "label": "Swirl",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 285,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.trigger_origin",
+      "label": "Trigger Origin",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 286,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.ripple",
+      "label": "Ripple",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 287,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.diffusion",
+      "label": "Diffusion",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.1,
+      "nrpn": 288,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.turbulence",
+      "label": "Turbulence",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 289,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.decay",
+      "label": "Decay",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0.55,
+      "hi": 0.985,
+      "def": 0.88,
+      "nrpn": 290,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.heat_shift",
+      "label": "Heat Shift",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.18,
+      "nrpn": 291,
+      "preset": true
+    },
+    {
+      "id": "chroma_melody.symmetry",
+      "label": "Symmetry",
+      "group": "Physics",
+      "scope": "chroma_melody",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 292,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.morph_x",
+      "label": "Morph X",
+      "group": "Morph",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.5,
+      "nrpn": 512,
+      "cc": 71,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.morph_y",
+      "label": "Morph Y",
+      "group": "Morph",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.5,
+      "nrpn": 513,
+      "cc": 72,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.orbit",
+      "label": "Orbit",
+      "group": "Morph",
+      "scope": "chroma_rhythm",
+      "type": "bool",
+      "lo": 0,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 514
+    },
+    {
+      "id": "chroma_rhythm.bg_level",
+      "label": "Bg Level",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.68,
+      "nrpn": 528,
+      "cc": 73,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.spatial_sharp",
+      "label": "Spatial Sharp",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.25,
+      "nrpn": 529,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.geo_axis",
+      "label": "Geo Axis",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.25,
+      "nrpn": 530,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.ring_wave",
+      "label": "Ring Wave",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.35,
+      "nrpn": 531,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.hat_shimmer",
+      "label": "Hat Shimmer",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.55,
+      "nrpn": 532,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.bg_drift",
+      "label": "Bg Drift",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0.2,
+      "nrpn": 533,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.bg_decay",
+      "label": "Bg Decay",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0.55,
+      "hi": 0.97,
+      "def": 0.86,
+      "nrpn": 534,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.color_harm",
+      "label": "Color Harm",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.45,
+      "nrpn": 535,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.bg_sat",
+      "label": "Bg Sat",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.65,
+      "nrpn": 536,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.fg_masking",
+      "label": "Fg Masking",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.58,
+      "nrpn": 537,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.fg_gamma_pump",
+      "label": "Fg Gamma Pump",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": -0.6,
+      "hi": 0.8,
+      "def": 0.35,
+      "nrpn": 538,
+      "cc": 75,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.fg_hue_kick",
+      "label": "Fg Hue Kick",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": -1,
+      "hi": 1,
+      "def": 0,
+      "nrpn": 539,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.fg_shock_push",
+      "label": "Fg Shock Push",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.45,
+      "nrpn": 540,
+      "cc": 76,
+      "preset": true
+    },
+    {
+      "id": "chroma_rhythm.fg_sidechain",
+      "label": "Fg Sidechain",
+      "group": "Physics",
+      "scope": "chroma_rhythm",
+      "type": "float",
+      "lo": -0.5,
+      "hi": 0.5,
+      "def": 0.16,
+      "nrpn": 541,
+      "preset": true
+    }
+  ],
+  "retired": {}
+}

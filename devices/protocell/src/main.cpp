@@ -27,6 +27,7 @@
 #include <microcell/rt/report.h>
 #include <microcell/setup_about_esp.h>
 #include <microcell/storage.h>
+#include <microcell/sysex_inbox.h>
 #include <microcell/usb_device_midi.h>
 
 #include "audio.h"
@@ -299,12 +300,6 @@ public:
   uint8_t slotCount(uint8_t bank) override { return bank == BANK_INSTRUMENTS ? instruments::COUNT : 0; }
   const char* slotName(uint8_t bank, uint8_t slot) override { return slot < slotCount(bank) ? instruments::NAMES[slot] : ""; }
   bool slotValue(uint8_t, uint8_t, uint16_t, float&) override { return false; }
-  void versionBytes(uint8_t out[4]) override {
-    int v[3] = {0, 0, 0};
-    sscanf(PROTOCELL_VERSION, "%d.%d.%d", &v[0], &v[1], &v[2]);
-    for (int k = 0; k < 3; ++k) out[k] = static_cast<uint8_t>(v[k] & 0x7F);
-    out[3] = 0;
-  }
 
 private:
   static bool isKnob(const mc::Control& c) { return c.nrpn >= N_KNOB && c.nrpn < N_KNOB + KNOBS; }
@@ -614,21 +609,9 @@ static void midiTask(void*) {
 }
 
 // SysEx is answered in the loop: a manifest is many messages.
-struct SysExRequest {
-  uint8_t cable, len;
-  uint8_t data[mc::SysExAssembler::CAP];
-};
-static_assert(mc::SysExAssembler::CAP <= 255, "a SysEx's length fits its byte");
-static QueueHandle_t sysexQueue = nullptr;
+static mc::SysExInbox sysexInbox;
 
-static void queueSysEx(void*, const uint8_t* d, size_t n, uint8_t cable) {
-  SysExRequest r;
-  if (n > sizeof(r.data)) return;
-  r.cable = cable;
-  r.len = static_cast<uint8_t>(n);
-  memcpy(r.data, d, n);
-  xQueueSend(sysexQueue, &r, 0);
-}
+static void queueSysEx(void*, const uint8_t* d, size_t n, uint8_t cable) { sysexInbox.put(cable, d, n); }
 
 // ============================================================================
 // The LED: the colour of the first note held, or just struck; else the sound's health. Late is red whatever plays.
@@ -1367,7 +1350,7 @@ void setup() {
   loopHandle = xTaskGetCurrentTaskHandle();
   printing = xSemaphoreCreateMutex();
   injected = xQueueCreate(64, sizeof(mc::MidiMsg));
-  sysexQueue = xQueueCreate(8, sizeof(SysExRequest));
+  sysexInbox.begin(8);
   Serial.setTxBufferSize(2048);
   Serial.begin(115200);
   led.begin(board::LED, 1);
@@ -1447,13 +1430,13 @@ void loop() {
   health.step();
   mc::ota::serviceUpdates(updates, health);
 
-  SysExRequest rq;
-  while (xQueueReceive(sysexQueue, &rq, 0) == pdTRUE) {
-    mc::UsbDeviceCable reply(usbMidi, rq.cable);
+  mc::SysExInbox::Request rq;
+  while (sysexInbox.take(rq)) {
+    mc::UsbDeviceCable reply(usbMidi, rq.src);
     // (the pins' task isn't kept waiting for more than a route set: a list only reads what this one writes)
     const bool edits = rq.len > 5 && (rq.data[4] == mc::proto::ROUTE_SET || rq.data[4] == mc::proto::ROUTES_DEFAULT) && sensing::routesLock;
     if (edits) xSemaphoreTake(sensing::routesLock, portMAX_DELAY);
-    protocol.handleSysEx(rq.data, rq.len, reply, rq.cable);
+    protocol.handleSysEx(rq.data, rq.len, reply, rq.src);
     if (edits) xSemaphoreGive(sensing::routesLock);
   }
   slots::library.tick(millis());

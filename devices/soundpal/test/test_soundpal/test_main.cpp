@@ -45,7 +45,7 @@ void test_chip_controls_match_the_core() {
   }
   for (uint8_t i = 0; i < RP_COUNT; ++i) TEST_ASSERT_TRUE(table.indexOfNrpn(RHYTHM_PARAMS + i) >= 0);
   TEST_ASSERT_TRUE(table.indexOf("chip_melody.tone") >= 0);
-  TEST_ASSERT_EQUAL_UINT16(N_OUTPUT, table.at(table.indexOf("out.mode")).nrpn);
+  TEST_ASSERT_EQUAL_UINT16(N_OUT_MODE, table.at(table.indexOf("out.mode")).nrpn);
 }
 
 void test_default_routes_are_valid() {

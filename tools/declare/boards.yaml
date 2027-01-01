@@ -1,0 +1,22 @@
+# The boards a declared device may be built for: the chip, PlatformIO's name for it, and how its USB-C is wired.
+#   usb: device    the chip's own USB: MIDI ports, no serial console
+#   usb: serial    a serial console only (the C3 has no USB device of its own)
+#   headers        the GPIOs the board brings out, where that is fewer than the chip has
+
+s3-devkitc:
+  chip: esp32s3
+  platformio: esp32-s3-devkitc-1
+  usb: device
+
+# The devkit's build on 4 MB of flash (the devkit has 8). Its pads underneath are not counted as brought out.
+s3-supermini:
+  chip: esp32s3
+  platformio: esp32-s3-devkitc-1
+  usb: device
+  flash: 4MB
+  headers: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 43, 44]
+
+c3-devkitm:
+  chip: esp32c3
+  platformio: esp32-c3-devkitm-1
+  usb: serial

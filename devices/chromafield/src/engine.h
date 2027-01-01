@@ -9,7 +9,7 @@
 #include <microcell/midi.h>
 #include <microcell/out/light.h>
 
-#include "pins.h"
+#include "declared.h"
 
 static constexpr int MW = MATRIX_W;
 static constexpr int MH = MATRIX_H;

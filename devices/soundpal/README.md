@@ -25,7 +25,7 @@ The matrix shows what changed for a moment: the patch number (cyan for melody, a
 
 USB shows two ports: *SoundPal* (music) and *SoundPal Config* (the control protocol on every channel, [docs/control-protocol.md](../../docs/control-protocol.md)). Identity: family microcell, model 3.
 
-- **Out:** the routes in `src/controls.h` decide what the hands send: each pad a note with poly pressure on channel 1 (on the rhythm channel while the pads play rhythm), the joystick pitch bend and CC 1, the encoder relative CC 16 (64 ± steps), and a Program Change when the encoder picks a patch. A host edits the routes with SysEx 30 to 35; the device keeps them.
+- **Out:** the routes in [`device.yaml`](device.yaml) decide what the hands send: each pad a note with poly pressure on channel 1 (on the rhythm channel while the pads play rhythm), the joystick pitch bend and CC 1, the encoder relative CC 16 (64 ± steps), and a Program Change when the encoder picks a patch. A host edits the routes with SysEx 30 to 35; the device keeps them.
 - **Local play** (`play.local`, CC 122): the routes also play the synth and the light. Off, SoundPal is a controller only.
 - **In:** notes on the melody channel (1) play `chip_melody`, on the rhythm channel (10) `chip_rhythm`; pitch bend, poly and channel pressure, Program Change (the patch) and the controls' CCs as on ChipCell. The light follows.
 

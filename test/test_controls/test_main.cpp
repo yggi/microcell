@@ -32,7 +32,6 @@ struct Host : mc::ControlHost {
   uint8_t slotCount(uint8_t b) override { return b == 0 ? 4 : (b == 1 ? 2 : 0); }
   const char* slotName(uint8_t b, uint8_t s) override { return b == 1 ? FACTORY[s] : "Snap"; }
   bool slotValue(uint8_t, uint8_t s, uint16_t i, float& out) override { out = 0.5f + 0.1f * s + (i == 3 ? -0.5f : 0.0f); return true; }
-  void versionBytes(uint8_t o[4]) override { o[0] = 0; o[1] = 1; o[2] = 0; o[3] = 0; }
 };
 
 struct Out : mc::MidiOut {

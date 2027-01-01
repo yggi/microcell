@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include "controls.h"
@@ -140,8 +141,6 @@ public:
   virtual const char* slotName(uint8_t bank, uint8_t slot) = 0;
   // A preset control's value in a stored program; false where the slot doesn't hold it.
   virtual bool slotValue(uint8_t bank, uint8_t slot, uint16_t index, float& out) = 0;
-  // The version as four bytes for the identity reply.
-  virtual void versionBytes(uint8_t out[4]) { out[0] = out[1] = out[2] = out[3] = 0; }
 };
 
 // Builds one SysEx message into a fixed buffer.
@@ -472,8 +471,9 @@ private:
   void nak(MidiOut& out, uint8_t cmd, uint8_t reason) { w.begin(proto::NAK); w.u7(cmd); w.u7(reason); w.end(); send(out); }
 
   void identity(MidiOut& out) {
-    uint8_t v[4];
-    host.versionBytes(v);
+    // "major.minor.patch" as four bytes, the last 0
+    int v[4] = {0, 0, 0, 0};
+    std::sscanf(table.device().version, "%d.%d.%d", &v[0], &v[1], &v[2]);
     const uint8_t msg[15] = {0xF0, 0x7E, 0x7F, 0x06, 0x02, proto::MANUFACTURER, proto::FAMILY_LSB, proto::FAMILY_MSB,
                              static_cast<uint8_t>(table.device().identityModel & 0x7F), 0x00,
                              static_cast<uint8_t>(v[0] & 0x7F), static_cast<uint8_t>(v[1] & 0x7F),

@@ -4,7 +4,7 @@ Firmware binaries never go in git. CI builds every target, checks it and describ
 
 ## What is built
 
-`tools/release/targets.json` lists each target: a device on a board, its PlatformIO env, its chip, its identity model and how its controls are declared.
+`tools/release/targets.json` lists each target: a device on a board, its PlatformIO env, its chip, its identity model and how its controls are declared. ChipCell's, SoundPal's and ChromaField's entries are written from their `device.yaml` ([tools/declare](../tools/declare/README.md)).
 
 | Target | Env | Flash |
 |---|---|---|
@@ -45,7 +45,7 @@ It records the flash size from the bootloader's header, the app's ESP-IDF versio
 
 ## The partition table
 
-Pinned in each device's `platformio.ini`, from Arduino's tables:
+Pinned in each device's `platformio.ini` (a declared device's `build: partitions`), from Arduino's tables:
 
 - **ChipCell:** `default.csv`, the table every unit has had so far: nvs, otadata, two 1.25 MB app slots, SPIFFS, coredump.
 - **ChromaField:** `min_spiffs.csv`: two 1.875 MB app slots and a 128 KB SPIFFS it doesn't use. Its app (about 1.32 MB) outgrew `default.csv`'s slots. nvs sits where it did, so a unit moving over keeps its settings, but the move is a full flash over USB.
