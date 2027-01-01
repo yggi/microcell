@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -748,6 +749,7 @@ class Parser {
     line_ = &l;
     i_ = 0;
     groups_ = 0;
+    inside_ = 0;
     end_ = l.tokens.size();
     lambdas_.clear();
     if (done()) return;
@@ -900,7 +902,7 @@ class Parser {
       if (!c.map.empty() && c.map != "amp") { fail("ramp with map=" + c.map); return; }
       c.map = "lin";
     }
-    for (Atom& a : c.braid) a.bare = c.chance, a.bareBy = c.chanceBy;
+    bareChance(c.braid, c.chance, c.chanceBy);
     // mirror: the braid read out and back (cell.ts, #1030): held steps reflect at its end, each end twice; ramped values
     // reflect at the last one, each end once
     if (c.mirror) {
@@ -908,6 +910,14 @@ class Parser {
       if (ramp && c.edge) { fail("mirror ramps back to where it began, so it has no edge"); return; }
       const size_t n = c.braid.size();
       for (size_t k = ramp ? n - 1 : n; k-- > (ramp ? 1 : 0);) c.braid.push_back(c.braid[k]);
+    }
+  }
+
+  // What a bare `?` drops by, on each step of a braid and on those its brackets hold: the cell's chance=.
+  static void bareChance(std::vector<Atom>& atoms, double chance, const std::string& by) {
+    for (Atom& a : atoms) {
+      a.bare = chance, a.bareBy = by;
+      for (auto& layer : a.layers) bareChance(layer, chance, by);
     }
   }
 
@@ -2115,11 +2125,53 @@ class Parser {
     return false;
   }
 
+  // Whether `[…]` up to `close`, holding cells, is steps and no mix (mix.ts isMixChord, cells decision 155): one of its parts
+  // several steps side by side, or a part no mix holds (a name with a chance, a repeat or a hold, an operation on a cell, a
+  // number or a rest beside the cells); inside another bracket of steps, each but one of bare names, which the planner
+  // reads once it knows what they are (`brackets`).
+  bool cellSteps(size_t close) const {
+    std::vector<std::vector<std::string>> parts(1);  // (its parts between commas, each as its items, apart from each other)
+    int depth = 0;
+    const At* last = nullptr;
+    for (size_t k = i_ + 1; k < close; k++) {
+      const At& x = line_->tokens[k];
+      if (depth == 0 && isMark(&x, ",")) {
+        parts.emplace_back();
+        last = nullptr;
+        continue;
+      }
+      if (!last || (depth == 0 && !touching(last, &x))) parts.back().emplace_back();
+      parts.back().back() += x.spelled;
+      if (isMark(&x, "[") || isMark(&x, "(")) depth++;
+      else if (isMark(&x, "]") || isMark(&x, ")")) depth--;
+      last = &x;
+    }
+    const auto at = [](const std::string& s, const char* set) { return s.find_first_of(set); };
+    const auto op = [](const std::string& s) { return std::string("*+(-").find(s.front()) != std::string::npos || std::string("*+-").find(s.back()) != std::string::npos; };
+    const auto named = [](const std::string& s) { return s.front() == '&'; };
+    bool bare = true, loose = false;
+    for (const auto& p : parts) {
+      bare = bare && p.size() == 1 && named(p[0]) && at(p[0], "!*@?/") == std::string::npos;
+      for (const std::string& s : p) loose = loose || op(s) || (at(s, "[*") != std::string::npos && s[at(s, "[*")] == '*');
+    }
+    if (inside_ && !bare) return true;
+    for (const auto& p : parts) {
+      if (p.size() > 1 && std::none_of(p.begin(), p.end(), op)) return true;
+      if (p.size() != 1) continue;
+      const std::string& s = p[0];
+      const size_t m = at(s, "*!@?");
+      if (s.front() == '[' || (named(s) && m != std::string::npos && s[m] != '*') || (!loose && !named(s) && s.front() != '(')) return true;
+    }
+    return false;
+  }
+
   // `[a b, c]` or `<a b>` (braid.ts parseSubsequence, parseAlternation): its steps, read as a braid's, layer by layer.
   bool sequence(Atom* at, const char* closing) {
     at->kind = Atom::Seq;
     at->alt = closing[0] == '>';
     i_++;
+    inside_++;
+    const std::unique_ptr<int, void (*)(int*)> out(&inside_, [](int* n) { --*n; });
     at->layers.emplace_back();
     Cell layer;
     for (;;) {
@@ -2160,7 +2212,7 @@ class Parser {
       if (x.t->kind == Token::Name || (x.t->kind == Token::Char && x.spelled == "&")) cells = true;
     }
     if (!close) { fail("']' to close the bracket"); return false; }
-    if (!choice && subsequence(close)) return sequence(at, "]");
+    if (!choice && (subsequence(close) || (cells && cellSteps(close)))) return sequence(at, "]");
     if (choice) {
       // [a|b|c]: one of its numbers drawn each lap (braid.ts); a choice of cells or of subsequences isn't read yet
       if (cells || comma) { fail("a choice of numbers, [0|2|4], is read; of cells or stacks not yet"); return false; }
@@ -2690,6 +2742,7 @@ class Parser {
   const Line* line_ = nullptr;
   size_t i_ = 0, end_ = 0;
   int groups_ = 0;  // (groups open in the term being read)
+  int inside_ = 0;  // (brackets of steps open round the step being read)
   bool fractions_ = false;
   Cell* cell_ = nullptr;  // (the cell whose body is being read: its holes)  // (the braid being read is a grid of ratios: `9/8` a fraction there)
   std::vector<Cell> lambdas_;

@@ -242,13 +242,13 @@
   ],
   "retired": {},
   "play": {
-    "cells": "v0.44.0",
+    "cells": "v0.45.0",
     "output": "i2s",
     "bpm": 100,
     "voice": "voice",
     "instrument": {
       "core": ["&voice s=saw loop=130.8127826502993 env=&env lpf=300..6000 * &knob room=0..1 * &voice_room", "&env map=adsr .005 .3 .4 free(.4, .02..3)", "&knob 0.5", "&voice_room 0.2"],
-      "code": "Q0VMQgKH0qGWDgIGMC40NC4wBAV2b2ljZQNlbnYEa25vYgp2b2ljZV9yb29tAAAAAAABD2Vudi9wYXJhbTp2YWx1ZQABAQgCBAAGAL1Y8FqnVrnCUAJaYEBZvmYkrAIDpPAui791LQOui0ABvlbXqgWoA6gEbQgoBIopAgMwCQG/JwAAAAAAAOA/AcAnmpmZmZmZyT8="
+      "code": "Q0VMQgKH0qGWDgIGMC40NS4wBAV2b2ljZQNlbnYEa25vYgp2b2ljZV9yb29tAAAAAAABD2Vudi9wYXJhbTp2YWx1ZQABAQgCBAAGAL1Y8FqnVrnCUAJaYEBZvmYkrAIDpPAui791LQOui0ABvlbXqgWoA6gEbQgoBIopAgMwCQG/JwAAAAAAAOA/AcAnmpmZmZmZyT8="
     },
     "processor": {
       "core": [
@@ -263,7 +263,7 @@
         "&voice_arpeggiator_clock step=pulse*free(4, 1..8) 0",
         "&voice_arpeggiator_gate free(.5, .1..1)"
       ],
-      "code": "Q0VMQgKH0qGWDgIGMC40NC4wCQFkAmluB2luTGV2ZWwBYQFiAWMRdm9pY2VfYXJwZWdnaWF0b3IXdm9pY2VfYXJwZWdnaWF0b3JfY2xvY2sWdm9pY2VfYXJwZWdnaWF0b3JfZ2F0ZQAAAwQqLSstCmxhdGNoIGdhcHMadXAgZG93biB1cGRvd24gcGxheWVkIHBpY2sAAwEDAgEDAAUYdm9pY2VfYXJwZWdnaWF0b3IvY2hvaWNlAQIAAgAAAAIAAgVsYXRjaARnYXBzGnZvaWNlX2FycGVnZ2lhdG9yL2Nob2ljZSMxAQIAAAAAAAgABQJ1cARkb3duBnVwZG93bgZwbGF5ZWQEcGljaxx2b2ljZV9hcnBlZ2dpYXRvci9wYXJhbTpsYXBzAAIABAACAAgAIHZvaWNlX2FycGVnZ2lhdG9yX2Nsb2NrL3BhcmFtOmJ5AAAACAACABAAInZvaWNlX2FycGVnZ2lhdG9yX2dhdGUvcGFyYW06dmFsdWUAAQEKAQIAAgC92wg+ij+KQAkBwGkIJgCJVUEBwVUvAb5VXQ6xBi0KMQo0hwYNMAotCjEHAb9W91VdDrGuKAYBwlonVrnCUAJacEABvVah9wEGw4u/i0IHAcNcviKRAm0ILootAy6KJgGJVcQiJ8Uh5gEIbQgtii0DMYomAgmKbQgvii4DMQkJAcRVXQttCDGKLgM1iS0BxW0IKAWKKAEDLgk="
+      "code": "Q0VMQgKH0qGWDgIGMC40NS4wCQFkAmluB2luTGV2ZWwBYQFiAWMRdm9pY2VfYXJwZWdnaWF0b3IXdm9pY2VfYXJwZWdnaWF0b3JfY2xvY2sWdm9pY2VfYXJwZWdnaWF0b3JfZ2F0ZQAAAwQqLSstCmxhdGNoIGdhcHMadXAgZG93biB1cGRvd24gcGxheWVkIHBpY2sAAwEDAgEDAAUYdm9pY2VfYXJwZWdnaWF0b3IvY2hvaWNlAQIAAgAAAAIAAgVsYXRjaARnYXBzGnZvaWNlX2FycGVnZ2lhdG9yL2Nob2ljZSMxAQIAAAAAAAgABQJ1cARkb3duBnVwZG93bgZwbGF5ZWQEcGljaxx2b2ljZV9hcnBlZ2dpYXRvci9wYXJhbTpsYXBzAAIABAACAAgAIHZvaWNlX2FycGVnZ2lhdG9yX2Nsb2NrL3BhcmFtOmJ5AAAACAACABAAInZvaWNlX2FycGVnZ2lhdG9yX2dhdGUvcGFyYW06dmFsdWUAAQEKAQIAAgC92wg+ij+KQAkBwGkIJgCJVUEBwVUvAb5VXQ6xBi0KMQo0hwYNMAotCjEHAb9W91VdDrGuKAYBwlonVrnCUAJacEABvVah9wEGw4u/i0IHAcNcviKRAm0ILootAy6KJgGJVcQiJ8Uh5gEIbQgtii0DMYomAgmKbQgvii4DMQkJAcRVXQttCDGKLgM1iS0BxW0IKAWKKAEDLgk="
     },
     "keys": [
       {
