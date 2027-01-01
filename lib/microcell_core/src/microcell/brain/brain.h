@@ -89,6 +89,7 @@ public:
     l6Device.begin();
     samDevice.begin();
     sequencer.begin();
+    nameTracks(sequencer);
     applySamVoices(sequencer, voices);
     cellsBridge.begin();
     midiClockOut.addOutput(busB);

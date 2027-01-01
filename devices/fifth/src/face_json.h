@@ -1153,7 +1153,14 @@ inline constexpr const char FACE_JSON[] = R"face({
        ],
        "view": "cycle",
        "hold": "none",
-       "magnify": "none"
+       "magnify": "none",
+       "values": [
+        0,
+        2,
+        4,
+        5,
+        6
+       ]
       }
      ]
     }
@@ -1381,7 +1388,14 @@ inline constexpr const char FACE_JSON[] = R"face({
        ],
        "view": "cycle",
        "hold": "none",
-       "magnify": "none"
+       "magnify": "none",
+       "values": [
+        0,
+        2,
+        4,
+        5,
+        6
+       ]
       }
      ]
     }
@@ -3458,7 +3472,7 @@ inline constexpr const char FACE_JSON[] = R"face({
    "children": [
     {
      "group": "routes",
-     "label": "Tracks: route, channel, program",
+     "label": "Tracks: route, also to, channel, program",
      "columns": 8,
      "children": [
       {
@@ -3476,7 +3490,14 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "values": [
+        0,
+        2,
+        4,
+        5,
+        6
+       ]
       },
       {
        "type": "knob",
@@ -3493,7 +3514,14 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "values": [
+        0,
+        2,
+        4,
+        5,
+        6
+       ]
       },
       {
        "type": "knob",
@@ -3510,7 +3538,14 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "values": [
+        0,
+        2,
+        4,
+        5,
+        6
+       ]
       },
       {
        "type": "knob",
@@ -3527,7 +3562,14 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "values": [
+        0,
+        2,
+        4,
+        5,
+        6
+       ]
       },
       {
        "type": "knob",
@@ -3544,7 +3586,14 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "values": [
+        0,
+        2,
+        4,
+        5,
+        6
+       ]
       },
       {
        "type": "knob",
@@ -3561,7 +3610,14 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "values": [
+        0,
+        2,
+        4,
+        5,
+        6
+       ]
       },
       {
        "type": "knob",
@@ -3578,7 +3634,14 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "values": [
+        0,
+        2,
+        4,
+        5,
+        6
+       ]
       },
       {
        "type": "knob",
@@ -3595,7 +3658,214 @@ inline constexpr const char FACE_JSON[] = R"face({
          "channel": 1
         }
        ],
-       "view": "spinner"
+       "view": "spinner",
+       "values": [
+        0,
+        2,
+        4,
+        5,
+        6
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t1_also",
+       "label": "Also to",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 523,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner",
+       "values": [
+        0,
+        1,
+        3,
+        5,
+        6,
+        7
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t2_also",
+       "label": "Also to",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 555,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner",
+       "values": [
+        0,
+        1,
+        3,
+        5,
+        6,
+        7
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t3_also",
+       "label": "Also to",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 587,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner",
+       "values": [
+        0,
+        1,
+        3,
+        5,
+        6,
+        7
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t4_also",
+       "label": "Also to",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 619,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner",
+       "values": [
+        0,
+        1,
+        3,
+        5,
+        6,
+        7
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t5_also",
+       "label": "Also to",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 651,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner",
+       "values": [
+        0,
+        1,
+        3,
+        5,
+        6,
+        7
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t6_also",
+       "label": "Also to",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 683,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner",
+       "values": [
+        0,
+        1,
+        3,
+        5,
+        6,
+        7
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t7_also",
+       "label": "Also to",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 715,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner",
+       "values": [
+        0,
+        1,
+        3,
+        5,
+        6,
+        7
+       ]
+      },
+      {
+       "type": "knob",
+       "id": "t8_also",
+       "label": "Also to",
+       "bind": [
+        {
+         "kind": "nrpn",
+         "number": 747,
+         "range": [
+          0,
+          16383
+         ],
+         "channel": 1
+        }
+       ],
+       "view": "spinner",
+       "values": [
+        0,
+        1,
+        3,
+        5,
+        6,
+        7
+       ]
       },
       {
        "type": "knob",
@@ -4004,134 +4274,6 @@ inline constexpr const char FACE_JSON[] = R"face({
         }
        ],
        "view": "spinner"
-      },
-      {
-       "type": "switch",
-       "id": "t1_transpose_follow",
-       "label": "Transposes",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 271,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "switch",
-       "id": "t2_transpose_follow",
-       "label": "Transposes",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 303,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "switch",
-       "id": "t3_transpose_follow",
-       "label": "Transposes",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 335,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "switch",
-       "id": "t4_transpose_follow",
-       "label": "Transposes",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 367,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "switch",
-       "id": "t5_transpose_follow",
-       "label": "Transposes",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 399,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "switch",
-       "id": "t6_transpose_follow",
-       "label": "Transposes",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 431,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "switch",
-       "id": "t7_transpose_follow",
-       "label": "Transposes",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 463,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
-      },
-      {
-       "type": "switch",
-       "id": "t8_transpose_follow",
-       "label": "Transposes",
-       "bind": [
-        {
-         "kind": "nrpn",
-         "number": 495,
-         "range": [
-          0,
-          16383
-         ],
-         "channel": 1
-        }
-       ]
       },
       {
        "type": "switch",

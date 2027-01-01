@@ -48,6 +48,11 @@ static constexpr uint8_t TRACK_KNOBS = 8, CC_KNOB = 70;
 // at 0x200 + 0x20 x (track - 1) + 8 + link, listed by a device that runs them (MC_BRAIN_CHAIN_ROWS).
 static constexpr uint8_t TRACK_CHAIN_AT = 8, TRACK_CHAIN = 3, TRACK_CHAIN_STEPS = 1;
 
+// A track's also: a second route its notes, programs and sounds are doubled onto, after its chain (0 none, else the
+// route + 1), at 0x200 + 0x20 x (track - 1) + 11, listed by a device that has it (MC_BRAIN_ALSO_ROWS). Kept in sets.
+static constexpr uint8_t TRACK_ALSO_AT = TRACK_CHAIN_AT + TRACK_CHAIN;
+inline constexpr const char* ALSO_NAMES[] = {"none", "SAM", "L6M", "EXT", "A+C", "D", "CEL", "CHP"};
+
 // An L6max strip's controls, at 0x300 + 0x08 x (channel - 1) + offset.
 // SP_COUNT of them on every brain, then its auxes where a table lists them (MC_BRAIN_AUX_ROWS).
 enum StripParam : uint8_t { SP_LEVEL, SP_PAN, SP_MUTE, SP_SOLO, SP_COUNT, SP_AUX1 = SP_COUNT, SP_AUX2, SP_END };
@@ -100,6 +105,12 @@ static constexpr uint16_t STRIP_NRPN_STRIDE = 0x08;
 #define MC_BRAIN_CHAIN_ROWS \
   MC_BRAIN_CHAIN(1), MC_BRAIN_CHAIN(2), MC_BRAIN_CHAIN(3), MC_BRAIN_CHAIN(4), \
   MC_BRAIN_CHAIN(5), MC_BRAIN_CHAIN(6), MC_BRAIN_CHAIN(7), MC_BRAIN_CHAIN(8)
+
+#define MC_BRAIN_ALSO(N, ROUTES) \
+  {"t" #N ".also", "Also to", "Track " #N, 0, CtlType::Enum, 0, (ROUTES), 0, 0x200 + 0x20 * (N - 1) + TRACK_ALSO_AT, CTL_NO_CC, CTL_PERSIST, ALSO_NAMES, (ROUTES) + 1, ""}
+#define MC_BRAIN_ALSO_ROWS(ROUTES) \
+  MC_BRAIN_ALSO(1, ROUTES), MC_BRAIN_ALSO(2, ROUTES), MC_BRAIN_ALSO(3, ROUTES), MC_BRAIN_ALSO(4, ROUTES), \
+  MC_BRAIN_ALSO(5, ROUTES), MC_BRAIN_ALSO(6, ROUTES), MC_BRAIN_ALSO(7, ROUTES), MC_BRAIN_ALSO(8, ROUTES)
 
 #define MC_BRAIN_STRIP(N)                                                                                              \
   {"l6.ch" #N ".level", "Ch " #N " level", "L6max", 0, CtlType::Int, 0, 127, 100, 0x300 + 0x08 * (N - 1) + SP_LEVEL, CTL_NO_CC, 0, nullptr, 0, ""}, \

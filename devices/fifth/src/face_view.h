@@ -34,9 +34,6 @@
 namespace fifth {
 
 
-// The routes the face picks programs for by their engine's own names (mc::brain::routes', which needs a host)
-inline constexpr uint8_t ROUTE_CELLS = 5, ROUTE_CHIP = 6;
-
 // What the face draws from: the brain's state as the brain task last wrote it.
 struct TrackView {
   char label[8] = "";
@@ -492,8 +489,7 @@ private:
   // track is track 1's number plus this times the track
   static constexpr uint16_t TRACK_STRIDE = 0x20;
   static constexpr uint16_t KNOB_NRPN = 0x200;  // the first track's first knob (mc::brain::TRACK_KNOB_NRPN_BASE)
-  static constexpr const char* ROUTE_SHORT[7] = {"SAM", "L6M", "EXT", "A+C", "D", "CEL", "CHP"};
-  static const char* routeShort(uint8_t r) { return ROUTE_SHORT[r < 7 ? r : 0]; }
+  static const char* routeShort(uint8_t r) { return routeWord(r); }
 
   struct PlacedNode {
     const mc::ui::Node* node;
@@ -877,7 +873,9 @@ private:
     const auto& c = table.at(static_cast<uint16_t>(i));
     const int iv = static_cast<int>(std::lround(s.values[i]));
     const int k = iv - static_cast<int>(c.lo);
-    if (c.type == mc::CtlType::Enum && c.options && k >= 0 && k < c.optionCount) std::snprintf(out, n, "%s", c.options[k]);
+    if (endsWith(c.id, ".route") && c.type == mc::CtlType::Enum) std::snprintf(out, n, "%s", routeWord(static_cast<uint8_t>(iv)));
+    else if (endsWith(c.id, ".also") && c.type == mc::CtlType::Enum) std::snprintf(out, n, "%s", iv <= 0 ? "None" : routeWord(static_cast<uint8_t>(iv - 1)));
+    else if (c.type == mc::CtlType::Enum && c.options && k >= 0 && k < c.optionCount) std::snprintf(out, n, "%s", c.options[k]);
     else if (c.unit && c.unit[0] == '%') std::snprintf(out, n, c.lo < 0 ? "%+d%%" : "%d%%", iv);
     else if (endsWith(c.id, ".glide") && iv == 0) std::snprintf(out, n, "Off");
     else if (endsWith(c.id, "pan") && c.hi == 127) {
@@ -4166,10 +4164,42 @@ private:
     if (i < 0) return;
     const auto& c = table.at(static_cast<uint16_t>(i));
     const int every = press.repeats() > 24 ? 4 : press.repeats() > 10 ? 2 : 1;  // faster the longer
-    const float v = mc::clampControl(c, spinValue + dir * every);
+    float v = spinValue;
+    for (int k = 0; k < every; ++k) v = offered(*n.node, c, v, dir, false);
     if (v == spinValue) return;
     spinValue = v;
     set(i, v);
+  }
+
+  // The value `dir` (-1, +1) from `from` among those the node offers (`values`), else its range's next; at an end
+  // round to the other when `wrap`, else stay.
+  static float offered(const mc::ui::Node& node, const mc::Control& c, float from, int dir, bool wrap) {
+    if (node.values.empty()) {
+      const float v = from + dir;
+      return v > c.hi ? (wrap ? c.lo : c.hi) : v < c.lo ? (wrap ? c.hi : c.lo) : v;
+    }
+    const int n = static_cast<int>(node.values.size()), at = static_cast<int>(std::lround(from));
+    int k = -1;  // where it is, or (not offered) the first offered past it
+    for (int j = 0; j < n && k < 0; ++j)
+      if (node.values[j] == at) k = j;
+    if (k < 0) {
+      for (int j = 0; j < n; ++j)
+        if (dir > 0 ? node.values[j] > at : node.values[j] < at) { k = j; if (dir > 0) break; }
+      return k < 0 ? static_cast<float>(node.values[dir > 0 ? (wrap ? 0 : n - 1) : (wrap ? n - 1 : 0)]) : static_cast<float>(node.values[k]);
+    }
+    k += dir;
+    if (k >= n) k = wrap ? 0 : n - 1;
+    if (k < 0) k = wrap ? n - 1 : 0;
+    return static_cast<float>(node.values[k]);
+  }
+
+  // The offered value nearest `v` (a knob slid over values it does not offer lands on one it does).
+  static float nearestOffered(const mc::ui::Node& node, float v) {
+    if (node.values.empty()) return v;
+    float best = static_cast<float>(node.values[0]);
+    for (int o : node.values)
+      if (std::fabs(o - v) < std::fabs(best - v)) best = static_cast<float>(o);
+    return best;
   }
 
   // A segment of a segmented knob at x, its option's value.
@@ -4206,10 +4236,7 @@ private:
         const int i = indexOf(*n.node, s);
         if (i < 0) return;
         if (n.node->view == "presets") return;  // let go, it is recalled; held, written over
-        if (n.node->view == "cycle") {
-          const auto& c = table.at(static_cast<uint16_t>(i));
-          return set(i, s.values[i] >= c.hi ? c.lo : s.values[i] + 1);
-        }
+        if (n.node->view == "cycle") return set(i, offered(*n.node, table.at(static_cast<uint16_t>(i)), s.values[i], 1, true));
         startDrag(n, i, x, y, s);
         if (spins(*n.node)) {
           // a tap on the minus steps down, on the plus up (held: again and again, faster); a drag from
@@ -4378,7 +4405,7 @@ private:
         const auto& c = table.at(static_cast<uint16_t>(dragIndex));
         if (n.node->view == "segments") return sendDrag(segmentAt(n, c, x));
         slide.move(slide.across() ? x : y, millis());
-        return sendDrag(mc::clampControl(c, shownValue()));
+        return sendDrag(nearestOffered(*n.node, mc::clampControl(c, shownValue())));
       }
       case mc::ui::NodeType::Xy: {
         // both axes, absolute

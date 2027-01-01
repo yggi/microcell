@@ -159,6 +159,7 @@ inline bool ask(const FaceAction& act) {
 }
 
 static_assert(ROUTE_CELLS == mc::brain::routes::Cells && ROUTE_CHIP == mc::brain::routes::Chip, "the face's routes");
+static_assert(ROUTE_WORDS_COUNT == mc::brain::routes::ALL, "a route without its word");
 static_assert(cells::FAMILIES[cells::FAMILY_COUNT - 1].first + cells::FAMILIES[cells::FAMILY_COUNT - 1].count == cells::instruments::COUNT,
               "cells/families.h's families hold every built-in instrument");
 static_assert(cells::CARD_FIRST == cells::SLOT_FIRST && cells::CARD_FIRST + cells::CARD_SLOTS - 1 == cells::PROGRAM_LAST,

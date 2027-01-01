@@ -16,6 +16,7 @@
 #include <microcell/ui/face.h>
 
 #include "screen.h"
+#include "face_names.h"
 
 namespace fifth::library {
 
@@ -53,7 +54,6 @@ inline std::vector<std::string> describeSong(const mc::brain::Song& s) {
   if (s.laps) std::snprintf(line, sizeof(line), "%u scene%s   %u bars, %u time%s", scenes, scenes == 1 ? "" : "s", static_cast<unsigned>(bars), s.laps, s.laps == 1 ? "" : "s");
   else std::snprintf(line, sizeof(line), "%u scene%s   %u bars, round and round", scenes, scenes == 1 ? "" : "s", static_cast<unsigned>(bars));
   out.push_back(line);
-  static constexpr const char* ROUTES[7] = {"SAM", "L6M", "EXT", "A+C", "D", "CEL", "CHP"};
   for (int t = 0; t < 8; ++t) {
     char id[24];
     auto tc = [&](const char* what, float none) {
@@ -79,7 +79,7 @@ inline std::vector<std::string> describeSong(const mc::brain::Song& s) {
         if (mc::brain::trackOfName(s.tracks[p.track]) == t && std::find(clips.begin(), clips.end(), p.clip) == clips.end()) clips.push_back(p.clip);
     char what[32] = "-";
     if (!clips.empty()) std::snprintf(what, sizeof(what), "%u clip%s", static_cast<unsigned>(clips.size()), clips.size() == 1 ? "" : "s");
-    std::snprintf(line, sizeof(line), "T%d %s %s|%s", t + 1, ROUTES[route], sound, what);
+    std::snprintf(line, sizeof(line), "T%d %s %s|%s", t + 1, routeWord(static_cast<uint8_t>(route)), sound, what);
     out.push_back(line);
   }
   return out;

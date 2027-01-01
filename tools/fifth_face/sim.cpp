@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
   for (uint16_t i = 0; i < table.size(); ++i) s.values[i] = table.at(i).def;
   s.values[table.indexOfNrpn(1)] = 1; s.playing = true; s.curStep = 5; s.steps = 0x9191; s.track = 0;
   s.values[table.indexOfNrpn(0x100 + 0x20 * 2 + 13)] = 1;
-  const char* labels[8] = {"SAM 1","SAM 2","SAM 3","DRUMS","EXT 1","EXT 2","EXT 3","CELLS"};
+  const char* labels[8] = {"SAM 1","SAM 2","SAM 3","DRUMS","EXT 1","EXT 2","EXT 3","CELLS 1"};
   const char* patches[8] = {"E.Piano 1","Fingered Bs","Warm Pad","Standard Kit","EXT 1","EXT 2","EXT 3","electric_piano"};
   const uint8_t programs[8] = {4, 33, 89, 0, 0, 0, 0, 14};
   for (int t = 0; t < 8; ++t) {
@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
   snprintf(s.cardNames[5], sizeof(s.cardNames[5]), "glass_harp");
   if (argc > 4 && atoi(argv[4]) == 6) {
     auto& v = s.tracks[6];
-    v.route = 6, v.program = 5, snprintf(v.label, sizeof(v.label), "CHIP"), snprintf(v.patch, sizeof(v.patch), "SID Sync Lead");
+    v.route = 6, v.program = 5, snprintf(v.label, sizeof(v.label), "CHIP 1"), snprintf(v.patch, sizeof(v.patch), "SID Sync Lead");
     s.values[table.indexOfNrpn(0x100 + 0x20 * 6)] = 6, s.values[table.indexOfNrpn(0x100 + 0x20 * 6 + 2)] = 5;
   }
   if (s.tracks[s.track].route == 5) {  // a cells instrument's knobs, by its names, some turned

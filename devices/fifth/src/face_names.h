@@ -15,6 +15,12 @@ constexpr const char* TOOL_IDS[] = {"clear_pattern", "duplicate", "rotate_left",
 constexpr uint16_t TOOL_COUNT = sizeof(TOOL_IDS) / sizeof(TOOL_IDS[0]);
 constexpr const char* STEP_TOOL_IDS[] = {"clear_locks", "clear_step"};
 
+// What the screen calls a route (brain/routes.h's numbers; the names it sends stay SAM, L6M, EXT, A+C, D, CEL, CHP,
+// which hosts key on): by what plays there. ROUTE_CELLS and ROUTE_CHIP are the two that are fifth's own engines.
+constexpr uint8_t ROUTE_WORDS_COUNT = 7, ROUTE_CELLS = 5, ROUTE_CHIP = 6;
+constexpr const char* ROUTE_WORDS[ROUTE_WORDS_COUNT] = {"SAM", "L6max", "Ext C", "SAM+C", "Ext D", "Cells", "Chip"};
+inline const char* routeWord(uint8_t r) { return ROUTE_WORDS[r < ROUTE_WORDS_COUNT ? r : 0]; }
+
 // The device's own screens an action opens by its id (not the brain's: the screen's thread opens them).
 constexpr const char* SCREEN_IDS[] = {"patterns", "patches"};
 constexpr uint16_t SCREEN_COUNT = sizeof(SCREEN_IDS) / sizeof(SCREEN_IDS[0]);

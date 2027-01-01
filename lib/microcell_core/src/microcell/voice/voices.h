@@ -54,6 +54,15 @@ public:
   const char* routeName(uint8_t r) const { return routeCount ? route(r).name : ""; }
   bool reaches(uint8_t r, uint8_t port) const { return routeCount && (route(r).ports & (1u << port)); }
 
+  // More ports a route's channel also plays on (a track doubled onto other gear: a brain's "also"), after its
+  // processors, as each port's gear spells it. Cleared and laid again whenever a track's route, channel or also changes.
+  void clearAlso() {
+    for (auto& r : also)
+      for (auto& c : r) c = 0;
+  }
+  void addAlso(uint8_t r, uint8_t ch, Mask m) { also[r & (MAX_ROUTES - 1)][(ch - 1) & 0x0F] |= m; }
+  Mask alsoOf(uint8_t r, uint8_t ch) const { return also[r & (MAX_ROUTES - 1)][(ch - 1) & 0x0F]; }
+
   uint8_t portTotal() const { return portCount; }
   MidiOut& port(uint8_t p) { return *ports[p]; }
   bool portActive(uint8_t p, uint32_t nowMs, uint32_t winMs = 120) const {
@@ -85,10 +94,10 @@ public:
   void channelPressure(uint8_t r, uint8_t ch, uint8_t p) { send(r, MidiMsg::channelPressure(ch, p)); }
 
   void program(uint8_t r, uint8_t ch, uint8_t bank, uint8_t prog) {
-    forPorts(r, [&](uint8_t p) { gears[p]->program(*ports[p], ch, bank, prog); });
+    forPorts(r, ch, [&](uint8_t p) { gears[p]->program(*ports[p], ch, bank, prog); });
   }
   void tone(uint8_t r, uint8_t ch, Tone t, uint8_t v) {
-    forPorts(r, [&](uint8_t p) { gears[p]->tone(*ports[p], ch, t, v); });
+    forPorts(r, ch, [&](uint8_t p) { gears[p]->tone(*ports[p], ch, t, v); });
   }
   // Portamento: CC 5 (time) when on, then CC 65.
   void glide(uint8_t r, uint8_t ch, bool on, uint8_t time) {
@@ -107,7 +116,7 @@ public:
   }
   // Straight to the route's gear, past the processors
   void past(uint8_t r, const MidiMsg& m) {
-    forPorts(r, [&](uint8_t p) {
+    forPorts(r, m.status < 0xF0 ? m.channel() : 0, [&](uint8_t p) {
       if (gears[p]->pass(m)) ports[p]->send(m);
     });
   }
@@ -132,6 +141,7 @@ private:
   uint32_t (*clockMs)() = nullptr;
   bool (*beforeFn)(void*, uint8_t, const MidiMsg&) = nullptr;
   void* beforeCtx = nullptr;
+  Mask also[MAX_ROUTES][16] = {};
   volatile uint8_t lastVel[MAX_ROUTES][16] = {};
   volatile uint32_t lastMs[MAX_ROUTES][16] = {};
 
@@ -142,9 +152,9 @@ private:
   }
 
   template <typename Fn>
-  void forPorts(uint8_t r, Fn&& fn) {
+  void forPorts(uint8_t r, uint8_t ch, Fn&& fn) {  // ch 0: none (a system message)
     if (!routeCount) return;
-    Mask m = route(r).ports;
+    const Mask m = route(r).ports | (ch ? alsoOf(r, ch) : 0);
     for (uint8_t p = 0; p < portCount; ++p)
       if (m & (1u << p)) fn(p);
   }
