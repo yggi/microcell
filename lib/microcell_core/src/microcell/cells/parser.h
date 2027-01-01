@@ -3,7 +3,7 @@
 // noise, its rate (`loop=`), its envelope and pitch cells, its parameters (a number, a word, a range moved by cells, a
 // time driven by a cell), an envelope's or a style's slots, a note= and oneshot=, unnamed cells `&( … )`, and braids of
 // numbers, rests and mixes. Profile 1's stepped braids (#63): a step's `!n` and `@n` and `_`, accidentals and notes by
-// name, chords of numbers, cells spliced in (picked `&a[0:4]`, turned `&a[>>2]`, a hit's gain `&bd:0:.4`), mixes of sums and products,
+// name, chords of numbers, choices (`[0 2|&a]`), chances and counts read from a cell (`x?&p`, `x*&r`), cells spliced in (picked `&a[0:4]`, turned `&a[>>2]`, a hit's gain `&bd:0:.4`), mixes of sums and products,
 // clocks driven by a cell or the meter's taps times their chain (`step=pulse*4`), `over=`, `laps=`, `map=midi(n)`, and
 // two generators: meter("levels") and scale(even(k, n, p), tonic) with the key it declares. A form it doesn't read yet
 // is refused, naming it and its line, never guessed.
@@ -209,6 +209,7 @@ struct Atom {
   double chance = 0;
   double bare = 0.5;    // (what a bare `?` drops by: its cell's chance=, else .5)
   std::string bareBy;   // (or the cell it is read from at each step, `chance=&p`: decision 143)
+  std::string chanceBy;  // `x?&p`: the cell its chance is read from where the step begins (decision 143); `chance` 0 then
   std::vector<double> notes;  // Chord; Choice: `[a|b|c]`, one drawn each lap
   std::vector<int> alters;
   std::vector<bool> pitchedNotes;
@@ -217,10 +218,10 @@ struct Atom {
   std::string countBy;  // `x*&r`: the cell its ratchet's count is read from where the step begins (decision 143); empty, `subdivide`
   int subdivide = 1;  // `x*n`: a ratchet, n laps of what it holds in its one step (Strudel's fast)
   // Seq (subseq.ts): `[a b]` its steps squeezed into its one, stacked with commas (`[0 2, 4]`), `<a b>` one a lap
-  // (`alt`), `x/n` slowed over n laps, `x(k,n,r)` struck by a euclid; a step under /n or (k,n,r) alone held in one
+  // (`alt`), `[a b|c]` one of them drawn a lap (`choose`), `x/n` slowed over n laps, `x(k,n,r)` struck by a euclid; a step under /n or (k,n,r) alone held in one
   // (`held`, lasting as long as it would)
   std::vector<std::vector<Atom>> layers;
-  bool alt = false, held = false;
+  bool alt = false, choose = false, held = false;
   int slow = 1;
   int euclidK = 0, euclidN = 0, euclidR = 0;
   std::vector<int> hits;  // the euclid's parts that strike, of n
@@ -340,6 +341,7 @@ struct Cell {
   double shift = 0;
   bool hasLegato = false;  // legato=: on a line, the share of its written length each note sounds (#94)
   double legato = 1;
+  bool legatoMoves = false;  // (read from a cell, legato=&d: the planner's, which writes here what it holds)
   bool hasStride = false;  // stride=: how far each of its steps turns it (a turning table; cells: 1)
   double stride = 1;
   double helix = 0;  // helix=span (decision 113): its values span higher each lap of its braid (a waveform's: the saw)
@@ -1820,13 +1822,15 @@ class Parser {
       Atom inner = *at;
       inner.repeat = inner.elongate = inner.subdivide = 1;
       inner.chancy = false;
+      inner.chanceBy.clear(), inner.countBy.clear();
       inner.hasLevel = false, inner.level = 1;
       Atom outer;
       outer.kind = Atom::Seq;
       outer.held = true;
       outer.layers.push_back({inner});
       outer.repeat = at->repeat, outer.elongate = at->elongate, outer.subdivide = at->subdivide;
-      outer.chancy = at->chancy, outer.chance = at->chance;
+      outer.chancy = at->chancy, outer.chance = at->chance, outer.chanceBy = at->chanceBy;
+      outer.countBy = at->countBy;
       outer.hasLevel = at->hasLevel, outer.level = at->level;
       *at = outer;
     }
@@ -1905,6 +1909,18 @@ class Parser {
     return out;
   }
 
+  // A cell's name where a step's number would be (`x*&r`, `x?&p`), noted as a hole of the cell being read: the cell.
+  bool hole(const char* form, double placeholder, std::string* by) {
+    if (!cell_) { fail(std::string(form) + " read from a cell here is not read yet"); return false; }
+    Cell::Hole h;
+    h.from = peek()->col, h.to = peek()->col + static_cast<int>(peek()->spelled.size());
+    if (!ref(&h.ref) || !h.ref.slot.empty() || h.ref.moved()) { if (ok()) fail(std::string(form) + " read from a cell: its name alone"); return false; }
+    h.form = form, h.placeholder = placeholder;
+    cell_->holes.push_back(h);
+    *by = h.ref.name;
+    return true;
+  }
+
   bool modifiersAfter(Atom* at, int* slow) {
     bool seen[4] = {false, false, false, false};
     while (peek() && touching(&line_->tokens[i_ - 1], peek()) && peek()->t->kind == Token::Mark) {
@@ -1916,9 +1932,10 @@ class Parser {
         at->chancy = true;
         at->chance = NAN;
         if (peek() && touching(&line_->tokens[i_ - 1], peek()) && isNumber(peek())) number(&at->chance);
-        else if (isMark(peek(), "&") || (peek() && peek()->t->kind == Token::Name && touching(&line_->tokens[i_ - 1], peek()))) {
-          fail("x?&p, a chance read from a cell, is not read yet");
-          return false;
+        else if (peek() && peek()->t->kind == Token::Name && touching(&line_->tokens[i_ - 1], peek())) {
+          // (x?&p: a chance read from a cell at each step, decision 143; its place holds 0 as the piece is built)
+          if (!hole("x?p", 0, &at->chanceBy)) return false;
+          at->chance = 0;
         }
         continue;
       }
@@ -1928,18 +1945,12 @@ class Parser {
       if (seen[which]) { fail("'" + m + "' can only appear once per step"); return false; }
       seen[which] = true;
       i_++;
-      if (which == 2 && peek() && peek()->t->kind == Token::Name && touching(&line_->tokens[i_ - 1], peek()) && cell_) {
+      if (which == 2 && peek() && peek()->t->kind == Token::Name && touching(&line_->tokens[i_ - 1], peek())) {
         // (a ratchet read from a cell at each step, decision 143: its place holds 1 as the piece is built)
-        Cell::Hole h;
-        h.from = peek()->col, h.to = peek()->col + static_cast<int>(peek()->spelled.size());
-        if (!ref(&h.ref) || !h.ref.slot.empty() || h.ref.moved()) { if (ok()) fail("x*&r: a cell's name alone"); return false; }
-        h.form = "x!n \u00b7 x@n \u00b7 x*n \u00b7 x/n", h.placeholder = 1;
-        cell_->holes.push_back(h);
-        at->countBy = h.ref.name;
+        if (!hole("x!n \u00b7 x@n \u00b7 x*n \u00b7 x/n", 1, &at->countBy)) return false;
         at->subdivide = 1;
         continue;
       }
-      if (which == 2 && (isMark(peek(), "&") || (peek() && peek()->t->kind == Token::Name))) { fail("x*&r, a ratchet read from a cell, is not read yet"); return false; }
       double n;
       if (!number(&n) || n != std::floor(n) || n < 1 || n > 1024) { fail("a count after " + m); return false; }
       const int k = static_cast<int>(n);
@@ -2165,7 +2176,7 @@ class Parser {
     return false;
   }
 
-  // `[a b, c]` or `<a b>` (braid.ts parseSubsequence, parseAlternation): its steps, read as a braid's, layer by layer.
+  // `[a b, c]`, `[a b|c]` or `<a b>` (braid.ts parseBracket, parseAngle): its steps, read as a braid's, layer by layer.
   bool sequence(Atom* at, const char* closing) {
     at->kind = Atom::Seq;
     at->alt = closing[0] == '>';
@@ -2179,9 +2190,12 @@ class Parser {
       const At* x = peek();
       if (!x) { fail(std::string("'") + closing + "' to close the " + (at->alt ? "alternation" : "subsequence")); return false; }
       if (isMark(x, closing)) { i_++; break; }
-      if (isMark(x, "|")) { fail("a choice of sequences, [0 2|4], is not read yet"); return false; }
-      if (isMark(x, ",")) {
-        if (layer.braid.empty()) { fail("a step before the comma: [0 2, 4]"); return false; }
+      if (isMark(x, "|") || isMark(x, ",")) {
+        const bool bar = isMark(x, "|");
+        if (bar && at->alt) { fail("a choice is written in brackets: [0 2|4]"); return false; }
+        if (at->layers.size() > 1 && at->choose != bar) { fail("a bracket is a chord or a stack (commas) or a choice (bars), not both"); return false; }
+        if (layer.braid.empty()) { fail(bar ? "a step before the bar: [0 2|4]" : "a step before the comma: [0 2, 4]"); return false; }
+        at->choose = bar;
         at->layers.back() = layer.braid;
         at->layers.emplace_back();
         layer = Cell();
@@ -2196,61 +2210,41 @@ class Parser {
     return ok();
   }
 
-  // `[…]`: a chord of numbers (`[0,2,4]`, its notes with accidentals) or a mix of cells (`[&a * .5, &b]`); a
-  // subsequence, a stack or a choice isn't read yet.
+  // `[…]` (braid.ts parseBracket): a mix of cells (`[&a * .5, &b]`), else steps: of single plain numbers a chord
+  // (`[0,2,4]`) or a choice of them (`[0|2|4]`), of anything else a subsequence, a stack or a choice of sequences.
   bool bracket(Atom* at) {
     size_t close = 0;
-    bool cells = false, comma = false, choice = false;
+    bool cells = false, choice = false;
     int depth = 0;
     for (size_t k = i_; k < end_; k++) {
       const At& x = line_->tokens[k];
       if (isMark(&x, "[") || isMark(&x, "(")) depth++;
       else if (isMark(&x, "]") || isMark(&x, ")")) {
         if (--depth == 0) { close = k; break; }
-      } else if (depth == 1 && isMark(&x, ",")) comma = true;
-      else if (depth == 1 && isMark(&x, "|")) choice = true;
+      } else if (depth == 1 && isMark(&x, "|")) choice = true;
       if (x.t->kind == Token::Name || (x.t->kind == Token::Char && x.spelled == "&")) cells = true;
     }
     if (!close) { fail("']' to close the bracket"); return false; }
-    if (!choice && (subsequence(close) || (cells && cellSteps(close)))) return sequence(at, "]");
-    if (choice) {
-      // [a|b|c]: one of its numbers drawn each lap (braid.ts); a choice of cells or of subsequences isn't read yet
-      if (cells || comma) { fail("a choice of numbers, [0|2|4], is read; of cells or stacks not yet"); return false; }
-      at->kind = Atom::Choice;
-      i_++;
-      for (;;) {
-        Atom n;
-        if (!atom(&n) || n.kind != Atom::Note || n.pitched) {
-          if (ok()) fail("a choice of numbers, [0|2|4]; another is not read yet");
-          return false;
-        }
-        at->notes.push_back(n.value);
-        at->alters.push_back(n.alter);
-        at->pitchedNotes.push_back(false);
-        if (isMark(peek(), "|")) { i_++; continue; }
-        if (isMark(peek(), "]")) { i_++; return true; }
-        fail("a choice of single numbers, [0|2|4], is read; [0 2|4] is not yet");
-        return false;
-      }
+    if (cells && !choice && !subsequence(close) && !cellSteps(close)) return mix(at, close);
+    if (!sequence(at, "]")) return false;
+    // (numbers alone, one a layer: a chord, or a choice of notes; a count one reads from a cell, `[7*&r|4]`, is not in it,
+    // as cells' parser leaves it out)
+    bool named = false;
+    for (const auto& l : at->layers) {
+      const Atom& n = l[0];
+      if (l.size() != 1 || n.kind != Atom::Note || n.chancy || n.repeat * n.elongate * n.subdivide != 1) return true;
+      named = named || n.pitched;
     }
-    if (cells) return mix(at, close);
-    // a chord: numbers between commas
-    at->kind = Atom::Chord;
-    i_++;
-    for (;;) {
-      Atom n;
-      if (!atom(&n) || n.kind != Atom::Note) {
-        if (ok()) fail(comma ? "a chord of numbers or names, [0, 2, 4]" : "a subsequence, [0 2], is not read yet");
-        return false;
-      }
-      at->notes.push_back(n.value);
-      at->alters.push_back(n.alter);
-      at->pitchedNotes.push_back(n.pitched);
-      if (isMark(peek(), ",")) { i_++; continue; }
-      if (isMark(peek(), "]")) { i_++; return true; }
-      fail("a subsequence or a stack, [0 2] or [0 2, 4], is not read yet");
-      return false;
+    if (choice && named) return true;
+    Atom one;
+    one.kind = choice ? Atom::Choice : Atom::Chord;
+    for (const auto& l : at->layers) {
+      one.notes.push_back(l[0].value);
+      one.alters.push_back(l[0].alter);
+      one.pitchedNotes.push_back(l[0].pitched);
     }
+    *at = std::move(one);
+    return true;
   }
 
   // A mix (mix.ts parseMixChord): its terms between commas, each a sum of products of cells and numbers.
