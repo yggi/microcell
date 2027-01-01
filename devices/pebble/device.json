@@ -1,0 +1,331 @@
+{
+  "microcell": 1,
+  "device": {
+    "id": "pebble",
+    "label": "Pebble",
+    "version": "0.1.0",
+    "model": 8,
+    "namespace": "pebble",
+    "about": "Pebble: six chords under six touch pads, arpeggiated, on protocell's board. Everything it does is in\ndevice.microcell; there is no main.cpp."
+  },
+  "usb": {
+    "name": "Pebble",
+    "maker": "microcell",
+    "ports": ["Pebble", "Pebble Config"]
+  },
+  "build": {
+    "platform": "55.03.313",
+    "partitions": "min_spiffs.csv",
+    "optimize": 2,
+    "libraries": [],
+    "rollback_tests": false,
+    "native_tests": true
+  },
+  "boards": [
+    {
+      "board": "s3-zero",
+      "env": "zero",
+      "chip": "esp32s3",
+      "platformio": "waveshare_esp32_s3_zero",
+      "usb": "device",
+      "pins": {
+        "amp_gain": {
+          "gpio": 1
+        },
+        "i2s_data": {
+          "gpio": 2
+        },
+        "i2s_bit_clock": {
+          "gpio": 3,
+          "note": "read at boot only where an eFuse says so, and the amplifier listens, it drives nothing"
+        },
+        "i2s_word_clock": {
+          "gpio": 4
+        },
+        "led": {
+          "gpio": 21
+        },
+        "pads": {
+          "gpio": [7, 8, 9, 11, 12, 13]
+        },
+        "knob": {
+          "gpio": 10
+        }
+      },
+      "define": {}
+    }
+  ],
+  "snapshots": 0,
+  "drivers": [
+    {
+      "id": "pads",
+      "is": "touch",
+      "pins": ["pads"]
+    },
+    {
+      "id": "knob",
+      "is": "analog",
+      "pins": ["knob"]
+    }
+  ],
+  "inputs": [
+    {
+      "id": "pads.1",
+      "label": "Pad 1",
+      "kind": "pad"
+    },
+    {
+      "id": "pads.2",
+      "label": "Pad 2",
+      "kind": "pad"
+    },
+    {
+      "id": "pads.3",
+      "label": "Pad 3",
+      "kind": "pad"
+    },
+    {
+      "id": "pads.4",
+      "label": "Pad 4",
+      "kind": "pad"
+    },
+    {
+      "id": "pads.5",
+      "label": "Pad 5",
+      "kind": "pad"
+    },
+    {
+      "id": "pads.6",
+      "label": "Pad 6",
+      "kind": "pad"
+    },
+    {
+      "id": "knob",
+      "label": "Knob",
+      "kind": "unipolar"
+    }
+  ],
+  "routes": [
+    {
+      "source": "knob",
+      "target": "control",
+      "control": "knob",
+      "lo": 0,
+      "hi": 1
+    }
+  ],
+  "engines": [],
+  "controls": [
+    {
+      "id": "tempo",
+      "label": "Tempo",
+      "group": "Clock",
+      "scope": "device",
+      "type": "float",
+      "lo": 50,
+      "hi": 180,
+      "def": 100,
+      "nrpn": 1,
+      "unit": "bpm",
+      "persist": true
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "group": "Output",
+      "scope": "device",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.6,
+      "nrpn": 2,
+      "cc": 7,
+      "persist": true
+    },
+    {
+      "id": "knob",
+      "label": "Knob",
+      "group": "Inputs",
+      "scope": "device",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.5,
+      "nrpn": 3
+    },
+    {
+      "id": "space",
+      "label": "Space",
+      "group": "Sound",
+      "scope": "device",
+      "type": "float",
+      "lo": 0,
+      "hi": 1,
+      "def": 0.2,
+      "nrpn": 4,
+      "persist": true
+    },
+    {
+      "id": "release",
+      "label": "Release",
+      "group": "Sound",
+      "scope": "device",
+      "type": "float",
+      "lo": 0.02,
+      "hi": 3,
+      "def": 0.4,
+      "nrpn": 5,
+      "persist": true
+    },
+    {
+      "id": "latch",
+      "label": "Latch",
+      "group": "Notes",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 1,
+      "def": 1,
+      "options": ["latch", "gaps"],
+      "nrpn": 10,
+      "persist": true
+    },
+    {
+      "id": "order",
+      "label": "Order",
+      "group": "Notes",
+      "scope": "device",
+      "type": "enum",
+      "lo": 0,
+      "hi": 4,
+      "def": 0,
+      "options": ["up", "down", "updown", "played", "pick"],
+      "nrpn": 8,
+      "persist": true
+    },
+    {
+      "id": "octaves",
+      "label": "Octaves",
+      "group": "Notes",
+      "scope": "device",
+      "type": "int",
+      "lo": 1,
+      "hi": 4,
+      "def": 2,
+      "nrpn": 9,
+      "persist": true
+    },
+    {
+      "id": "rate",
+      "label": "Rate",
+      "group": "Notes",
+      "scope": "device",
+      "type": "float",
+      "lo": 1,
+      "hi": 8,
+      "def": 4,
+      "nrpn": 6,
+      "persist": true
+    },
+    {
+      "id": "gate",
+      "label": "Gate",
+      "group": "Notes",
+      "scope": "device",
+      "type": "float",
+      "lo": 0.1,
+      "hi": 1,
+      "def": 0.5,
+      "nrpn": 7,
+      "persist": true
+    }
+  ],
+  "retired": {},
+  "play": {
+    "cells": "v0.44.0",
+    "output": "i2s",
+    "bpm": 100,
+    "voice": "voice",
+    "instrument": {
+      "core": ["&voice s=saw loop=130.8127826502993 env=&env lpf=300..6000 * &knob room=0..1 * &voice_room", "&env map=adsr .005 .3 .4 free(.4, .02..3)", "&knob 0.5", "&voice_room 0.2"],
+      "code": "Q0VMQgKH0qGWDgIGMC40NC4wBAV2b2ljZQNlbnYEa25vYgp2b2ljZV9yb29tAAAAAAABD2Vudi9wYXJhbTp2YWx1ZQABAQgCBAAGAL1Y8FqnVrnCUAJaYEBZvmYkrAIDpPAui791LQOui0ABvlbXqgWoA6gEbQgoBIopAgMwCQG/JwAAAAAAAOA/AcAnmpmZmZmZyT8="
+    },
+    "processor": {
+      "core": [
+        "&d from (&in, &inLevel, &a)",
+        "&a meter(\"*-+-\") step=&b",
+        "&b step=2",
+        "&in step=pulse/4 [0,4,7] [-3,0,4]",
+        "&inLevel map=amp step=pulse/4 1 .6",
+        "&c loop=261.6255653005986",
+        "&d map=midi [&voice_arpeggiator * &inLevel * &c]",
+        "&voice_arpeggiator over=&in gaps=free(1, 0..1, \"latch gaps\") step=&voice_arpeggiator_clock legato=&voice_arpeggiator_gate figure(free(0, 0..4, \"up down updown played pick\"), free(2, 1..4))",
+        "&voice_arpeggiator_clock step=pulse*free(4, 1..8) 0",
+        "&voice_arpeggiator_gate free(.5, .1..1)"
+      ],
+      "code": "Q0VMQgKH0qGWDgIGMC40NC4wCQFkAmluB2luTGV2ZWwBYQFiAWMRdm9pY2VfYXJwZWdnaWF0b3IXdm9pY2VfYXJwZWdnaWF0b3JfY2xvY2sWdm9pY2VfYXJwZWdnaWF0b3JfZ2F0ZQAAAwQqLSstCmxhdGNoIGdhcHMadXAgZG93biB1cGRvd24gcGxheWVkIHBpY2sAAwEDAgEDAAUYdm9pY2VfYXJwZWdnaWF0b3IvY2hvaWNlAQIAAgAAAAIAAgVsYXRjaARnYXBzGnZvaWNlX2FycGVnZ2lhdG9yL2Nob2ljZSMxAQIAAAAAAAgABQJ1cARkb3duBnVwZG93bgZwbGF5ZWQEcGljaxx2b2ljZV9hcnBlZ2dpYXRvci9wYXJhbTpsYXBzAAIABAACAAgAIHZvaWNlX2FycGVnZ2lhdG9yX2Nsb2NrL3BhcmFtOmJ5AAAACAACABAAInZvaWNlX2FycGVnZ2lhdG9yX2dhdGUvcGFyYW06dmFsdWUAAQEKAQIAAgC92wg+ij+KQAkBwGkIJgCJVUEBwVUvAb5VXQ6xBi0KMQo0hwYNMAotCjEHAb9W91VdDrGuKAYBwlonVrnCUAJacEABvVah9wEGw4u/i0IHAcNcviKRAm0ILootAy6KJgGJVcQiJ8Uh5gEIbQgtii0DMYomAgmKbQgvii4DMQkJAcRVXQttCDGKLgM1iS0BxW0IKAWKKAEDLgk="
+    },
+    "keys": [
+      {
+        "input": "pads",
+        "key": 48,
+        "plays": [
+          [0, 3, 7],
+          [-2, 2, 5],
+          [-4, 0, 3],
+          [-5, -1, 2],
+          [-7, -4, 0],
+          [3, 7, 10]
+        ]
+      }
+    ],
+    "sets": {
+      "tempo": {
+        "what": "tempo"
+      },
+      "volume": {
+        "what": "volume"
+      },
+      "knob": {
+        "what": "knob",
+        "cell": "knob"
+      },
+      "space": {
+        "what": "knob",
+        "cell": "voice_room",
+        "lo": 0,
+        "hi": 1
+      },
+      "release": {
+        "what": "instrument",
+        "at": 0,
+        "cell": "env"
+      },
+      "latch": {
+        "what": "processor",
+        "at": 0,
+        "cell": "voice_arpeggiator"
+      },
+      "order": {
+        "what": "processor",
+        "at": 1,
+        "cell": "voice_arpeggiator"
+      },
+      "octaves": {
+        "what": "processor",
+        "at": 2,
+        "cell": "voice_arpeggiator"
+      },
+      "rate": {
+        "what": "processor",
+        "at": 3,
+        "cell": "voice_arpeggiator_clock"
+      },
+      "gate": {
+        "what": "processor",
+        "at": 4,
+        "cell": "voice_arpeggiator_gate"
+      }
+    }
+  }
+}

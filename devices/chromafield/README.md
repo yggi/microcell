@@ -4,7 +4,7 @@ ESP32-S3 / ESP32-C3 WS2812 LED visualizer for MIDI, built on microcell. It takes
 
 ## Geometry
 
-Set the field size in [`device.yaml`](device.yaml), under the board, and write `platformio.ini` from it ([tools/declare](../../tools/declare/README.md)):
+Set the field size in [`device.microcell`](device.microcell), under the board, and write `platformio.ini` from it ([tools/declare](../../tools/declare/README.md)):
 
 ```yaml
 define: {MATRIX_W: 20, MATRIX_H: 20}
@@ -35,7 +35,7 @@ You can also upload a `.bin` in the Web UI under *Matrix Layout â€¦ & Firmware â
 
 The engine itself is the library's `mc::chroma::Field` (`lib/microcell_core/src/microcell/chroma/field.h`) on a light output (`out/light.h`); `src/engine.h` sets the geometry from `MATRIX_W`/`MATRIX_H`, sends the output through FastLED and draws the boot rainbow. `tools/chroma_golden/run.sh` checks that it draws what it drew when it lived here.
 
-Every control is declared once in [`device.yaml`](device.yaml) (63 of them, the engines' in the library's `engines/chroma.yaml`: the LEDs, playing, MIDI, the hardware pins, and the two engines, `chroma_melody` for the melodic foreground and `chroma_rhythm` for the percussive background). The web UI's engine sliders, `/api/manifest`, `/api/params` and the MIDI control protocol all come from it ([docs/control-protocol.md](../../docs/control-protocol.md)).
+Every control is declared once in [`device.microcell`](device.microcell) (63 of them, the engines' in the library's `engines/chroma.yaml`: the LEDs, playing, MIDI, the hardware pins, and the two engines, `chroma_melody` for the melodic foreground and `chroma_rhythm` for the percussive background). The web UI's engine sliders, `/api/manifest`, `/api/params` and the MIDI control protocol all come from it ([docs/control-protocol.md](../../docs/control-protocol.md)).
 
 - **USB** shows two ports: *ChromaField* (music) and *ChromaField Config* (control on every channel: NRPN, Bank Select + Program Change, SysEx).
 - **Management channel**: off by default. Set it in the web UI (MIDI Control) or by NRPN 0x020 on the config port, and that channel of the main port and DIN becomes control.

@@ -20,3 +20,11 @@ c3-devkitm:
   chip: esp32c3
   platformio: esp32-c3-devkitm-1
   usb: serial
+
+# Waveshare's ESP32-S3-Zero (S3FH4R2: 4 MB of flash, 2 MB of quad PSRAM). 21 is its own light and 0 its BOOT button, both
+# on the board; the pads underneath are not counted as brought out.
+s3-zero:
+  chip: esp32s3
+  platformio: waveshare_esp32_s3_zero
+  usb: device
+  headers: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 21, 43, 44]

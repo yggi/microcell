@@ -50,7 +50,7 @@ jobs:
           echo "Building $v ($c)"
 
   declare:
-    # The devices declared in YAML (tools/declare): what is written from them is current, and their plain form says the
+    # The devices declared in YAML or cells (tools/declare): what is written from them is current, and their plain form says the
     # manifest the firmware compiles.
     runs-on: ubuntu-latest
     steps:
@@ -193,6 +193,21 @@ jobs:
           key: pio-protocell-native-${{ hashFiles('devices/protocell/platformio.ini') }}
       - run: pip install platformio
       - run: pio test -d devices/protocell -e native
+
+  pebble:
+    # Pebble played on the computer: its pads, what they pass and its instrument, as its declaration writes them.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-pebble-native-${{ hashFiles('devices/pebble/platformio.ini') }}
+      - run: pip install platformio
+      - run: pio test -d devices/pebble -e native
 
   cells-bench:
     # the cells bench (tools/cells_bench) built for a bare S3, without PSRAM, with octal and with quad, and for fifth's Tab5 and Tab5X; its numbers come from a board

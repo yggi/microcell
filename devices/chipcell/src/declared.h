@@ -1,5 +1,5 @@
 #pragma once
-// Written from devices/chipcell/device.yaml by tools/declare (npm run write); never edit by hand.
+// Written from chipcell's declaration by tools/declare (npm run write); never edit by hand.
 // ChipCell's pins, controls and identity. Pure.
 #include <microcell/controls.h>
 

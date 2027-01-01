@@ -6,7 +6,7 @@
     "version": "0.2.0",
     "model": 1,
     "namespace": "chroma",
-    "about": "ChromaField: an LED matrix or strip that shows what is played (microcell device).\nGeometry: MATRIX_W x MATRIX_H (any size down to a 1D strip: MATRIX_W=<leds>, MATRIX_H=1), in device.yaml."
+    "about": "ChromaField: an LED matrix or strip that shows what is played (microcell device).\nGeometry: MATRIX_W x MATRIX_H (any size down to a 1D strip: MATRIX_W=<leds>, MATRIX_H=1), in device.microcell."
   },
   "usb": {
     "name": "ChromaField",

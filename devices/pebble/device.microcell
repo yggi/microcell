@@ -1,0 +1,28 @@
+---
+microcell: 1
+
+device:
+  from: protocell_board  # the library's parts: lib/microcell_core/parts
+  label: Pebble
+  model: 8  # its identity in the family (docs/control-protocol.md)
+  about: |
+    Pebble: six chords under six touch pads, arpeggiated, on protocell's board. Everything it does is in
+    device.microcell; there is no main.cpp.
+
+build: {native_tests: true}
+
+inputs:
+  # a wire or a piece of foil each; 10 is left for the knob, which needs a pin that reads a voltage
+  pads:
+    from: touch_keys
+    pins: [7, 8, 9, 11, 12, 13]
+    plays: [[0, 3, 7], [-2, 2, 5], [-4, 0, 3], [-5, -1, 2], [-7, -4, 0], [3, 7, 10]]
+    label: Pad
+  knob: {from: pot, pin: 10}  # 10 kOhm: its ends to 3V3 and GND, its middle to the pin
+---
+&bar meter("4/4") step=free(100, 50..180, unit=bpm, label="Tempo")
+
+&voice s=saw loop=C3 env=&env lpf=300..6000 * &knob room=free(.2, 0..1, label="Space") through arpeggiator
+&env map=adsr .005 .3 .4 free(.4, .02..3, label="Release")
+
+&pebble map=sample [&pads * &voice * free(.6, 0..1)]

@@ -1,8 +1,8 @@
 // What is written from a device's plain form: its tables and its board as C++ headers, its platformio.ini, and its
-// builds in tools/release/targets.json. Each reads the plain form alone.
+// builds in tools/release/targets.json; and for a device with a piece of cells its piece and its one source file. Each reads the plain form alone.
 import { g6 } from './manifest.mjs';
 
-const WROTE = (id) => `Written from devices/${id}/device.yaml by tools/declare (npm run write); never edit by hand.`;
+const WROTE = (id) => `Written from ${id}'s declaration by tools/declare (npm run write); never edit by hand.`;
 const PLATFORM = (v) => `https://github.com/pioarduino/platform-espressif32/releases/download/${v}/platform-espressif32.zip`;
 
 const quote = (s) => JSON.stringify(String(s));
@@ -105,6 +105,99 @@ export function declaredHeader(form) {
   return out.join('\n');
 }
 
+/** What a device with a piece runs on, for its build: the cells library as a board builds it, and core 1 the sound's alone. */
+const RUNTIME = [
+  '; the cells library in floats, its frame\'s code in IRAM, its tables where the runtime puts them (microcell/rt/place.h)',
+  '-mtext-section-literals',
+  '-DMC_CELLS_REAL=float',
+  '-DMC_CELLS_FAST=1',
+  '-DMC_CELLS_HOT_MALLOC=mc_device_hot_malloc',
+  '-DMC_CELLS_HOT_FREE=mc_device_hot_free',
+  '-DMC_CELLS_HOT_CODE=IRAM_ATTR',
+  '; no network: the log is its ring buffer alone',
+  '-DMC_LOG_UDP=0',
+  '; core 1 is the audio task\'s: a task that names no core runs on core 0, TinyUSB\'s among them',
+  '-DARDUINO_RUNNING_CORE=0',
+  '-DARDUINO_EVENT_RUNNING_CORE=0',
+  '-Wl,--wrap=xTaskCreatePinnedToCore',
+  '; every allocation counted by core, and the audio task\'s served from its arena (microcell/rt/memory.h)',
+  '-Wl,--wrap=malloc,--wrap=free,--wrap=calloc,--wrap=realloc',
+  '-Wl,--wrap=_malloc_r,--wrap=_free_r,--wrap=_calloc_r,--wrap=_realloc_r',
+];
+
+const bytes = (name, { core, code }) => {
+  const b = [...Buffer.from(code, 'base64')];
+  const rows = Array.from({ length: Math.ceil(b.length / 24) }, (_, i) => `  ${b.slice(24 * i, 24 * i + 24).join(', ')},`);
+  return [...core.map((l) => `//   ${l}`), `static constexpr uint8_t ${name}[] = {`, ...rows, '};', ''];
+};
+
+/** src/piece.h: a device's piece as its runtime takes it (microcell/device/spec.h). Pure: the native tests play it. */
+export function pieceHeader(form) {
+  const { device: d, play: p, usb } = form;
+  const pins = form.boards[0].pins;
+  const WHAT = { tempo: 'Tempo', volume: 'Volume', knob: 'Knob', instrument: 'Instrument', processor: 'Processor' };
+  const settings = form.controls.map((c) => {
+    const s = p.sets[c.id];
+    return `  {mc::device::Sets::${WHAT[s.what]}${s.what === 'knob' ? `, ${quote(s.cell)}` : s.at !== undefined ? `, "", ${s.at}` : ''}},  // ${c.id}`;
+  });
+  const at = (input) => form.inputs.findIndex((i) => i.id === input || i.id === `${input}.1`);
+  const keys = p.keys[0];
+  const pots = form.drivers.filter((x) => x.is === 'analog');
+  const pin = (name) => (pins[name] ? pinMacro(name, pins[name]) : '-1');
+  return [
+    '#pragma once',
+    `// ${WROTE(d.id)}`,
+    `// ${d.label}'s piece of cells, as yggi/cells ${p.cells} writes it in bytecode, and what its pins do with it. Pure.`,
+    '#include <microcell/device/spec.h>',
+    '',
+    '#include "declared.h"',
+    '',
+    `namespace ${d.namespace} {`,
+    '',
+    '// The instrument, by its core:',
+    ...bytes('INSTRUMENT', p.instrument),
+    ...(p.processor ? ['// What its keys pass before it:', ...bytes('PROCESSOR', p.processor)] : []),
+    '// What each control sets, in their order',
+    'static constexpr mc::device::Setting SETTINGS[] = {',
+    ...settings,
+    '};',
+    'static_assert(sizeof(SETTINGS) / sizeof(SETTINGS[0]) == CONTROL_COUNT, "a setting for every control");',
+    '',
+    ...(keys
+      ? [
+          `static constexpr uint8_t PADS[] = {${pinMacro(keys.input, pins[keys.input])}};`,
+          `static constexpr mc::device::Step PLAYS[] = {${keys.plays.map((s) => `{${s.length}, {${s.join(', ')}}}`).join(', ')}};`,
+          '',
+        ]
+      : []),
+    ...(pots.length ? [`static constexpr mc::device::Pot POTS[] = {${pots.map((x) => `{${pinMacro(x.pins[0], pins[x.pins[0]])}, ${at(x.id)}}`).join(', ')}};`, ''] : []),
+    `static const char* const USB_PORTS[] = {${usb.ports.map(quote).join(', ')}};`,
+    '',
+    'static const mc::device::Spec SPEC = {',
+    `  ${declName(form)}, ${quote(d.id)}, ${quote(usb.maker)}, USB_PORTS, SETTINGS, ${number(p.bpm)}, ${quote(p.voice)},`,
+    `  {INSTRUMENT, sizeof(INSTRUMENT)}, ${p.processor ? '{PROCESSOR, sizeof(PROCESSOR)}' : '{}'},`,
+    `  ${keys ? `{PADS, PLAYS, ${keys.plays.length}, ${at(keys.input)}, ${keys.key}}` : '{}'},`,
+    `  ${pots.length ? `POTS, ${pots.length}` : 'nullptr, 0'},`,
+    `  ${pin('i2s_data')}, ${pin('i2s_bit_clock')}, ${pin('i2s_word_clock')}, ${pin('amp_gain')}, ${pin('led')},`,
+    '};',
+    '',
+    `}  // namespace ${d.namespace}`,
+    '',
+  ].join('\n');
+}
+
+/** src/device.cpp: the firmware's one source file. */
+export const deviceSource = ({ device: d }) => [
+  `// ${WROTE(d.id)}`,
+  `// ${d.label}'s firmware: its declaration, run by the library.`,
+  '#include <microcell/device/run.h>',
+  '',
+  '#include "piece.h"',
+  '',
+  `MC_DEVICE(${d.namespace}::SPEC, ${quote(d.id)}, ${d.model})`,
+  '',
+].join('\n');
+
 /** src/declared_board.h: its names in NVS, on USB and on the network. */
 export function boardHeader(form) {
   const { device: d, usb, network: n } = form;
@@ -169,7 +262,7 @@ export function platformioIni(form) {
     section(`env:${x.env}`, [
       `board = ${x.platformio}`,
       ...(x.flash ? [`board_upload.flash_size = ${x.flash}`, `board_upload.maximum_size = ${parseInt(x.flash) * 1024 * 1024}`] : []),
-      ...(device ? ['build_unflags =', '    -DARDUINO_USB_MODE=1', '    -DARDUINO_USB_CDC_ON_BOOT=1'] : ['lib_ignore = USB']),
+      ...(device ? ['build_unflags =', '    -DARDUINO_USB_MODE=1', '    -DARDUINO_USB_CDC_ON_BOOT=1', ...(form.play ? ['    -DARDUINO_RUNNING_CORE=1', '    -DARDUINO_EVENT_RUNNING_CORE=1'] : [])] : ['lib_ignore = USB']),
       'build_flags =',
       '    ${env.build_flags}',
       `    -DARDUINO_USB_MODE=${device ? 0 : 1}`,
@@ -177,6 +270,7 @@ export function platformioIni(form) {
       `    -DMC_ENABLE_USB_DEVICE_MIDI=${device ? 1 : 0}`,
       ...Object.entries(x.pins).map(([name, p]) => `    -D${pinMacro(name, p)}=${[p.gpio].flat().join(',')}`),
       ...Object.entries(x.define).map(([k, v]) => `    -D${k}=${v}`),
+      ...(form.play ? RUNTIME.map((l) => `    ${l}`) : []),
     ]);
   }
   const main = form.boards[0];
@@ -202,7 +296,7 @@ export function platformioIni(form) {
   }
   if (b.native_tests) {
     out.push('; The pure parts tested on the computer');
-    section('env:native', ['platform = native', 'build_src_filter = -<*>', 'test_build_src = no', 'build_flags =', '  -std=c++17', '  -Wall', '  -Wextra']);
+    section('env:native', ['platform = native', 'framework =', 'build_src_filter = -<*>', 'test_build_src = no', 'build_flags =', '  -std=c++17', '  -Wall', '  -Wextra']);
   }
   return `${out.join('\n').trimEnd()}\n`;
 }
@@ -211,7 +305,7 @@ export function platformioIni(form) {
 export function withTargets(data, form) {
   const mine = form.boards.map((b) => ({
     device: form.device.id, name: form.device.label, model: form.device.model, env: b.env, board: b.board, chip: b.chip,
-    controls: 'src/controls.h', decl: `${form.device.namespace}::${declName(form)}`, version_macro: versionMacro(form),
+    controls: form.play ? 'src/declared.h' : 'src/controls.h', decl: `${form.device.namespace}::${declName(form)}`, version_macro: versionMacro(form),
   }));
   const at = data.targets.findIndex((t) => t.device === form.device.id);
   const rest = data.targets.filter((t) => t.device !== form.device.id);

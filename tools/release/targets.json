@@ -139,6 +139,17 @@
       "controls": "src/controls.h",
       "decl": "protocell::PROTOCELL",
       "version_macro": "PROTOCELL_VERSION"
+    },
+    {
+      "device": "pebble",
+      "name": "Pebble",
+      "model": 8,
+      "env": "zero",
+      "board": "s3-zero",
+      "chip": "esp32s3",
+      "controls": "src/declared.h",
+      "decl": "pebble::PEBBLE",
+      "version_macro": "PEBBLE_VERSION"
     }
   ]
 }

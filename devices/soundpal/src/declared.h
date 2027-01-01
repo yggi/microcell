@@ -1,5 +1,5 @@
 #pragma once
-// Written from devices/soundpal/device.yaml by tools/declare (npm run write); never edit by hand.
+// Written from soundpal's declaration by tools/declare (npm run write); never edit by hand.
 // SoundPal's pins, controls, inputs, default routes and identity. Pure.
 #include <microcell/controls.h>
 

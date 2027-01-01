@@ -1,5 +1,5 @@
 #pragma once
-// Written from devices/chromafield/device.yaml by tools/declare (npm run write); never edit by hand.
+// Written from chromafield's declaration by tools/declare (npm run write); never edit by hand.
 #include <microcell/net_shell.h>
 #include <cstdint>
 

@@ -3078,7 +3078,6 @@ class Planner {
       const long len = std::max(1L, 2 * total - 2), r = count % len;
       a = r < total ? r : len - r;
     } else {
-      if (!line.hasSeed) return *why = "&" + line.name + ": pick() with no seed= is not read yet", false;
       a = static_cast<long>(std::floor(figureDraw(line.seed, step) * total));
     }
     const long lap = a / k, i = a - lap * k;
