@@ -76,11 +76,12 @@ public:
 
   // From an entry of the order, or a scene by itself (Conductor::aside): once the scene playing has had its bars, or at
   // the next bar line where `soon` says so; at once where it stands.
-  void go(uint16_t entry) {
+  void go(uint16_t entry) { go(entry, atNextBar); }
+  void go(uint16_t entry, bool nextBar) {
     if (!data || (Conductor::isAside(entry) ? (entry & ~Conductor::ASIDE) >= data->song.scenes.size() || (entry & ~Conductor::ASIDE) == leaving : entry >= data->song.order.size())) return;
     seq.withLock([&] {
       // (the order written as it is played has whole scenes)
-      if (seq.isPlaying() && !over.load()) return byHand = writing, conductor.go(entry, !atNextBar || writing);
+      if (seq.isPlaying() && !over.load()) return byHand = writing, conductor.go(entry, !nextBar || writing);
       begin(entry);
     });
     settle();
@@ -251,6 +252,16 @@ public:
       if (p && p->part == i) which = of;
     }
   }
+  // Where the order plays a scene next, from where it is now; the scene by itself where it never does.
+  uint16_t entryOf(uint16_t scene) const {
+    const auto& order = data->song.order;
+    const uint16_t at = conductor.entry(), n = static_cast<uint16_t>(order.size()), from = Conductor::isAside(at) ? 0 : at + 1;
+    for (uint16_t k = 0; k < n; ++k)
+      if (order[(from + k) % n].scene == scene) return static_cast<uint16_t>((from + k) % n);
+    return Conductor::aside(scene);
+  }
+  // Whether cutHere() would
+  bool canCut() const { return data && seq.isPlaying() && !over.load() && conductor.barOfScene() && conductor.barOfScene() < conductor.scene().bars; }
   bool isJoining(uint8_t t) const { return joins >> t & 1; }
   // The scene playing cut in two before the bar it is in, which is the second one's first; heard as it was. Not in its
   // first bar.

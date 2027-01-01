@@ -67,6 +67,12 @@ inline std::vector<std::string> describeSong(const mc::brain::Song& s) {
     else std::snprintf(sound, sizeof(sound), "ch %d prog %d", ch, prog);
     for (const auto& in : s.instruments)
       if (mc::brain::trackOfName(in.first) == t && route == 5) std::snprintf(sound, sizeof(sound), "%s", in.second.c_str());
+    std::string chain;  // the processors its notes pass
+    for (const auto& p : s.processors)
+      if (mc::brain::trackOfName(p.first) == t)
+        for (const std::string& name : p.second)
+          if (!name.empty()) chain += " + " + name;
+    if (!chain.empty()) std::snprintf(sound + std::strlen(sound), sizeof(sound) - std::strlen(sound), "%s", chain.c_str());
     std::vector<uint16_t> clips;
     for (const auto& scene : s.scenes)
       for (const auto& p : scene.play)

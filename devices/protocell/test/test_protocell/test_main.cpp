@@ -48,6 +48,8 @@ void test_the_manifest_says_what_it_takes() {
                 "\"wholes\":{\"slot\":%d,\"count\":%d,\"parts\":%d,\"control\":\"play.whole\"}}",
                 mc::cells::bytecode::VERSION, static_cast<unsigned>(mc::cells::bytecode::DICTIONARY_HASH), PROCESSOR_OWN, PROCESSOR_OF, PATTERN_OF, PATTERNS, WHOLE_OF, WHOLES, PARTS);
   TEST_ASSERT_TRUE(table.indexOf("play.whole") >= 0);
+  TEST_ASSERT_TRUE(table.indexOf("play.song") >= 0);
+  TEST_ASSERT_TRUE(m.find("\"files\":{\"folders\":[\"/songs\"],\"largest\":16384}") != std::string::npos);
   TEST_ASSERT_TRUE_MESSAGE(m.find(want) != std::string::npos, want);
   TEST_ASSERT_EQUAL_INT(SLOT_FIRST, instruments::COUNT);
 }

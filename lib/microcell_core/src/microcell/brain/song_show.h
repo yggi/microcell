@@ -78,7 +78,7 @@ inline void viewSong(SongPlayer& p, Sequencer& seq, SongView& v) {
   v.next = at.next().entry;
   v.vary = p.varying();
   v.soon = p.isSoon();
-  v.canCut = seq.isPlaying() && at.barOfScene() && at.barOfScene() < at.scene().bars;
+  v.canCut = p.canCut();
   v.writing = p.writingOrder();
   v.offered = p.orderOffered();
   for (uint8_t i = 0; i < v.scenes; ++i) {

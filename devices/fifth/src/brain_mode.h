@@ -25,6 +25,8 @@
 #include <microcell/brain/brain.h>
 #include <microcell/brain/patch_io.h>
 #include <microcell/brain/set_io.h>
+#include <microcell/brain/song_chains.h>
+#include <microcell/brain/song_deck.h>
 #include <microcell/brain/song_player.h>
 #include <microcell/brain/song_show.h>
 #include <microcell/brain/touch_presets.h>
@@ -79,6 +81,7 @@ struct State {
   mc::UsbDeviceCable usbConfig{usbMidi, CONFIG_CABLE};
   mc::brain::Brain brain;
   mc::brain::SongPlayer songs{brain};
+  mc::brain::SongDeck deck{songs};  // on the controller's pads
 
   // `cells`: the Cells route's port, fifth's own instruments (cells/parts.h); `chip`: the Chip route's (chip_sound.h)
   State(bool portASwapped, mc::MidiOut* cells, mc::MidiOut* chip)
@@ -105,15 +108,17 @@ struct State {
   uint16_t scene = 0;
   std::string sceneName;
   bool sceneNamed = false;
-  // the instruments it brings: on SONG_TAKE, where `whole` asks, those of its tracks that are in a slot; on SONG_FIT those
+  // the instruments and processors it brings: on SONG_TAKE, where `whole` asks, those of its tracks that are in a slot; on SONG_FIT those
   // no program plays yet, each with a free slot for it (0: none left); on SONG_GIVE those put there
   struct Brought {
     std::string name;
     uint16_t slot = 0;
     std::vector<uint8_t> code;
+    bool processor = false;
+    bool is(const std::string& n, bool p) const { return name == n && processor == p; }
   };
   std::vector<Brought> brought;
-  std::vector<Brought> brings;  // before SONG_FIT: what the song's own folder has, by name
+  std::vector<Brought> brings;  // before SONG_FIT and SONG_GIVE: what the song's own folder has, by name
   bool whole = false;
   mc::brain::Pattern pattern;
   uint8_t patternTrack = 0;
@@ -588,11 +593,21 @@ inline void takeSong() {
     if (name.empty()) continue;
     s.instruments.emplace_back("t" + std::to_string(t + 1), name);
     bool known = !st->whole || tr.program < cells::instruments::COUNT;
-    for (const auto& one : st->brought) known = known || one.name == name;
+    for (const auto& one : st->brought) known = known || one.is(name, false);
     std::vector<uint8_t> code;
     std::string found;
     if (!known && cells::slots::find(tr.program, code, found)) st->brought.push_back({name, tr.program, std::move(code)});
   }
+  mc::brain::songchains::name(s, [](int slot) {
+    if (slot < cells::SLOT_FIRST) return std::string();
+    const std::string name = cells::slots::nameOf(slot);
+    bool known = !st->whole || name.empty();
+    for (const auto& one : st->brought) known = known || one.is(name, true);
+    std::vector<uint8_t> code;
+    std::string found;
+    if (!known && cells::slots::find(slot, code, found)) st->brought.push_back({name, static_cast<uint16_t>(slot), std::move(code), true});
+    return name;
+  });
 }
 // Its tracks' programs as they are here, where another program plays the instrument now; what none plays is `brought`. An
 // instrument the song brings is that one alone: a program of the same name that sounds otherwise is not it.
@@ -600,14 +615,25 @@ inline void fitSong() {
   auto& s = st->song.song;
   st->brought.clear();
   uint16_t slot = cells::SLOT_FIRST;
+  // the piece of that name the song brings, and one to be put in a free slot
+  const auto broughtHere = [](const std::string& name, bool processor) {
+    State::Brought* own = nullptr;
+    for (auto& one : st->brings)
+      if (one.is(name, processor)) own = &one;
+    return own;
+  };
+  const auto wanted = [&](const std::string& name, bool processor, const State::Brought* own) {
+    for (const auto& one : st->brought)
+      if (one.is(name, processor)) return;
+    while (slot <= cells::PROGRAM_LAST && cells::slots::shelves.find(slot)) ++slot;
+    st->brought.push_back({name, static_cast<uint16_t>(slot <= cells::PROGRAM_LAST ? slot++ : 0), own ? own->code : std::vector<uint8_t>{}, processor});
+  };
   for (const auto& [track, name] : s.instruments) {
     if (mc::brain::trackOfName(track) < 0) continue;
     std::pair<std::string, float>* program = nullptr;
     for (auto& c : s.controls)
       if (c.first == track + ".program") program = &c;
-    State::Brought* own = nullptr;
-    for (auto& one : st->brings)
-      if (one.name == name) own = &one;
+    const State::Brought* own = broughtHere(name, false);
     const uint32_t hash = own ? mc::cells::library::hashOf(own->code.data(), own->code.size()) : 0;
     const int n = cells::slots::programOf(name, program ? static_cast<int>(program->second) : -1, own ? &hash : nullptr);
     if (n >= 0) {
@@ -615,12 +641,15 @@ inline void fitSong() {
       else s.controls.emplace_back(track + ".program", static_cast<float>(n));
       continue;
     }
-    bool asked = false;
-    for (const auto& one : st->brought) asked = asked || one.name == name;
-    if (asked) continue;
-    while (slot <= cells::PROGRAM_LAST && cells::slots::shelves.find(slot)) ++slot;
-    st->brought.push_back({name, static_cast<uint16_t>(slot <= cells::PROGRAM_LAST ? slot++ : 0), own ? own->code : std::vector<uint8_t>{}});
+    wanted(name, false, own);
   }
+  mc::brain::songchains::fit(s, [&](const std::string& name, int was) {
+    const State::Brought* own = broughtHere(name, true);
+    const uint32_t hash = own ? mc::cells::library::hashOf(own->code.data(), own->code.size()) : 0;
+    const int n = cells::slots::slotOf(name, was, own ? &hash : nullptr);
+    if (n < 0) wanted(name, true, own);
+    return n;
+  });
 }
 
 // The brain's task: the controller, the configuration cable, the screen's writes, every millisecond.
@@ -659,7 +688,8 @@ inline void brainTask(void*) {
             cells::slots::shelves.note(one.slot, one.name, one.code);
             cells::slots::player.changed(one.slot);
           }
-          fitSong();
+          fitSong();  // (by what the song brings: a slot's name may be another piece's too)
+          st->brings.clear();
           st->songs.play(std::move(st->song));
           st->song = mc::brain::SongData{};
           break;
@@ -759,7 +789,7 @@ inline bool takePlaying(mc::brain::SongFiles& out, const std::string& name, bool
   st->song.song.saved = rtc::iso();
   out = mc::brain::filesOf(st->song);
   for (auto& one : st->brought)
-    out.all.insert(out.all.begin(), {songs::SongShelf::instrumentPath(one.name), std::move(one.code)});
+    out.all.insert(out.all.begin(), {one.processor ? songs::SongShelf::processorPath(one.name) : songs::SongShelf::instrumentPath(one.name), std::move(one.code)});
   st->brought.clear();
   return true;
 }
@@ -802,16 +832,22 @@ inline bool giveSong(const std::string& from, mc::brain::SongData&& d, std::stri
   st->brings.clear();
   for (const auto& [track, name] : st->song.song.instruments) {
     bool known = false;
-    for (const auto& one : st->brings) known = known || one.name == name;
+    for (const auto& one : st->brings) known = known || one.is(name, false);
     State::Brought one{name, 0, {}};
     if (!known && songs::shelf.instrument(from, name, one.code)) st->brings.push_back(std::move(one));
   }
+  for (const auto& [track, links] : st->song.song.processors)
+    for (const std::string& name : links) {
+      bool known = name.empty();
+      for (const auto& one : st->brings) known = known || one.is(name, true);
+      State::Brought one{name, 0, {}, true};
+      if (!known && songs::shelf.processor(from, name, one.code)) st->brings.push_back(std::move(one));
+    }
   if (!onBrain(State::SONG_FIT)) return err = "the brain did not answer", false;
-  st->brings.clear();
   for (auto& one : st->brought) {
     std::string why;
-    if (one.code.empty() || !cells::slots::player.plays(0, one.code, why))
-      return err = "no program plays " + one.name + ", and the song doesn't bring it", false;
+    if (one.code.empty() || !(one.processor ? mc::cells::Processor::check(one.code.data(), one.code.size(), why) : cells::slots::player.plays(0, one.code, why)))
+      return err = (one.processor ? "no slot holds the processor " : "no program plays ") + one.name + ", and the song doesn't bring it", false;
     if (!one.slot) return err = "no slot is free for " + one.name, false;
   }
   for (const auto& one : st->brought)
@@ -1620,6 +1656,7 @@ inline const char* pageForBank(int8_t bank) {
     case Bank::Euclid: return "euclid";
     case Bank::Cells: return "cells";
     case Bank::Global: return "keys";
+    case Bank::Scenes: return "song";
     default: return nullptr;
   }
 }
@@ -1738,6 +1775,7 @@ inline void setup() {
   st->busD.begin();
   M5.Power.setExtOutput(true, m5::ext_port_mask_t::ext_USB);  // 5 V on the USB-A socket
   b.attachSong(&st->songs);
+  b.surface.attachScenes(&st->deck);
   b.start();
   b.midiClockOut.addOutput(st->usbMusic);
   st->link.begin();

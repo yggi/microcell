@@ -14,7 +14,7 @@ Hold the screen while fifth starts to run the hardware test; *Hardware test* on 
 | Bus B (M5-Bus G6) | the LiveTrak L6max's TRS out, as on companion |
 | Bus C (M5-Bus G52) | external gear's TRS out, as on companion |
 | Bus D (M5-Bus G17) | a second TRS out for external gear, fifth's own: a track's route `D`; companion has no such port |
-| USB-A | the Launchkey MK4 over TinyUSB's host: the first MIDI device, a Novation one first; its pages are companion's, unchanged |
+| USB-A | the Launchkey MK4 over TinyUSB's host: the first MIDI device, a Novation one first; its pages are companion's, and one more for [scenes](#scenes-on-the-launchkeys-pads) |
 | USB-C cable "fifth" | MIDI clock out (with bus B, C and D) |
 | USB-C cable "fifth Config" | the configuration port: NRPN and SysEx of the microcell control protocol (identity model 6, the brain's controls at companion's NRPN) |
 
@@ -72,10 +72,28 @@ The screen above says the scene, its bar and what comes next. *The song* keeps t
 **The order**: the plus puts the scene playing at its end, *Repeat* is how often the entry playing is played, an entry slides along the strip to another place, and held it is taken out.
 With Record on, the order is written as scenes are played, each to its end; once Record or the song stops, and a scene was chosen by hand meanwhile, fifth asks whether what was played is the order now.
 
+#### Scenes on the Launchkey's pads
+
+Sequence has a fourth bank here, *Scenes* (encoder ▼ from Cells; the screen follows to the *Song* page).
+
+| | |
+| --- | --- |
+| A pad | goes to its scene, as a tap on the screen does: after the one playing, or at the next bar line where *A scene starts at* says so |
+| Func + a pad | the other way round, this once |
+| Pad ▲ / ▼ | the sixteen scenes before, and after |
+| Encoders 1 to 4 | the scene's bars, how often its entry is played, along the order, the active track's clip |
+| Hold `>`, top row | new scene, empty scene, to the order, cut in two, stay in this scene, start at the next bar; and once an order was recorded, keep it or leave it as it was |
+| Hold `>`, bottom row | each track's next clip (Func: the one before), then off |
+
+A pad has its scene's colour on the screen: near white while it plays, blinking while it was chosen and waits, brighter than the rest where it comes next.
+The display says the scene, its bar and what follows. With Record on, the pads write the order.
+Companion plays no songs and has no such bank (`Surface::attachScenes`).
+
 **What is edited while a song plays stays in it.** Steps and lanes belong to the clip that plays. While *Vary* is on, a clip other scenes play too is left as it is there and the scene playing gets a copy of its own; off, it changes in all of them (*Vary* says how many scenes play the active track's). A control a scene sets itself changes in that scene, any other in the whole song. Something put on a silent track becomes a clip of the scene playing.
 A track that plays a clip of notes plays steps put on it beside them, but they are gone with the scene and not saved.
 
-**Songs on the card** are folders, `/songs/<name>/`: `song.json`, `clips/<id>.json`, and `instruments/<name>.celb` for the cells instruments in slots that its tracks play. A song that brings one no program here plays has it put in a free slot as it is loaded, also where a program has its name and sounds otherwise.
+**Songs on the card** are folders, `/songs/<name>/`: `song.json`, `clips/<id>.json`, `instruments/<name>.celb` for the cells instruments in slots that its tracks play, and `processors/<name>.celb` for the [chains](#chains) its tracks' notes pass. A song that brings one no slot here holds has it put in a free slot as it is loaded, also where one has its name and sounds otherwise.
+`song.json` names a track's chain in order (`"processors":{"t1":[null,"Arp"]}`, null a link its controls say, as the track's own steps), so a song keeps its chains on another card, where the slots have other numbers (`brain/song_chains.h`).
 The song playing is kept in `/songs/.playing/`, the files that changed every 5 s, and plays again after a restart.
 
 **Sets** saved before there were songs (`/sets/<name>.json`, `brain/set.h`) are listed after the songs in the Library and open as a song of one scene whose clips run on, so they sound as they did. They are never written or erased; saving one keeps it as a song.

@@ -87,7 +87,8 @@ public:
 
 class Files : public SysExExtension {
 public:
-  Files(Disk& d, Keeper& k, Worker& w, const char* const* folders, uint8_t count) : disk(d), keeper(k), worker(w), folders(folders), folderCount(count) {}
+  Files(Disk& d, Keeper& k, Worker& w, const char* const* folders, uint8_t count, uint32_t largest = LARGEST)
+      : disk(d), keeper(k), worker(w), folders(folders), folderCount(count), largest(largest) {}
 
   bool owns(uint8_t c) const override { return c >= cmd::ABOUT_REQ && c <= cmd::ERASE; }
 
@@ -168,7 +169,7 @@ private:
     w.u7(receiving ? 1 : 0);
     w.u7(job.idle() ? 0 : 1);
     w.u21(nextSeq);
-    w.u21(LARGEST);
+    w.u21(largest);
     w.u32(room.load());
     send(out);
   }
@@ -231,7 +232,7 @@ private:
         [this, r, path] {
           uint32_t size = 0;
           if (!disk.there() || !disk.size(path, size)) r->reason = R_NONE;
-          else if (size > LARGEST) r->reason = R_SIZE;
+          else if (size > largest) r->reason = R_SIZE;
           else if (!disk.read(path, r->all)) r->reason = R_KEPT;
         },
         [this, r, to] {
@@ -266,7 +267,7 @@ private:
     drop();
     if (!pathFits(path)) return nak(out, cmd::BEGIN, proto::NAK_RANGE);
     size = ota::rd21(p);
-    if (size == 0 || size > LARGEST) return nak(out, cmd::BEGIN, R_SIZE);
+    if (size == 0 || size > largest) return nak(out, cmd::BEGIN, R_SIZE);
     if (!present.load()) return nak(out, cmd::BEGIN, R_KEPT);
     hash = ota::rd32(p + 3);
     pathTo = path;
@@ -367,6 +368,7 @@ private:
   Worker& worker;
   const char* const* folders;
   uint8_t folderCount;
+  uint32_t largest;  // the bytes a file may have on this device
   Job job;
   SysExWriter w;
   std::atomic<uint32_t> room{0};

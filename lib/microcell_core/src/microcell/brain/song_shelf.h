@@ -71,11 +71,16 @@ public:
     }
     return true;
   }
-  // An instrument it brings along, in cells' bytecode
+  // An instrument it brings along, in cells' bytecode, and a processor
   bool instrument(const std::string& name, const std::string& which, files::Bytes& code) {
     uint32_t n = 0;
     return disk.there() && disk.size(at(name, instrumentPath(which)), n) && disk.read(at(name, instrumentPath(which)), code);
   }
+  bool processor(const std::string& name, const std::string& which, files::Bytes& code) {
+    uint32_t n = 0;
+    return disk.there() && disk.size(at(name, processorPath(which)), n) && disk.read(at(name, processorPath(which)), code);
+  }
+  static std::string processorPath(const std::string& which) { return "processors/" + setFileName(which) + ".celb"; }
   static std::string instrumentPath(const std::string& which) { return "instruments/" + setFileName(which) + ".celb"; }
 
   // The song as `name`, over what that was. What its folder has besides goes, once the rest is there.
@@ -92,7 +97,7 @@ public:
       }
       if (playing) kept[path] = hash;
     }
-    for (const char* in : {"clips", "instruments"}) {
+    for (const char* in : {"clips", "instruments", "processors"}) {
       std::vector<files::Entry> old;
       disk.list(at(name, in), old);
       for (const auto& e : old) {

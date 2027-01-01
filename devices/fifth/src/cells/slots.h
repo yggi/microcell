@@ -103,6 +103,15 @@ inline int programOf(const std::string& name, int hint, const uint32_t* hash = n
   return -1;
 }
 
+// The slot that holds processor `name` now, `was` first; -1 where none does. With `hash`, only one of that bytecode.
+inline int slotOf(const std::string& name, int was, const uint32_t* hash = nullptr) {
+  const auto is = [&](int n) { return n >= SLOT_FIRST && nameOf(n) == name && (!hash || isCode(n, *hash)); };
+  if (is(was)) return was;
+  for (int n = SLOT_FIRST; n <= PROGRAM_LAST; ++n)
+    if (is(n)) return n;
+  return -1;
+}
+
 // Program `n`'s bytecode and name, for the loader (sound.h); false where there is none
 inline bool find(int n, std::vector<uint8_t>& code, std::string& name) {
   code.clear();

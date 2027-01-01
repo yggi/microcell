@@ -2,7 +2,7 @@
 # Plays songs on the brain (lib microcell/brain/song_player.h) and hears each note: the songs of the family's contract
 # (test/test_song/vectors.json) as they say, a scene's controls, what is edited while a song plays, scenes and their order
 # made, recorded and cut while it plays, a song taken, written,
-# read and played again, and an old set as a song. The brain runs natively on tools/companion_golden's stubs.
+# read and played again, an old set as a song, and the scenes on the controller's pads. The brain runs natively on tools/companion_golden's stubs.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
