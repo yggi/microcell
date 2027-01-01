@@ -92,7 +92,7 @@ inline bool start() {
   if (!M5.Speaker.begin()) return false;
   detail::jack.speakerBegan();
   for (uint8_t k = 0; k < JackSwitch::STEADY; ++k) detail::readJack();  // before the first sound
-  stage.setSoft(true);  // (its parts mixed loud: cells/sound.h's GAIN)
+  stage.setSoft(true);  // (its parts mixed at the chip's level, a kit's hits above it: cells/sound.h's TARGET)
   M5.Speaker.setVolume(160);
   M5.Speaker.setChannelVolume(CHANNEL, 255);
   detail::running = true;

@@ -6,9 +6,12 @@
 #include <unity.h>
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
+#include <microcell/cells/engine.h>
 #include <microcell/cells/instrument.h>
+#include <microcell/cells/loudness.h>
 #include <microcell/gear/gm.h>
 
 #include "../../src/cells/instruments.h"
@@ -60,6 +63,23 @@ void test_each_sounds_has_knobs_and_ends() {
   }
 }
 
+// Each is heard and set at the chip's level as it is built (sound.h): the gain that takes stays within 24 dB, so no probe
+// missed one; set by it, they all play alike; and the probe is the same each time, so a rebuilt one keeps its level.
+void test_each_is_set_at_one_level() {
+  float least = 100, most = 0;
+  for (const auto& s : instruments::SEEDS) {
+    const float heard = mc::cells::Loudness::of(s.bytecode, s.size, RATE) * mc::cells::Engine::LEVEL;
+    const float g = mc::cells::Loudness::trim(heard, TARGET);
+    TEST_ASSERT_TRUE_MESSAGE(g > 0.0625f && g < 16, (std::string(s.id) + " heard at " + std::to_string(heard)).c_str());
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(TARGET * 0.01f, TARGET, heard * g, s.id);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(heard / mc::cells::Engine::LEVEL, mc::cells::Loudness::of(s.bytecode, s.size, RATE), s.id);
+    least = std::fmin(least, g), most = std::fmax(most, g);
+  }
+  std::printf("gains from %.2f to %.2f\n", least, most);
+  TEST_ASSERT_EQUAL_FLOAT(1, mc::cells::Loudness::trim(0, TARGET));  // (nothing heard: as written)
+  TEST_ASSERT_EQUAL_FLOAT(16, mc::cells::Loudness::trim(0.001f, TARGET));
+}
+
 void test_a_kit_answers_every_drum_lane() {
   int kits = 0;
   for (const auto& s : instruments::SEEDS) {
@@ -94,6 +114,7 @@ void test_a_dry_hit_sleeps_when_it_ends() {
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_each_sounds_has_knobs_and_ends);
+  RUN_TEST(test_each_is_set_at_one_level);
   RUN_TEST(test_a_kit_answers_every_drum_lane);
   RUN_TEST(test_a_dry_hit_sleeps_when_it_ends);
   return UNITY_END();

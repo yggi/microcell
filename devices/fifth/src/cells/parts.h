@@ -14,6 +14,10 @@
 
 namespace fifth::cells {
 
+// Every cells instrument at one level, the chip's: each is heard once as it is built (lib cells/loudness.h) and set so that
+// its probe's RMS is TARGET at a full fader, whoever wrote it. The chip's melodies measure .17 to .29 at a full fader,
+// .25 on average; the built-in instruments .02 to .15 as cells plays them (wind the quietest, acidbass the loudest). The stage bends what still goes over (audio.h).
+static constexpr float TARGET = 0.25f;
 static constexpr int PARTS = 8;     // one for each track: the bench on the Tab5 (2026-12-31) found a part costs nothing silent
 static constexpr int NONE = -1;     // no part, no program
 static constexpr int KEYS = 16;     // keys at once over all the parts (the Engines' audio check, 2026-12-31: 18 % of core 1 at worst with the face)
