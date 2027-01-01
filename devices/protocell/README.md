@@ -40,7 +40,7 @@ The USB-C carries two MIDI ports and a serial port. **protocell** plays: notes w
 
 A lost connection is a warning on the console once it is back, and a line in `log`; `usb` counts them, and those with the pins touched. A sleeping computer and a pulled cable count too: the board can't tell them from a fault.
 
-A tap on BOOT plays a short phrase, two take the next instrument (the slots' after the built-in ones, then the [whole plays](#whole-plays)), holding it silences everything. With a whole play chosen, a tap starts it or stops it. While a note is held the LED has its colour, of several the first one's still down: the family's pitch colour, C rose-red, D orange, E yellow-green, F green, G light blue, A blue-violet, B magenta, the same in every octave. Between notes it is the sound's health: green, amber under strain (over 80 % of a block). Red, at any time, is late. It is blue while an instrument is being built.
+A tap on BOOT plays a short phrase, two take the next instrument (the slots' after the built-in ones, then the [whole plays](#whole-plays) and the [songs](#songs)), holding it silences everything. With a whole play chosen, a tap starts it or stops it. While a note is held the LED has its colour, of several the first one's still down: the family's pitch colour, C rose-red, D orange, E yellow-green, F green, G light blue, A blue-violet, B magenta, the same in every octave. Between notes it is the sound's health: green, amber under strain (over 80 % of a block). Red, at any time, is late. It is blue while an instrument is being built.
 
 ## The instruments
 
@@ -203,6 +203,19 @@ A play is a whole piece: up to four instruments, their notes, levels and knobs, 
 
 Its notes are worked out before they are sent, a line of a score at a time through whatever processors it had, and kept as a list (`cells/play.h`), 4 to 5 bytes a note, 16 KB a play. As pieces of cells, planned here, four parts would not fit the memory: one of 240 notes held 480 KB on a computer. So what a score does to its instrument while it plays (a knob swept, a bend) isn't in it.
 
+## Songs
+
+A song is what [fifth](../fifth/README.md) keeps on its card and cell-universe sends there: clips put together as scenes, the scenes in an order, a folder of files ([the family's contract](https://github.com/yggi/music-commons/tree/main/contracts/song)). protocell takes the same files and plays them alone, as [a whole play](#whole-plays).
+
+- **They arrive as files** over the Config port ([control-protocol.md](../../docs/control-protocol.md#files)), into `/songs/<name>/` beside the slots, a file at most 16 KB. The partition has 896 KB for all of it and gives a file 4 KB at least where it is not tiny, so a song of twenty clips takes some 90 KB.
+- `song 1` chooses the first by name, `play start` and `play stop` run it, `song 0` gives the channels their own instruments back; `song` alone lists them. For a host it is the control `play.song`; CC 86 goes on to the songs after the last whole play, and so do two taps on BOOT.
+- **Every note is where fifth plays it**: steps with their ties, ratchets, chances and swing, Euclid lanes, notes off the grid, each clip starting again, going on or running free as it says, mute and solo by the scene. `tools/brain_song` holds the two to each other.
+- **A track plays where its sound is an instrument of cells** protocell has: one the song brings, one in a slot, or one of its own by that name. The MIDI channel is the track's number.
+- **What it leaves out, the log says**: tracks on fifth's other sounds and the gear beside it, more than four tracks at once (those with the fewest notes), chains of processors, and the controls a scene sets beside mute, solo, swing and chance. A tempo a scene sets is among those.
+- It is worked out once, as it is chosen: a chance falls the same each time round, and a clip that runs on past the song's end goes on over up to 16 rounds before it starts again with the song.
+
+Songs have not run on hardware yet.
+
 ## The free pins
 
 Pins 7 to 13 play what is wired to them, nothing added: at first the notes C4, D4, E4, G4, A4, C5 and D5.
@@ -295,6 +308,7 @@ A run worth comparing with goes into [`runs/`](runs/README.md), with its commit 
 | `src/audio.h` | the audio task: the library's engine stage (the cells engine in the first slot, the sine in the second), the output stage, I2S |
 | `src/loader.h` | an instrument built on core 0 by a task made once, its memory placed, handed to the cells engine |
 | `src/slots.h` | the slots, of instruments and of processors: their files, and what a host asks of them (the library's `cells/library.h`) |
+| `src/songs.h` | songs, as files a host sends: kept, and one made into a whole play (the library's `brain/song_play.h`) |
 | `src/sensing.h` | the free pins read all three ways, their contacts and ranges found, on a task of its own |
 | `src/clock.h` | the clock (the library's `engine/beat.h`), its click and what it measured |
 | `src/processors.h` | what a part's notes pass before its instrument: a place each, planned by a task of its own |

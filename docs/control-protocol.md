@@ -114,7 +114,7 @@ A whole conversation, byte for byte, is `test/test_cells_library/transcript.txt`
 
 ## Files
 
-The files a device keeps on its card, reached by path (`files/files.h`; fifth answers it, `devices/fifth/src/card_files.h`). On the configuration port alone; packed bytes and u32 are as in updates.
+The files a device keeps on its card, reached by path (`files/files.h`; fifth answers it, `devices/fifth/src/card_files.h`, and protocell for the songs in its flash, `devices/protocell/src/songs.h`). On the configuration port alone; packed bytes and u32 are as in updates.
 So a host can keep a copy of a card and put it back, or bring a file made elsewhere, without a command for each kind of file.
 The manifest's `files` names the folders (`"files":{"folders":["/songs","/scenes",…],"largest":262144}`), and nothing outside them is reached.
 A path is printable ASCII, up to 96 characters, with none of `\ : * ? " < > |`; no name on it begins with a dot, which is what the device keeps for itself (`/songs/.playing/`).
@@ -137,6 +137,7 @@ A nak's reasons: 2 a path the device doesn't give, 3 one of its own folders, 5 b
 A file changes only at an `end` that is acknowledged: it arrives whole, its hash is checked, the device's own reader for that folder reads it, and it is written beside the old one, read back and put in its place.
 `55`, `57` and the answers to `5D` and `5F` wait for the card, tens of milliseconds and more for a large file, and the device answers `52` meanwhile. A transfer with no message for ten seconds is abandoned.
 A whole conversation, byte for byte, is `test/test_files/transcript.txt`; cell-universe's tests hold it too.
+A device whose manifest names `/songs` and has the control `play.song` plays one of them alone: its number counts from 1 in the order of their names, 0 is none.
 Which kinds of file a brain keeps, and what reads each, is one table, `brain/card_files.h`: a new kind is a row there.
 
 ## Setup
