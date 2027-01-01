@@ -2246,6 +2246,8 @@ class Planner {
     if (s.kind == mc::cells::Step::Rate) out->push_back({0, INFINITY, 0, s.perSecond, s.perSecond, 1});
     else if (s.kind == mc::cells::Step::Driven) {
       const Cell* d = find(s.driver.name);
+      // (a section may have a line of its own, `&verse`, and stays a section: cells' time.md)
+      if (d && d->blank && !d->hasStep && partsOf(d->name)) d = nullptr;
       Clock under;
       if (!d) {
         if (!section(s.driver.name, &under, depth + 1)) return false;
@@ -2303,19 +2305,30 @@ class Planner {
     *c = kept;
   }
 
+  // The cell of parts that names a section, its place there and the plan reading those parts; null where there is none.
+  const Cell* partsOf(const std::string& name, int* index = nullptr, const Cell** plan = nullptr) const {
+    const Cell* parts = nullptr;
+    for (const auto& [n, c] : cells_)
+      for (size_t k = 0; k < c->braid.size(); k++)
+        if (c->braid[k].kind == Atom::Cellref && c->braid[k].ref.name == name && !c->hasOver) {
+          parts = c;
+          if (index) *index = static_cast<int>(k);
+        }
+    if (!parts) return nullptr;
+    const Cell* reads = nullptr;
+    for (const auto& [n, c] : cells_)
+      if (c->hasOver && c->over.name == parts->name) reads = c;
+    if (plan) *plan = reads;
+    return reads ? parts : nullptr;
+  }
+
   // A section's clock (decision 016): the cell of parts that names it (`&parts step=2n &song &end`) counts it at its own
   // rate while the plan reading those parts (`&plan over=&parts 0@8 1@2`) is on it, from 0 each time it starts.
   bool section(const std::string& name, Clock* out, int depth) const {
-    const Cell* parts = nullptr;
     int index = -1;
-    for (const auto& [n, c] : cells_)
-      for (size_t k = 0; k < c->braid.size(); k++)
-        if (c->braid[k].kind == Atom::Cellref && c->braid[k].ref.name == name && !c->hasOver) parts = c, index = static_cast<int>(k);
-    if (!parts) return false;
     const Cell* planCell = nullptr;
-    for (const auto& [n, c] : cells_)
-      if (c->hasOver && c->over.name == parts->name) planCell = c;
-    if (!planCell) return false;
+    const Cell* parts = partsOf(name, &index, &planCell);
+    if (!parts) return false;
     // (sections on a meter that bends: each stretch through the bend, a segment each step of the meter, where it is
     // even (clocking.ts plainMap); on one that swings, not laid yet)
     const bool moving = onMovingMeter(*parts) || onMovingMeter(*planCell);
