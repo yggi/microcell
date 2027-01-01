@@ -33,12 +33,17 @@ const std::vector<uint8_t> STEPPED = {
     0x0a, 0x31, 0x1e, 0x07, 0x0f, 0xaf, 0x2d, 0x10, 0xaf, 0xb0, 0xa3, 0x01, 0x99, 0x3d, 0x06, 0x17, 0x17, 0x0d, 0x2e, 0x87, 0x41,
     0x17, 0x2d, 0x17, 0x28, 0x05, 0x01, 0xc2, 0x06, 0xa8, 0x09, 0x8c, 0xbd, 0x8b, 0x0d, 0x28, 0x03, 0x8a, 0x3e, 0x07};
 
-// &a 0 [&b|&c] (a choice of cells: not read yet)
+// &a 0 [&b|&c] (a choice of cells)
 // &b 1
 // &c 2
 const std::vector<uint8_t> CELL_CHOICE = {
     0x43, 0x45, 0x4c, 0x42, 0x02, 0x87, 0xd2, 0xa1, 0x96, 0x0e, 0x02, 0x00, 0x03, 0x01, 0x61, 0x01, 0x62, 0x01, 0x63, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0xbd, 0xad, 0x06, 0x3e, 0x14, 0x3f, 0x07, 0x01, 0xbe, 0x2e, 0x01, 0xbf, 0x2f};
+
+// &a 0 2b (a number lowered by a letter: not read yet)
+const std::vector<uint8_t> FLAT = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0x87, 0xd2, 0xa1, 0x96, 0x0e, 0x00, 0x00, 0x01, 0x01, 0x61, 0x01, 0x02, 0x32, 0x62, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0xbd, 0xad, 0x23, 0x00};
 
 // &a 0 [2|4] (a choice of numbers, one drawn a lap)
 const std::vector<uint8_t> CHOICE = {
@@ -129,9 +134,18 @@ void test_profile_1s_forms() {
 void test_refuses_a_form_past_what_it_reads() {
   bytecode::Bytecode b;
   Parser p;
-  TEST_ASSERT_FALSE(parse(CELL_CHOICE, b, p));
+  TEST_ASSERT_FALSE(parse(FLAT, b, p));
   TEST_ASSERT_TRUE(p.error().find("line 1") != std::string::npos);
-  TEST_ASSERT_TRUE(p.error().find("choice") != std::string::npos);
+  TEST_ASSERT_TRUE(p.error().find("2b") != std::string::npos);
+}
+
+void test_a_choice_of_cells() {
+  bytecode::Bytecode b;
+  Parser p;
+  TEST_ASSERT_TRUE_MESSAGE(parse(CELL_CHOICE, b, p), p.error().c_str());
+  const Atom& c = p.cells[0].braid[1];
+  TEST_ASSERT_TRUE(c.kind == Atom::Seq && c.choose && !c.alt && c.layers.size() == 2);
+  TEST_ASSERT_TRUE(c.layers[0][0].kind == Atom::Cellref && c.layers[0][0].ref.name == "b" && c.layers[1][0].ref.name == "c");
 }
 
 void test_a_choice_of_numbers() {
@@ -161,6 +175,7 @@ int main() {
   RUN_TEST(test_an_envelope_by_its_slots);
   RUN_TEST(test_profile_1s_forms);
   RUN_TEST(test_refuses_a_form_past_what_it_reads);
+  RUN_TEST(test_a_choice_of_cells);
   RUN_TEST(test_a_choice_of_numbers);
   RUN_TEST(test_numbers_written_as_javascript_writes_them);
   return UNITY_END();

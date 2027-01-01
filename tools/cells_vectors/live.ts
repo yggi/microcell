@@ -2,7 +2,8 @@
 // MIDI on several channels and slots, bends off a key, velocities from levels, a kit's drum notes, noise of a seed,
 // voices panned and sent to an echo and the reverb; a mix a tape records or a resonator is driven by, at levels of its own;
 // a sum past 1 as a share, as a level and as hertz; lengths given as times, named sums of notes in a mix, comparisons and
-// digits in a sum of values, a line over a melody that rests)
+// digits in a sum of values, a line over a melody that rests; choices of cells and of lines, chances read from cells or
+// with no seed written, lines held, gliding, moving and counted on a section's clock: yggi/microcell#245)
 // as cells' native vectors are written (fixtures/native/: core, bytecode, tree, events), into the folder given second,
 // with cells' own player's render and MIDI of each beside them, as pieces.ts writes the examples'.
 //   node --experimental-transform-types --import <cells>/tools/node-ts.mjs live.ts <cells> <out>

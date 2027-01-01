@@ -344,7 +344,7 @@ private:
     const std::string* by = strikesOf(line);
     for (const Atom& a : line.braid) {
       const bool plain = a.kind == Atom::Rest || a.kind == Atom::Note || a.kind == Atom::Chord;
-      if (!plain || a.subdivide != 1 || a.alter || a.pitched || a.moved() || std::any_of(a.alters.begin(), a.alters.end(), [](int x) { return x != 0; }) ||
+      if (!plain || a.subdivide != 1 || !a.chanceBy.empty() || a.alter || a.pitched || a.moved() || std::any_of(a.alters.begin(), a.alters.end(), [](int x) { return x != 0; }) ||
           std::any_of(a.pitchedNotes.begin(), a.pitchedNotes.end(), [](bool x) { return x; }))
         return no("its notes are written in a way steps don't show");
       if (by && !a.countBy.empty() && a.countBy != *by) return no("its steps are struck by more than one count");

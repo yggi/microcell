@@ -85,7 +85,7 @@ const std::vector<uint8_t> CHANCE = {
     0x00, 0x00, 0x00, 0x00, 0xbd, 0x6a, 0xb0, 0x55, 0xb5, 0x2d, 0x93, 0x06, 0x31, 0x14, 0x34, 0x87, 0x2f, 0x13, 0xa8, 0x09, 0x32,
     0x01, 0xbe, 0x58, 0xe5, 0x5a, 0x24, 0xb8, 0x03, 0x01, 0xbf, 0x56, 0xeb, 0x06, 0xbd, 0x8b, 0x3e, 0x07};
 
-// A count read from a line on a section no plan switches, whose clock this planner can't read:
+// A count read from a line on a section no plan switches, which is on all the time:
 // &a meter("*-+-") step=&b
 // &b step=2
 // &c step=pulse &on &off
@@ -93,12 +93,34 @@ const std::vector<uint8_t> CHANCE = {
 // &e step=&on 1 2 3
 // &f step=pulse 0*&e 2
 // &g map=sample [&f * &d]
-const std::vector<uint8_t> COUNT_UNREAD = {
+const std::vector<uint8_t> COUNT_ON_SECTION = {
     0x43, 0x45, 0x4c, 0x42, 0x02, 0x87, 0xd2, 0xa1, 0x96, 0x0e, 0x01, 0x00, 0x09, 0x01, 0x61, 0x01, 0x62, 0x01, 0x63, 0x02, 0x6f,
     0x6e, 0x03, 0x6f, 0x66, 0x66, 0x01, 0x64, 0x01, 0x65, 0x01, 0x66, 0x01, 0x67, 0x00, 0x00, 0x01, 0x04, 0x2a, 0x2d, 0x2b, 0x2d,
     0x00, 0x00, 0x00, 0xbd, 0x69, 0x08, 0x26, 0x00, 0x89, 0x55, 0x3e, 0x01, 0xbe, 0x55, 0x2f, 0x01, 0xbf, 0x55, 0xdd, 0xc0, 0x41,
     0x01, 0xc2, 0x58, 0xf0, 0x5a, 0x27, 0x56, 0xb9, 0xc2, 0x50, 0x02, 0x5a, 0x70, 0x40, 0x01, 0xc3, 0x55, 0xc0, 0xae, 0xaf, 0x30,
     0x01, 0xc4, 0x55, 0xdd, 0x2d, 0x0b, 0xc3, 0x2f, 0x01, 0xc5, 0x56, 0xeb, 0x06, 0xc4, 0x8b, 0x42, 0x07};
+
+// A cutoff read from a line that rests under notes: the voice's own there, which this planner can't lay yet:
+// &p step=1 .2 ~
+// &l step=4 0 2
+// &v s=saw loop=261.6255653005986 lpf=200..4000 * &p
+// &g map=sample [&l * &v]
+const std::vector<uint8_t> REST_UNDER = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0x87, 0xd2, 0xa1, 0x96, 0x0e, 0x01, 0x00, 0x04, 0x01, 0x70, 0x01, 0x6c, 0x01, 0x76, 0x01, 0x67,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd, 0x55, 0xae, 0xa8, 0x02, 0x19, 0x01, 0xbe, 0x55, 0xb1, 0xad, 0x2f, 0x01, 0xbf, 0x58,
+    0xf0, 0x5a, 0xa7, 0x56, 0xb9, 0xc2, 0x50, 0x02, 0x5a, 0x70, 0x40, 0x66, 0x24, 0xc8, 0x01, 0x03, 0xa4, 0xa0, 0x1f, 0x8b, 0x3d,
+    0x01, 0xc0, 0x56, 0xeb, 0x06, 0xbe, 0x8b, 0x3f, 0x07};
+
+// A choice of a cell or a note, and a step left to chance, on a line with no seed=: drawn on what the line plays.
+// &l step=4 [&b|0] 2?
+// &b 4 5
+// &v s=saw loop=261.6255653005986
+// &g map=sample [&l * &v]
+const std::vector<uint8_t> NO_SEED = {
+    0x43, 0x45, 0x4c, 0x42, 0x02, 0x87, 0xd2, 0xa1, 0x96, 0x0e, 0x02, 0x00, 0x04, 0x01, 0x6c, 0x01, 0x62, 0x01, 0x76, 0x01, 0x67,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbd, 0x55, 0xb1, 0x06, 0x3e, 0x14, 0x2d, 0x87, 0x2f, 0x13, 0x01, 0xbe, 0xb1, 0x32, 0x01,
+    0xbf, 0x58, 0xf0, 0x5a, 0x27, 0x56, 0xb9, 0xc2, 0x50, 0x02, 0x5a, 0x70, 0x40, 0x01, 0xc0, 0x56, 0xeb, 0x06, 0xbd, 0x8b, 0x3f,
+    0x07};
 
 bool lay(const std::vector<uint8_t>& bytes, bytecode::Bytecode& b, Parser& p, plan::Planner& pl) {
   return b.read(bytes.data(), bytes.size()) && p.parse(b) && pl.lay(p.cells);
@@ -541,6 +563,24 @@ void test_a_motor_warps_its_clock_and_a_belt_follows_it() {
   TEST_ASSERT_TRUE(std::fabs((5.0) - (b->real(b->nominal(5)))) <= 1e-9);
 }
 
+// Where each note of a piece's first beats starts and what it plays, as cells lays them (eventsOf).
+void plays(const std::vector<uint8_t>& core, double until, const std::vector<std::pair<double, double>>& want) {
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE_MESSAGE(lay(core, b, p, pl), pl.error().c_str());
+  const auto got = sorted(pl.between(0, until));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(want.size()), static_cast<int>(got.size()));
+  for (size_t i = 0; i < want.size(); i++) {
+    TEST_ASSERT_FLOAT_WITHIN(1e-6, want[i].first, got[i].at);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6, want[i].second, got[i].value);
+  }
+}
+void test_a_count_read_on_a_section_and_a_choice_with_no_seed() {
+  plays(COUNT_ON_SECTION, 3, {{0, 0}, {.5, 2}, {1, 0}, {7. / 6, 0}, {8. / 6, 0}, {1.5, 2}, {2, 0}, {2.25, 0}, {2.5, 2}});
+  plays(NO_SEED, 2, {{0, 0}, {.5, 0}, {1, 4}, {1.125, 5}, {1.25, 2}, {1.5, 4}, {1.625, 5}});
+}
+
 // What cells plays from v0.42.0 to v0.45.0 and this planner can't yet is refused by name, never played another way.
 void test_what_is_not_played_yet_is_refused() {
   const std::pair<const std::vector<uint8_t>*, const char*> pieces[] = {
@@ -549,7 +589,6 @@ void test_what_is_not_played_yet_is_refused() {
       {&GAIN_MOVES, "&v: gain= moved by cells is not played yet"},
       {&SUM_READ, "&h: over=&g, a named sum of notes, is not read yet"},
       {&LED_READ, "&h: over=&g, a line whose chords are led or built on another's notes, is not read yet"},
-      {&COUNT_UNREAD, "&e, read by another line at each of its steps: its clock or a step it holds is not read yet"},
   };
   for (const auto& [core, why] : pieces) {
     bytecode::Bytecode b;
@@ -558,6 +597,13 @@ void test_what_is_not_played_yet_is_refused() {
     TEST_ASSERT_FALSE(lay(*core, b, p, pl));
     TEST_ASSERT_EQUAL_STRING(why, pl.error().c_str());
   }
+  // (and what a note alone meets, as it is laid)
+  bytecode::Bytecode b;
+  Parser p;
+  plan::Planner pl;
+  TEST_ASSERT_TRUE(lay(REST_UNDER, b, p, pl));
+  pl.between(0, 2);
+  TEST_ASSERT_EQUAL_STRING("&v: lpf= moved this way is not read yet", pl.unlaid().c_str());
 }
 
 int main() {
@@ -577,6 +623,7 @@ int main() {
   RUN_TEST(test_a_band_switches_its_performers);
   RUN_TEST(test_a_swing_leans_pairs_and_keeps_the_beats);
   RUN_TEST(test_a_motor_warps_its_clock_and_a_belt_follows_it);
+  RUN_TEST(test_a_count_read_on_a_section_and_a_choice_with_no_seed);
   RUN_TEST(test_what_is_not_played_yet_is_refused);
   return UNITY_END();
 }

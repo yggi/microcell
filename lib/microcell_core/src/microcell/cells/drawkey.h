@@ -1,10 +1,11 @@
-// What a draw is keyed on (cells' decision 031, amended by yggi/cells#481): what its cell plays, not its name. For now,
-// microcell needs this only for the noise voices that write no seed=: the place in the noise a note's grain is thrown
-// from (`noisePlaces`), keyed on the cell's draw key. A cell's key hashes its seed, its steps flattened, its sound's
+// What a draw is keyed on (cells' decision 031, amended by yggi/cells#481): what its cell plays, not its name. microcell
+// needs this where no seed= is written: for the steps of a line left to chance or a choice (plan.h drawSeed), and for the
+// place in the noise a noise voice's grain is thrown from (`noisePlaces`). A cell's key hashes its seed, its steps flattened, its sound's
 // parameters, and its envelope's key in turn. A text renamed or respelled keeps its noise where it was.
 //
-// Read here for the cells a noise voice is made of: a voice with no braid (it holds its grid, 0 to 11), or a braid of
-// plain numbers (an adsr cell). Any other form returns false, and the voice stays refused.
+// Read here by itself for the cells a noise voice is made of: a voice with no braid (it holds its grid, 0 to 11), or a
+// braid of plain numbers (an adsr cell); any other form returns false, and the voice stays refused. Over a piece being
+// laid, every cell's steps come from the planner that flattens them (plan.h keyRows).
 //
 // Written from yggi/cells src/engine/drawkey.ts (hashOf, drawKeyOf) and noise.ts (noisePlaces) @ v0.38.0; cells is MIT.
 #pragma once
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -146,6 +148,11 @@ class Keys {
   explicit Keys(const std::vector<Cell>& cells) {
     for (const Cell& c : cells) cells_[c.name] = &c;
   }
+  // The same over a piece being laid, its steps as `lines` flattens them (plan.h keyRows): the rows of a cell's key and its
+  // length, each cell a step reads an amount from asked of `of`; false where it holds a form not read.
+  using Of = std::function<bool(const std::string& cell, std::string* key)>;
+  using Lines = std::function<bool(const Cell& cell, const Of& of, std::string* rows, double* length)>;
+  Keys(const std::map<std::string, const Cell*>& cells, Lines lines) : cells_(cells), lines_(std::move(lines)) {}
 
   // The cell's draw key (drawKeyOf). False where it holds a form read nowhere here.
   bool key(const std::string& name, std::string* out) {
@@ -163,11 +170,49 @@ class Keys {
     if (seen.count(name)) return *out = "\xe2\x86\xba", false;  // (a cycle: '↺', two UTF-16 units apart in cells; not read)
     std::set<std::string> inner = seen;
     inner.insert(name);
-    if (c.timed || c.hasOver) return false;
+    if (c.timed || (c.hasOver && !lines_)) return false;
     if (c.hasStep && (c.blank || c.scan)) return false;
-    // its steps, flattened: a voice of no braid holds its grid, 0 to 11; a braid of plain numbers, a step each
-    // (of a line, a chord a row a note, a rest none; a chance and a count read from a cell by that cell's key, decision 143)
     std::string steps = "[";
+    double length = 0;
+    if (lines_ && !c.blank) {
+      if (!lines_(c, [&](const std::string& n, std::string* k) { return keyOf(n, inner, k); }, &steps, &length)) return false;
+    } else if (c.hasOver || !plainRows(c, inner, &steps, &length)) return false;
+    // its sound's parameters, sorted as localeCompare sorts plain keys, a cell named by one read as its key
+    static const std::set<std::string> CELL_PARAMS = {"fm", "couple", "excite", "bend", "write", "play", "read"};
+    static const std::set<std::string> NOT_HEARD = {"label", "show", "size", "about", "tags", "range", "part", "role", "chance"};
+    std::vector<std::pair<std::string, std::string>> params;
+    for (const auto& [k, v] : c.params) {
+      if (NOT_HEARD.count(k)) continue;
+      std::string w;
+      if (v.isNumber) w = jsNumber(v.number);
+      else if (CELL_PARAMS.count(k)) {
+        std::string inner_key;
+        if (!keyOf(v.text, inner, &inner_key)) return false;
+        w = jsString(inner_key);
+      } else w = jsString(v.text);
+      params.emplace_back(k, w);
+    }
+    // (a line's share, kept apart from its parameters here; one read from a cell is no number of its own)
+    if (c.hasLegato && !c.legatoMoves) params.emplace_back("legato", jsNumber(c.legato));
+    std::sort(params.begin(), params.end(), [](const auto& a, const auto& b) { return locale(a.first, b.first); });
+    std::string ps = "[";
+    for (size_t k = 0; k < params.size(); k++) ps += (k ? ",[" : "[") + jsString(params[k].first) + "," + params[k].second + "]";
+    ps += "]";
+    std::string env = "null";
+    if (c.hasEnv) {
+      std::string e;
+      if (!keyOf(c.env.name, inner, &e)) return false;
+      env = jsString(e);
+    }
+    *out = hashOf("[" + jsNumber(static_cast<double>(c.seed)) + "," + jsNumber(length) + "," + steps + "," + ps + "," + env + "]");
+    memo_[name] = *out;  // (whatever led here: a cell that comes round to itself has no key, nor has any on the way)
+    return true;
+  }
+
+  // Its steps, read here: a voice of no braid holds its grid, 0 to 11; a braid of plain numbers, a step each (of a line, a
+  // chord a row a note, a rest none; a chance and a count read from a cell by that cell's key, decision 143).
+  bool plainRows(const Cell& c, const std::set<std::string>& inner, std::string* out, double* total) {
+    std::string& steps = *out;
     size_t length = 0;
     const auto row = [&](double value, int len, const std::string& chance, const std::string& reads) {
       steps += std::string(steps.size() > 1 ? "," : "") + "[" + std::to_string(length) + "," + std::to_string(len) + "," + jsNumber(nine(value)) + "," + chance + ",null,null,null" + reads + "]";
@@ -203,33 +248,7 @@ class Keys {
         }
       }
     steps += "]";
-    // its sound's parameters, sorted as localeCompare sorts plain keys, a cell named by one read as its key
-    static const std::set<std::string> CELL_PARAMS = {"fm", "couple", "excite", "bend", "write", "play", "read"};
-    static const std::set<std::string> NOT_HEARD = {"label", "show", "size", "about", "tags", "range", "part", "role", "chance"};
-    std::vector<std::pair<std::string, std::string>> params;
-    for (const auto& [k, v] : c.params) {
-      if (NOT_HEARD.count(k)) continue;
-      std::string w;
-      if (v.isNumber) w = jsNumber(v.number);
-      else if (CELL_PARAMS.count(k)) {
-        std::string inner_key;
-        if (!keyOf(v.text, inner, &inner_key)) return false;
-        w = jsString(inner_key);
-      } else w = jsString(v.text);
-      params.emplace_back(k, w);
-    }
-    std::sort(params.begin(), params.end(), [](const auto& a, const auto& b) { return locale(a.first, b.first); });
-    std::string ps = "[";
-    for (size_t k = 0; k < params.size(); k++) ps += (k ? ",[" : "[") + jsString(params[k].first) + "," + params[k].second + "]";
-    ps += "]";
-    std::string env = "null";
-    if (c.hasEnv) {
-      std::string e;
-      if (!keyOf(c.env.name, inner, &e)) return false;
-      env = jsString(e);
-    }
-    *out = hashOf("[" + jsNumber(static_cast<double>(c.seed)) + "," + std::to_string(length) + "," + steps + "," + ps + "," + env + "]");
-    memo_[name] = *out;  // (whatever led here: a cell that comes round to itself has no key, nor has any on the way)
+    *total = static_cast<double>(length);
     return true;
   }
 
@@ -260,6 +279,7 @@ class Keys {
 
   std::map<std::string, const Cell*> cells_;
   std::map<std::string, std::string> memo_;
+  Lines lines_;
 };
 
 // Each noise voice that writes no seed=, and the place its grains are thrown from: `noise#<its key>`, or where an
