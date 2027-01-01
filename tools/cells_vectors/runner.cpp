@@ -7,6 +7,9 @@
 // frames at a time, must be its vector's `events` (#63), and played live (live.h) must sound as it does pressed whole.
 // Each instrument's key is rendered against its render (sound).
 //   runner <fixtures/native> [-v]   (-v: name each refusal and why)
+//   runner <folder> --notes <least> <known> [-v]   (altered.ts's pieces: read and laid, not played live. A form refused is
+//                                fine, but at least <least> of them must be laid, each as cells lays it, but for those the
+//                                file <known> lists, an id and its issue a line, which must still be laid another way)
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -553,6 +556,9 @@ struct Events {
   int equal = 0, refused = 0, differ = 0;
 };
 
+// What a piece laid another way is called: a fault, or one an issue already holds (--notes' <known>).
+const char* verdict = "FAIL";
+
 // An example's notes laid by the planner against the vector's events. Returns false where they differ.
 bool events(const std::string& id, const std::string& json, const std::vector<mc::cells::Cell>& cells, Events& tally, bool verbose) {
   mc::cells::plan::Planner p;
@@ -578,7 +584,7 @@ bool events(const std::string& id, const std::string& json, const std::vector<mc
   std::sort(windowed.begin(), windowed.end());
   if (windowed != got) {
     tally.differ++;
-    std::printf("FAIL %s: laid in windows of 2,048 frames, %zu notes, %zu whole\n", id.c_str(), windowed.size(), got.size());
+    std::printf("%s %s: laid in windows of 2,048 frames, %zu notes, %zu whole\n", verdict, id.c_str(), windowed.size(), got.size());
     return false;
   }
   if (want == got) return tally.equal++, true;
@@ -598,7 +604,7 @@ bool events(const std::string& id, const std::string& json, const std::vector<mc
     if (matched == missing.size()) return tally.equal++, true;
   }
   tally.differ++;
-  std::printf("FAIL %s: events differ: %zu of cells' missing, %zu extra (of %zu)\n", id.c_str(), missing.size(), extra.size(), want.size());
+  std::printf("%s %s: events differ: %zu of cells' missing, %zu extra (of %zu)\n", verdict, id.c_str(), missing.size(), extra.size(), want.size());
   if (verbose) for (size_t k = 0; k < std::min<size_t>(4, missing.size()); k++) std::printf("    want %s\n    got  %s\n", missing[k].c_str(), k < extra.size() ? extra[k].c_str() : "");
   for (size_t i = 0; i < std::min<size_t>(2, missing.size()); i++) std::printf("  want %s\n", missing[i].substr(0, 400).c_str());
   for (size_t i = 0; i < std::min<size_t>(2, extra.size()); i++) std::printf("  got  %s\n", extra[i].substr(0, 400).c_str());
@@ -1078,7 +1084,17 @@ int main(int argc, char** argv) {
     if (voice < close) voices[id] = index.substr(voice + 10, index.find('"', voice + 10) - voice - 10);
   }
   int failed = 0;
-  const bool verbose = argc > 2 && std::string(argv[2]) == "-v";
+  const bool verbose = std::string(argv[argc - 1]) == "-v";
+  const bool notesOnly = argc > 4 && std::string(argv[2]) == "--notes";
+  const int least = notesOnly ? std::atoi(argv[3]) : 0;
+  std::map<std::string, std::string> known;  // (the pieces of this folder's seed the list names, each with its issue)
+  if (notesOnly) {
+    std::istringstream in(slurp(argv[4]));
+    const std::string seed = vectors.empty() ? "" : vectors[0].first.substr(0, vectors[0].first.find('.') + 1);
+    for (std::string row, id, issue; std::getline(in, row);)
+      if (std::istringstream(row) >> id >> issue && id[0] != '#' && id.compare(0, seed.size(), seed) == 0) known[id] = issue;
+  }
+  const size_t listed = known.size();
   int trees[2] = {0, 0}, refused[2] = {0, 0}, steppedTrees = 0;
   Events plays, beyond, processors;
   int inPlace = 0;
@@ -1097,6 +1113,9 @@ int main(int argc, char** argv) {
   }
   int headersEqual = 0, parametersRead = 0, controlsRead = 0;
   for (const auto& [id, kind] : vectors) {
+    const int laidOff = plays.differ + beyond.differ, failedBefore = failed;
+    const auto issue = known.find(id);
+    verdict = issue == known.end() ? "FAIL" : "known";
     const std::string json = slurp(dir + "/" + id + ".json");
     const std::string core = field(json, "core");
     const std::vector<uint8_t> code = base64(field(json, "bytecode"));
@@ -1132,7 +1151,7 @@ int main(int argc, char** argv) {
     const std::string written = parsed ? tree(parser.cells) : "";
     std::string unread;
     if (!parsed || !mc::cells::settleLengths(parser.cells, &unread)) {
-      if (instrument || b.profile <= 1) { std::printf("FAIL %s: %s\n", id.c_str(), (parsed ? unread : parser.error()).c_str()); failed++; }
+      if (!notesOnly && (instrument || b.profile <= 1)) { std::printf("FAIL %s: %s\n", id.c_str(), (parsed ? unread : parser.error()).c_str()); failed++; }
       else refused[instrument]++;
       if (verbose) std::printf("  refused %s (profile %d): %s\n", id.c_str(), b.profile, (parsed ? unread : parser.error()).c_str());
     } else {
@@ -1151,21 +1170,35 @@ int main(int argc, char** argv) {
         } else if (!instrument && b.profile <= 1) {
           steppedTrees++;
           if (!events(id, json, parser.cells, plays, verbose)) failed++;
-          else if (!live(id, parser.cells, played, verbose)) failed++;
+          else if (!notesOnly && !live(id, parser.cells, played, verbose)) failed++;
         } else if (!instrument) {
           // (past profile 1, #64: what parses is laid, and played live where it is laid as cells lays it, or refused)
           beyondTrees++;
           const int before = beyond.equal;
           if (!events(id, json, parser.cells, beyond, verbose)) failed++;
-          else if (beyond.equal > before && !live(id, parser.cells, playedBeyond, verbose)) failed++;
+          else if (!notesOnly && beyond.equal > before && !live(id, parser.cells, playedBeyond, verbose)) failed++;
         }
       }
       if (instrument) sound(dir, id, json, voices[id], parser.cells, !value(json, "load").empty(), renders, verbose);
+    }
+    if (issue != known.end() && plays.differ + beyond.differ > laidOff) {
+      failed = failedBefore;
+      known.erase(issue);
     }
     profiles[kind == "instrument"][b.profile]++;
     for (const auto& t : b.tokens) ops[t.op]++;
     tokens += b.tokens.size();
     bytes += code.size();
+  }
+  if (notesOnly) {
+    const int equal = plays.equal + beyond.equal, unlaid = plays.refused + beyond.refused;
+    for (const auto& [id, issue] : known) {
+      std::printf("FAIL %s: listed with %s, and no longer laid another way: take it off the list\n", id.c_str(), issue.c_str());
+      failed++;
+    }
+    std::printf("altered pieces: %zu, %d laid as cells lays them (at least %d), %d refused by the parser, %d by the planner, %zu listed with an issue, %d failed\n",
+                vectors.size(), equal, least, refused[0], unlaid, listed - known.size(), failed);
+    return failed || equal < least ? 1 : 0;
   }
   for (int k = 0; k < 2; k++) {
     std::printf("%s by profile:", k ? "instruments" : "examples");

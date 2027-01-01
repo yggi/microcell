@@ -40,6 +40,17 @@ CELLS_HEADERS="$work/headers.txt" "$work/fast" "$cells/fixtures/native"
 node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/r2.ts" "$cells" "$work/r2" > /dev/null
 "$work/runner" "$work/r2"
 "$work/fast" "$work/r2"
+# the forms between the examples: 800 of them with a step or two changed at random (altered.ts, two seeds of 400, written
+# side by side), at least 350 of each 400 laid, every one as cells lays it but those altered.known.txt lists
+altered() {
+  node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/altered.ts" "$cells" "$work/altered$1" 400 "$1" > /dev/null
+  "$work/runner" "$work/altered$1" --notes 350 "$here/altered.known.txt" > "$work/altered$1.txt"
+}
+altered 2 & first=$!
+altered 3 & second=$!
+ok=0; wait "$first" || ok=1; wait "$second" || ok=1
+cat "$work/altered2.txt" "$work/altered3.txt"
+[ "$ok" = 0 ] || exit 1
 # microcell's own live cases (live.json: MIDI on channels and slots, bends, velocities, a kit), played live the same way
 node --experimental-transform-types --no-warnings --import "$cells/tools/node-ts.mjs" "$here/live.ts" "$cells" "$work/live" > /dev/null
 CELLS_PIECES="$work/live" "$work/runner" "$work/live"
