@@ -47,4 +47,7 @@ print("inline constexpr const char* NAMES[COUNT] = {" + ", ".join(f'"{i}"' for i
 b = base64.b64decode(json.load(open(f"{native}/processor-sequencer.json"))["bytecode"])
 print("\n// Not a program: cells' seed Sequencer, which a track's own steps are written into (chains.h, lib brain/track_cells.h)")
 print("inline const uint8_t SEQUENCER[] = {\n    " + ",\n    ".join(", ".join(f"0x{x:02x}" for x in b[k:k + 16]) for k in range(0, len(b), 16)) + "};")
+b = base64.b64decode(json.load(open(f"{native}/processor-lanes.json"))["bytecode"])
+print("\n// Not a program: cells' Lanes, a track's steps and its Euclidean lanes written into it, a lane each (chains.h, lib brain/track_cells.h)")
+print("inline const uint8_t LANES[] = {\n    " + ",\n    ".join(", ".join(f"0x{x:02x}" for x in b[k:k + 16]) for k in range(0, len(b), 16)) + "};")
 print("\n}  // namespace fifth::cells::instruments")

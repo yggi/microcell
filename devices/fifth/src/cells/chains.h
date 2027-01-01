@@ -35,8 +35,8 @@ static constexpr int TRACKS = mc::brain::Sequencer::NUM_TRACKS, LINKS = mc::brai
 static constexpr size_t SPARE = 256 * 1024;  // PSRAM left past a built one, for the instruments and the notes
 static constexpr double RATE = 48000;        // the frames a chain's notes are timed in, from the device's microseconds
 static constexpr double AHEAD = 256;         // frames played ahead of now (the queue sends each at its own)
-// A link that plays the track's own steps in cells' Sequencer (lib brain/track_cells.h) instead of a slot's piece: by
-// the clock, over no key, so fifth's sequencer's notes for the track are its keys and sound no more
+// A link that plays the track's own steps and Euclidean lanes in cells' Lanes (lib brain/track_cells.h) instead of a
+// slot's piece: by the clock, over no key, so fifth's sequencer's notes for the track are its keys and sound no more
 static constexpr uint16_t STEPS = mc::brain::TRACK_CHAIN_STEPS;
 static constexpr uint32_t STEPS_EVERY_MS = 50;  // how often a track's steps are looked at for a change
 
@@ -140,15 +140,16 @@ inline bool begin(mc::brain::Brain& b) {
   return true;
 }
 
-// A link's piece: the track's own steps written into cells' Sequencer, or a slot's from the card
+// A link's piece: the track's own steps and Euclidean lanes written into cells' Lanes, or a slot's from the card
 inline std::string find(int link, uint16_t slot, std::vector<uint8_t>& code) {
   code.clear();
   if (slot == STEPS) {
-    mc::cells::steps::Sequence s;
-    if (!mc::brain::trackSequence(detail::brain->sequencer, static_cast<uint8_t>(link / LINKS), s)) return "Steps";
-    static const std::vector<uint8_t> seed(instruments::SEQUENCER, instruments::SEQUENCER + sizeof(instruments::SEQUENCER));
+    // (its steps the first lane, its Euclidean lanes the ones after: what doesn't fit is said, the rest played)
+    std::vector<mc::cells::steps::Sequence> lanes;
+    if (!mc::brain::trackLanes(detail::brain->sequencer, static_cast<uint8_t>(link / LINKS), lanes)) mc::logPrintf("chains: track %d holds what cells' lanes can't, played as far as they can", link / LINKS + 1);
+    static const std::vector<uint8_t> seed(instruments::LANES, instruments::LANES + sizeof(instruments::LANES));
     mc::cells::steps::Editor e;
-    code = e.write(seed, s);
+    code = e.writeLanes(seed, lanes, lanes[0].swing);
     if (code.empty()) mc::logPrintf("chains: track %d's steps: %s", link / LINKS + 1, e.error().c_str());
     return "Steps";
   }
