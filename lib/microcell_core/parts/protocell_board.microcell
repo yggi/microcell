@@ -1,0 +1,21 @@
+---
+microcell: part
+about: |
+  protocell's board: a Waveshare ESP32-S3-Zero with a MAX98357A I2S amplifier plugged in along its left edge
+  (devices/protocell/src/board.h, its owner's wiring). GPIO 7 to 13 are free, GPIO 7 to 10 on ADC1; 5 and 6 are joined
+  by a jumper. A piece goes through it to be heard.
+build: {platform: 55.03.313, partitions: min_spiffs.csv}
+output: i2s
+boards:
+  s3-zero:
+    env: zero
+    pins:
+      amp_gain: 1
+      i2s_data: 2
+      i2s_bit_clock: {gpio: 3, note: "read at boot only where an eFuse says so, and the amplifier listens, it drives nothing"}
+      i2s_word_clock: 4
+      led: 21
+---
+&protocell_board from (&model) &sound
+&model 0
+&protocell_board map=sample [&sound]

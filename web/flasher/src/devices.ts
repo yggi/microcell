@@ -58,6 +58,9 @@ export const DEVICES: readonly DeviceInfo[] = [
   // A Waveshare ESP32-S3-Zero with a MAX98357A (devices/protocell/README.md): no Wi-Fi, so no host and no network of its own.
   { id: 'protocell', name: 'protocell', model: 7, chips: ['esp32s3'], usb: 'protocol', updates: true,
     blurb: 'The reference device for sound engines and cells: an ESP32-S3-Zero, an I2S amplifier and nothing else.' },
+  // protocell's board with pads and a knob (devices/pebble/README.md).
+  { id: 'pebble', name: 'Pebble', model: 8, chips: ['esp32s3'], usb: 'protocol', updates: true,
+    blurb: 'Six touch pads and a knob on protocell’s board: chords as arpeggios, from one declaration.' },
 ];
 
 export const deviceById = (id: string | undefined) => DEVICES.find((d) => d.id === id);

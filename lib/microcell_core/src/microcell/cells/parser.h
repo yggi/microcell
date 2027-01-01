@@ -1636,9 +1636,8 @@ class Parser {
       else if (t.t->kind == Token::Mark && t.spelled == ")" && --depth == 0) { close = k; break; }
     }
     if (!close) { fail("')' to close free(…)"); return; }
-    if (!c.blank) { fail("free(…) is a whole braid: more beside it is not read yet"); return; }
     i_ = open + 1;
-    // a value: free(default, lo..hi)
+    // a value, a step among others or alone: free(default, lo..hi)
     if ((isNumber(peek()) && isMark(peek(1), ",")) || (isMark(peek(), "-") && isNumber(peek(1)) && touching(peek(), peek(1)) && isMark(peek(2), ","))) {
       Free f;
       f.key = "param", f.param = "value";
@@ -1657,6 +1656,7 @@ class Parser {
       return;
     }
     // steps, as written
+    if (!c.blank) { fail("a braid left free, free(0 2 4 ~), is a whole braid: nothing beside it"); return; }
     const size_t saveEnd = end_;
     end_ = close;
     while (ok() && i_ < end_) step(c);

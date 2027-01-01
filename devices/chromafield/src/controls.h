@@ -1,5 +1,5 @@
 #pragma once
-// ChromaField's controls (microcell control protocol v1), declared in device.yaml and written as tables in declared.h:
+// ChromaField's controls (microcell control protocol v1), declared in device.microcell and written as tables in declared.h:
 // the manifest served at /api/manifest and over SysEx, the NRPN each control answers to, /api/params, the web page's
 // engine sliders, and what a snapshot or an engine preset holds.
 #include <microcell/chroma/field.h>

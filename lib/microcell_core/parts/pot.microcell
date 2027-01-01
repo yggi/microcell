@@ -1,0 +1,8 @@
+---
+microcell: part
+about: A potentiometer on a pin that reads a voltage, as a level from 0 to 1.
+input: {is: analog, pins: pin}
+---
+&pot from (&pin)
+&pin 0
+&pot map=amp .5

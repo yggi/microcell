@@ -1,0 +1,11 @@
+---
+microcell: part
+about: |
+  Touch pads, one a pin, as the harmony held: each pad plays its own step of `plays`, a note or a chord in semitones
+  from C4. With no pads there to touch, each step plays a bar.
+input: {is: touch, pins: pins, plays: plays}
+---
+&touch_keys from (&pins, &plays)
+&pins 0
+&plays 0
+&touch_keys step=1m &plays

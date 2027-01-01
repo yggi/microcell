@@ -35,7 +35,7 @@ static const uint16_t SCALE_MASKS[SCALE_COUNT] = {
   0x4A5,  // suspended (Egyptian): 0 2 5 7 10
   0x18D,  // Hirajoshi: 0 2 3 7 8
   0x1A3,  // In: 0 1 5 7 8
-};  // (their names: play.scale's options, device.yaml)
+};  // (their names: play.scale's options, device.microcell)
 static const char* const SCALE_CODES[SCALE_COUNT] = {"MA", "MI", "SU", "HI", "IN"};  // on the matrix
 static const char* const NOTE_NAMES[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 

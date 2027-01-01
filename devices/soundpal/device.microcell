@@ -1,3 +1,4 @@
+---
 # SoundPal, declared. tools/declare turns this into its plain form (device.json) and writes src/declared.h,
 # src/declared_board.h, platformio.ini and its builds in tools/release/targets.json from that (tools/declare/README.md).
 microcell: 1
@@ -87,3 +88,4 @@ controls:
   light.max_ma: {nrpn: 0x054, label: Current limit, group: Light, type: int, range: [100, 1500], default: 400, unit: mA}
   light.color_order: {nrpn: 0x055, label: Colour order, group: Light, options: [RGB, GRB, BRG, GBR, BGR, RBG], default: GRB}
   light.test: {nrpn: 0x056, label: Test pattern, group: Light, type: trigger}
+---

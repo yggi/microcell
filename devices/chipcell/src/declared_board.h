@@ -1,5 +1,5 @@
 #pragma once
-// Written from devices/chipcell/device.yaml by tools/declare (npm run write); never edit by hand.
+// Written from chipcell's declaration by tools/declare (npm run write); never edit by hand.
 #include <microcell/net_shell.h>
 #include <cstdint>
 

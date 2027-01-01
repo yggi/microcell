@@ -1,5 +1,5 @@
 #pragma once
-// ChromaField's board beyond what device.yaml says of it (declared_board.h): the LEDs' supply, and its DIN MIDI in on
+// ChromaField's board beyond what device.microcell says of it (declared_board.h): the LEDs' supply, and its DIN MIDI in on
 // pins that NVS may move.
 #include <microcell/uart_midi.h>
 

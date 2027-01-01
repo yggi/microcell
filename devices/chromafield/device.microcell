@@ -1,3 +1,4 @@
+---
 # ChromaField, declared. tools/declare turns this into its plain form (device.json) and writes src/declared.h,
 # src/declared_board.h, platformio.ini and its builds in tools/release/targets.json from that (tools/declare/README.md).
 microcell: 1
@@ -10,7 +11,7 @@ device:
   namespace: chroma
   about: |
     ChromaField: an LED matrix or strip that shows what is played (microcell device).
-    Geometry: MATRIX_W x MATRIX_H (any size down to a 1D strip: MATRIX_W=<leds>, MATRIX_H=1), in device.yaml.
+    Geometry: MATRIX_W x MATRIX_H (any size down to a 1D strip: MATRIX_W=<leds>, MATRIX_H=1), in device.microcell.
 
 usb:
   maker: ChromaField
@@ -77,3 +78,4 @@ controls:
   hw.led_pin: {nrpn: 0x0F0, label: LED data pin, group: Hardware, type: int, range: [0, 48], default: pin.led_data, restart: true}
   hw.midi_rx_pin: {nrpn: 0x0F1, label: MIDI RX pin, group: Hardware, type: int, range: [0, 48], default: pin.midi_rx, restart: true}
   hw.midi_tx_pin: {nrpn: 0x0F2, label: MIDI TX pin, group: Hardware, type: int, range: [0, 48], default: pin.midi_tx, restart: true}
+---

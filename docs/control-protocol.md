@@ -1,6 +1,6 @@
 # The microcell control protocol (version 1)
 
-A device declares every control once, in a `constexpr` table of `mc::Control` (`lib/microcell_core/src/microcell/controls.h`), written by hand or from its `device.yaml` ([tools/declare](../tools/declare/README.md)).
+A device declares every control once, in a `constexpr` table of `mc::Control` (`lib/microcell_core/src/microcell/controls.h`), written by hand or from its `device.microcell` ([tools/declare](../tools/declare/README.md)).
 From that table come the manifest, the NRPN each control answers to, the device's `/api/params`, what a preset holds and the web UI's widgets.
 `mc::ControlProtocol` (`control_protocol.h`) speaks it; both are pure and tested natively (`test/test_controls`).
 
@@ -67,7 +67,7 @@ Curves: 0 lin, 1 exp, 2 log, 3 s.
 
 A request longer than 128 bytes is dropped. Replies leave by the port the request came on.
 
-The Universal Device Inquiry (`F0 7E <ch> 06 01 F7`) is answered: manufacturer 7D, family `01 00` (microcell), model (ChromaField `01 00`, ChipCell `02 00`, SoundPal `03 00`, Companion `05 00`), version as four bytes (major, minor, patch, 0).
+The Universal Device Inquiry (`F0 7E <ch> 06 01 F7`) is answered: manufacturer 7D, family `01 00` (microcell), model (ChromaField `01 00`, ChipCell `02 00`, SoundPal `03 00`, Companion `05 00`, fifth `06 00`, protocell `07 00`, Pebble `08 00`), version as four bytes (major, minor, patch, 0).
 
 ## Updates
 

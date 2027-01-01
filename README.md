@@ -2,14 +2,14 @@
 
 Lean, hard-real-time firmware core for **musical microcontroller devices** (ESP32 family), part of the [cells](https://github.com/yggi/cells) ecosystem.
 
-Today microcell is a header-only C++ library (`mc::`) plus the devices built on it. The goal is an esphome-style **declarative firmware generator**: you describe a device (board, MIDI transports, controllers, sound/light engines, parameters), and microcell generates and builds the firmware. ChipCell, SoundPal and ChromaField are there by half: each one's `device.yaml` declares its boards, pins, controls, inputs and routes, and its tables and build files are written from it ([tools/declare](tools/declare/README.md)); its `main.cpp` is by hand.
+Today microcell is a header-only C++ library (`mc::`) plus the devices built on it. The goal is an esphome-style **declarative firmware generator**: you describe a device (board, MIDI transports, controllers, sound/light engines, parameters), and microcell generates and builds the firmware. Pebble is there: one file, `device.microcell`, names its parts in YAML and plays a piece of [cells](https://github.com/yggi/cells), and all its firmware is written from that ([tools/declare](tools/declare/README.md)). ChipCell, SoundPal and ChromaField are by half: the same file declares their boards, pins, controls, inputs and routes, and their `main.cpp` is by hand.
 
 ## Layout
 
 ```
 shell.nix                 shared Nix (FHS) dev env: PlatformIO, esptool, node 22, …
 platformio.ini            native env → unit tests for the library
-lib/microcell_core/       the library (src/microcell/*.h), and its engines' controls declared (engines/*.yaml)
+lib/microcell_core/       the library (src/microcell/*.h), its engines' controls declared (engines/*.yaml), and the parts a device is put together from (parts/*.microcell)
 test/test_microcell_core/ library unit tests (native)
 devices/
   companion/              AtomS3R + Launchkey Mini MK4 + SAM2695 suitcase companion
@@ -20,13 +20,14 @@ devices/
   cellphone/              classic Cheap Yellow Display (ESP32): cell-phone, the groove phone; its shell, with the hardware test as test mode (plan: docs/cell-phone.md)
   voxcell/                Guition ESP32-4848S040 (S3, 4" 480x480 touch): vox-cell, the ambient synth: a Game of Life field you play by touch, its hardware test behind a corner
   protocell/              Waveshare ESP32-S3-Zero + MAX98357A: the reference device for sound engines, cells and their measurement; plays eight seed instruments over USB MIDI, and those cell-universe sends to its slots
+  pebble/                 the same board with six touch pads and a knob: an arpeggiator written as one declaration, no main.cpp
 examples/
   input_monitor/          the input modules on real pins, printed over USB serial (bring-up of a device's controls)
   light_demo/             the chroma field on an 8x8 WS2812 matrix through the light output (bring-up of a matrix)
 tools/
   chroma_golden/          replays one session on ChromaField's engine at a commit and now, compares every frame
   companion_golden/       plays one session on companion at a commit and now, compares every byte it sends
-  declare/                a device's device.yaml into its plain form, and its tables, boards and build files from that
+  declare/                a device's device.microcell or device.cells into its plain form, and its tables, boards, piece and build files from that
   release/                what CI builds, checks and publishes as a release (docs/releases.md)
 web/
   site/                   the homepage (on Pages at /): a card a device and a page each, from devices/*/device.md
@@ -69,6 +70,8 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `cells/press.h`, `cells/render.h` | `mc::cells::render::Synth`: a cells instrument rendered as cells renders it (held within -80 dB of cells' own vectors in CI), knobs turned live, `MC_CELLS_FAST` for MCUs (choke, forget, tables) |
 | `cells/voice.h` | `mc::cells::Voice`: a polyphonic voice from a cells instrument's bytecode, one `Synth` a layer, each layer at its own octave, mixed by share, its knobs turned one at a time, its history forgotten; vox-cell's voice |
 | `cells/instrument.h`, `cells/engine.h` | `mc::cells::Instrument`: any cells instrument played by keys, how they reach its voices worked out from its bytecode (a kit's drums on their notes, a mix's voices together), a silent voice costing nothing; `mc::cells::Engine`: one in an engine slot, by MIDI, exchanged while the sound runs, the start of a chord's keys spread over the blocks that can pay for them; protocell's instruments |
+| `cells/value.h` | a slider (`free(…)`) set in a piece's bytecode, as cells' encoder would write it; pure |
+| `device/run.h` | a whole device from its declaration, for an ESP32-S3: `spec.h` (what [tools/declare](tools/declare/README.md) writes of it; pure), `keys.h` (pads as notes and chords; pure), `sound.h` (the audio task, I2S), `pieces.h` (the piece's two halves, built off the audio core) and the rest: USB, the control protocol, routes, what is kept, updates, a light and a console; Pebble |
 | `cells/library.h`, `cells/shelf_fs.h` | a device's slots of cells pieces filled over SysEx: checked, written whole or not at all, listed, read back, and what plays now with its knobs' names ([docs](docs/control-protocol.md#cells)); the slots as files |
 | `screen/compositor.h` | `mc::screen::Compositor`: a screen in square tiles, three layers (the device's ground, a grid of cells, an overlay of shapes), a tile drawn whole into a sprite only where what it wants differs from what it shows |
 | `screen/elements.h` | round touch elements drawn into a tile: a halo, a bevelled button, a knob (segmented track, lit rising arc, pointer, setting tick), a pill, a 565 blend |
@@ -91,6 +94,7 @@ Built firmware is never committed: CI builds every device for every board, a tag
 | `sig/` (`sig.h`) | the signal layer, pure: `Calibration` and `RangeLearner` (unipolar or centred, deadzone), `OnePole` and `OneEuro` smoothing, response curves, `Steps` with hysteresis and `degreeNote` (scale degrees to notes), `Hysteresis`, `Debounce` and `Gestures` (tap, double, hold, long), `TouchSignal` (a pad's baseline, gate, strike velocity and pressure), `sense.h` (a bare pin with anything wired to it, read by touch, charge time or resistance, and the `Learner` that finds which fits; `in/sense_pin.h` reads it, `in/sense_round.h` several pins all three ways in turn), `contact.h` (the three ways joined into one touch), `approach.h` (how near a hand is to a bare pin, its zone learned from the touches), encoder `Quadrature`, `Detents` and `Acceleration`, `Axis` (one continuous input's whole chain) and `Ribbon` |
 | `in/touch.h`, `in/analog.h`, `in/encoder.h`, `in/button.h` | input drivers, thin: touch pads (S2/S3 touch channels), oversampled ADC reads in millivolts, an encoder by the pulse counter (by interrupt where there is none, as on the C3), a button with gestures |
 | `route/decl.h`, `route/bus.h`, `route/router.h` | inputs and routes, pure: a device's declared inputs (`InputDecl`) publish on a `Bus`; a `RouteTable` (defaults, edited over SysEx, saved for NVS) sends them through a `Router` to controls (set, stepped, modulated with the sum over routes) or to MIDI out (note, CC, relative CC, NRPN, bend, poly and channel pressure) |
+| `out/max98357.h` | the MAX98357A I2S amplifier: its gain pin and the limiter's ceiling at each gain; pure |
 | `out/light.h` | the light output, pure: a frame in logical order to the LEDs as wired (serpentine, origin, rows or columns), colour order, gamma with the pushes layers send each frame, brightness and a current cap; a test pattern and a progress bar |
 | `out/ws2812.h`, `out/audio_pdm.h`, `out/digital.h` | output drivers: WS2812 by RMT (no FastLED), the 1-bit PDM audio out (from ChipCell), a status LED, sync pulses (`Pulse`, `Blink`) and PWM |
 | `chroma/field.h` | `mc::chroma::Field`: ChromaField's engine (`chroma_melody` and `chroma_rhythm` over one frame), pure, any WxH at run time up to its capacity; its rhythm pushes the light output's gamma (`gammaPush`) |

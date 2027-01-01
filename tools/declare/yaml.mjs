@@ -1,10 +1,13 @@
-// The YAML front: devices/<device>/device.yaml read, checked and turned into the device's plain form (device.json).
-// Everything after it (emit.mjs, manifest.mjs) reads the plain form alone, so another front, cells' say, is one more
-// module beside this one. Pure but for reading the files.
+// The YAML front: a declaration checked and turned into the device's plain form (device.json). Everything after it
+// (emit.mjs, manifest.mjs) reads the plain form alone. A device with a piece of cells comes here too, its piece taken
+// apart and its parts filled in first (device.mjs). Pure but for reading the files.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { CHIPS, pinProblems } from './chips.mjs';
+import { DeclarationError } from './file.mjs';
+
+export { DeclarationError };
 
 export const FORM = 1;
 const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -13,10 +16,6 @@ export const OPTIONS = { notes: NOTES, 'channels or off': ['Off', ...Array.from(
 const KINDS = { touch: 'pad', analog: 'unipolar', button: 'gate', encoder: 'relative' };
 const TARGETS = ['control', 'mod', 'cc', 'cc_relative', 'nrpn', 'bend', 'note', 'poly_pressure', 'channel_pressure'];
 const WITH_NUMBER = ['cc', 'cc_relative', 'nrpn'];
-
-export class DeclarationError extends Error {
-  constructor(problems) { super(problems.join('\n')); this.problems = problems; }
-}
 
 export const readYaml = (file) => parse(readFileSync(file, 'utf8'));
 
