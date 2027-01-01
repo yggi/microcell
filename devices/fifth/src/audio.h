@@ -12,6 +12,9 @@
 
 #include <microcell/engine/stage.h>
 
+#include "board_tab5.h"
+#include "jack.h"
+
 namespace fifth {
 namespace audio {
 
@@ -41,6 +44,15 @@ inline volatile bool running = false;
 inline volatile uint32_t gaps = 0, worstUs = 0;
 inline volatile uint64_t totalUs = 0;
 inline volatile uint32_t timed = 0;
+inline JackSwitch jack;
+
+// One look at the jack; a read that fails leaves the sound where it is.
+inline void readJack() {
+  auto& io = M5.getIOExpander(0);
+  bool plugged = false;
+  if (!io.getInputLevel(board::IOE1_HP_DETECT, &plugged)) return;
+  jack.read(plugged, [&io](bool on) { return io.digitalWrite(board::IOE1_SPK_EN, on); });
+}
 
 inline void run(void*) {
   uint8_t i = 0;
@@ -78,12 +90,24 @@ inline bool start() {
   cfg.dma_buf_count = 4;
   M5.Speaker.config(cfg);
   if (!M5.Speaker.begin()) return false;
+  detail::jack.speakerBegan();
+  for (uint8_t k = 0; k < JackSwitch::STEADY; ++k) detail::readJack();  // before the first sound
   stage.setSoft(true);  // (its parts mixed loud: cells/sound.h's GAIN)
   M5.Speaker.setVolume(160);
   M5.Speaker.setChannelVolume(CHANNEL, 255);
   detail::running = true;
   xTaskCreatePinnedToCore(detail::run, "audio", 4096, nullptr, PRIORITY, &detail::task, CORE);
   return true;
+}
+
+// The sound goes to the headphones alone while they are plugged in, else to the speaker. From loop(), whose
+// M5.update() uses the same I2C bus.
+inline void followJack() {
+  static constexpr uint32_t EVERY_MS = 50;
+  static uint32_t readMs = 0;
+  if (!detail::running || millis() - readMs < EVERY_MS) return;
+  readMs = millis();
+  detail::readJack();
 }
 
 inline void stop() {

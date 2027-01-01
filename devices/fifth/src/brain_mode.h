@@ -1834,6 +1834,7 @@ inline void cellsLoop() {
 inline void loop() {
   M5.update();
   cellsLoop();
+  audio::followJack();
   static Snapshot s;
   s = st->snaps[st->front.load()];  // a copy: the brain may write the other one meanwhile
   handleTouch(s);
