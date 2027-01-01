@@ -20,7 +20,7 @@ namespace brain {
 constexpr bool sameName(const char* a, const char* b) { return *a == *b && (*a == 0 || sameName(a + 1, b + 1)); }
 constexpr bool namesMatch() {
   for (uint8_t r = 0; r < routes::ALL; ++r)
-    if (!sameName(ROUTES[r].shortName, ROUTE_NAMES[r])) return false;
+    if (!sameName(ROUTES[r].shortName, ROUTE_NAMES[r]) || !sameName(ROUTES[r].shortName, ALSO_NAMES[r + 1])) return false;
   for (uint8_t i = 0; i < 6; ++i)
     if (!sameName(Sequencer::DIV_NAMES[i], RATES[i])) return false;
   return true;
@@ -64,6 +64,7 @@ public:
       return 0;
     }
     if (isKnob(n)) return knobs[(n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE][(n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE];
+    if (isAlso(n)) return also[(n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE];
     if (isLink(n)) return chain[(n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE][(n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE - TRACK_CHAIN_AT];
     if (n >= TRACK_NRPN_BASE && n < TRACK_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_NRPN_STRIDE) {
       const Track& t = seq.track(static_cast<uint8_t>((n - TRACK_NRPN_BASE) / TRACK_NRPN_STRIDE));
@@ -143,6 +144,7 @@ public:
     const uint8_t v = static_cast<uint8_t>(value + 0.5f);
     const bool on = v != 0;
     if (n >= STRIP_NRPN_BASE && n < STRIP_NRPN_BASE + 8 * STRIP_NRPN_STRIDE) setStrip(static_cast<uint8_t>((n - STRIP_NRPN_BASE) / STRIP_NRPN_STRIDE), (n - STRIP_NRPN_BASE) % STRIP_NRPN_STRIDE, v);
+    else if (isAlso(n)) setAlso(static_cast<uint8_t>((n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE), v);
     else if (isLink(n)) chain[(n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE][(n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE - TRACK_CHAIN_AT] = v;
     else if (isKnob(n)) setKnob(static_cast<uint8_t>((n - TRACK_KNOB_NRPN_BASE) / TRACK_KNOB_NRPN_STRIDE), (n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE, v);
     else if (n >= TRACK_NRPN_BASE && n < TRACK_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_NRPN_STRIDE) setTrack(static_cast<uint8_t>((n - TRACK_NRPN_BASE) / TRACK_NRPN_STRIDE), (n - TRACK_NRPN_BASE) % TRACK_NRPN_STRIDE, v);
@@ -199,6 +201,13 @@ public:
   // The slot of the processor at link `k` of track `t`'s chain, 0 for none (the device runs them: MC_BRAIN_CHAIN_ROWS)
   uint8_t link(uint8_t t, uint8_t k) const { return t < Sequencer::NUM_TRACKS && k < TRACK_CHAIN ? chain[t][k] : 0; }
 
+  // Track `t`'s also: the route + 1 it is doubled onto, 0 for none (MC_BRAIN_ALSO_ROWS).
+  uint8_t alsoOf(uint8_t t) const { return t < Sequencer::NUM_TRACKS ? also[t] : 0; }
+  void setAlso(uint8_t t, uint8_t v) {
+    if (t >= Sequencer::NUM_TRACKS || v == also[t]) return;
+    seq.withLock([&]() { seq.flushTrackNotes(t); also[t] = v; layAlso(); });
+  }
+
 private:
   bool inPassing = false;
   void keepTracks() {
@@ -208,6 +217,20 @@ private:
     if (!inPassing) keys.save();
   }
   uint8_t chain[Sequencer::NUM_TRACKS][TRACK_CHAIN] = {};
+  uint8_t also[Sequencer::NUM_TRACKS] = {};
+  // Every track's also laid on the voices again: its route and channel also reach the ports of the route it names.
+  void layAlso() {
+    auto& voices = out.voices;
+    voices.clearAlso();
+    for (uint8_t i = 0; i < Sequencer::NUM_TRACKS; ++i) {
+      const Track& t = seq.track(i);
+      if (also[i] && also[i] - 1u < voices.routeTotal()) voices.addAlso(t.bus, t.midiCh, voices.route(also[i] - 1).ports & ~voices.route(t.bus).ports);
+    }
+  }
+  static bool isAlso(uint16_t n) {
+    return n >= TRACK_KNOB_NRPN_BASE && n < TRACK_KNOB_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_KNOB_NRPN_STRIDE &&
+           (n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE == TRACK_ALSO_AT;
+  }
   static bool isLink(uint16_t n) {
     if (n < TRACK_KNOB_NRPN_BASE || n >= TRACK_KNOB_NRPN_BASE + Sequencer::NUM_TRACKS * TRACK_KNOB_NRPN_STRIDE) return false;
     const uint16_t at = (n - TRACK_KNOB_NRPN_BASE) % TRACK_KNOB_NRPN_STRIDE;
@@ -235,10 +258,10 @@ private:
     auto& voices = out.voices;
     switch (p) {
       case TP_ROUTE:
-        if (v != t.bus) { seq.withLock([&]() { seq.flushTrackNotes(i); t.bus = v; }); keepTracks(); }
+        if (v != t.bus) { seq.withLock([&]() { seq.flushTrackNotes(i); t.bus = v; nameTracks(seq); layAlso(); }); keepTracks(); }
         break;
       case TP_CHANNEL:
-        if (v != t.midiCh) { seq.withLock([&]() { seq.flushTrackNotes(i); t.midiCh = v; }); keepTracks(); }
+        if (v != t.midiCh) { seq.withLock([&]() { seq.flushTrackNotes(i); t.midiCh = v; nameTracks(seq); layAlso(); }); keepTracks(); }
         break;
       case TP_PROGRAM: t.program = v; voices.program(t.bus, t.midiCh, t.bank, t.program); keepTracks(); break;
       case TP_BANK: t.bank = v; voices.program(t.bus, t.midiCh, t.bank, t.program); keepTracks(); break;

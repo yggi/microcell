@@ -116,6 +116,40 @@ int main() {
     check(golden::tape().size() == k0, "a knob on a track that plays no cells instrument sends nothing");
   }
 
+  // a track says what plays it: moved to another route it is named after that one, the others on its old one again
+  {
+    check(std::string(seq.track(7).label) == "EXT D 1" && std::string(seq.track(6).label) == "CELLS 1" && std::string(seq.track(5).label) == "CHIP 1",
+          "tracks moved to bus D, the Cells and the Chip route are named after them");
+    check(std::string(seq.track(0).label) == "SAM 1" && std::string(seq.track(3).label) == "DRUMS" && std::string(seq.track(4).label) == "EXT 1",
+          "the tracks left where they were keep their names");
+    const int ch = r.brain.controlTable.indexOf("t6.channel");
+    r.brain.host.set(static_cast<uint16_t>(ch), 10);
+    check(std::string(seq.track(5).label) == "CHP KIT", "the chip's drum channel names a kit");
+    r.brain.host.set(static_cast<uint16_t>(ch), 2);
+  }
+
+  // a track's also: its notes doubled onto a second route after its chain, as that route's gear spells them
+  {
+    const int also = r.brain.controlTable.indexOf("t7.also");
+    check(also >= 0 && r.brain.controlTable.at(static_cast<uint16_t>(also)).hi == mc::brain::routes::Chip + 1, "a track's also offers every route");
+    r.brain.host.set(static_cast<uint16_t>(also), mc::brain::routes::ExtD + 1);
+    size_t at = golden::tape().size();
+    r.brain.voices.noteOn(seq.track(6).bus, seq.track(6).midiCh, 62, 90);
+    check(golden::tape().size() == at + 2 && golden::tape().at(at).find(" D.0 93 3E 5A") != std::string::npos && golden::tape().at(at + 1).find(" E.0 93 3E 5A") != std::string::npos,
+          "a note on the Cells route also on bus D");
+    r.brain.voices.noteOff(seq.track(6).bus, seq.track(6).midiCh, 62);
+    check(r.brain.host.get(static_cast<uint16_t>(also)) == mc::brain::routes::ExtD + 1, "the also kept");
+    at = golden::tape().size();
+    r.brain.voices.noteOn(seq.track(5).bus, seq.track(5).midiCh, 62, 90);
+    check(golden::tape().size() == at + 1 && golden::tape().last().find(" F.") != std::string::npos, "another route's channel is not doubled");
+    r.brain.voices.noteOff(seq.track(5).bus, seq.track(5).midiCh, 62);
+    r.brain.host.set(static_cast<uint16_t>(also), 0);
+    at = golden::tape().size();
+    r.brain.voices.noteOn(seq.track(6).bus, seq.track(6).midiCh, 62, 90);
+    check(golden::tape().size() == at + 1 && golden::tape().last().find(" E.0 93") != std::string::npos, "no also: the Cells route alone");
+    r.brain.voices.noteOff(seq.track(6).bus, seq.track(6).midiCh, 62);
+  }
+
   // a melodic track: a tap switches a step, a lock turns it on with the track's note
   s.selectTrack(0);
   s.touchStep(2);

@@ -72,6 +72,8 @@ struct Node {
     std::vector<int> values;
   };
   std::vector<When> when;
+  // A knob's: the values it offers, in order (a route's engines, not every route there is); none, its whole range.
+  std::vector<int> values;
 };
 
 struct Panel {
@@ -205,6 +207,7 @@ inline void readChildren(const json::Value& kids, Panel& out) {
     n.tint = colour(k["tint"], 0);
     const std::string& way = k["way"].str();
     n.way = way.empty() ? 0 : way[0];
+    for (const auto& v : k["values"].items) n.values.push_back(static_cast<int>(v.num(0)));
     for (const auto& w : k["when"].items) {
       Node::When c;
       c.nrpn = static_cast<uint16_t>(w["number"].num(0));
