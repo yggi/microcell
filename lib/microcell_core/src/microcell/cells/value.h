@@ -74,14 +74,14 @@ inline std::vector<uint8_t> set(const uint8_t* code, size_t size, size_t at, dou
   if (!found) return {};
 
   v = v < c.lo ? c.lo : v > c.hi ? c.hi : v;
-  const long k = std::lround(v * 1000);
+  const int64_t k = std::llround(v * 1000);  // (64 bits: a board's long has 32)
   const int digits = k % 1000 == 0 ? 0 : k % 100 == 0 ? 1 : k % 10 == 0 ? 2 : 3;
-  long mantissa = k;
+  int64_t mantissa = k;
   for (int d = digits; d < 3; ++d) mantissa /= 10;
   std::vector<uint8_t> table{static_cast<uint8_t>(digits)}, body;
   detail::varint(table, (static_cast<uint64_t>(mantissa) << 1) ^ static_cast<uint64_t>(mantissa >> 63));
   if (mantissa < 0) body.push_back(Op::Neg);
-  const uint64_t n = static_cast<uint64_t>(std::labs(mantissa));
+  const uint64_t n = static_cast<uint64_t>(std::llabs(mantissa));
   if (digits) body.push_back(static_cast<uint8_t>(Op::Decimal + digits - 1)), detail::varint(body, n);
   else if (n < static_cast<uint64_t>(Op::ShortName - Op::SmallInt)) body.push_back(static_cast<uint8_t>(Op::SmallInt + n));
   else body.push_back(Op::Int), detail::varint(body, n);
