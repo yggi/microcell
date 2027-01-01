@@ -22,8 +22,18 @@
 
 namespace mc::cells::steps {
 
-static constexpr int MOST = 32;       // steps
+// steps a Sequence holds: 32 where a device says nothing (protocell's steps), more on one whose lanes carry arpeggios
+// that take laps to come round (fifth: 96, a 16-step lane's over six notes)
+#ifndef MC_CELLS_STEPS_MOST
+#define MC_CELLS_STEPS_MOST 32
+#endif
+static constexpr int MOST = MC_CELLS_STEPS_MOST;
 static constexpr int NOTES_MOST = 6;  // in a step
+// A step's locks, in this order: the sound controls a piece's voice reads from lines on its steps' clock (the Sequencer's
+// and Lanes' `cc74=&cutoff cc71=&resonance cc91=&send`), each 0 to 1
+enum Lock : uint8_t { CUTOFF, RESONANCE, SEND, LOCKS };
+inline constexpr const char* LOCK_CC[LOCKS] = {"cc74", "cc71", "cc91"};
+static constexpr float UNLOCKED = -1;
 
 struct Step {
   uint8_t count = 0;                // of its notes; 0, a rest
@@ -32,6 +42,7 @@ struct Step {
   float gate = .5f;                 // a share of the step; over 1, held into the steps after
   float chance = 0;                 // how often it is left out, 0 never to 1 always
   uint8_t repeats = 1;              // strikes in the step, 1 to 8
+  float locks[LOCKS] = {UNLOCKED, UNLOCKED, UNLOCKED};  // a value each, 0 to 1, or none (UNLOCKED)
 
   bool has(int note) const { return std::find(notes, notes + count, note) != notes + count; }
   // False where it is there already, or the step is full
@@ -56,6 +67,8 @@ struct Sequence {
   double rate = 4;       // steps a beat
   double transpose = 0;  // semitones the whole is moved by at a control of its own
   double swing = .5;     // where the second of two eighths falls, .5 straight to 1 (its bar's `swing`)
+  bool locked = false;               // whether its locks are written (a host that has them: fifth); else the piece keeps its own
+  float sound[LOCKS] = {.5f, 0, 0};  // what a lock ends at (the track's own cutoff, resonance, send)
 };
 
 class Editor {
@@ -110,7 +123,7 @@ public:
     if (s.size < 1 || s.size > MOST) return no("it has no steps, or too many"), std::vector<uint8_t>{};
     if (!find(code, b, p, r)) return {};
     std::vector<Splice> splices;
-    if (!lane(code, b, r, s, splices) || !numbers(code, b, {&r}, {&s}, s.swing, s.transpose, splices)) return {};
+    if (!lane(code, b, r, s, splices) || !locks(code, b, p, {&r}, s, splices) || !numbers(code, b, {&r}, {&s}, s.swing, s.transpose, splices)) return {};
     return spliced(code, splices);
   }
 
@@ -134,7 +147,7 @@ public:
       if (!lane(code, b, all[k], s, splices)) return {};
       roles.push_back(&all[k]), of.push_back(&s);
     }
-    if (!numbers(code, b, roles, of, swing, transpose, splices)) return {};
+    if ((!lanes.empty() && !locks(code, b, p, roles, lanes[0], splices)) || !numbers(code, b, roles, of, swing, transpose, splices)) return {};
     return spliced(code, splices);
   }
 
@@ -184,6 +197,38 @@ private:
     };
     return put(code, b, r.notes->name, text, s.size, splices) && line(r.gate, [](const Step& x) { return x.gate; }) && line(r.chance, [](const Step& x) { return x.chance; }) &&
            line(r.strikes, [](const Step& x) { return x.repeats; }) && line(r.velocity, [](const Step& x) { return x.velocity; });
+  }
+
+  // The locks' lines, where a voice reads them (`cc74=&cutoff`: a braid left free, its own length), written from `s` where
+  // it is `locked`: a step's lock; the sequence's own value at the step after a lock, where it ends (as fifth's sequencer
+  // puts it back); a rest everywhere else, which sends nothing (cells#1252). A piece with none has nothing written
+  bool locks(const std::vector<uint8_t>& code, const bytecode::Bytecode& b, const Parser& p, const std::vector<const Roles*>& lanes, const Sequence& s,
+             std::vector<Splice>& splices) {
+    const auto aLane = [&](const Cell* c) {
+      for (const Roles* r : lanes)
+        if (c == r->notes || c == r->gate || c == r->chance || c == r->strikes || c == r->velocity) return true;
+      return false;
+    };
+    const Cell* written[LOCKS] = {};
+    for (int k = 0; k < LOCKS && s.locked; ++k) {
+      const Cell* at = nullptr;
+      for (const Cell& c : p.cells)
+        if (const ParamCell* pc = c.paramCell(LOCK_CC[k]); !at && pc && pc->factors.size() == 1) at = cell(p, pc->factors[0].name);
+      // (one line two controllers read, or a lane's own, as a piece folded alike before cells v0.44.0 may have them:
+      // written once, by the first, and never over a lane's)
+      if (!isFree(at) || aLane(at) || std::find(written, written + k, at) != written + k) continue;
+      written[k] = at;
+      std::string t;
+      for (int i = 0; i < s.size; ++i) {
+        const float v = s.steps[i].locks[k], before = s.steps[(i + s.size - 1) % s.size].locks[k];
+        t += i ? " " : "";
+        if (v >= 0) t += number(std::clamp(v, 0.0f, 1.0f));
+        else if (before >= 0) t += number(std::clamp(s.sound[k], 0.0f, 1.0f));
+        else t += '~';
+      }
+      if (!put(code, b, at->name, t, s.size, splices)) return false;
+    }
+    return true;
   }
 
   // Each lane's rate, where the cell that times its steps has one, the swing, where its bar has one, and the
