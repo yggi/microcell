@@ -8,8 +8,8 @@
 //   chance      how often the step is left out, from its probability
 //   repeats     its ratchets
 //   rate, swing the track's division (1/4 to 1/32, and the triplets) and the more of its swing and the global one
-//   locks       its cutoff, resonance and send locks, the track's own where one ends (Lanes' lock lines, a cells release
-//               after v0.44.0; sent once microcell's interpreter sends a voice's controllers)
+//   locks       its cutoff, resonance and send locks, the track's own where one ends (the Sequencer's lock lines, and
+//               Lanes' from cells v0.45.0)
 // Not carried: a note's own velocity past the first, the track's
 // probability bias (cells#1315). The sequencer swings pairs of its own steps, cells' its sixteenths, so a swing is
 // the same only at 1/16. Plan: https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj, step 6.
@@ -35,7 +35,7 @@ inline bool trackSequence(const mc::seq::Sequencer& seq, uint8_t t, mc::cells::s
   out.rate = TRACK_CELLS_RATES[tr.clockDivIdx % 6];
   out.swing = std::max<int>(tr.swing, seq.globalSwing()) / 100.0;
   out.transpose = 0;
-  out.locked = true;  // (where the piece has lines for them: the Sequencer, and Lanes after cells v0.44.0)
+  out.locked = true;  // (where the piece has lines for them: the Sequencer, and Lanes from cells v0.45.0)
   out.sound[mc::cells::steps::CUTOFF] = tr.cutoff / 127.0f, out.sound[mc::cells::steps::RESONANCE] = tr.resonance / 127.0f;
   out.sound[mc::cells::steps::SEND] = tr.reverb / 127.0f;
   bool fits = true;

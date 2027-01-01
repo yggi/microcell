@@ -1,6 +1,6 @@
 #pragma once
 // Written from pebble's declaration by tools/declare (npm run write); never edit by hand.
-// Pebble's piece of cells, as yggi/cells v0.44.0 writes it in bytecode, and what its pins do with it. Pure.
+// Pebble's piece of cells, as yggi/cells v0.45.0 writes it in bytecode, and what its pins do with it. Pure.
 #include <microcell/device/spec.h>
 
 #include "declared.h"
@@ -13,7 +13,7 @@ namespace pebble {
 //   &knob 0.5
 //   &voice_room 0.2
 static constexpr uint8_t INSTRUMENT[] = {
-  67, 69, 76, 66, 2, 135, 210, 161, 150, 14, 2, 6, 48, 46, 52, 52, 46, 48, 4, 5, 118, 111, 105, 99,
+  67, 69, 76, 66, 2, 135, 210, 161, 150, 14, 2, 6, 48, 46, 52, 53, 46, 48, 4, 5, 118, 111, 105, 99,
   101, 3, 101, 110, 118, 4, 107, 110, 111, 98, 10, 118, 111, 105, 99, 101, 95, 114, 111, 111, 109, 0, 0, 0,
   0, 0, 1, 15, 101, 110, 118, 47, 112, 97, 114, 97, 109, 58, 118, 97, 108, 117, 101, 0, 1, 1, 8, 2,
   4, 0, 6, 0, 189, 88, 240, 90, 167, 86, 185, 194, 80, 2, 90, 96, 64, 89, 190, 102, 36, 172, 2, 3,
@@ -34,7 +34,7 @@ static constexpr uint8_t INSTRUMENT[] = {
 //   &voice_arpeggiator_clock step=pulse*free(4, 1..8) 0
 //   &voice_arpeggiator_gate free(.5, .1..1)
 static constexpr uint8_t PROCESSOR[] = {
-  67, 69, 76, 66, 2, 135, 210, 161, 150, 14, 2, 6, 48, 46, 52, 52, 46, 48, 9, 1, 100, 2, 105, 110,
+  67, 69, 76, 66, 2, 135, 210, 161, 150, 14, 2, 6, 48, 46, 52, 53, 46, 48, 9, 1, 100, 2, 105, 110,
   7, 105, 110, 76, 101, 118, 101, 108, 1, 97, 1, 98, 1, 99, 17, 118, 111, 105, 99, 101, 95, 97, 114, 112,
   101, 103, 103, 105, 97, 116, 111, 114, 23, 118, 111, 105, 99, 101, 95, 97, 114, 112, 101, 103, 103, 105, 97, 116,
   111, 114, 95, 99, 108, 111, 99, 107, 22, 118, 111, 105, 99, 101, 95, 97, 114, 112, 101, 103, 103, 105, 97, 116,
