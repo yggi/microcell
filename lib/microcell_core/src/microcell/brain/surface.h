@@ -9,6 +9,7 @@
 #include "pages/euclid.h"
 #include "pages/cells.h"
 #include "pages/global.h"
+#include "pages/scenes.h"
 
 namespace mc {
 namespace brain {
@@ -18,7 +19,13 @@ namespace brain {
 // this class routes every input through that table:  input -> current BankDef -> its page.
 class Surface : public Core, public mc::surface::Lk4Handler {
 public:
-  Surface(Outputs& o, Sequencer& s, mc::surface::LaunchkeyMk4& lkCard) : Core(o, s, lkCard) {}
+  Surface(Outputs& o, Sequencer& s, mc::surface::LaunchkeyMk4& lkCard) : Core(o, s, lkCard) { nav.show(ux::BANKS_WITHOUT_SONGS); }
+
+  // The song playing, on the Scenes bank, which is there from then on: a device that plays songs gives it once.
+  void attachScenes(SceneDeck* deck) {
+    scenes.attach(deck);
+    nav.show(ux::BANK_COUNT);
+  }
 
   // ===========================================================================================
   // Lk4Handler: raw surface events
@@ -257,6 +264,7 @@ public:
       if (def().pads == Pads::Steps && !contextHeld) showPopup("COPY: Tap Src", "PadDn=Dup 16->32");
       else if (def().pads == Pads::TrackPlay) showPopup("COPY: Tap Src", "then tap dst track");
       else if (def().pads == Pads::Euclid && !euLanesView) showPopup("Func + Stp knob", "= Lane Rate");
+      else if (def().pads == Pads::Scenes) showPopup("Func + Pad", contextHeld ? "Clip before" : "The other way");
       padsDirty = true;
     } else {
       if (funcHeld && !funcComboUsed) toggleActiveTrackMute();
@@ -323,6 +331,7 @@ public:
         showPopup("Cells", b);
         break;
       }
+      case ux::PadPage::ScenePage: scenes.turnPage(dir); break;
       case ux::PadPage::None: break;
     }
     padsDirty = statDirty = true;
@@ -364,6 +373,7 @@ public:
           showPopup("Cells", "Cue Reset");
         }
         break;
+      case ux::Context::SceneTools: scenes.onTool(idx); break;
       case ux::Context::None: break;
     }
     padsDirty = statDirty = true;
@@ -583,6 +593,13 @@ public:
         padsDirty = true;
       }
     }
+    if (p == Pads::Scenes) {
+      const uint32_t look = scenes.look(nowMs);
+      if (look != activitySig) {
+        activitySig = look;
+        padsDirty = statDirty = lcdDirty = true;
+      }
+    }
     if (p == Pads::CellsCue && cellsLoaded()) {
       uint32_t bar = cellsStatus().currentBar;
       if (bar != cellsBarSig) {
@@ -631,6 +648,7 @@ public:
       case ux::Context::CellsTools:
         px[ux::pad::TOOL_CUE_RESET] = {0x45, 0x00, 0x75};
         break;
+      case ux::Context::SceneTools: scenes.renderTools(px, nowMs); break;
       case ux::Context::EuclidView: break;
       case ux::Context::None: break;
     }
@@ -664,6 +682,7 @@ public:
           if (def().pads == Pads::Euclid && euLanesView) break;
           padUp = stepPage > 0; padDn = stepPage < 1; break;
         case ux::PadPage::BarPage:  padUp = barPage > 0; padDn = (barPage + 1U) * 8U < cellsStatus().totalBars; break;
+        case ux::PadPage::ScenePage: padUp = scenes.canPage(-1); padDn = scenes.canPage(1); break;
         case ux::PadPage::None: break;
       }
     }
@@ -708,6 +727,7 @@ public:
                  static_cast<unsigned long>(s.totalBars), s.muted ? "MUTED" : "");
         break;
       }
+      case Pads::Scenes: scenes.lines(line1, sizeof(line1), line2, sizeof(line2)); break;
       case Pads::MixerStrip:
         if (showsL6()) {
           snprintf(line1, sizeof(line1), "L6max CH%d (Bus B)", lastL6Idx + 1);
@@ -938,8 +958,9 @@ private:
   EuclidPage euclid{*this};
   CellsPage cells{*this};
   GlobalPage global{*this};
+  ScenesPage scenes{*this};
   mc::surface::Page* const bankPages[ux::BANK_COUNT] = {&trackPlay, &trackPlay, &mixer, &mixer, &fx,
-                                                         &trackConfig, &steps, &euclid, &cells, &global};
+                                                         &trackConfig, &steps, &euclid, &cells, &global, &scenes};
 };
 
 }  // namespace brain

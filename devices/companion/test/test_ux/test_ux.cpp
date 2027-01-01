@@ -27,7 +27,7 @@ void test_surface_map_navigation() {
   TEST_ASSERT_EQUAL_UINT8(2, ux::bankCount(Mode::Tracks));
   TEST_ASSERT_EQUAL_UINT8(1, ux::bankCount(Mode::Global));
   TEST_ASSERT_TRUE(ux::bankAt(Mode::Sequence, 0) == Bank::Steps);
-  TEST_ASSERT_TRUE(ux::bankAt(Mode::Sequence, 7) == Bank::Cells); // clamps to last bank
+  TEST_ASSERT_TRUE(ux::bankAt(Mode::Sequence, 7) == Bank::Scenes); // clamps to last bank
   TEST_ASSERT_EQUAL_UINT8(1, ux::bankIndexInMode(Bank::MixL6));
   // Table rows are indexed by their own enum
   for (uint8_t i = 0; i < ux::BANK_COUNT; ++i) {
