@@ -89,6 +89,12 @@ struct Note {
   std::vector<PointParam> moves;  // its parameters moved by lines
   std::string instrument;  // the mix between it and its card, where there is one
   std::vector<Midi> midi;
+  // the controllers its voice sends with it (`cc74=`): each's number and its share, 0 to 1, where the note starts
+  struct Control {
+    int controller;
+    double share;
+  };
+  std::vector<Control> controls;
   // the instruments with sound parameters of their own it plays through, the innermost first (decision 067,
   // realize.ts stagesOf): each its moving parameters, as the note's
   struct Through {
@@ -4142,15 +4148,48 @@ class Planner {
             n.gains[1] *= std::min(1.0, 2 * p);
             continue;
           }
+          if (isControl(key)) {
+            // (a controller a line moves, `cc74=&cutoff`: its share where the note starts, sent with it; a rest there
+            // sends nothing, the lock off, #1252)
+            double x;
+            const int got = controlAt(pc, n.at, &x);
+            if (got < 0) {
+              unlaid("&" + voice->name + ": " + key + "= moved this way is not read yet");
+              return;
+            }
+            if (got > 0) n.controls.push_back({std::atoi(key.c_str() + 2), x});
+            continue;
+          }
           if (!sentParam(key) && !moved(key, pc, n)) {
             // (never dropped unsaid: a note whose parameter can't be read refuses the piece)
             unlaid("&" + voice->name + ": " + key + "= moved this way is not read yet");
             return;
           }
         }
+        // (a controller set to a number: sent with its first note, and where another value was sent since)
+        for (const auto& [key, v] : own->params)
+          if (isControl(key) && v.isNumber && !own->paramCell(key)) n.controls.push_back({std::atoi(key.c_str() + 2), v.number});
         out.push_back(n);
       }
     }
+  }
+
+  static bool isControl(const std::string& k) { return sentParam(k) && k != "program" && k != "bank"; }
+  // A controller's line at a time (midicontrols.ts): its factors' product there over its range; 0 where a line it reads
+  // rests there (nothing sent), -1 where it can't be read
+  int controlAt(const ParamCell& pc, double at, double* out) const {
+    double x = 1;
+    for (const Ref& r : pc.factors) {
+      const Cell* f = find(r.name);
+      std::vector<Pt> pts;
+      unsetRead_ = false;
+      if (!f || f->map == "adsr" || r.moved()) return -1;
+      if (!f->braid.empty() && std::all_of(f->braid.begin(), f->braid.end(), [](const Atom& a) { return a.kind == Atom::Rest; })) return 0;
+      if (!factorSeries(*f, r.slot, at, at + 1e-6, &pts, pc.hasRange) || pts.empty()) return unsetRead_ ? 0 : -1;
+      x *= valueThen(pts, at);
+    }
+    *out = std::min(1.0, std::max(0.0, pc.hasRange ? pc.lo + (pc.hi - pc.lo) * x : x));
+    return 1;
   }
 
   // A line's pan= at a note's start: a number, or the product of its factors there over its range (a rest in one, not
@@ -4617,6 +4656,7 @@ class Planner {
       const double v = levelAt(s + SERIES_EPS * 10);
       if (v != out->back().v) out->push_back({at(s), v, false});
     }
+    if (unset) unsetRead_ = true;
     return !unset;
   }
 
@@ -4634,6 +4674,7 @@ class Planner {
   mutable std::map<std::string, std::unique_ptr<Cell>> derived_;  // cells a mix reads turned or picked: find(Ref)
   mutable std::map<const Cell*, std::pair<bool, Clock>> clocks_;
   mutable std::map<const Cell*, std::optional<SwungTap>> taps_;  // (swungTap)
+  mutable bool unsetRead_ = false;  // (the last stepped line read rested somewhere: controlAt)
   std::set<std::string> held_;
   std::map<std::string, double> struckAt_;  // (strike)
   struct Led {

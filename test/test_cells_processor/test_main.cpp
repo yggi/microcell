@@ -34,6 +34,11 @@ struct Rig {
   Processor p;
   std::vector<Played> notes;
   std::map<int, size_t> down;
+  struct Control {
+    double at;
+    int controller, value;
+  };
+  std::vector<Control> controls;
   double now = 0, next = -1, bpm = 120, lastPut = 0;
   uint32_t tick = 0;
   bool planner = true, ordered = true, strays = false;
@@ -46,6 +51,7 @@ struct Rig {
     if (frame < 0) frame = std::max(now, lastPut);  // (at once: after what is queued already)
     if (frame < lastPut - 1e-6) ordered = false;
     lastPut = frame;
+    if (m.isCc()) return controls.push_back({frame, m.data1, m.data2});
     if (m.isNoteOn()) {
       if (down.count(m.data1)) strays = true;
       down[m.data1] = notes.size(), notes.push_back({frame, -1, m.data1, m.data2});
@@ -658,6 +664,74 @@ void test_steps_written_as_cells_encodes_them() {
   TEST_ASSERT_FALSE(e.read(ARPEGGIATOR, none));
   TEST_ASSERT_FALSE(e.error().empty());
 }
+// A step's locks written on the lines its voice reads them from (`cc74=&cutoff`): the lock at its step, the sequence's own
+// where it ends, a rest (nothing sent) elsewhere; not written where the sequence says it has none
+void test_locks_are_written_where_a_voice_reads_them() {
+  cells::steps::Editor e;
+  cells::steps::Sequence s;
+  TEST_ASSERT_TRUE(e.read(SEQUENCER_V44, s));
+  s.steps[2].locks[cells::steps::CUTOFF] = .8f, s.steps[15].locks[cells::steps::SEND] = .25f;
+  s.sound[cells::steps::CUTOFF] = .3f, s.sound[cells::steps::SEND] = .1f;
+  // (the line a controller of the voice reads: the core names its cells anew)
+  const auto braid = [](const std::vector<uint8_t>& code, const char* cc) {
+    cells::bytecode::Bytecode b;
+    cells::Parser p;
+    std::string out, name;
+    if (!b.read(code.data(), code.size()) || !p.parse(b)) return std::string("unread");
+    for (const cells::Cell& c : p.cells)
+      if (const cells::ParamCell* pc = c.paramCell(cc); pc && pc->factors.size() == 1) name = pc->factors[0].name;
+    for (const cells::Cell& c : p.cells)
+      if (c.name == name)
+        for (const cells::Atom& a : c.braid)
+          for (int k = 0; k < a.repeat; ++k) out += a.kind == cells::Atom::Rest ? "~ " : cells::toFixed(a.value, 2) + " ";
+    return out;
+  };
+  const std::string unlocked = braid(e.write(SEQUENCER_V44, s), "cc74");
+  TEST_ASSERT_EQUAL_STRING(braid(SEQUENCER_V44, "cc74").c_str(), unlocked.c_str());
+  s.locked = true;
+  const std::vector<uint8_t> got = e.write(SEQUENCER_V44, s);
+  TEST_ASSERT_EQUAL_STRING("", e.error().c_str());
+  TEST_ASSERT_EQUAL_STRING("0.30 0.30 0.80 0.30 0.30 0.30 0.30 0.30 0.30 0.30 0.30 0.30 0.30 0.30 0.30 0.30 ", braid(got, "cc74").c_str());
+  TEST_ASSERT_EQUAL_STRING("0.10 0.10 0.10 0.10 0.10 0.10 0.10 0.10 0.10 0.10 0.10 0.10 0.10 0.10 0.10 0.25 ", braid(got, "cc91").c_str());
+  TEST_ASSERT_EQUAL_STRING("~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ", braid(got, "cc71").c_str());
+  cells::steps::Sequence back;
+  TEST_ASSERT_TRUE(e.read(got, back));
+  TEST_ASSERT_EQUAL(16, back.size);
+}
+
+// The locks played: each controller sent with the note of its step where its value changes, a rest sending nothing,
+// the track's own sent back where a lock ends (midicontrols.ts, #1252)
+void test_locks_are_sent_with_their_notes() {
+  cells::steps::Editor e;
+  cells::steps::Sequence s;
+  TEST_ASSERT_TRUE(e.read(SEQUENCER_V44, s));
+  for (int i = 0; i < s.size; ++i) s.steps[i].count = 1, s.steps[i].notes[0] = 0, s.steps[i].chance = 0, s.steps[i].repeats = 1;
+  s.steps[2].locks[cells::steps::CUTOFF] = .8f, s.steps[3].locks[cells::steps::CUTOFF] = .8f, s.steps[15].locks[cells::steps::SEND] = .25f;
+  s.sound[cells::steps::CUTOFF] = .3f, s.sound[cells::steps::SEND] = .1f;
+  s.locked = true;
+  const std::vector<uint8_t> code = e.write(SEQUENCER_V44, s);
+  TEST_ASSERT_FALSE_MESSAGE(code.empty(), e.error().c_str());
+  Rig r(code);
+  r.p.follow(Processor::Run::Transport, Processor::Transpose::Off);
+  r.p.noteOn(60, 100);
+  r.run(480);
+  r.start();
+  const double from = r.next, step = 48000 / 8.0;  // (a sixteenth at 120)
+  r.run(static_cast<uint32_t>(48000 * 4.2));  // (two laps of sixteen)
+  TEST_ASSERT_TRUE_MESSAGE(r.notes.size() >= 32, std::to_string(r.notes.size()).c_str());
+  std::string got;
+  for (const Rig::Control& c : r.controls)
+    got += std::to_string(c.controller) + "=" + std::to_string(c.value) + "@" + std::to_string(static_cast<int>(std::lround((c.at - from) / step))) + " ";
+  // (each the track's own at the start; cutoff locked on 2 and 3, back on 4; the send locked on the last; a lap on, again)
+  TEST_ASSERT_EQUAL_STRING("74=38@0 91=13@0 74=102@2 74=38@4 91=32@15 91=13@16 74=102@18 74=38@20 91=32@31 91=13@32 ", got.c_str());
+  for (const Rig::Control& c : r.controls) {
+    bool with = false;
+    for (const auto& n : r.notes) with = with || std::fabs(n.at - c.at) < 1;
+    TEST_ASSERT_TRUE(with);
+  }
+  TEST_ASSERT_TRUE(r.ordered && !r.strays);
+}
+
 // A piece's rate, swing and transposition written with its steps, as its controls read them and its body plays them
 void test_a_rate_a_swing_and_a_transposition_are_written() {
   cells::steps::Editor e;
@@ -956,6 +1030,8 @@ int main() {
   RUN_TEST(test_what_is_no_processor_is_said);
   RUN_TEST(test_a_piece_of_lasting_notes_is_refused);
   RUN_TEST(test_steps_written_as_cells_encodes_them);
+  RUN_TEST(test_locks_are_written_where_a_voice_reads_them);
+  RUN_TEST(test_locks_are_sent_with_their_notes);
   RUN_TEST(test_a_rate_a_swing_and_a_transposition_are_written);
   RUN_TEST(test_a_step_takes_notes_on_and_off);
   RUN_TEST(test_keys_written_as_it_plays);

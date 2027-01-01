@@ -239,6 +239,7 @@ public:
     for (int k = 0; k < sounding; ++k) put(MidiMsg::noteOff(1, sounds[k].key), -1);
     sounding = waiting = 0;
     if (running) running = false, changed = urgent = true;
+    std::fill(controlled, controlled + 128, 0);
     gated = false, origin = 0, turnSet = turnedOver = false;
     position_.store(0, std::memory_order_release);
     sent = 0;
@@ -303,6 +304,13 @@ public:
           sounds[k] = sounds[--sounding];
           break;
         }
+      // (its voice's controllers first, each where its value differs from the last sent: midicontrols.ts sends on a
+      // change, at most a sixteenth apart; here with the note that starts there)
+      for (int k = 0; k < x.controls; ++k)
+        if (const auto& c = x.control[k]; controlled[c.controller & 0x7F] != c.value + 1) {
+          controlled[c.controller & 0x7F] = static_cast<uint8_t>(c.value + 1);
+          put(MidiMsg::cc(1, c.controller, c.value), frame(x.at));
+        }
       put(MidiMsg::noteOn(1, x.key, x.velocity), frame(x.at));
       sounds[sounding++] = {x.at + x.length, x.key};
     }
@@ -320,6 +328,8 @@ private:
     double at = 0;
     float length = 0;
     uint8_t key = 0, velocity = 0;
+    uint8_t controls = 0;
+    live::Cue::Control control[live::MOST_CONTROLS] = {};
   };
   // What a Score fills: its cues as the notes its card sends
   struct Out {
@@ -331,6 +341,8 @@ private:
       Note n;
       n.take = take, n.at = c.at * RATE, n.length = static_cast<float>(std::max(0.0, c.dur) * RATE);
       n.key = c.send[0].note, n.velocity = c.send[0].velocity;
+      n.controls = c.controls;
+      for (int k = 0; k < c.controls; ++k) n.control[k] = c.control[k];
       return p.notes_.push(n);
     }
   };
@@ -388,6 +400,7 @@ private:
   bool turnSet = false, turnedOver = false;   // the tick the next piece starts at is known; it is here, that tick to come
   uint32_t turnAt = 0, before_ = 0;           // that tick, and where the top of the piece before it is
   double left[128] = {};  // of each key, the piece's frame it is left to the hand until
+  uint8_t controlled[128] = {};  // each controller's value last sent plus one; 0: none since the clock stopped
   double cue = -1;        // the frame the keys asked for next change at, where they were told one (the latest)
 
   bool played() const { return count > 0 || run_ == Run::Transport; }  // it is heard

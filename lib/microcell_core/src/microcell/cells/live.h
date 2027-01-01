@@ -45,6 +45,7 @@ namespace mc::cells::live {
 constexpr long WINDOW = 2048;  // frames a window (#63)
 constexpr int MOST_PARAMS = 3;  // a cue's moving parameters, each an envelope (plan.h EnvParam)
 constexpr int MOST_SENDS = 4;   // the MIDI cards' entries a cue is sent to
+constexpr int MOST_CONTROLS = 3;  // the controllers a cue's voice sends with it (cc74=, a processor's locks)
 constexpr uint16_t NO_VOICE = 0xffff;  // a cue sent to MIDI alone
 constexpr uint16_t BEND_CENTRE = 8192;
 constexpr int MARKS = 10;  // a cue's marks (a note's bends, points or levels): in the bytes of its parameters
@@ -115,6 +116,11 @@ struct Cue {
   } body;
   uint8_t sends = 0;  // its MIDI, an entry each
   Send send[MOST_SENDS];
+  // the controllers its voice sends with it, each's number and value (0 to 127), where it starts
+  uint8_t controls = 0;
+  struct Control {
+    uint8_t controller, value;
+  } control[MOST_CONTROLS];
   // A note's bends (a pitch sum's held terms moving under it) travel as cues of their own just before it, up to MARKS
   // a cue, each its time and its cents, `ramps` saying which it ramps to: a note keeps its size however often it bends.
   bool isBend = false;
@@ -406,6 +412,10 @@ class Score {
       c->sends++;
     }
     if (c->voice == NO_VOICE && !c->sends) return ++dropped_, false;
+    c->controls = 0;
+    for (const plan::Note::Control& k : n.controls)
+      if (c->controls < MOST_CONTROLS && k.controller >= 0 && k.controller < 128)
+        c->control[c->controls++] = {static_cast<uint8_t>(k.controller), static_cast<uint8_t>(std::lround(127 * std::min(1.0, std::max(0.0, k.share))))};
     c->at = n.at;
     c->dur = n.dur;
     c->held = n.held;

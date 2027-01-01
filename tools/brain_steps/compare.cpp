@@ -26,6 +26,7 @@ namespace {
 struct Note {
   double at, end;  // ticks
   int key, velocity = 0;
+  int cutoff = -1;  // cells': the CC 74 last sent before it (its step's lock, or the track's own)
 };
 
 // What a port is sent, by the tick it is sent at
@@ -78,9 +79,11 @@ std::vector<Note> byCells(Rig& r, uint8_t track, std::string& why) {
   if (!p.begin(code.data(), code.size())) return why = p.error(), std::vector<Note>{};
   std::vector<Note> out;
   std::map<int, size_t> down;
+  int cutoff = -1;
   const auto put = [&](const mc::MidiMsg& m, double frame) {
     const double t = (frame - LEAD) / EVERY;
-    if (m.isNoteOn()) down[m.data1] = out.size(), out.push_back({t, -1, m.data1, m.data2});
+    if (m.isCc() && m.data1 == 74) cutoff = m.data2;
+    if (m.isNoteOn()) down[m.data1] = out.size(), out.push_back({t, -1, m.data1, m.data2, cutoff});
     else if (m.isNoteOff() && down.count(m.data1)) out[down[m.data1]].end = t, down.erase(m.data1);
   };
   // (its first notes laid before the clock starts, as a chain's are once built)
@@ -185,6 +188,15 @@ int main() {
          lane(q, 2, 2, 8, 3, 3, [](mc::seq::EuclidLane& l) { l.addNote(72), l.addNote(76), l.addNote(79), l.arp = mc::seq::Arp::Down; });  // (three laps)
          lane(q, 1, 3, 12, 0, 3, [](mc::seq::EuclidLane& l) { l.addNote(48), l.addNote(55), l.addNote(58), l.addNote(62), l.arp = mc::seq::Arp::UpDown, l.gate = 150; });
        }},
+      {"cutoff locks", [](Sequencer& q) {
+         melodic(q);
+         for (uint8_t s = 0; s < 16; s += 2) q.setStepOn(0, s, true, 60);
+         q.withLock([&] { q.track(0).cutoff = 40, q.track(0).steps[2].cutLock = 100, q.track(0).steps[6].cutLock = 10; });
+       }},
+      {"euclid: an arpeggio six laps round", [](Sequencer& q) {
+         melodic(q);  // (5 hits up and down 4 notes: 96 steps before it starts again, at 1/32 round in the four bars)
+         lane(q, 0, 5, 16, 0, 7, [](mc::seq::EuclidLane& l) { l.addNote(60), l.addNote(63), l.addNote(67), l.addNote(70), l.arp = mc::seq::Arp::UpDown; });
+       }},
   };
   int failed = 0;
   for (const Pattern& p : patterns) {
@@ -216,7 +228,18 @@ int main() {
       std::snprintf(at, sizeof at, "note %zu: %d (%d) at %.2f to %.2f by the sequencer, %d (%d) at %.2f to %.2f by cells", i, a.key, a.velocity, a.at, a.end, b.key, b.velocity, b.at, b.end);
       if (a.key != b.key || std::abs(a.velocity - b.velocity) > 1 || b.at < a.at - 1 || b.at > a.at + 1 || (a.end >= 0 && b.end >= 0 && std::abs((b.end - b.at) - (a.end - a.at)) > step)) wrong = at;
     }
-    if (getenv("SHOW")) for (size_t i = 0; i < std::max(want.size(), got.size()); ++i) std::printf("  %6.2f %3d %3d | %6.2f %3d %3d\n", i < want.size() ? want[i].at : -1, i < want.size() ? want[i].key : -1, i < want.size() ? want[i].velocity : -1, i < got.size() ? got[i].at : -1, i < got.size() ? got[i].key : -1, i < got.size() ? got[i].velocity : -1);
+    // (where cells' piece has lock lines: each note of track 1's steps at its step's cutoff lock, else the track's)
+    const bool locks = std::any_of(got.begin(), got.end(), [](const Note& n) { return n.cutoff >= 0; }) &&
+                       std::none_of(std::begin(seq.track(0).euclid.lanes), std::end(seq.track(0).euclid.lanes), [](const mc::seq::EuclidLane& l) { return l.used; });
+    for (size_t i = 0; wrong.empty() && locks && i < got.size(); ++i) {
+      const auto& tr = seq.track(0);
+      const int at = static_cast<int>(std::lround(got[i].at / step)) % tr.length;
+      const int want = tr.steps[at].cutLock != 0xFF ? tr.steps[at].cutLock : tr.cutoff;
+      // (none sent yet: the gear's own, the track's, which the brain sends it)
+      const int heard = got[i].cutoff >= 0 ? got[i].cutoff : tr.cutoff;
+      if (std::abs(heard - want) > 1) wrong = "note " + std::to_string(i) + ": cutoff " + std::to_string(heard) + ", its step's " + std::to_string(want);
+    }
+    if (getenv("SHOW")) for (size_t i = 0; i < std::max(want.size(), got.size()); ++i) std::printf("  %6.2f %3d %3d | %6.2f %3d %3d cutoff %d\n", i < want.size() ? want[i].at : -1, i < want.size() ? want[i].key : -1, i < want.size() ? want[i].velocity : -1, i < got.size() ? got[i].at : -1, i < got.size() ? got[i].key : -1, i < got.size() ? got[i].velocity : -1, i < got.size() ? got[i].cutoff : -1);
     std::printf("%s  %-22s %zu notes%s%s\n", wrong.empty() ? "ok  " : "FAIL", p.name, want.size(), wrong.empty() ? "" : ": ", wrong.c_str());
     failed += !wrong.empty();
   }

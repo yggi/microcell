@@ -8,7 +8,9 @@
 //   chance      how often the step is left out, from its probability
 //   repeats     its ratchets
 //   rate, swing the track's division (1/4 to 1/32, and the triplets) and the more of its swing and the global one
-// Not carried: a step's locks (the sequencer still sends them), a note's own velocity past the first, the track's
+//   locks       its cutoff, resonance and send locks, the track's own where one ends (Lanes' lock lines, a cells release
+//               after v0.44.0; sent once microcell's interpreter sends a voice's controllers)
+// Not carried: a note's own velocity past the first, the track's
 // probability bias (cells#1315). The sequencer swings pairs of its own steps, cells' its sixteenths, so a swing is
 // the same only at 1/16. Plan: https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj, step 6.
 #include <microcell/cells/steps.h>
@@ -33,6 +35,9 @@ inline bool trackSequence(const mc::seq::Sequencer& seq, uint8_t t, mc::cells::s
   out.rate = TRACK_CELLS_RATES[tr.clockDivIdx % 6];
   out.swing = std::max<int>(tr.swing, seq.globalSwing()) / 100.0;
   out.transpose = 0;
+  out.locked = true;  // (where the piece has lines for them: the Sequencer, and Lanes after cells v0.44.0)
+  out.sound[mc::cells::steps::CUTOFF] = tr.cutoff / 127.0f, out.sound[mc::cells::steps::RESONANCE] = tr.resonance / 127.0f;
+  out.sound[mc::cells::steps::SEND] = tr.reverb / 127.0f;
   bool fits = true;
   for (int i = 0; i < out.size; ++i) {
     mc::seq::StepClipboard c;
@@ -53,6 +58,9 @@ inline bool trackSequence(const mc::seq::Sequencer& seq, uint8_t t, mc::cells::s
     s.gate = ratchets > 1 ? gate / 100.0f : gate >= 100 ? static_cast<float>(tie) : static_cast<float>(tie - 1) + gate / 100.0f;
     s.chance = 1.0f - std::clamp<int>(c.prob, 0, 100) / 100.0f;
     s.repeats = static_cast<uint8_t>(ratchets);
+    const uint8_t locks[mc::cells::steps::LOCKS] = {c.cutLock, c.resLock, c.fxLock};
+    for (int k = 0; k < mc::cells::steps::LOCKS; ++k)
+      if (locks[k] != 0xFF) s.locks[k] = locks[k] / 127.0f;
   }
   return fits;
 }
@@ -60,9 +68,9 @@ inline bool trackSequence(const mc::seq::Sequencer& seq, uint8_t t, mc::cells::s
 // A track's Euclidean lanes (lib seq/euclid.h) as lanes of cells' Lanes, each on a clock of its own: lane `li` its hits
 // over its length at its rate, each hit's velocity (the lap's first accented), gate (a drum's ratchets struck in the
 // step), chance and notes (a drum lane its pad's; a melodic lane's all of them, or the next of its arpeggio, over as
-// many laps as it takes to come round, as many as 32 steps hold). One unused, muted or without hits rests. Not
+// many laps as it takes to come round, as many as steps::MOST hold: 96 on fifth). One unused, muted or without hits rests. Not
 // carried: the lanes' drift at the lap (cells' lap_walk), a random arpeggio's draw (a fixed one here). False where a
-// lane holds what a lane of steps can't (a note too far from C4, an arpeggio longer than 32 steps).
+// lane holds what a lane of steps can't (a note too far from C4, an arpeggio longer than steps::MOST).
 inline bool euclidLane(const mc::seq::Sequencer& seq, uint8_t t, uint8_t li, mc::cells::steps::Sequence& out) {
   using mc::seq::Arp;
   const mc::seq::Track& tr = seq.track(t);
@@ -121,12 +129,16 @@ inline uint32_t trackStepsHash(const mc::seq::Sequencer& seq, uint8_t t) {
   uint32_t h = 2166136261u;
   const auto mix = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
   mix(tr.length), mix(tr.clockDivIdx), mix(tr.swing), mix(seq.globalSwing()), mix(tr.defaultGate);
+  bool locked = false;  // (where a lock ends, the track's own is written)
   for (uint8_t i = 0; i < tr.length && i < 32; ++i) {
     mc::seq::StepClipboard c;
     seq.copyStep(t, i, c);
     mix(c.active), mix(static_cast<uint8_t>(c.pitchOff)), mix(c.vel), mix(c.gatePct), mix(c.tieSteps), mix(c.prob), mix(c.ratchet);
+    mix(c.cutLock | c.resLock << 8 | c.fxLock << 16);
+    locked = locked || c.cutLock != 0xFF || c.resLock != 0xFF || c.fxLock != 0xFF;
     for (uint8_t k = 0; k < c.noteCount; ++k) mix(c.notes[k] | c.vels[k] << 8);
   }
+  if (locked) mix(tr.cutoff), mix(tr.resonance), mix(tr.reverb);
   // (and what euclidLane() reads)
   const mc::seq::EuclidGlobals& g = seq.euclidGlobals();
   mix(g.prob), mix(g.accent), mix(tr.midiCh);

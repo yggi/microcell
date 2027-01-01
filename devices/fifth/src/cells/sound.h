@@ -17,6 +17,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <microcell/cells/engine.h>
+#include <microcell/cells/loudness.h>
 #include <microcell/log.h>
 #include <microcell/rt/place.h>
 
@@ -34,14 +35,14 @@ namespace fifth::cells {
 
 static_assert(PARTS <= mc::cells::EngineGroup::MOST, "every part in the group");
 static_assert(KNOBS == mc::cells::Instrument::KNOBS, "a part's knobs, its instrument's");
-// A cells part's level over its fader's: the seed instruments peak at .12 to .2 of full scale (cells/engine.h's LEVEL),
-// far below the chip's and the SAM2695's, so they are raised 12 dB here, the stage's mix bent rather than cut (audio.h)
-static constexpr float GAIN = 4.0f;
 static constexpr float LATE = 0.85f;               // of a block's time: past it, a key fewer
 static constexpr uint32_t CALM_BLOCKS = 375;        // a second of blocks in time gives one back
 static constexpr size_t SPARE = 2 * 1024 * 1024;    // PSRAM left for the notes an instrument plays and the rest of fifth
 
 inline mc::cells::Engine engines[PARTS];
+inline float trims[PARTS] = {};                                   // each part's instrument's gain, as last heard
+inline float faders[PARTS] = {};                                  // each part's fader, as heard (its volume squared)
+inline void level(int p) { audio::stage.setLevel(static_cast<size_t>(p), trims[p] * faders[p]); }
 inline mc::cells::EngineGroup together;
 
 // What part `p` plays, for the screen: written by the loader while it builds that part, read after
@@ -50,6 +51,7 @@ struct Loaded {
   std::string name;
   std::string error;  // why it can't be played
   uint32_t buildMs = 0;
+  float trim = 1;  // the gain that set it at the others' level
   std::vector<std::string> knobs;  // its knobs' names, in order
   uint32_t built = 0;              // counts its builds, so the brain sees one finished
 };
@@ -91,6 +93,9 @@ inline void load() {
       else if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < SPARE) l.error = "it needs more memory than there is";
       else {
         for (int k = 0; k < in->knobs(); ++k) l.knobs.emplace_back(in->knobName(k));
+        const float heard = mc::cells::Loudness::of(code.data(), code.size(), audio::RATE) * mc::cells::Engine::LEVEL;
+        trims[part] = mc::cells::Loudness::trim(heard, TARGET), level(part);
+        l.trim = trims[part];
         engine.offer(in.release());
         // (the knobs turned since its program was asked, over what it writes)
         for (int k = 0; k < KNOBS && router; ++k)
@@ -134,7 +139,7 @@ inline Router* begin() {
   for (int p = 0; p < PARTS; ++p) {
     queues[p] = &audio::stage.events(static_cast<size_t>(p));
     audio::stage.add(static_cast<size_t>(p), engines[p], audio::RATE);
-    audio::stage.setLevel(static_cast<size_t>(p), GAIN * (100.0f / 127) * (100.0f / 127));  // (GM's volume before a CC 7)
+    trims[p] = 1, faders[p] = (100.0f / 127) * (100.0f / 127), level(p);  // (GM's volume before a CC 7)
     engines[p].clock = detail::nowUs;
     engines[p].most = KEYS;
     engines[p].join(together);
@@ -142,7 +147,7 @@ inline Router* begin() {
   audio::stage.clock().lead = audio::BLOCK;
   audio::onBlock = detail::onBlock;
   Mix mix;
-  mix.level = [](void*, int p, float v) { audio::stage.setLevel(static_cast<size_t>(p), GAIN * v * v); };  // (as a fader is heard)
+  mix.level = [](void*, int p, float v) { faders[p] = v * v, level(p); };  // (as a fader is heard)
   mix.pan = [](void*, int p, float v) { audio::stage.setPan(static_cast<size_t>(p), v); };
   mix.knob = [](void*, int p, int k, float v) { engines[p].turn(k, v); };
   static Router router(queues, audio::stage.clock(), mix);
