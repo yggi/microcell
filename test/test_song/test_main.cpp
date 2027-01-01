@@ -10,6 +10,7 @@
 #include <microcell/brain/conductor.h>
 #include <microcell/brain/pattern.h>
 #include <microcell/brain/song.h>
+#include <microcell/brain/song_chains.h>
 
 using namespace mc::brain;
 using mc::ui::json::Reader;
@@ -191,6 +192,36 @@ static void test_a_steps_clip_is_as_long_as_its_pattern_says() {
   for (size_t i = 0; i < sizeof(SONG_STEP_TICKS); ++i) TEST_ASSERT_EQUAL_INT(ticks[i].n, SONG_STEP_TICKS[i]);
 }
 
+// A song's chains: named from this card's slots, and put on another's, the scene that sets a link with them.
+static void test_chains_go_by_name() {
+  Song s;
+  std::string err;
+  TEST_ASSERT_TRUE_MESSAGE(readSong(R"({"format":"microcell-song","version":1,"name":"chained","beats":4,
+    "controls":{"t1.p1":1,"t1.p2":70,"t1.p3":0,"t4.p1":64,"t4.p2":70},
+    "clips":{"c":{"kind":"steps"}},"scenes":{"a":{"bars":1,"play":{"t1":"c"}},"b":{"bars":1,"set":{"t1.p2":64}}},"order":["a","b"]})", s, err), err.c_str());
+  std::map<int, std::string> here{{64, "Echo"}, {70, "Arp"}};
+  songchains::name(s, [&](int slot) { return here.count(slot) ? here[slot] : ""; });
+  TEST_ASSERT_EQUAL_INT(2, s.processors.size());
+  const std::string text = writeSong(s);
+  TEST_ASSERT_TRUE_MESSAGE(text.find(R"("processors":{"t1":[null,"Arp"],"t4":["Echo","Arp"]})") != std::string::npos, text.c_str());
+  TEST_ASSERT_TRUE(readSong(text, s, err));
+  TEST_ASSERT_EQUAL_STRING(text.c_str(), writeSong(s).c_str());
+  // elsewhere: one of them there, the other not yet, and nothing changed until both are
+  std::map<std::string, int> there{{"Echo", 70}};
+  const auto slotOf = [&](const std::string& n, int) { return there.count(n) ? there[n] : -1; };
+  TEST_ASSERT_FALSE(songchains::fit(s, slotOf));
+  TEST_ASSERT_EQUAL_STRING(text.c_str(), writeSong(s).c_str());
+  there["Arp"] = 65;
+  TEST_ASSERT_TRUE(songchains::fit(s, slotOf));
+  const std::string fitted = writeSong(s);
+  TEST_ASSERT_TRUE_MESSAGE(fitted.find(R"("t1.p1":1,"t1.p2":65,"t1.p3":0,"t4.p1":70,"t4.p2":65)") != std::string::npos, fitted.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(fitted.find(R"("set":{"t1.p2":70})") != std::string::npos, fitted.c_str());
+  // one the controls say nothing of is chosen all the same
+  s.controls.clear(), s.scenes[1].set.clear();
+  TEST_ASSERT_TRUE(songchains::fit(s, slotOf));
+  TEST_ASSERT_EQUAL_INT(3, s.controls.size());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_every_bar_line_of_the_contracts_songs);
@@ -199,5 +230,6 @@ int main(int, char**) {
   RUN_TEST(test_files_read_and_written_again_are_the_same_bytes);
   RUN_TEST(test_what_comes_next_can_be_made_ready);
   RUN_TEST(test_a_steps_clip_is_as_long_as_its_pattern_says);
+  RUN_TEST(test_chains_go_by_name);
   return UNITY_END();
 }

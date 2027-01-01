@@ -1,5 +1,5 @@
 #pragma once
-// The whole play chosen (controls.h play.whole): one a host sent (slots.h), its parts' instruments on the engines in place
+// The whole play chosen (controls.h play.whole): one a host sent (slots.h), or a song made into one (songs.h), its parts' instruments on the engines in place
 // of the channels' own (channels.h) and its notes played by the clock, with no host (the library's cells/play.h).
 //
 // Two tasks. The loop takes one up and gives it up (service()): the one before is taken from the player, the new one read,
@@ -28,12 +28,15 @@ static constexpr int PROGRAMS = 4096, TAKES = 1024;
 
 // The loop's, but for `current`
 inline std::unique_ptr<mc::cells::play::Play> play;  // what is there, or being built for
-inline uint8_t slot = 0;                            // which it is, 1 to WHOLES; 0: none
+inline uint8_t slot = 0;                            // which it is, 1 to WHOLES, past those a song; 0: none
 inline std::string name, error;                     // and why it can't be played
 inline bool again = false;                          // its slot was written since
 inline bool built = false;                          // its instruments are there, or were refused
 inline int take = 0;
 inline std::atomic<const mc::cells::play::Play*> current{nullptr}, seen{nullptr};  // what the player is to have, and has
+
+// A number as it is said: "play 3", "song 1"
+inline std::string called(uint8_t s) { return s > WHOLES ? "song " + std::to_string(s - WHOLES) : "play " + std::to_string(s); }
 
 // The slot's own written or erased
 inline void renew(uint8_t s) { again = again || s == slot; }
@@ -59,8 +62,8 @@ inline void find(loader::Piece& p) {
   p.code.assign(play->code(part), play->code(part) + part.codeSize);
 }
 
-// Each turn of the loop, before the loader's: the play in slot `wanted` taken up. `read(slot, name, code)` false where it
-// is empty; `taken(play or null, first program)` gives the engines to its parts, or back.
+// Each turn of the loop, before the loader's: the play in slot `wanted` taken up. `read(slot, name, code, why)` false
+// where there is none; `taken(play or null, first program)` gives the engines to its parts, or back.
 template <typename Read, typename Taken>
 inline void service(uint8_t wanted, Read&& read, Taken&& taken) {
   if (wanted != slot || again) {
@@ -72,10 +75,10 @@ inline void service(uint8_t wanted, Read&& read, Taken&& taken) {
     if (slot) {
       std::vector<uint8_t> code;
       auto next = std::make_unique<mc::cells::play::Play>();
-      if (!read(slot, name, code)) error = "nothing was sent for it";
+      if (!read(slot, name, code, error)) error = error.empty() ? "nothing was sent for it" : error;
       else if (!next->read(std::move(code))) error = next->why();
       else play = std::move(next);
-      if (!error.empty()) mc::logPrintf("play %u: %s", slot, error.c_str());
+      if (!error.empty()) mc::logPrintf("%s: %s", called(slot).c_str(), error.c_str());
     }
     if (play) take = (take + 1) % TAKES;
     taken(play.get(), PROGRAMS + take * PARTS);

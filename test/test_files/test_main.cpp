@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <microcell/brain/card_files.h>
+#include "../test_cells_processor/pieces.h"
 #include <microcell/brain/song_shelf.h>
 #include <microcell/files/files.h>
 
@@ -408,17 +409,19 @@ void test_songs_on_a_card() {
   SongFiles f = filesOf(d);
   const uint32_t music = f.music;
   f.all.insert(f.all.begin(), {SongShelf::instrumentPath("my bass"), bytes("CELB")});
+  f.all.insert(f.all.begin(), {SongShelf::processorPath("Arp up"), bytes("CELP")});
   TEST_ASSERT_TRUE(shelf.write("Pop", f, err));
   TEST_ASSERT_TRUE(shelf.write(SongShelf::PLAYING, f, err));
   TEST_ASSERT_EQUAL_INT(1, static_cast<int>(shelf.list().size()));  // (the one playing has no name)
   TEST_ASSERT_EQUAL_STRING("Pop", shelf.list()[0].c_str());
-  for (const char* path : {"/songs/Pop/song.json", "/songs/Pop/clips/bass.json", "/songs/Pop/clips/tune.json", "/songs/Pop/instruments/my bass.celb"})
+  for (const char* path : {"/songs/Pop/song.json", "/songs/Pop/clips/bass.json", "/songs/Pop/clips/tune.json", "/songs/Pop/instruments/my bass.celb", "/songs/Pop/processors/Arp up.celb"})
     TEST_ASSERT_TRUE_MESSAGE(disk.all.count(path) == 1, path);
   TEST_ASSERT_TRUE(shelf.read("Pop", back, err));
   TEST_ASSERT_EQUAL_UINT32(music, filesOf(back).music);
   Bytes code;
   TEST_ASSERT_TRUE(shelf.instrument("Pop", "my bass", code) && code == bytes("CELB"));
   TEST_ASSERT_FALSE(shelf.instrument("Pop", "another", code));
+  TEST_ASSERT_TRUE(shelf.processor("Pop", "Arp up", code) && code == bytes("CELP"));
   // its name and time are not its music; a step is
   back.song.name = "Other", back.song.saved = "";
   TEST_ASSERT_EQUAL_UINT32(music, filesOf(back).music);
@@ -432,7 +435,7 @@ void test_songs_on_a_card() {
   g.all.erase(g.all.begin() + 1);
   TEST_ASSERT_TRUE(shelf.write(SongShelf::PLAYING, g, err));
   TEST_ASSERT_EQUAL_INT(2, disk.written);
-  TEST_ASSERT_TRUE(!disk.all.count("/songs/.playing/clips/tune.json") && !disk.all.count("/songs/.playing/instruments/my bass.celb"));
+  TEST_ASSERT_TRUE(!disk.all.count("/songs/.playing/clips/tune.json") && !disk.all.count("/songs/.playing/instruments/my bass.celb") && !disk.all.count("/songs/.playing/processors/Arp up.celb"));
   // what can't be played says why
   disk.all.erase("/songs/Pop/clips/bass.json");
   TEST_ASSERT_FALSE(shelf.read("Pop", back, err));
@@ -447,11 +450,14 @@ void test_a_host_writes_a_song() {
   std::string why;
   const mc::brain::SongFiles f = mc::brain::filesOf(aSong());
   for (const auto& one : f.all) TEST_ASSERT_TRUE_MESSAGE(reads("/songs/Pop/" + one.first, one.second, why), why.c_str());
+  const Bytes arp(ARPEGGIATOR.begin(), ARPEGGIATOR.end());
+  TEST_ASSERT_TRUE_MESSAGE(reads("/songs/Pop/processors/Arp up.celb", arp, why), why.c_str());
+  TEST_ASSERT_FALSE(reads("/songs/Pop/instruments/Arp up.celb", arp, why));
   auto strange = aSong();
   strange.song.tracks[1] = "bass";
   TEST_ASSERT_FALSE(reads("/songs/Pop/song.json", mc::brain::filesOf(strange).all.back().second, why));
   TEST_ASSERT_EQUAL_STRING("no track bass here", why.c_str());
-  for (const char* path : {"/songs/song.json", "/songs/Pop/other.json", "/songs/Pop/clips/deep/a.json", "/songs/Pop/instruments/bass.txt", "/songs/Pop/instruments/bass.celb"})
+  for (const char* path : {"/songs/song.json", "/songs/Pop/other.json", "/songs/Pop/clips/deep/a.json", "/songs/Pop/instruments/bass.txt", "/songs/Pop/instruments/bass.celb", "/songs/Pop/processors/arp.celb"})
     TEST_ASSERT_FALSE_MESSAGE(reads(path, bytes("{}"), why), path);
 }
 

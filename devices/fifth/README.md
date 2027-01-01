@@ -92,7 +92,8 @@ Companion plays no songs and has no such bank (`Surface::attachScenes`).
 **What is edited while a song plays stays in it.** Steps and lanes belong to the clip that plays. While *Vary* is on, a clip other scenes play too is left as it is there and the scene playing gets a copy of its own; off, it changes in all of them (*Vary* says how many scenes play the active track's). A control a scene sets itself changes in that scene, any other in the whole song. Something put on a silent track becomes a clip of the scene playing.
 A track that plays a clip of notes plays steps put on it beside them, but they are gone with the scene and not saved.
 
-**Songs on the card** are folders, `/songs/<name>/`: `song.json`, `clips/<id>.json`, and `instruments/<name>.celb` for the cells instruments in slots that its tracks play. A song that brings one no program here plays has it put in a free slot as it is loaded, also where a program has its name and sounds otherwise.
+**Songs on the card** are folders, `/songs/<name>/`: `song.json`, `clips/<id>.json`, `instruments/<name>.celb` for the cells instruments in slots that its tracks play, and `processors/<name>.celb` for the [chains](#chains) its tracks' notes pass. A song that brings one no slot here holds has it put in a free slot as it is loaded, also where one has its name and sounds otherwise.
+`song.json` names a track's chain in order (`"processors":{"t1":[null,"Arp"]}`, null a link its controls say, as the track's own steps), so a song keeps its chains on another card, where the slots have other numbers (`brain/song_chains.h`).
 The song playing is kept in `/songs/.playing/`, the files that changed every 5 s, and plays again after a restart.
 
 **Sets** saved before there were songs (`/sets/<name>.json`, `brain/set.h`) are listed after the songs in the Library and open as a song of one scene whose clips run on, so they sound as they did. They are never written or erased; saving one keeps it as a song.

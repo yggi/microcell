@@ -7,9 +7,11 @@
 #include <microcell/storage.h>
 #include <microcell/usb_midi_host.h>
 #include <microcell/brain/song_deck.h>
+#include <microcell/brain/song_play.h>
 #include <microcell/brain/song_player.h>
 #include <microcell/brain/song_show.h>
 #include <sstream>
+#include "../cells_bench/src/instruments.h"
 #include "controls.h"
 
 namespace {
@@ -790,4 +792,132 @@ int pads() {
   return 0;
 }
 
-int main(int, char** argv) { return contract(argv[1]) || scenes() || sets() || made() || asked() || recorded() || cuts() || kept() || pads(); }
+// A song as one whole play (brain/song_play.h), for a device without a brain: its notes are those heard here.
+struct Sound {
+  int on, off, channel, key, velocity;
+  bool operator<(const Sound& o) const { return std::tie(on, channel, key) < std::tie(o.on, o.channel, o.key); }
+};
+std::vector<Sound> soundsHeard() {
+  std::vector<Sound> out;
+  std::map<int, size_t> open;
+  for (const auto& h : heard) {
+    const int kind = h.d[0] & 0xF0, which = (h.d[0] & 15) << 8 | h.d[1];
+    if (kind != 0x80 && kind != 0x90) continue;
+    if (open.count(which)) out[open[which]].off = static_cast<int>(h.tick), open.erase(which);
+    if (kind == 0x90 && h.d[2]) open[which] = out.size(), out.push_back({static_cast<int>(h.tick), -1, (h.d[0] & 15) + 1, h.d[1], h.d[2]});
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+std::vector<Sound> soundsOf(const mc::cells::play::Play& p) {
+  std::vector<Sound> out;
+  for (const auto& part : p.parts) {
+    std::map<int, size_t> last;
+    uint32_t at = 0;
+    mc::cells::play::Play::Note n;
+    for (uint32_t from = part.notes; from < part.notesEnd && p.next(from, part.notesEnd, n);) {
+      at += n.after;
+      const double tick = p.ticks / 24.0;
+      const Sound s{static_cast<int>(at / tick + 0.5), static_cast<int>((at + n.length) / tick + 0.5), part.channel, n.key, n.velocity};
+      if (last.count(n.key)) out[last[n.key]].off = std::min(out[last[n.key]].off, s.on);
+      last[n.key] = out.size(), out.push_back(s);
+    }
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+bool instrumentCalled(const std::string& name, std::vector<uint8_t>& code) {
+  for (const auto& i : cells_bench::ALL)
+    if (name == i.id) return code.assign(i.bytecode, i.bytecode + i.size), true;
+  return false;
+}
+// A bass with ties, ratchets and chords under swing, lanes that run on past the scene and ratchet, a tune off the beats
+SongData rich() {
+  SongData d = two();
+  Song& s = d.song;
+  s.laps = 2;
+  s.controls.push_back({"clock.swing", 62});
+  s.controls.push_back({"t2.mute", 0});
+  s.tracks.push_back("t3");
+  s.clips.push_back({"lanes", "steps", Restart::Free}), s.clips.push_back({"hats", "steps", Restart::Resume});
+  Pattern bass;
+  bass.length = 15, bass.rate = 2;
+  bass.steps = {patterndetail::step(0, {36, 48}), patterndetail::step(3, {41}, 90, 60), patterndetail::step(6, {38}, 70, 100, 5), patterndetail::step(13, {43}, 100, 40, 9)};
+  bass.steps[1].ratchet = 3, bass.steps[2].pitchOff = -2, bass.steps[2].vel = 80;
+  d.clips[0].grid = gridOf(bass);
+  Pattern lanes, hats;
+  lanes.length = 16, hats.length = 12, hats.rate = 3, hats.drums = false;
+  mc::seq::EuclidLane l;
+  l.used = true, l.steps = 7, l.pulses = 3, l.rotation = 1, l.gate = 150, l.arp = mc::seq::Arp::UpDown, l.addNote(60), l.addNote(64), l.addNote(67);
+  lanes.lanes.push_back({0, l});
+  l.steps = 11, l.pulses = 5, l.rate = 5, l.gate = 50, l.arp = mc::seq::Arp::Chord, l.noteCount = 0, l.addNote(72), l.addNote(76);
+  lanes.lanes.push_back({3, l});
+  hats.steps = {patterndetail::step(0, {90}), patterndetail::step(5, {91}), patterndetail::step(7, {92})};
+  d.clips.push_back({"lanes", gridOf(lanes), {}}), d.clips.push_back({"hats", gridOf(hats), {}});
+  s.parts = 4;
+  s.scenes[0].play.push_back({2, 2, 2});
+  s.scenes[1].play.push_back({2, 3, 3});
+  s.scenes[1].bars = 2;
+  s.scenes.push_back(scene("c", 3, {{0, 0, 0}, {1, 1, 1}, {2, 2, 2}}, {{static_cast<uint16_t>(s.controls.size() - 1), 1}}));
+  s.order = {{0, 1}, {1, 2}, {2, 1}, {0, 2}, {1, 1}};
+  return d;
+}
+int plays() {
+  for (const bool full : {false, true}) {
+    const auto make = [&] {
+      SongData d = full ? rich() : two();
+      d.song.laps = full ? 2 : 1;
+      d.song.instruments = {{"t1", "synthbass"}, {"t2", "synthlead"}, {"t3", "synthpad"}};
+      return d;
+    };
+    const SongData d = make();
+    Rig rig;
+    rig.songs.play(make());
+    heard.clear();
+    rig.set("clock.play", 1);
+    int bars = 0;
+    for (const auto& e : d.song.order) bars += d.song.scenes[e.scene].bars * e.times;
+    bars *= d.song.laps;
+    for (int n = 0; n < bars * 96 + 1; ++n) rig.tick();
+    const auto want = soundsHeard();
+    songplay::Made made;
+    std::string why;
+    mc::cells::play::Play p;
+    if (!songplay::playOf(d, 4, instrumentCalled, made, why)) return fail("as a play: " + why);
+    if (!made.left.empty() && made.left[0][0] == 't') return fail("as a play: " + made.left[0]);
+    if (!p.read(made.play)) return fail("as a play: " + p.why());
+    if (p.loops || p.length != static_cast<uint32_t>(bars) * 96 * p.ticks / 24) return fail("as a play: its length");
+    const auto got = soundsOf(p);
+    for (size_t i = 0; i < std::max(got.size(), want.size()); ++i) {
+      const auto say = [&](const std::vector<Sound>& of) { return i < of.size() ? std::to_string(of[i].on) + "-" + std::to_string(of[i].off) + " t" + std::to_string(of[i].channel) + " " + std::to_string(of[i].key) + " at " + std::to_string(of[i].velocity) : std::string("nothing"); };
+      if (i >= got.size() || i >= want.size() || got[i].on != want[i].on || got[i].channel != want[i].channel || got[i].key != want[i].key || got[i].velocity != want[i].velocity || std::abs(got[i].off - want[i].off) > 1)
+        return fail("as a play: " + say(got) + ", not " + say(want));
+    }
+    std::printf("as a play: %zu notes, those heard here\n", got.size());
+  }
+  // round and round: as often as its clips need; a sound that isn't here, a part too many and a scene's controls said
+  SongData d = two();
+  songplay::Made made;
+  std::string why;
+  mc::cells::play::Play p;
+  d.song.instruments = {{"t1", "synthbass"}, {"t2", "nobody"}};
+  TRUE(songplay::playOf(d, 4, instrumentCalled, made, why) && p.read(made.play));
+  TRUE(p.loops && p.parts.size() == 1 && p.length == 2 * 96 * 20u);
+  SAME("t2: there is no nobody here", made.left.at(0));
+  SAME("what its scenes set: 3 controls", made.left.at(1));
+  Pattern three;
+  three.length = 12, three.steps = {patterndetail::step(0, {40})};
+  d.clips[0].grid = gridOf(three), d.song.clips[0].restart = Restart::Free;
+  TRUE(songplay::playOf(d, 4, instrumentCalled, made, why) && p.read(made.play));
+  TRUE(p.length == 6 * 96 * 20u && p.parts[0].count == 8);
+  d.song.instruments[1].second = "synthlead";
+  TRUE(songplay::playOf(d, 1, instrumentCalled, made, why) && p.read(made.play));
+  TRUE(p.parts.size() == 1 && p.parts[0].name == "synthbass");
+  SAME("t2: only 1 play at once here", made.left.at(0));
+  d.song.instruments.clear();
+  TRUE(!songplay::playOf(d, 4, instrumentCalled, made, why));
+  SAME("t1: its sound is no instrument of cells", why);
+  return 0;
+}
+
+int main(int, char** argv) { return contract(argv[1]) || scenes() || sets() || made() || asked() || recorded() || cuts() || kept() || pads() || plays(); }
