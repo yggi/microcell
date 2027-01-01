@@ -924,6 +924,7 @@ inline void setup() {
 
 inline void loop() {
   M5.update();
+  audio::followJack();  // (the Engines' check; the tone checks play on both)
   const uint32_t now = millis();
   if (M5.Touch.getCount()) {
     const auto& t = M5.Touch.getDetail(0);

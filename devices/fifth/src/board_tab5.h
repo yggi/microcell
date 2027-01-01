@@ -23,8 +23,9 @@ static constexpr uint8_t ADDR_RX8130 = 0x32;
 static constexpr uint8_t TOUCH_ADDR_GT911 = 0x14;
 static constexpr uint8_t TOUCH_ADDR_ST712X = 0x55;
 
-// IO expander 1 (0x43) pins M5Unified leaves to us.
-static constexpr uint8_t IOE1_HP_DETECT = 7;  // headphone plugged
+// IO expander 1 (0x43) pins fifth uses itself.
+static constexpr uint8_t IOE1_SPK_EN = 1;     // the speaker's amplifier (M5Unified switches it on as the speaker begins)
+static constexpr uint8_t IOE1_HP_DETECT = 7;  // high with a plug in the headphone jack (M5Tab5-UserDemo's bsp_headphone_detect @ 4b9964a, read)
 
 // MIDI on the Tab5's ports, as companion's buses map onto them:
 //   Bus A: Port A (Grove), M5Stack's Unit MIDI as on companion. M5Unified calls G54 the port's SCL
