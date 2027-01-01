@@ -296,7 +296,7 @@ export function platformioIni(form) {
   }
   if (b.native_tests) {
     out.push('; The pure parts tested on the computer');
-    section('env:native', ['platform = native', 'build_src_filter = -<*>', 'test_build_src = no', 'build_flags =', '  -std=c++17', '  -Wall', '  -Wextra']);
+    section('env:native', ['platform = native', 'framework =', 'build_src_filter = -<*>', 'test_build_src = no', 'build_flags =', '  -std=c++17', '  -Wall', '  -Wextra']);
   }
   return `${out.join('\n').trimEnd()}\n`;
 }
