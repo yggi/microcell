@@ -237,6 +237,6 @@ inline uint8_t wholeAfter(uint8_t w) {
 }
 
 inline Player player;
-inline mc::cells::library::Library library(shelves, player, CELLS_DECL.bytecode, CELLS_DECL.dictionary);
+inline mc::cells::library::Library library(shelves, player, CELLS_DECL.bytecode);
 
 }  // namespace protocell::slots

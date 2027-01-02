@@ -164,6 +164,11 @@ int main() {
          for (uint8_t s = 0; s < 16; ++s) q.setStepOn(0, s, true, 60);
          q.withLock([&] { q.track(0).swing = 66; });
        }},
+      {"swung eighths, a lane straight", [](Sequencer& q) {
+         for (uint8_t s = 0; s < 8; ++s) q.setStepOn(0, s, true, 60);
+         q.withLock([&] { q.track(0).clockDivIdx = 1, q.track(0).length = 8, q.track(0).swing = 66; });
+         lane(q, 2, 7, 16, 0, 5);
+       }},
       // the Euclidean lanes (a drum track's, its pads' notes; a melodic track's, its notes)
       {"euclid: a kick", [](Sequencer& q) { lane(q, 0, 4, 16, 0, 5); }},
       {"euclid: lanes of their own", [](Sequencer& q) {

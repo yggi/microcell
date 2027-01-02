@@ -27,10 +27,8 @@ for (const f of readdirSync(folder).sort()) {
   const v = JSON.parse(readFileSync(join(folder, f), 'utf8')) as { id: string; kind: string; core: string; bytecode?: string };
   if (v.kind !== 'example' || !v.bytecode) continue;
   const b = Buffer.from(v.bytecode, 'base64');
-  // (the header, bytecode.md: CELB, the version, the dictionary's hash as a varint, then the profile)
-  let i = 5;
-  while (b[i]! & 0x80) i++;
-  if (b[i + 1]! > 4) continue;  // (profile 2 too, #64; profiles 3 and 4, what of them the planner lays)
+  // (the header, bytecode.md: CELB, the version, then the profile)
+  if (b[5]! > 4) continue;  // (profile 2 too, #64; profiles 3 and 4, what of them the planner lays)
   const player = createPlayer();
   if (!player.load(v.core, 0).ok) {
     // (a core keeps its `through`s, cells decision 148: with no library of processors to read them from it plays nowhere)

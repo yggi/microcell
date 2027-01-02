@@ -1,5 +1,5 @@
 // Runs yggi/cells' native vectors (fixtures/native/ at the tag in pin.txt) against microcell's cells interpreter
-// (yggi/microcell#61). Each vector's bytecode is read (version, dictionary, pools, tables, body) and its tokens written
+// (yggi/microcell#61). Each vector's bytecode is read (version, pools, tables, body) and its tokens written
 // back are its core, byte for byte; then the core parser (parser.h) reads the tokens and its cells, written as cells'
 // vectors write a tree (bare, keys sorted, 9 significant digits), are the vector's `tree`. Every instrument must parse;
 // an example with a form the parser doesn't read yet is counted as refused, and every example of
@@ -279,6 +279,18 @@ std::string expr(const mc::cells::Expr& e) {
   return e.kind == Expr::Prod ? "{\"k\":\"prod\",\"factors\":[" + items + "]}" : "{\"k\":\"sum\",\"items\":[" + items + "]}";
 }
 
+// Whether a bracket is single notes one a layer, a count of one of them read from a cell (`[7*&r]`, `[7*&r|4]`).
+bool asNotes(const mc::cells::Atom& a) {
+  using mc::cells::Atom;
+  if (a.kind != Atom::Seq || a.alt || a.held || a.euclidN || a.slow != 1) return false;
+  bool counted = false;
+  for (const auto& l : a.layers) {
+    if (l.size() != 1 || l[0].kind != Atom::Note || l[0].pitched || l[0].chancy || l[0].repeat * l[0].elongate * l[0].subdivide != 1) return false;
+    counted = counted || !l[0].countBy.empty();
+  }
+  return counted;
+}
+
 std::string tree(const std::vector<mc::cells::Cell>& cells) {
   using mc::cells::Atom;
   std::string out = "[";
@@ -301,7 +313,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.hasStyle) o += ",\"style\":{\"from\":{\"kind\":\"cell\",\"ref\":" + ref(c.style) + "}" + (c.hasStyleRange ? ",\"to\":{\"kind\":\"cell\",\"ref\":" + ref(c.styleTo) + "},\"curve\":" + ref(c.styleCurve) : std::string()) + "}";
     if (!c.map.empty())
       o += ",\"map\":{\"kind\":" + quote(c.map) + (c.midiPort ? ",\"port\":" + std::to_string(c.midiPort) : "") +
-           (c.midiChannel ? ",\"channel\":" + std::to_string(c.midiChannel) : "") + "}";
+           (c.midiChannel ? ",\"channel\":" + std::to_string(c.midiChannel) : "") + (c.map == "table" ? ",\"table\":" + ref(c.curve) : "") + "}";
     if (c.hasOver) o += ",\"over\":" + ref(c.over);
     if (c.hasOn) o += ",\"on\":" + ref(c.on);
     if (c.each) o += ",\"each\":true";
@@ -359,14 +371,20 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
         std::string atom;
         if (a.kind == Atom::Note) atom = "{\"kind\":\"note\",\"value\":" + num(a.value) + ",\"alter\":" + std::to_string(a.alter) + (a.pitched ? ",\"pitched\":true" : "") + (a.mode ? ",\"mode\":true" : "") + "}";
         else if (a.kind == Atom::Rest) atom = "{\"kind\":\"rest\"}";
-        else if (a.kind == Atom::Seq) {
+        else if (asNotes(a)) {
+          // (notes one a layer, a count of one read from a cell: cells' tree holds the line as its built text reads it, each
+          // count 1, `[7*&r]` a chord of one)
+          std::string ns, as;
+          for (const auto& l : a.layers) ns += (ns.empty() ? "" : ",") + num(l[0].value), as += (as.empty() ? "" : ",") + std::to_string(l[0].alter);
+          atom = a.choose ? "{\"kind\":\"choice\",\"values\":[" + ns + "],\"alters\":[" + as + "]}" : "{\"kind\":\"chord\",\"notes\":[" + ns + "],\"alters\":[" + as + "]}";
+        } else if (a.kind == Atom::Seq) {
           std::string ls;
           for (const auto& l : a.layers) {
             std::string ts;
             for (const Atom& x : l) ts += (ts.empty() ? "" : ",") + token(x);
             ls += (ls.empty() ? "" : ",") + ("[" + ts + "]");
           }
-          atom = "{\"kind\":\"seq\",\"layers\":[" + ls + "]" + (a.alt ? ",\"mode\":\"alt\"" : a.choose ? ",\"mode\":\"choose\"" : "") + (a.slow != 1 ? ",\"slow\":" + std::to_string(a.slow) : "");
+          atom = "{\"kind\":\"seq\",\"layers\":[" + ls + "]" + (a.alt ? ",\"mode\":\"alt\"" : a.choose ? ",\"mode\":\"choose\"" : "") + (a.slow != 1 || (a.held && !a.euclidN) ? ",\"slow\":" + std::to_string(a.slow) : "");
           if (a.euclidN) {
             std::string h;
             for (int x : a.hits) h += (h.empty() ? "" : ",") + std::to_string(x);
@@ -521,6 +539,7 @@ std::string event(const mc::cells::plan::Note& n) {
            (x.params.empty() && x.moves.empty() ? "" : ",\"params\":" + paramsOf(x.params, x.moves)) + "}";
     o += ",\"through\":[" + t + "]";
   }
+  if (!n.ring.empty()) o += ",\"ring\":{\"voice\":" + quote(n.ring) + ",\"ratio\":" + num(n.ratio) + "}";
   if (!n.midi.empty()) {
     std::string m;
     for (const auto& x : n.midi)
@@ -1216,7 +1235,7 @@ int main(int argc, char** argv) {
   std::printf("their MIDI (map=midi), as cells sends it, profiles 0 to 4: %d pieces, %d notes; %d differ; %d of cells' notes on a key another holds then, not compared\n", played.midiPieces + playedBeyond.midiPieces, played.midiNotes + playedBeyond.midiNotes, played.midiOff + playedBeyond.midiOff, played.midiCollided + playedBeyond.midiCollided);
   std::printf("renders within %.0f dB of cells': %d of %d instruments; %d refused (a form the renderer doesn't play yet), %d further off, %d not checked (vectors from before cells' PR #1198)\n", WITHIN, renders.within, renders.tried, renders.refused, renders.off, renders.unchecked);
   if (!headers.empty())
-    std::printf("headers (version 2) as cells reads them: %d of %zu; %d parameters, %d controls\n", headersEqual, vectors.size(), parametersRead, controlsRead);
+    std::printf("headers as cells reads them: %d of %zu; %d parameters, %d controls\n", headersEqual, vectors.size(), parametersRead, controlsRead);
   std::printf("%zu vectors, %d failed; %zu tokens from %zu bytes, %zu opcodes in use\n", vectors.size(), failed, tokens, bytes, ops.size());
   return failed || renders.off ? 1 : 0;
 }

@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 
 const [cells, out] = process.argv.slice(2) as [string, string];
 const from = (p: string) => import(pathToFileURL(join(cells, p)).href);
-const { encode, BYTECODE_VERSION, dictionaryHash } = await from('src/engine/core/bytecode.ts');
+const { encode, BYTECODE_VERSION } = await from('src/engine/core/bytecode.ts');
 const { createPlayer } = await from('src/engine/player.ts');
 const { treeOf } = await from('tools/native-vectors.ts');
 
@@ -47,6 +47,6 @@ for (const c of cases) {
   writeFileSync(join(out, `${c.id}.f32`), new Uint8Array(mix.buffer));
   vectors.push({ id: c.id, kind: 'instrument', voice: c.voice });
 }
-const index = { bytecode: BYTECODE_VERSION, dictionary: dictionaryHash().toString(16), render: { rate: RATE, seconds: SECONDS, release: RELEASE }, vectors };
+const index = { bytecode: BYTECODE_VERSION, render: { rate: RATE, seconds: SECONDS, release: RELEASE }, vectors };
 writeFileSync(join(out, 'index.json'), JSON.stringify(index, null, 1) + '\n');
 console.log(`${vectors.length} cases rendered by cells into ${out}`);

@@ -9,10 +9,10 @@
 //   repeats     its ratchets
 //   rate, swing the track's division (1/4 to 1/32, and the triplets) and the more of its swing and the global one
 //   locks       its cutoff, resonance and send locks, the track's own where one ends (the Sequencer's lock lines, and
-//               Lanes' from cells v0.45.0)
+//               Lanes')
 // Not carried: a note's own velocity past the first, the track's
-// probability bias (cells#1315). The sequencer swings pairs of its own steps, cells' its sixteenths, so a swing is
-// the same only at 1/16. Plan: https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj, step 6.
+// probability bias (cells#1315). The sequencer swings pairs of its own steps, as Lanes does, a lane's on its own
+// clock (the cells' Sequencer swings its bar's sixteenths: a swing there is the same only at 1/16). Plan: https://claude.ai/artifact/MqCz6FCcKjcT17EAww9Ztj, step 6.
 #include <microcell/cells/steps.h>
 #include <microcell/seq/sequencer.h>
 
@@ -35,7 +35,7 @@ inline bool trackSequence(const mc::seq::Sequencer& seq, uint8_t t, mc::cells::s
   out.rate = TRACK_CELLS_RATES[tr.clockDivIdx % 6];
   out.swing = std::max<int>(tr.swing, seq.globalSwing()) / 100.0;
   out.transpose = 0;
-  out.locked = true;  // (where the piece has lines for them: the Sequencer, and Lanes from cells v0.45.0)
+  out.locked = true;  // (where the piece has lines for them: the Sequencer and Lanes)
   out.sound[mc::cells::steps::CUTOFF] = tr.cutoff / 127.0f, out.sound[mc::cells::steps::RESONANCE] = tr.resonance / 127.0f;
   out.sound[mc::cells::steps::SEND] = tr.reverb / 127.0f;
   bool fits = true;

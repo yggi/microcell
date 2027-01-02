@@ -93,6 +93,7 @@ struct VoiceSpec {
     double ratio = 1, index = 1;
   };
   std::string name;
+  double freq = DEFAULT_FREQ;  // its own pitch, what a filter that follows the note (lpkey=) is at as written
   Source source = Sine;
   bool blend = false;  // s=a..b * &x: from `source` to `to` by the note's share
   Source to = Sine;
@@ -206,7 +207,9 @@ class Press {
       }
       note->params.emplace_back(key, t);
     }
-    return specOf(*c, spec);
+    if (!specOf(*c, spec)) return false;
+    spec->freq = note->freq;
+    return true;
   }
 
   const std::string& error() const { return error_; }
@@ -426,7 +429,7 @@ class Press {
   bool knobZero(const std::string& name) const { return knobNumber(name) == 0; }
   // A parameter a renderer turns a knob on (realize.ts KNOBBED): a filter's or a send's, with a range.
   static bool turnable(const Cell&, const std::string& key, const ParamCell& pc) {
-    static const char* KEYS[] = {"lpf", "lpq", "hpf", "hpq", "bpf", "bpq", "delay", "room"};
+    static const char* KEYS[] = {"lpf", "lpq", "hpf", "hpq", "bpf", "bpq", "low", "lowf", "mid", "midf", "midq", "high", "highf", "delay", "room"};
     if (!pc.hasRange) return false;
     for (const char* k : KEYS)
       if (key == k) return true;

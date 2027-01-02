@@ -100,8 +100,7 @@ public:
 
 class Library : public SysExExtension {
 public:
-  Library(Shelf& s, Player& p, uint8_t bytecodeVersion, uint32_t dictionaryHash)
-      : shelf(s), player(p), version(bytecodeVersion), dictionary(dictionaryHash) {}
+  Library(Shelf& s, Player& p, uint8_t bytecodeVersion) : shelf(s), player(p), version(bytecodeVersion) {}
 
   // A piece kept by a worker, away from the loop that handles the messages, and its end answered from tick(): the
   // configuration port's MidiOut then stays for good. Without one it is kept before end() returns.
@@ -143,7 +142,7 @@ private:
     w.begin(cmd::ABOUT);
     w.u7(receiving ? 1 : 0);
     w.u7(version);
-    w.u32(dictionary);
+    w.u32(0);  // (a dictionary's hash, before bytecode version 3: kept, so that what follows stays where a host reads it)
     w.u7(player.profile());
     w.u7(player.voices());
     w.u14(shelf.first());
@@ -327,7 +326,6 @@ private:
   Shelf& shelf;
   Player& player;
   uint8_t version;
-  uint32_t dictionary;
   SysExWriter w;
   bool receiving = false, active = false;
   uint16_t slotTo = 0;

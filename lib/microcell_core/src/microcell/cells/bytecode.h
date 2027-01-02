@@ -1,15 +1,18 @@
 // A cells piece's core as bytecode (yggi/cells decision 139, docs/language/bytecode.md): the reader. It takes the
-// bytes cell-universe sends (or a vector of yggi/cells fixtures/native/) and gives the header (version, dictionary,
+// bytes cell-universe sends (or a vector of yggi/cells fixtures/native/) and gives the header (version,
 // profile, cells version), the instrument table (each head's range as MIDI notes and its oneshot), the piece's
-// interface (version 2, cells decision 143: its signature's parameters and every control as cells' `controlsOf`
+// interface (cells decision 143: its signature's parameters and every control as cells' `controlsOf`
 // gives it) and the body as tokens, each number and word already decoded, for the core grammar's parser (yggi/microcell#62).
 // `text()` writes the tokens back as the core text, byte for byte, which is how the vectors check this reader.
 //
-// It refuses another bytecode version, another dictionary (the parser's tables at another cells tag) and an opcode
-// it lacks, naming the opcode and the byte. Plain C++17, no Arduino; the pools are views into the caller's bytes,
+// A piece carries its own words (version 3, cells decision 157): each is looked up once among those the parser knows
+// (dictionary.h), and one it doesn't know stays a word of the piece, for the parser to refuse by its name where a line
+// uses it. So a piece cored by a later cells plays here as long as it uses no new word.
+//
+// It refuses another bytecode version and an opcode it lacks, naming the opcode and the byte. Plain C++17, no Arduino; the pools are views into the caller's bytes,
 // which must outlive the Bytecode.
 //
-// Written from yggi/cells src/engine/core/bytecode.ts @ v0.40.0 (decode, read); cells is MIT.
+// Written from yggi/cells src/engine/core/bytecode.ts @ v0.46.0 (decode, read); cells is MIT.
 #pragma once
 
 #include <cmath>
@@ -35,11 +38,11 @@ struct View {
 // A token of the body. `op` is its opcode as written (a short name or word, a small whole number, a decimal keep
 // theirs); `kind` is what it is, for the parser.
 struct Token {
-  enum Kind : uint8_t { Layout, Mark, Name, Word, Key, PoolWord, Number, Text, Char };
+  enum Kind : uint8_t { Layout, Mark, Name, Word, Key, PoolWord, PoolKey, Number, Text, Char };
   uint8_t op = 0;
   Kind kind = Layout;
   bool spaced = false;  // one space follows it
-  uint32_t index = 0;   // Name: the names pool; Word/Key: the dictionary; PoolWord/Text: their pool; Number: the numbers pool where spelled; Spaces: the count; Char: the code point
+  uint32_t index = 0;   // Name: the names pool; Word/Key: the dictionary; PoolWord/PoolKey: the piece's words, one the dictionary lacks; Text: its pool; Number: the numbers pool where spelled; Spaces: the count; Char: the code point
   double value = 0;     // Number: its value
   uint64_t digits = 0;  // Number: a decimal's digits
   uint32_t at = 0;      // its first byte's place in the bytecode
@@ -94,14 +97,14 @@ class Bytecode {
       if (byte() != m) return fail("no CELB at its start");
     version = byte();
     if (ok() && version != VERSION) return fail("version " + std::to_string(version) + ", this reader reads " + std::to_string(VERSION));
-    dictionary = static_cast<uint32_t>(varint());
-    if (ok() && dictionary != DICTIONARY_HASH) return fail("its dictionary is another cells version's than this reader's");
     profile = byte();
     cells = view();
     for (std::vector<View>* pool : {&names, &words, &numbers, &texts}) {
       uint64_t n = varint();
       for (uint64_t k = 0; k < n && ok(); k++) pool->push_back(view());
     }
+    known_.clear();
+    for (const View& w : words) known_.push_back(wordIndex(w));
     for (uint64_t n = varint(); n > 0 && ok(); n--) {
       Instrument e;
       e.name = static_cast<uint32_t>(varint());
@@ -175,6 +178,7 @@ class Bytecode {
       case Token::Word: out += WORD[t.index]; break;
       case Token::Key: out += WORD[t.index]; out += '='; break;
       case Token::PoolWord: out.append(words[t.index].data, words[t.index].size); break;
+      case Token::PoolKey: out.append(words[t.index].data, words[t.index].size); out += '='; break;
       case Token::Text: out += '"'; out.append(texts[t.index].data, texts[t.index].size); out += '"'; break;
       case Token::Char: appendUtf8(out, t.index); break;
       case Token::Number:
@@ -221,7 +225,6 @@ class Bytecode {
   }
 
   uint8_t version = 0;
-  uint32_t dictionary = 0;
   uint8_t profile = 0;
   View cells;
   std::vector<View> names, words, numbers, texts;
@@ -274,6 +277,13 @@ class Bytecode {
     uint8_t k = byte();
     if (k == 255) return readDouble();
     return static_cast<double>(zigzag()) / std::pow(10.0, k);
+  }
+
+  // A word of the piece's among those the parser knows, or -1.
+  static int wordIndex(const View& w) {
+    for (int i = 0; i < WORDS; i++)
+      if (w == WORD[i]) return i;
+    return -1;
   }
 
   static int shortWordIndex(int k, bool* key) {
@@ -342,9 +352,15 @@ class Bytecode {
         case Op::Line: t.kind = Token::Layout; break;
         case Op::Char: t.kind = Token::Char; t.index = static_cast<uint32_t>(varint()); break;
         case Op::Name: t.kind = Token::Name; t.index = static_cast<uint32_t>(varint()); break;
-        case Op::Word: t.kind = Token::Word; t.index = static_cast<uint32_t>(varint()); break;
-        case Op::Key: t.kind = Token::Key; t.index = static_cast<uint32_t>(varint()); break;
-        case Op::PoolWord: t.kind = Token::PoolWord; t.index = static_cast<uint32_t>(varint()); break;
+        case Op::Word:
+        case Op::Key: {
+          const uint64_t w = varint();
+          if (w >= words.size()) { fail("an index past its pool"); return; }
+          const int known = known_[w];
+          if (known >= 0) t.kind = op == Op::Key ? Token::Key : Token::Word, t.index = static_cast<uint32_t>(known);
+          else t.kind = op == Op::Key ? Token::PoolKey : Token::PoolWord, t.index = static_cast<uint32_t>(w);
+          break;
+        }
         case Op::Int: t.kind = Token::Number; t.value = static_cast<double>(varint()); break;
         case Op::Number:
           t.kind = Token::Number; t.spelling = 7; t.index = static_cast<uint32_t>(varint());
@@ -361,8 +377,7 @@ class Bytecode {
       }
     }
     if (!ok()) return;
-    if ((t.kind == Token::Name && t.index >= names.size()) || (t.kind == Token::PoolWord && t.index >= words.size()) ||
-        (t.kind == Token::Text && t.index >= texts.size()) || ((t.kind == Token::Word || t.kind == Token::Key) && t.index >= WORDS) ||
+    if ((t.kind == Token::Name && t.index >= names.size()) || (t.kind == Token::Text && t.index >= texts.size()) ||
         (t.kind == Token::Number && t.spelling == 7 && t.index >= numbers.size())) {
       fail("an index past its pool");
       return;
@@ -370,6 +385,7 @@ class Bytecode {
     tokens.push_back(t);
   }
 
+  std::vector<int> known_;  // each of the piece's words in the dictionary, -1 where it lacks it
   const uint8_t* begin_ = nullptr;
   const uint8_t* p_ = nullptr;
   const uint8_t* end_ = nullptr;

@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const [cells, out] = process.argv.slice(2) as [string, string];
 const from = (p: string) => import(pathToFileURL(join(cells, p)).href);
-const { encode, BYTECODE_VERSION, dictionaryHash } = await from('src/engine/core/bytecode.ts');
+const { encode, BYTECODE_VERSION } = await from('src/engine/core/bytecode.ts');
 const { treeOf, eventsOf } = await from('tools/native-vectors.ts');
 const cases = JSON.parse(readFileSync(new URL('./live.json', import.meta.url), 'utf8')) as { id: string; core: string }[];
 mkdirSync(out, { recursive: true });
@@ -24,7 +24,7 @@ for (const c of cases) {
   writeFileSync(join(out, `${c.id}.json`), JSON.stringify({ id: c.id, kind: 'example', core: c.core, bytecode, tree: treeOf(c.core), events: eventsOf(c.core) }) + '\n');
   vectors.push({ id: c.id, kind: 'example' });
 }
-writeFileSync(join(out, 'index.json'), JSON.stringify({ bytecode: BYTECODE_VERSION, dictionary: dictionaryHash().toString(16), vectors }, null, 1) + '\n');
+writeFileSync(join(out, 'index.json'), JSON.stringify({ bytecode: BYTECODE_VERSION, vectors }, null, 1) + '\n');
 // (each one's render and MIDI, by pieces.ts over this folder)
 const pieces = fileURLToPath(new URL('./pieces.ts', import.meta.url));
 execFileSync(process.execPath, ['--experimental-transform-types', '--no-warnings', '--import', join(cells, 'tools/node-ts.mjs'), pieces, cells, out, out], { stdio: 'inherit' });

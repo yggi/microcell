@@ -559,12 +559,15 @@ inline double grainOffset(long seed, const std::string& place, double at) {
 
 // ---- filters and grit
 
-// Web Audio's BiquadFilterNode (biquad.ts): a low- or high-pass reads its Q in dB, a band-pass linearly.
+// Web Audio's BiquadFilterNode (biquad.ts): a low- or high-pass reads its Q in dB, a band-pass and a peak linearly; a
+// shelf takes its gain alone.
 class Biquad {
  public:
-  enum Type : uint8_t { Lowpass, Highpass, Bandpass };
+  enum Type : uint8_t { Lowpass, Highpass, Bandpass, Lowshelf, Peaking, Highshelf };
   explicit Biquad(Type type) : type_(type) {}
-  void set(double freq, double q, double rate) {
+  // `gain`: a shelf's or a peak's, in dB; 0, the sound goes through.
+  void set(double freq, double q, double rate, double gain = 0) {
+    if (type_ >= Lowshelf) return band(freq, q, rate, gain);
     // (a cutoff that holds still keeps its coefficients: the same numbers, without a cosine, a sine and a power)
     if (freq == freq_ && q == q_ && rate == rate_) return;
     freq_ = freq, q_ = q, rate_ = rate;
@@ -603,7 +606,38 @@ class Biquad {
   }
 
  private:
-  double freq_ = NAN, q_ = NAN, rate_ = NAN;
+#if MC_CELLS_FAST
+  using calc = float;  // (the S3 has no double cosine)
+#else
+  using calc = double;
+#endif
+  // An equalizer's band (biquad.ts): a peak, or a shelf, the two shelves one turned over (its cosine's sign).
+  void band(double freq, double q, double rate, double gain) {
+    if (freq == freq_ && q == q_ && rate == rate_ && gain == gain_) return;
+    freq_ = freq, q_ = q, rate_ = rate, gain_ = gain;
+    const calc f = std::min(std::max(static_cast<calc>(freq), calc(1)), static_cast<calc>(rate) / 2 - 1);
+    const calc w0 = 2 * static_cast<calc>(PI_RAD) * f / static_cast<calc>(rate);
+    const calc cos = std::cos(w0), sin = std::sin(w0);
+    const calc A = std::pow(calc(10), static_cast<calc>(gain) / 40);
+    if (type_ == Peaking) {
+      const calc alpha = sin / (2 * std::max(static_cast<calc>(q), calc(1e-4)));
+      const calc a0 = 1 + alpha / A;
+      b0_ = static_cast<real>((1 + alpha * A) / a0);
+      b1_ = a1_ = static_cast<real>(-2 * cos / a0);
+      b2_ = static_cast<real>((1 - alpha * A) / a0);
+      a2_ = static_cast<real>((1 - alpha / A) / a0);
+      return;
+    }
+    const calc c = type_ == Lowshelf ? cos : -cos, turn = type_ == Lowshelf ? 1 : -1;
+    const calc k = static_cast<calc>(std::sqrt(2.0)) * sin * std::sqrt(A);
+    const calc a0 = A + 1 + (A - 1) * c + k;
+    b0_ = static_cast<real>(A * (A + 1 - (A - 1) * c + k) / a0);
+    b1_ = static_cast<real>(turn * 2 * A * (A - 1 - (A + 1) * c) / a0);
+    b2_ = static_cast<real>(A * (A + 1 - (A - 1) * c - k) / a0);
+    a1_ = static_cast<real>(turn * -2 * (A - 1 + (A + 1) * c) / a0);
+    a2_ = static_cast<real>((A + 1 + (A - 1) * c - k) / a0);
+  }
+  double freq_ = NAN, q_ = NAN, rate_ = NAN, gain_ = NAN;
   Type type_;
   real b0_ = 1, b1_ = 0, b2_ = 0, a1_ = 0, a2_ = 0, z1_ = 0, z2_ = 0;
 };
@@ -935,6 +969,8 @@ class Synth {
     sends_.clear();
     grit_.clear();
     filters_.clear();
+    bands_.clear();
+    ring_.reset();
     turned_.clear();
     laid_.clear();
     position_ = 0;
@@ -968,7 +1004,11 @@ class Synth {
     const double* drive = spec.number("drive");
     for (const F& f : FILTERS) {
       if (!spec.number(f.key) && !spec.moves(f.key)) continue;
-      Filter fl{f.key, f.q, Auto(start(f.key, f.from)), Auto(start(f.q, 1)), {}, {}, nullptr, nullptr};
+      Filter fl{f.key, f.q, Auto(start(f.key, f.from)), Auto(start(f.q, 1)), {}, {}, nullptr, nullptr, 0, 1, start(f.key, f.from)};
+      // (how far it follows the note, lpkey=, and the note a mix's is played at, over the voice's own place in it)
+      const std::string at(f.key, 2);
+      if (const double* k = spec.number(at + "key")) fl.follows = *k;
+      if (const double* k = spec.number(at + "keyed")) fl.keyed = *k;
       if (spec.model == VoiceSpec::Ladder && f.type == Biquad::Lowpass) {
         fl.ladderL = std::make_unique<Ladder>(drive ? *drive : 0.69);
         fl.ladderR = std::make_unique<Ladder>(drive ? *drive : 0.69);
@@ -978,6 +1018,16 @@ class Synth {
       }
       filters_.push_back(std::move(fl));
     }
+    // its equalizer (decision 156): a band where its gain is given
+    struct B {
+      const char *key, *hz, *q;
+      Biquad::Type type;
+      double at;
+    };
+    static const B BANDS[3] = {{"low", "lowf", nullptr, Biquad::Lowshelf, 200}, {"mid", "midf", "midq", Biquad::Peaking, 1000}, {"high", "highf", nullptr, Biquad::Highshelf, 4000}};
+    for (const B& b : BANDS)
+      if (spec.number(b.key) || spec.moves(b.key))
+        bands_.push_back({b.key, b.hz, b.q, Auto(start(b.key, 0)), Auto(start(b.hz, b.at)), Auto(b.q ? start(b.q, 0.8) : 1), Biquad(b.type), Biquad(b.type)});
     // its sends: to its own echo (delaytime=) or the shared one (delay=), and to the reverb (room=)
     const double* time = spec.number("delaytime");
     if (time || spec.number("delay") || spec.moves("delay")) {
@@ -991,6 +1041,17 @@ class Synth {
       sends_.push_back({"room", returns_.back().get(), Auto(start("room", 0))});
     }
     return true;
+  }
+
+  // Every note of it multiplied by another voice, sample by sample (`&a * &b`, decision 156); once begun, before a note.
+  void multiply(const VoiceSpec& by) {
+    ring_ = std::make_unique<Ring>();
+    ring_->spec = by;
+    ring_->ratio = by.freq / spec_.freq;
+    if (by.noise()) ring_->noise = noise(by.source - VoiceSpec::White, rate_);
+    else if (by.braided) ring_->own = waveOf(by.real, by.imag, true), ring_->wave = &ring_->own;
+    else ring_->wave = &builtinWave(builtin(by.source));
+    for (const auto& m : by.fm) builtinWave(builtin(m.source));
   }
 
   // A key's note (render.ts press, add): its gate held until `release`. Returns the key's number, for `release(key, at)`
@@ -1047,22 +1108,34 @@ class Synth {
     }
     // (as render.ts does, the index is laid over the note's whole sound, release rings included: its hold is then
     // not where a key's let-go looks for it, so a held key's index holds through the release)
-    if (!noise_ && !spec_.fm.empty()) n.fm = fmOf(0, e.freq, e.param("index"), e.held, e.at, n.end - e.at);
+    if (!noise_ && !spec_.fm.empty()) n.fm = fmOf(spec_.fm, 0, e.freq, e.param("index"), e.held, e.at, n.end - e.at);
     if (spec_.blend)
       if (const Track* s = e.param("s"); s && s->kind == Track::Points && !s->points.empty())
         n.wave = &blendWave(builtin(spec_.source), builtin(spec_.to), s->points[0].value);
     MC_CELLS_MARK(0);  // the note: its pitch, level, index, wave
     const int by = e.held ? me : 0;
     for (auto& f : filters_) {
-      if (const Track* t = e.param(f.key)) opened(e.held, e.at, f.cutoff, *t, [&] { scheduled(f.cutoff, f.key, true, *t, e.at, dur, by); });
+      const double moved = f.follows ? std::pow(e.freq / spec_.freq * f.keyed, f.follows) : 1;
+      if (const Track* t = e.param(f.key)) opened(e.held, e.at, f.cutoff, *t, [&] { scheduled(f.cutoff, f.key, true, *t, e.at, dur, by, moved); });
+      else if (f.follows) f.cutoff.cancel(e.at), f.cutoff.push({e.at, std::max(1.0, f.written * moved), Auto::Set});
       if (const Track* t = e.param(f.q)) opened(e.held, e.at, f.q_, *t, [&] { scheduled(f.q_, f.q, false, *t, e.at, dur, by); });
     }
+    for (auto& b : bands_)
+      for (const auto& [key, a] : {std::pair<const char*, Auto*>{b.key, &b.gain}, {b.hz, &b.freq}, {b.q, &b.q_}})
+        if (const Track* t = key ? e.param(key) : nullptr) {
+          Auto& on = *a;
+          const char* k = key;
+          opened(e.held, e.at, on, *t, [&] { scheduled(on, k, isFreq(k), *t, e.at, dur, by); });
+        }
     MC_CELLS_MARK(1);  // its filters' tracks
     for (auto& sd : sends_)
       if (const Track* t = e.param(sd.key)) opened(e.held, e.at, sd.level, *t, [&] { scheduled(sd.level, sd.key, false, *t, e.at, dur, by); });
-    if (noise_) {
-      const std::string place = spec_.seeded ? "noise#" + std::to_string(spec_.seed) : !spec_.place.empty() ? spec_.place : spec_.name;
-      n.grain = static_cast<long>(std::floor(grainOffset(spec_.seeded ? 0 : spec_.seed, place, e.at) * rate_));
+    if (noise_) n.grain = grainOf(spec_, e.at);
+    if (ring_) {
+      n.ring = std::make_unique<Ringing>();
+      n.ring->freq = e.freq * ring_->ratio;
+      if (ring_->noise) n.ring->grain = grainOf(ring_->spec, e.at), n.peak *= NOISE_PEAK;
+      else n.ring->fm = fmOf(ring_->spec.fm, 0, n.ring->freq, nullptr, e.held, e.at, n.end - e.at);
     }
     MC_CELLS_MARK(2);  // its sends, its noise
     Auto::by() = 0;
@@ -1248,6 +1321,7 @@ class Synth {
 
  private:
   struct Mod;
+  struct Ringing;
   // A track drawn straight from `frame` on, `slope` a frame (MC_CELLS_FAST).
   struct Line {
     long frame;
@@ -1261,6 +1335,7 @@ class Synth {
     const Wave* wave = nullptr;
     std::unique_ptr<Auto> semis, cents, level;  // (cents: its bends)
     std::unique_ptr<Mod> fm;
+    std::unique_ptr<Ringing> ring;
     double phase = 0;
     long grain = 0;
     // (MC_CELLS_FAST: its table, for the pitch `tableHz`; its corners and last frame; its step as 32 bits of a lap)
@@ -1286,6 +1361,28 @@ class Synth {
     Auto cutoff, q_;
     std::vector<Biquad> left, right;
     std::unique_ptr<Ladder> ladderL, ladderR;
+    double follows = 0, keyed = 1, written = 0;  // (lpkey=: how far it follows the note, from the cutoff written)
+  };
+  // A band of its equalizer: its gain, where it turns and its Q (a peak's).
+  struct Band {
+    const char *key, *hz, *q;
+    Auto gain, freq, q_;
+    Biquad left, right;
+  };
+  // What a note is multiplied by, sample by sample (render.ts Multiplied, decision 156): another voice at its own pitch,
+  // started with the note at phase 0.
+  struct Ringing {
+    double freq = 0, phase = 0;
+    long grain = 0;
+    std::unique_ptr<Mod> fm;
+  };
+  // The voice every note here is multiplied by: what it is, its wave or its noise, and its pitch over this one's.
+  struct Ring {
+    VoiceSpec spec;
+    Wave own;
+    const Wave* wave = nullptr;
+    Noise noise;
+    double ratio = 1;
   };
   struct Mod {
     const Wave* wave;
@@ -1312,10 +1409,15 @@ class Synth {
     Track track;
     double at, dur;
     int by;
+    double moved = 1;  // how far its note moves it (lpkey=)
   };
 
   static Builtin builtin(VoiceSpec::Source s) {
     return s == VoiceSpec::Sine ? Builtin::Sine : s == VoiceSpec::Triangle ? Builtin::Triangle : s == VoiceSpec::Sawtooth ? Builtin::Sawtooth : Builtin::Square;
+  }
+  long grainOf(const VoiceSpec& s, double at) const {
+    const std::string place = s.seeded ? "noise#" + std::to_string(s.seed) : !s.place.empty() ? s.place : s.name;
+    return static_cast<long>(std::floor(grainOffset(s.seeded ? 0 : s.seed, place, at) * rate_));
   }
   double start(const char* key, double d) const {
     if (const double* v = spec_.number(key)) return *v;
@@ -1366,24 +1468,37 @@ class Synth {
     else t.peak = kb.lo + (t.peak - kb.lo) * r;
     return t;
   }
+  static Track followedBy(Track t, double by) {
+    if (by == 1) return t;
+    for (auto& x : t.points) x.value *= by;
+    t.from *= by, t.peak *= by;
+    return t;
+  }
   Auto* autoOf(const std::string& key) {
     for (auto& f : filters_) {
       if (key == f.key) return &f.cutoff;
       if (key == f.q) return &f.q_;
     }
+    for (auto& b : bands_) {
+      if (key == b.key) return &b.gain;
+      if (key == b.hz) return &b.freq;
+      if (b.q && key == b.q) return &b.q_;
+    }
     for (auto& sd : sends_)
       if (key == sd.key) return &sd.level;
     return nullptr;
   }
-  static bool isFreq(const std::string& key) { return key == "lpf" || key == "hpf" || key == "bpf"; }
+  // What is heard on a log scale (render.ts IN_HZ): a ramp of it exponential, and never under 1 Hz.
+  static bool isFreq(const std::string& key) { return key == "lpf" || key == "hpf" || key == "bpf" || key == "lowf" || key == "midf" || key == "highf"; }
   // A note's track laid on a parameter, the knobs turned on it applied, and kept for a turn while it rings.
-  void scheduled(Auto& a, const std::string& key, bool freq, const Track& track, double at, double dur, int by) {
+  // `moved`: how far its note moves it (`lpkey=`).
+  void scheduled(Auto& a, const std::string& key, bool freq, const Track& track, double at, double dur, int by, double moved = 1) {
     const VoiceSpec::Knobbed* kb = spec_.knobbedOf(key);
-    if (!kb) return schedule(a, freq, track, at, dur);
+    if (!kb) return moved == 1 ? schedule(a, freq, track, at, dur) : schedule(a, freq, followedBy(track, moved), at, dur);
     auto& list = laid_[key];
     const double now = static_cast<double>(position_) / rate_;
     list.erase(std::remove_if(list.begin(), list.end(), [&](const std::shared_ptr<Laid>& x) { return !(x->at + x->dur >= now - 1 || x->at >= at); }), list.end());
-    auto laid = std::make_shared<Laid>(Laid{track, at, dur, by});
+    auto laid = std::make_shared<Laid>(Laid{track, at, dur, by, moved});
     list.push_back(laid);
     // (a key held: its length is its own once it is let go, for a turn after)
     if (by) closers_.push_back([laid](double d) { laid->dur = d; });
@@ -1391,7 +1506,7 @@ class Synth {
     // that finds so still takes a buffer from the heap)
     if (list.size() > 1 && list[list.size() - 2]->at > list.back()->at)
       std::stable_sort(list.begin(), list.end(), [](const auto& x, const auto& y) { return x->at < y->at; });
-    schedule(a, freq, scaledBy(track, *kb, ratioOf(*kb, at)), at, dur);
+    schedule(a, freq, followedBy(scaledBy(track, *kb, ratioOf(*kb, at)), moved), at, dur);
     // (a turn made before this note was laid that falls inside it reaches it there, as it would have reached it ringing)
     std::vector<double> inside;  // (empty, no allocation, unless a turn falls after it)
     for (const std::string& f : kb->factors)
@@ -1418,7 +1533,7 @@ class Synth {
     };
     Track track = cut(note.track);
     if (!note.track.unit.empty()) track.unit.push_back(cut(note.track.unit[0]));
-    schedule(a, freq, scaledBy(track, kb, ratioOf(kb, when)), when, std::max(0.0, note.at + note.dur - when));
+    schedule(a, freq, followedBy(scaledBy(track, kb, ratioOf(kb, when)), note.moved), when, std::max(0.0, note.at + note.dur - when));
   }
   // A points track's value at a time: held, or along a ramp to the next point.
   static double valueAt(const std::vector<Track::Point>& points, double t) {
@@ -1451,7 +1566,7 @@ class Synth {
       for (const auto& x : it->second)
         if (x->at > when) {
           Auto::by() = x->by;
-          schedule(*a, freq, scaledBy(x->track, kb, ratioOf(kb, x->at)), x->at, x->dur);
+          schedule(*a, freq, followedBy(scaledBy(x->track, kb, ratioOf(kb, x->at)), x->moved), x->at, x->dur);
         }
       Auto::by() = 0;
     }
@@ -1502,9 +1617,9 @@ class Synth {
   }
 
   // render.ts fmOf: the modulator `depth` deep, at `carrier` Hz times its ratio; the first one's index moved by the note.
-  std::unique_ptr<Mod> fmOf(size_t depth, double carrier, const Track* index, bool held, double at, double dur) {
-    if (depth >= spec_.fm.size()) return nullptr;
-    const auto& m = spec_.fm[depth];
+  std::unique_ptr<Mod> fmOf(const std::vector<VoiceSpec::Modulator>& fm, size_t depth, double carrier, const Track* index, bool held, double at, double dur) {
+    if (depth >= fm.size()) return nullptr;
+    const auto& m = fm[depth];
     auto mod = std::make_unique<Mod>();
     mod->wave = &builtinWave(builtin(m.source));
     mod->freq = carrier * m.ratio;
@@ -1514,7 +1629,7 @@ class Synth {
       Auto* a = mod->moving.get();
       opened(held, at, *a, *index, [&] { schedule(*a, false, *index, at, dur); });
     }
-    mod->inner = fmOf(depth + 1, mod->freq, nullptr, held, at, dur);
+    mod->inner = fmOf(fm, depth + 1, mod->freq, nullptr, held, at, dur);
     return mod;
   }
 
@@ -1863,6 +1978,30 @@ class Synth {
   }
 #endif
 
+  // A wave at a phase (0 to 1), read between its table's two nearest points; 0 where no harmonic of it fits.
+  static double readWave(const Wave& w, double hz, double rate, double phase) {
+    const TableSample* table = tableFor(w, hz, rate);
+    if (!table) return 0;
+    const long N = 1L << tableBits(table);
+    const double p = phase * static_cast<double>(N);
+    const long i = static_cast<long>(std::floor(p));
+    const double s0 = w.fine.empty() ? fromTable(table[i % N]) : w.fine[i % N];
+    const double s1 = w.fine.empty() ? fromTable(table[(i + 1) % N]) : w.fine[(i + 1) % N];
+    return s0 + (s1 - s0) * (p - static_cast<double>(i));
+  }
+  // What a note is multiplied by now (render.ts multipliedBy), its phase moved on a frame; `k`, the frames since it began.
+  double multipliedBy(Note& n, long k, double t) {
+    Ringing& r = *n.ring;
+    if (ring_->noise) return (*ring_->noise)[static_cast<size_t>(r.grain + k) % ring_->noise->size()];
+    double hz = r.freq;
+    if (r.fm) hz += swing(*r.fm, t, rate_);
+    if (n.cents) hz *= std::pow(2.0, n.cents->at(t) / 1200);
+    const double y = readWave(*ring_->wave, hz, rate_ / 2, r.phase);
+    r.phase += hz / rate_;
+    r.phase -= std::floor(r.phase);
+    return y;
+  }
+
   MC_CELLS_HOT_CODE void voiceBlock(float* out, float* outR, long from, long to, long blockStart) {
     real sendLevel[2][BLOCK];
     for (size_t s = 0; s < sends_.size() && s < 2; s++) {
@@ -1885,7 +2024,7 @@ class Synth {
       if (n.start >= to) break;
 #if MC_CELLS_FAST
       const long last = n.lastFrame;
-      if (!n.fm) {
+      if (!n.fm && !n.ring) {
         fastNote(n, std::max(from, n.start), std::min(to, last), blockStart, dry, both ? dryR : nullptr);
         continue;
       }
@@ -1903,19 +2042,12 @@ class Synth {
           if (n.fm) hz += swing(*n.fm, t, rate_);
           if (n.cents) hz *= std::pow(2.0, n.cents->at(t) / 1200);
           const Wave& w = n.wave ? *n.wave : *wave_;
-          const TableSample* table = tableFor(w, hz, rate_);
-          if (table) {
-            const long N = 1L << tableBits(table);
-            const double p = n.phase * static_cast<double>(N);
-            const long i = static_cast<long>(std::floor(p));
-            const double frac = p - static_cast<double>(i);
-            const double s0 = w.fine.empty() ? fromTable(table[i % N]) : w.fine[i % N];
-            const double s1 = w.fine.empty() ? fromTable(table[(i + 1) % N]) : w.fine[(i + 1) % N];
-            s = s0 + (s1 - s0) * frac;
-          } else s = 0;
+          // (one multiplied plays what stays under a quarter of the rate alone, so no sum or difference folds back)
+          s = readWave(w, hz, n.ring ? rate_ / 2 : rate_, n.phase);
           n.phase += hz / rate_;
           n.phase -= std::floor(n.phase);
         }
+        if (n.ring) s *= multipliedBy(n, f - n.start, t);
         double amp = envelopeAt(n, t);
         if (n.level) amp *= n.level->at(t);
         const double y = s * amp;
@@ -1955,7 +2087,16 @@ class Synth {
         }
       }
     }
-    // its compressor after its own filters: one gain a frame, from the louder channel at the level it leaves the voice
+    for (auto& b : bands_) {
+      const double gain = b.gain.at(t), hz = b.freq.at(t), q = b.q_.at(t);
+      b.left.set(hz, q, rate_, gain);
+      b.right.set(hz, q, rate_, gain);
+      for (long f = from; f < to; f++) {
+        dry[f - blockStart] = b.left.run(dry[f - blockStart]);
+        if (both) dryR[f - blockStart] = b.right.run(dryR[f - blockStart]);
+      }
+    }
+    // its compressor after its own filters and its equalizer: one gain a frame, from the louder channel at the level it leaves the voice
     if (compressor_)
       for (long f = from; f < to; f++) {
         const long i = f - blockStart;
@@ -1991,6 +2132,8 @@ class Synth {
   Noise noise_;
   std::vector<Shaper> grit_;
   std::vector<Filter> filters_;
+  std::vector<Band> bands_;
+  std::unique_ptr<Ring> ring_;  // (the voice its notes are multiplied by, multiply())
   std::unique_ptr<Compressor> compressor_;
   std::vector<std::unique_ptr<Return>> returns_;
   std::vector<Send> sends_;
