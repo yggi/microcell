@@ -279,6 +279,18 @@ std::string expr(const mc::cells::Expr& e) {
   return e.kind == Expr::Prod ? "{\"k\":\"prod\",\"factors\":[" + items + "]}" : "{\"k\":\"sum\",\"items\":[" + items + "]}";
 }
 
+// Whether a bracket is single notes one a layer, a count of one of them read from a cell (`[7*&r]`, `[7*&r|4]`).
+bool asNotes(const mc::cells::Atom& a) {
+  using mc::cells::Atom;
+  if (a.kind != Atom::Seq || a.alt || a.held || a.euclidN || a.slow != 1) return false;
+  bool counted = false;
+  for (const auto& l : a.layers) {
+    if (l.size() != 1 || l[0].kind != Atom::Note || l[0].pitched || l[0].chancy || l[0].repeat * l[0].elongate * l[0].subdivide != 1) return false;
+    counted = counted || !l[0].countBy.empty();
+  }
+  return counted;
+}
+
 std::string tree(const std::vector<mc::cells::Cell>& cells) {
   using mc::cells::Atom;
   std::string out = "[";
@@ -301,7 +313,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
     if (c.hasStyle) o += ",\"style\":{\"from\":{\"kind\":\"cell\",\"ref\":" + ref(c.style) + "}" + (c.hasStyleRange ? ",\"to\":{\"kind\":\"cell\",\"ref\":" + ref(c.styleTo) + "},\"curve\":" + ref(c.styleCurve) : std::string()) + "}";
     if (!c.map.empty())
       o += ",\"map\":{\"kind\":" + quote(c.map) + (c.midiPort ? ",\"port\":" + std::to_string(c.midiPort) : "") +
-           (c.midiChannel ? ",\"channel\":" + std::to_string(c.midiChannel) : "") + "}";
+           (c.midiChannel ? ",\"channel\":" + std::to_string(c.midiChannel) : "") + (c.map == "table" ? ",\"table\":" + ref(c.curve) : "") + "}";
     if (c.hasOver) o += ",\"over\":" + ref(c.over);
     if (c.hasOn) o += ",\"on\":" + ref(c.on);
     if (c.each) o += ",\"each\":true";
@@ -359,7 +371,13 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
         std::string atom;
         if (a.kind == Atom::Note) atom = "{\"kind\":\"note\",\"value\":" + num(a.value) + ",\"alter\":" + std::to_string(a.alter) + (a.pitched ? ",\"pitched\":true" : "") + (a.mode ? ",\"mode\":true" : "") + "}";
         else if (a.kind == Atom::Rest) atom = "{\"kind\":\"rest\"}";
-        else if (a.kind == Atom::Seq) {
+        else if (asNotes(a)) {
+          // (notes one a layer, a count of one read from a cell: cells' tree holds the line as its built text reads it, each
+          // count 1, `[7*&r]` a chord of one)
+          std::string ns, as;
+          for (const auto& l : a.layers) ns += (ns.empty() ? "" : ",") + num(l[0].value), as += (as.empty() ? "" : ",") + std::to_string(l[0].alter);
+          atom = a.choose ? "{\"kind\":\"choice\",\"values\":[" + ns + "],\"alters\":[" + as + "]}" : "{\"kind\":\"chord\",\"notes\":[" + ns + "],\"alters\":[" + as + "]}";
+        } else if (a.kind == Atom::Seq) {
           std::string ls;
           for (const auto& l : a.layers) {
             std::string ts;

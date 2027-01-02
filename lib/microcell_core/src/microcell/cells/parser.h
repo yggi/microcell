@@ -267,6 +267,7 @@ struct Cell {
   Ref style;
   bool hasStyleRange = false;  // style=&a..&b * &curve: between two styles, where the curve is (styles.ts range)
   Ref styleTo, styleCurve;
+  Ref curve;        // map=&curve: the table a value goes through (`map` "table", decision 156)
   std::string map;  // "" none, "adsr", "style", "lin", "amp", "sample", …
   bool hasSeed = false;
   long seed = 0;
@@ -977,6 +978,11 @@ class Parser {
     }
     if (key == "map") {
       const At* a = peek();
+      if (a && (a->t->kind == Token::Name || (a->t->kind == Token::Char && a->spelled == "&"))) {
+        if (!ref(&c.curve) || !c.curve.slot.empty() || c.curve.moved()) { if (ok()) fail("map=&curve: a table's name alone"); return; }
+        c.map = "table";
+        return;
+      }
       if (!a || a->t->kind != Token::Word || !among(a->spelled, {"adsr", "style", "lin", "amp", "sample", "midi", "ratios", "role"})) {
         fail("map=" + (a ? a->spelled : std::string()) + " is not profile 1");
         return;
@@ -2003,7 +2009,7 @@ class Parser {
     }
     if (a->t->kind == Token::Name || (a->t->kind == Token::Char && a->spelled == "&")) return cellStep(at);
     if (isMark(a, "[")) return bracket(at);
-    if (isMark(a, "<")) return sequence(at, ">");
+    if (isMark(a, "<") || isMark(a, "<<")) return sequence(at, ">");
     // a mode's name, its phase of the diatonic (braid.ts MODE_WORD, modes.ts MODE_WORDS)
     if (a->t->kind == Token::Word || a->t->kind == Token::PoolWord) {
       static const std::pair<const char*, int> MODE_WORDS[] = {{"locrian", 0}, {"phrygian", 1}, {"aeolian", 2}, {"minor", 2}, {"dorian", 3},
@@ -2176,16 +2182,25 @@ class Parser {
       if (p.size() != 1) continue;
       const std::string& s = p[0];
       const size_t m = at(s, "*!@?");
+      // (a number a cell counts, with a chance, a repeat or a hold: `[0*&r?]`)
+      const size_t n = at(s, "!@?(");
+      if (n != std::string::npos && s[n] != '(' && std::string("-.0123456789").find(s.front()) != std::string::npos) return true;
       if (s.front() == '[' || (named(s) && m != std::string::npos && s[m] != '*') || (!loose && !named(s) && s.front() != '(')) return true;
     }
     return false;
+  }
+
+  // Past an alternation's bracket: one of two written together, `<<0 1> 2>`, `<2 <3 0>>`, is half of its token.
+  void passHalf(const char* two) {
+    if (isMark(peek(), two) && !half_) half_ = true;
+    else half_ = false, i_++;
   }
 
   // `[a b, c]`, `[a b|c]` or `<a b>` (braid.ts parseBracket, parseAngle): its steps, read as a braid's, layer by layer.
   bool sequence(Atom* at, const char* closing) {
     at->kind = Atom::Seq;
     at->alt = closing[0] == '>';
-    i_++;
+    passHalf("<<");
     inside_++;
     const std::unique_ptr<int, void (*)(int*)> out(&inside_, [](int* n) { --*n; });
     at->layers.emplace_back();
@@ -2194,7 +2209,7 @@ class Parser {
       if (!ok()) return false;
       const At* x = peek();
       if (!x) { fail(std::string("'") + closing + "' to close the " + (at->alt ? "alternation" : "subsequence")); return false; }
-      if (isMark(x, closing)) { i_++; break; }
+      if (isMark(x, closing) || (at->alt && isMark(x, ">>"))) { passHalf(">>"); break; }
       if (isMark(x, "|") || isMark(x, ",")) {
         const bool bar = isMark(x, "|");
         if (bar && at->alt) { fail("a choice is written in brackets: [0 2|4]"); return false; }
@@ -2232,12 +2247,11 @@ class Parser {
     if (!close) { fail("']' to close the bracket"); return false; }
     if (cells && !choice && !subsequence(close) && !cellSteps(close)) return mix(at, close);
     if (!sequence(at, "]")) return false;
-    // (numbers alone, one a layer: a chord, or a choice of notes; a count one reads from a cell, `[7*&r|4]`, is not in it,
-    // as cells' parser leaves it out)
+    // (numbers alone, one a layer: a chord, or a choice of notes)
     bool named = false;
     for (const auto& l : at->layers) {
       const Atom& n = l[0];
-      if (l.size() != 1 || n.kind != Atom::Note || n.chancy || n.repeat * n.elongate * n.subdivide != 1) return true;
+      if (l.size() != 1 || n.kind != Atom::Note || n.chancy || n.repeat * n.elongate * n.subdivide != 1 || !n.countBy.empty()) return true;
       named = named || n.pitched;
     }
     if (choice && named) return true;
@@ -2742,6 +2756,7 @@ class Parser {
   size_t i_ = 0, end_ = 0;
   int groups_ = 0;  // (groups open in the term being read)
   int inside_ = 0;  // (brackets of steps open round the step being read)
+  bool half_ = false;  // (`<<` or `>>` read as far as its first: passHalf)
   bool fractions_ = false;
   Cell* cell_ = nullptr;  // (the cell whose body is being read: its holes)  // (the braid being read is a grid of ratios: `9/8` a fraction there)
   std::vector<Cell> lambdas_;
