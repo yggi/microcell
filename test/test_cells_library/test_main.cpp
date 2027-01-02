@@ -80,7 +80,7 @@ static const mc::DeviceDecl DECL = {"x", "X", "1.0.0", 7, NONE, 1, nullptr, 0, {
 struct Rig {
   MemoryShelf shelf;
   TestPlayer player;
-  Library lib{shelf, player, bytecode::VERSION, bytecode::DICTIONARY_HASH};
+  Library lib{shelf, player, bytecode::VERSION};
   mc::ControlTable table{DECL};
   Host host;
   mc::ControlProtocol protocol{table, host};
@@ -147,7 +147,7 @@ static Bytes give(Rig& r, uint16_t slot, const std::string& name, const Bytes& c
 
 void test_what_it_takes_is_said() {
   Rig r;
-  same(Bytes{cmd::ABOUT, 0, bytecode::VERSION} + u32(bytecode::DICTIONARY_HASH) + Bytes{3, 16} + u14(8) + u14(127) + u21(LARGEST) + u32(800000) + u21(0), r.ask(cmd::ABOUT_REQ));
+  same(Bytes{cmd::ABOUT, 0, bytecode::VERSION} + u32(0) + Bytes{3, 16} + u14(8) + u14(127) + u21(LARGEST) + u32(800000) + u21(0), r.ask(cmd::ABOUT_REQ));
 }
 
 void test_every_seed_instrument_is_sent_kept_and_read_back() {
@@ -227,8 +227,8 @@ void test_a_failed_transfer_leaves_the_slot_as_it_was() {
   same({0x7E, cmd::END, R_HASH}, r.ask(cmd::END));
   same(Bytes{0x7E, cmd::END, R_UNPLAYABLE} + text("bytecode: no CELB at its start"), give(r, 20, "x", Bytes(60, 1)));
   Bytes older = was;
-  older[5] ^= 1;  // its dictionary
-  same(Bytes{0x7E, cmd::END, R_UNPLAYABLE} + text("bytecode: its dictionary is another cells version's than this reader's"), give(r, 20, "x", older));
+  older[4] = 2;  // (kept by a firmware from before cells v0.46.0)
+  same(Bytes{0x7E, cmd::END, R_UNPLAYABLE} + text("bytecode: version 2, this reader reads 3"), give(r, 20, "x", older));
   r.shelf.fails = true;
   same({0x7E, cmd::END, R_KEPT}, give(r, 20, "x", seed("synthlead")));
   TEST_ASSERT_EQUAL_STRING("bass", r.shelf.find(20)->name.c_str());
@@ -250,7 +250,7 @@ void test_a_worker_keeps_the_piece() {
   Halves shelf;
   Later later;
   TestPlayer player;
-  Library lib{shelf, player, bytecode::VERSION, bytecode::DICTIONARY_HASH};
+  Library lib{shelf, player, bytecode::VERSION};
   lib.setWorker(&later);
   Out out;
   auto say = [&](uint8_t c, const Bytes& b = {}) { out.sent.clear(), lib.handle(c, b.data(), b.size(), out, true); };
@@ -318,7 +318,7 @@ void test_a_second_kind_of_slot_is_written_apart() {
     }
   } shelf;
   Rig r;
-  Library lib{shelf, r.player, bytecode::VERSION, bytecode::DICTIONARY_HASH};
+  Library lib{shelf, r.player, bytecode::VERSION};
   mc::ControlProtocol protocol{r.table, r.host};
   protocol.setConfigPort(1);
   protocol.addExtension(&lib);

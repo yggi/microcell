@@ -501,11 +501,16 @@ class Parser {
   // Two tokens written together, no space between (`60..3000`, `&style[bite]`).
   bool touching(const At* a, const At* b) const { return a && b && a->col + static_cast<int>(a->spelled.size()) == b->col; }
 
-  // `key=`: a key the dictionary holds, or a word written against an `=` (`attack=`, which the dictionary lacks).
+  // `key=`: an attribute, one the dictionary holds or one of the piece's own it lacks (`attack=`), or a word written against an `=`.
   bool key(std::string* k) {
     const At* a = peek();
     if (a && a->t->kind == Token::Key) {
       *k = bytecode::WORD[a->t->index];
+      i_++;
+      return true;
+    }
+    if (a && a->t->kind == Token::PoolKey) {
+      *k = a->spelled.substr(0, a->spelled.size() - 1);
       i_++;
       return true;
     }

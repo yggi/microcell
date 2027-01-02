@@ -40,7 +40,7 @@ static_assert(cells::instruments::COUNT <= cells::SLOT_FIRST, "the built-in inst
 // slots SLOT_FIRST to PROGRAM_LAST of the same bank; a processor plays in a track's chain (cells/chains.h), three links
 // a track. No whole plays.
 static const mc::CellsDecl CELLS_DECL = {
-  mc::cells::bytecode::VERSION, mc::cells::bytecode::DICTIONARY_HASH, 4, cells::INSTRUMENT_VOICES, cells::BANK, cells::SLOT_FIRST, cells::PROGRAM_LAST,
+  mc::cells::bytecode::VERSION, 4, cells::INSTRUMENT_VOICES, cells::BANK, cells::SLOT_FIRST, cells::PROGRAM_LAST,
   0, 0, 0, 0, 0, 0, 0, nullptr, mc::brain::TRACK_CHAIN, mc::brain::TRACK_CHAIN_STEPS,  // (no processors by channel, no patterns, no whole plays: chains)
 };
 

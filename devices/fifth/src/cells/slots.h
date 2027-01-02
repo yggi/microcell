@@ -167,6 +167,6 @@ public:
   }  // (one erased plays on until another is chosen)
 };
 inline Player player;
-inline mc::cells::library::Library library(shelves, player, CELLS_DECL.bytecode, CELLS_DECL.dictionary);
+inline mc::cells::library::Library library(shelves, player, CELLS_DECL.bytecode);
 
 }  // namespace fifth::cells::slots

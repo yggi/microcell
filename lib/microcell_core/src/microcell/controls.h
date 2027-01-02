@@ -65,7 +65,6 @@ struct ProgramBankDecl {
 // program of the engine `bank`. A host sends nothing a device doesn't declare here.
 struct CellsDecl {
   uint8_t           bytecode;      // the bytecode's version
-  uint32_t          dictionary;    // its dictionary's hash
   uint8_t           profile;       // the highest profile it reads (cells decision 139)
   uint8_t           voices;        // voices an instrument may have
   uint8_t           bank;
@@ -362,12 +361,9 @@ public:
     }
     if (dev.cells) {
       const CellsDecl& c = *dev.cells;
-      char hash[12];
-      std::snprintf(hash, sizeof(hash), "%08lx", static_cast<unsigned long>(c.dictionary));
       out += c.chain ? ",\"cells\":{\"plays\":[\"instrument\",\"processor\"],\"bytecode\":" : ",\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":";
       num(out, c.bytecode);
-      out += ",\"dictionary\":\""; out += hash;
-      out += "\",\"profile\":"; num(out, c.profile);
+      out += ",\"profile\":"; num(out, c.profile);
       out += ",\"voices\":"; num(out, c.voices);
       out += ",\"bank\":"; num(out, c.bank);
       out += ",\"first\":"; num(out, c.first);

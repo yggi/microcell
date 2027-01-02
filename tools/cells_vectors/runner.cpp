@@ -1,5 +1,5 @@
 // Runs yggi/cells' native vectors (fixtures/native/ at the tag in pin.txt) against microcell's cells interpreter
-// (yggi/microcell#61). Each vector's bytecode is read (version, dictionary, pools, tables, body) and its tokens written
+// (yggi/microcell#61). Each vector's bytecode is read (version, pools, tables, body) and its tokens written
 // back are its core, byte for byte; then the core parser (parser.h) reads the tokens and its cells, written as cells'
 // vectors write a tree (bare, keys sorted, 9 significant digits), are the vector's `tree`. Every instrument must parse;
 // an example with a form the parser doesn't read yet is counted as refused, and every example of
@@ -1216,7 +1216,7 @@ int main(int argc, char** argv) {
   std::printf("their MIDI (map=midi), as cells sends it, profiles 0 to 4: %d pieces, %d notes; %d differ; %d of cells' notes on a key another holds then, not compared\n", played.midiPieces + playedBeyond.midiPieces, played.midiNotes + playedBeyond.midiNotes, played.midiOff + playedBeyond.midiOff, played.midiCollided + playedBeyond.midiCollided);
   std::printf("renders within %.0f dB of cells': %d of %d instruments; %d refused (a form the renderer doesn't play yet), %d further off, %d not checked (vectors from before cells' PR #1198)\n", WITHIN, renders.within, renders.tried, renders.refused, renders.off, renders.unchecked);
   if (!headers.empty())
-    std::printf("headers (version 2) as cells reads them: %d of %zu; %d parameters, %d controls\n", headersEqual, vectors.size(), parametersRead, controlsRead);
+    std::printf("headers as cells reads them: %d of %zu; %d parameters, %d controls\n", headersEqual, vectors.size(), parametersRead, controlsRead);
   std::printf("%zu vectors, %d failed; %zu tokens from %zu bytes, %zu opcodes in use\n", vectors.size(), failed, tokens, bytes, ops.size());
   return failed || renders.off ? 1 : 0;
 }

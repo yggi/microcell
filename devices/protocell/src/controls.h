@@ -306,7 +306,7 @@ static const mc::EngineDecl ENGINE_DECLS[] = {
 // What it takes from a host: instruments, of any profile an instrument of cells' own library needs
 constexpr uint8_t INSTRUMENT_VOICES = 16;  // the cells library's (loader.h holds it to that; this file compiles without it, for the manifest)
 static const mc::CellsDecl CELLS_DECL = {
-  mc::cells::bytecode::VERSION, mc::cells::bytecode::DICTIONARY_HASH, 4, INSTRUMENT_VOICES, BANK_INSTRUMENTS, SLOT_FIRST, PROGRAM_LAST, PROCESSOR_OWN, PROCESSOR_OF, PATTERN_OF, PATTERNS,
+  mc::cells::bytecode::VERSION, 4, INSTRUMENT_VOICES, BANK_INSTRUMENTS, SLOT_FIRST, PROGRAM_LAST, PROCESSOR_OWN, PROCESSOR_OF, PATTERN_OF, PATTERNS,
   WHOLE_OF, WHOLES, PARTS, "play.whole",
 };
 

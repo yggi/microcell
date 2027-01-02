@@ -44,9 +44,9 @@ void test_the_manifest_says_what_it_takes() {
   std::string m;
   table.appendManifest(m);
   char want[420];
-  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"dictionary\":\"%08x\",\"profile\":4,\"voices\":16,\"bank\":1,\"first\":13,\"last\":127,\"processors\":{\"own\":%d,\"channel\":%d,\"pattern\":%d,\"patterns\":%d},"
+  std::snprintf(want, sizeof(want), "\"cells\":{\"plays\":[\"instrument\"],\"bytecode\":%d,\"profile\":4,\"voices\":16,\"bank\":1,\"first\":13,\"last\":127,\"processors\":{\"own\":%d,\"channel\":%d,\"pattern\":%d,\"patterns\":%d},"
                 "\"wholes\":{\"slot\":%d,\"count\":%d,\"parts\":%d,\"control\":\"play.whole\"}}",
-                mc::cells::bytecode::VERSION, static_cast<unsigned>(mc::cells::bytecode::DICTIONARY_HASH), PROCESSOR_OWN, PROCESSOR_OF, PATTERN_OF, PATTERNS, WHOLE_OF, WHOLES, PARTS);
+                mc::cells::bytecode::VERSION, PROCESSOR_OWN, PROCESSOR_OF, PATTERN_OF, PATTERNS, WHOLE_OF, WHOLES, PARTS);
   TEST_ASSERT_TRUE(table.indexOf("play.whole") >= 0);
   TEST_ASSERT_TRUE(table.indexOf("play.song") >= 0);
   TEST_ASSERT_TRUE(m.find("\"files\":{\"folders\":[\"/songs\"],\"largest\":16384}") != std::string::npos);
