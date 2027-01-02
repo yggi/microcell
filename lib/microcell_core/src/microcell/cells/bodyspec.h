@@ -85,7 +85,7 @@ inline bool readBody(const std::vector<Cell>& cells, const Cell& c, double freq,
     const Value* v = x.param(k);
     return v && v->isNumber ? v->number : d;
   };
-  for (const char* k : {"hpf", "bpf", "ftype", "crush", "distort", "compressor", "fm", "s", "env"})
+  for (const char* k : {"hpf", "bpf", "lpkey", "low", "mid", "high", "ftype", "crush", "distort", "compressor", "fm", "s", "env"})
     if (c.param(k) || c.paramCell(k)) return fail("&" + c.name + ": a resonator's " + k + "= is not played yet");
   for (const char* k : {"coupling", "board", "body", "pan", "gain", "delaytime", "delayfeedback"})
     if (c.paramCell(k)) return fail("&" + c.name + ": a resonator's " + k + "= moved is not played yet");

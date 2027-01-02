@@ -858,6 +858,8 @@ class Parser {
           axes.emplace_back(key, v);
           continue;
         }
+        // (a word of the piece's own that is no slot of an envelope's and no axis: a parameter cells has had since)
+        if (a->t->kind == Token::PoolKey) { fail(key + "= is no parameter this reader knows"); return; }
         attribute(c, key);
         continue;
       }
@@ -1505,8 +1507,9 @@ class Parser {
         return;
       }
     }
-    // left free, a slider: licence=free(.5, 0..1), its default playing (free.ts parseFree)
-    if (isWord(a, "free") && isMark(peek(1), "(") && among(key, {"licence", "accents"})) {
+    // left free, a slider: licence=free(.5, 0..1), a tapped line's swing=free(.5, .5...75), its default playing (free.ts
+    // parseFree)
+    if (isWord(a, "free") && isMark(peek(1), "(") && among(key, {"licence", "accents", "swing"})) {
       i_ += 2;
       Free f;
       f.key = "param", f.param = key;

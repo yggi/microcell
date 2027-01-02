@@ -49,6 +49,23 @@ const std::vector<uint8_t> CHOICE = {
     0x43, 0x45, 0x4c, 0x42, 0x03, 0x02, 0x00, 0x01, 0x01, 0x61, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbc, 0xac, 0x06, 0x2e, 0x14,
     0x30, 0x07};
 
+// Words no parser here knows, which the piece spells (bytecode version 3): an attribute, and a word
+//   &v s=saw loop=100 wobble=3
+//   &l step=1 0
+//   &o map=sample [&l * &v]
+const std::vector<uint8_t> UNKNOWN = {
+    0x43, 0x45, 0x4c, 0x42, 0x03, 0x01, 0x00, 0x03, 0x01, 0x76, 0x01, 0x6c, 0x01, 0x6f, 0x01, 0x06, 0x77, 0x6f, 0x62, 0x62,
+    0x6c, 0x65, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbc, 0x5a, 0xe8, 0x56, 0xa3, 0x64, 0x22, 0x00, 0x2f, 0x01, 0xbd, 0x55, 0xad,
+    0x2c, 0x01, 0xbe, 0x54, 0xdb, 0x06, 0xbd, 0x8b, 0x3c, 0x07};
+
+//   &v s=saw loop=100
+//   &l jiggle step=1 0
+//   &o map=sample [&l * &v]
+const std::vector<uint8_t> UNKNOWN_WORD = {
+    0x43, 0x45, 0x4c, 0x42, 0x03, 0x01, 0x00, 0x03, 0x01, 0x76, 0x01, 0x6c, 0x01, 0x6f, 0x01, 0x06, 0x6a, 0x69, 0x67, 0x67,
+    0x6c, 0x65, 0x00, 0x00, 0x00, 0x00, 0x00, 0xbc, 0x5a, 0xe8, 0x56, 0x23, 0x64, 0x01, 0xbd, 0xa1, 0x00, 0x55, 0xad, 0x2c,
+    0x01, 0xbe, 0x54, 0xdb, 0x06, 0xbd, 0x8b, 0x3c, 0x07};
+
 bool parse(const std::vector<uint8_t>& bytes, bytecode::Bytecode& b, Parser& p) {
   return b.read(bytes.data(), bytes.size()) && p.parse(b);
 }
@@ -138,6 +155,16 @@ void test_refuses_a_form_past_what_it_reads() {
   TEST_ASSERT_TRUE(p.error().find("2b") != std::string::npos);
 }
 
+// A word of a later cells is refused where it stands, by its name
+void test_an_unknown_word_is_refused_by_its_name() {
+  bytecode::Bytecode b;
+  Parser p;
+  TEST_ASSERT_FALSE(parse(UNKNOWN, b, p));
+  TEST_ASSERT_TRUE_MESSAGE(p.error().find("line 1") != std::string::npos && p.error().find("wobble") != std::string::npos, p.error().c_str());
+  TEST_ASSERT_FALSE(parse(UNKNOWN_WORD, b, p));
+  TEST_ASSERT_TRUE_MESSAGE(p.error().find("line 2") != std::string::npos && p.error().find("jiggle") != std::string::npos, p.error().c_str());
+}
+
 void test_a_choice_of_cells() {
   bytecode::Bytecode b;
   Parser p;
@@ -174,6 +201,7 @@ int main() {
   RUN_TEST(test_an_envelope_by_its_slots);
   RUN_TEST(test_profile_1s_forms);
   RUN_TEST(test_refuses_a_form_past_what_it_reads);
+  RUN_TEST(test_an_unknown_word_is_refused_by_its_name);
   RUN_TEST(test_a_choice_of_cells);
   RUN_TEST(test_a_choice_of_numbers);
   RUN_TEST(test_numbers_written_as_javascript_writes_them);

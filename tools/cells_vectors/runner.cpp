@@ -539,6 +539,7 @@ std::string event(const mc::cells::plan::Note& n) {
            (x.params.empty() && x.moves.empty() ? "" : ",\"params\":" + paramsOf(x.params, x.moves)) + "}";
     o += ",\"through\":[" + t + "]";
   }
+  if (!n.ring.empty()) o += ",\"ring\":{\"voice\":" + quote(n.ring) + ",\"ratio\":" + num(n.ratio) + "}";
   if (!n.midi.empty()) {
     std::string m;
     for (const auto& x : n.midi)

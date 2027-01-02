@@ -732,17 +732,19 @@ void test_locks_are_sent_with_their_notes() {
   TEST_ASSERT_TRUE(r.ordered && !r.strays);
 }
 
-// A piece's rate, swing and transposition written with its steps, as its controls read them and its body plays them
+// A piece's rate, swing, transposition and chances written with its steps, as its controls read them and its body plays them
 void test_a_rate_a_swing_and_a_transposition_are_written() {
   cells::steps::Editor e;
   cells::steps::Sequence s;
   TEST_ASSERT_TRUE(e.read(SEQUENCER, s));
-  s.rate = 2, s.swing = .66, s.transpose = 0;
+  s.rate = 2, s.swing = .66, s.transpose = -12, s.steps[2].chance = .25f;
   const std::vector<uint8_t> code = e.write(SEQUENCER, s);
   TEST_ASSERT_FALSE_MESSAGE(code.empty(), e.error().c_str());
   cells::steps::Sequence back;
   TEST_ASSERT_TRUE(e.read(code, back));
-  TEST_ASSERT_TRUE(back.rate == 2 && back.swing > .659 && back.swing < .661 && back.transpose == 0);
+  TEST_ASSERT_TRUE(back.rate == 2 && back.swing > .659 && back.swing < .661 && back.transpose == -12);
+  // (its chances are a line in a sum, beside the number that shifts them all)
+  for (int i = 0; i < 16; ++i) TEST_ASSERT_EQUAL_FLOAT(i == 2 ? .25f : 0, back.steps[i].chance);
   Processor p;
   TEST_ASSERT_TRUE_MESSAGE(p.begin(code.data(), code.size()), p.error().c_str());
   s.rate = 9;  // (past the piece's 1 to 8)

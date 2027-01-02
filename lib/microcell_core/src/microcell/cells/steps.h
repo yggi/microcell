@@ -109,7 +109,7 @@ public:
     if (const Cell* d = cell(p, r.notes->step.driver.name); d && d->hasStep && d->step.kind == Step_::Tap) out.rate = d->step.ratio * r.notes->step.ratio;
     for (const Cell& c : p.cells)
       for (const Free& f : c.frees)
-        if (f.key == "value" && f.lo < 0 && f.hi > 0) out.transpose = f.value;
+        if (f.key == "param" && f.param == "value" && transposes(f.lo, f.hi)) out.transpose = f.value;
     for (const bytecode::Control& c : b.controls)
       if (ends(c.address.str(), "/param:swing")) out.swing = c.value;
     return true;
@@ -128,8 +128,8 @@ public:
   }
 
   // A piece of several lines of notes, each its own lane on a clock of its own (cells' Lanes): each written from
-  // `lanes` in the order the piece has them, one past them left with a rest; its swing and every lane's transposition
-  // one for all. Empty and `error()` where it can't be
+  // `lanes` in the order the piece has them, one past them left with a rest, each at the swing its own steps have where
+  // its clock takes one; `swing`, a bar's, and every lane's transposition one for all. Empty and `error()` where it can't be
   std::vector<uint8_t> writeLanes(const std::vector<uint8_t>& code, const std::vector<Sequence>& lanes, double swing, double transpose = 0) {
     bytecode::Bytecode b;
     Parser p;
@@ -241,12 +241,16 @@ private:
     for (const bytecode::Control& c : b.controls) {
       const std::string at = c.address.str();
       const Sequence* by = nullptr;
+      const Sequence* leans = nullptr;  // (the lane whose own clock swings, cells decision 156: as its steps say; a bar's, as they all do)
       for (size_t k = 0; k < roles.size() && !by; ++k)
-        if (const std::string& d = roles[k]->notes->step.driver.name; !d.empty() && at == d + "/param:by") by = lanes[k];
+        if (const std::string& d = roles[k]->notes->step.driver.name; !d.empty()) {
+          if (at == d + "/param:by") by = lanes[k];
+          if (at == d + "/param:swing") leans = lanes[k];
+        }
       const bool swung = ends(at, "/param:swing");
-      const bool moved = ends(at, "/param:value") && c.lo < 0 && c.hi > 0;  // (its transposition, as read() finds it)
+      const bool moved = ends(at, "/param:value") && transposes(c.lo, c.hi);  // (its transposition, as read() finds it)
       if (!by && !swung && !moved) continue;
-      const double v = by ? by->rate : swung ? swing : transpose;
+      const double v = by ? by->rate : leans ? leans->swing : swung ? swing : transpose;
       if (v < c.lo || v > c.hi) return no("a rate, swing or transposition past what the piece takes");
       if (!number(code, b, c, at.substr(0, at.find('/')), v, splices)) return false;
     }
@@ -273,7 +277,8 @@ private:
     return s.size() >= n && s.compare(s.size() - n, n, tail) == 0;
   }
 
-  // A number control's value written anew: in its table, and as the first argument of the `free(` on its cell's line
+  // A number control's value written anew: in its table, and as the first argument of its `free(` on its cell's line, a
+  // swing's the one its `swing=` takes and any other's the first that isn't (a clock of a lane's own has both)
   bool number(const std::vector<uint8_t>& code, const bytecode::Bytecode& b, const bytecode::Control& c, const std::string& name, double v, std::vector<Splice>& out) {
     const long k = std::lround(v * 1000);
     int digits = k % 1000 == 0 ? 0 : k % 100 == 0 ? 1 : k % 10 == 0 ? 2 : 3;
@@ -283,12 +288,14 @@ private:
     varint(table.bytes, (static_cast<uint64_t>(mantissa) << 1) ^ static_cast<uint64_t>(mantissa >> 63));
     out.push_back(std::move(table));
     using bytecode::Token;
-    bool starts = true, here = false;
+    const bool swing = ends(c.address.str(), "/param:swing");
+    bool starts = true, here = false, swings = false;
     for (size_t t = 0; t + 2 < b.tokens.size(); ++t) {
       const Token& x = b.tokens[t];
+      if (starts || x.kind == Token::Key || x.kind == Token::PoolKey) swings = !starts && b.spell(x) == "swing=";
       if (starts) here = x.kind == Token::Name && b.names[x.index] == name.c_str();
       starts = x.op == bytecode::Op::Line;
-      if (!here || (x.kind != Token::Word && x.kind != Token::PoolWord) || b.spell(x) != "free" || b.tokens[t + 1].op != bytecode::Op::CallOpen) continue;
+      if (!here || (x.kind != Token::Word && x.kind != Token::PoolWord) || b.spell(x) != "free" || b.tokens[t + 1].op != bytecode::Op::CallOpen || swings != swing) continue;
       // (a number, or a minus and a number)
       const size_t n = b.tokens[t + 2].op == bytecode::Op::Neg ? t + 3 : t + 2;
       if (n + 1 >= b.tokens.size() || b.tokens[n].kind != Token::Number) break;
@@ -351,12 +358,30 @@ private:
     }
     const auto free = [&](const Cell* c) { return isFree(c) ? c : nullptr; };
     if (const ParamCell* g = line.paramCell("legato"); g && g->factors.size() == 1) r.gate = free(cell(p, g->factors[0].name));
-    if (!line.chanceBy.empty()) r.chance = free(cell(p, line.chanceBy));
+    if (!line.chanceBy.empty()) r.chance = stepped(p, cell(p, line.chanceBy));
     if (by) r.strikes = free(cell(p, *by));
     for (const Cell& c : p.cells)
       if (&c != &line && !r.velocity && isFree(&c) && !c.map.empty() && c.step.kind == Step_::Driven && line.step.kind == Step_::Driven && c.step.driver.name == line.step.driver.name) r.velocity = &c;
     return true;
   }
+
+  // The braid left free that gives a line's chances: the cell it reads, or the one in a sum it reads, beside the number that
+  // shifts them all (`chance=&n`, `&n [&m - &o]`, cells v0.46.0's Sequencer and Lanes)
+  static const Cell* stepped(const Parser& p, const Cell* c) {
+    if (!c || isFree(c)) return c;
+    for (const Atom& a : c->braid)
+      for (const Expr& e : a.terms)
+        if (const Cell* x = stepped(p, e)) return x;
+    return nullptr;
+  }
+  static const Cell* stepped(const Parser& p, const Expr& e) {
+    if (const Cell* c = e.kind == Expr::Cellref ? cell(p, e.ref.name) : nullptr; isFree(c)) return c;
+    for (const Expr& x : e.items)
+      if (const Cell* c = stepped(p, x)) return c;
+    return nullptr;
+  }
+  // A piece's transposition by its range: semitones each way. What shifts its chances goes half of 1 each way at most.
+  static bool transposes(double lo, double hi) { return lo <= -1 && hi >= 1; }
 
   bool lane(const Cell* c, double rest, std::vector<double>& out) {
     if (!c) return out.assign(1, rest), true;

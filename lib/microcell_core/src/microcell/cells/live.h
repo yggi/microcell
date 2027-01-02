@@ -225,7 +225,7 @@ class Score {
     // own and what it takes from the instruments it plays through, instruments.h)
     for (const std::string& v : voices_)
       for (const Cell& c : cells)
-        if (c.name == v)
+        if (c.name == v.substr(0, v.find('*')))
           for (const auto& [key, pc] : instruments::asPlayed(cells, c).paramCells)
             if (std::find(keys_.begin(), keys_.end(), key) == keys_.end()) keys_.push_back(key);
     return true;
@@ -389,7 +389,7 @@ class Score {
   }
 
   bool cue(const plan::Note& n, Cue* c) {
-    auto v = std::find(voices_.begin(), voices_.end(), n.voice);
+    auto v = std::find(voices_.begin(), voices_.end(), n.player());
     size_t points = 0;
     for (const plan::PointParam& m : n.moves) {
       if (std::find(keys_.begin(), keys_.end(), m.key) == keys_.end()) return ++dropped_, ++unkeyed_, false;
@@ -515,7 +515,7 @@ class Score {
     }
     std::vector<plan::Note> now = planner.lastingAt(T);
     std::vector<bool> kept(was.size(), false);
-    auto same = [](const plan::Note& a, const plan::Note& b) { return a.voice == b.voice && std::fabs(1200 * std::log2(a.freq / b.freq)) < 1; };
+    auto same = [](const plan::Note& a, const plan::Note& b) { return a.player() == b.player() && std::fabs(1200 * std::log2(a.freq / b.freq)) < 1; };
     for (plan::Note& n : now) {
       size_t k = 0;
       while (k < was.size() && !(n.ties && !kept[k] && same(was[k], n))) k++;
@@ -531,7 +531,7 @@ class Score {
     }
     for (size_t k = 0; k < was.size(); k++) {
       if (kept[k]) continue;
-      auto v = std::find(voices_.begin(), voices_.end(), was[k].voice);
+      auto v = std::find(voices_.begin(), voices_.end(), was[k].player());
       Cue go;
       go.isRelease = true;
       go.voice = v == voices_.end() ? NO_VOICE : static_cast<uint16_t>(v - voices_.begin());
@@ -606,17 +606,13 @@ class Stage {
         synths_.push_back(nullptr);
         continue;
       }
-      Press press;
-      press.places(&places_);
-      press.planned(true);  // (its moving parameters come with each cue)
-      Pressed note;
-      VoiceSpec spec;
-      wave::Points drawn;  // (a wave drawn by hand, with brackets or choices in it)
-      for (const Cell& c : cells)
-        if (wave::Points p; c.name == name && !c.param("s") && !wave::pointsOf(c, &p) && plan::Planner::waveOf(cells, c, &drawn)) press.drawnAs(&drawn);
-      if (!press.press(cells, name, 0, &note, &spec)) return error_ = press.error(), false;
+      // (two voices multiplied, `a*b`, decision 156: the second what the first's notes are multiplied by)
+      const size_t star = name.find('*');
+      VoiceSpec spec, by;
+      if (!specOf(cells, name.substr(0, star), &spec) || (star != std::string::npos && !specOf(cells, name.substr(star + 1), &by))) return false;
       auto s = std::make_unique<render::Synth>();
       if (!s->begin(spec, rate, master, stereo)) return error_ = "&" + name + ": the renderer refused its voice", false;
+      if (star != std::string::npos) s->multiply(by);
       synths_.push_back(std::move(s));
     }
     mixed_.assign(static_cast<size_t>(render::BLOCK), 0.f);
@@ -700,6 +696,19 @@ class Stage {
     }
     if (c.isRelease) release(c);
     else if (!c.isBend && !c.isPoint && !c.isLevel) press(c);
+  }
+
+  // A voice of the piece as its synth plays it.
+  bool specOf(const std::vector<Cell>& cells, const std::string& name, VoiceSpec* spec) {
+    Press press;
+    press.places(&places_);
+    press.planned(true);  // (its moving parameters come with each cue)
+    Pressed note;
+    wave::Points drawn;  // (a wave drawn by hand, with brackets or choices in it)
+    for (const Cell& c : cells)
+      if (wave::Points p; c.name == name && !c.param("s") && !wave::pointsOf(c, &p) && plan::Planner::waveOf(cells, c, &drawn)) press.drawnAs(&drawn);
+    if (!press.press(cells, name, 0, &note, spec)) return error_ = press.error(), false;
+    return true;
   }
 
   // A cue pressed on its voice's synth now, and its MIDI laid for its frames (its bends taken before it).

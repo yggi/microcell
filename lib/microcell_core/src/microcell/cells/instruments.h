@@ -6,6 +6,7 @@
 // Written from yggi/cells src/engine/compiler/instruments.ts (instrumentParams, LINEAR) @ v0.40.1; cells is MIT.
 #pragma once
 
+#include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,7 +17,7 @@ namespace mc::cells::instruments {
 
 // The parameters a voice takes from the instruments it plays only through.
 inline bool linear(const std::string& k) {
-  static const char* LINEAR[] = {"lpf", "lpq", "hpf", "hpq", "bpf", "bpq", "ftype", "room", "delay", "delaytime", "delayfeedback"};
+  static const char* LINEAR[] = {"lpf", "lpq", "hpf", "hpq", "bpf", "bpq", "ftype", "lpkey", "hpkey", "bpkey", "low", "lowf", "mid", "midf", "midq", "high", "highf", "room", "delay", "delaytime", "delayfeedback"};
   for (const char* x : LINEAR)
     if (k == x) return true;
   return false;
@@ -35,7 +36,7 @@ inline bool voiceParam(const std::string& k) {
 // A sound parameter cells moves from v0.42.0 (decision 151) that the renderer here reads as a number alone.
 inline bool stands(const std::string& k) {
   static const char* STANDS[] = {"gain", "glide", "begin", "end", "distort", "crush", "drive", "delaytime", "delayfeedback", "compressor", "compressorRatio",
-                                 "compressorKnee", "compressorAttack", "compressorRelease"};
+                                 "compressorKnee", "compressorAttack", "compressorRelease", "lpkey", "hpkey", "bpkey"};
   for (const char* x : STANDS)
     if (k == x) return true;
   return false;
@@ -68,6 +69,45 @@ inline const Cell* findIn(const std::vector<Cell>& cells, const std::string& nam
 // A mix used like a voice: one mix its braid, no clock of its own, no card.
 inline bool isMixCell(const Cell& c) {
   return !c.blank && c.braid.size() == 1 && c.braid[0].kind == Atom::Mix && c.map.empty() && !c.hasStep;
+}
+
+// Where a voice stands in a mix, in semitones from the note the mix is played at (bindings.ts Step.base): the numbers added
+// to it on the way, `[(&n + 12) * &v]`. Each place it has there.
+inline void placesIn(const std::vector<Cell>& cells, const Cell& mix, const std::string& voice, double at, std::vector<double>* out, int depth = 0);
+inline double addedBy(const std::vector<Cell>& cells, const Expr& e, int depth = 0) {
+  double sum = 0;
+  if (e.kind != Expr::Sum || depth > 8) return 0;
+  for (size_t i = 0; i < e.items.size(); i++) {
+    const Expr& x = e.items[i];
+    const Cell* c = nullptr;
+    if (x.kind == Expr::Num) sum += e.signs[i] * x.value;
+    else if (x.kind == Expr::Cellref)
+      for (const Cell& y : cells)
+        if (y.name == x.ref.name) c = &y;
+    if (!c || c->hasStep || c->braid.size() != 1) continue;
+    if (c->braid[0].kind == Atom::Note && c->map.empty()) sum += e.signs[i] * c->braid[0].value;
+    if (c->braid[0].kind == Atom::Mix && c->braid[0].terms.size() == 1) sum += e.signs[i] * addedBy(cells, c->braid[0].terms[0], depth + 1);
+  }
+  return sum;
+}
+inline void placesIn(const std::vector<Cell>& cells, const Cell& mix, const std::string& voice, double at, std::vector<double>* out, int depth) {
+  if (depth > 12) return;
+  for (const Atom& a : mix.braid) {
+    if (a.kind != Atom::Mix) continue;
+    for (const Expr& t : a.terms) {
+      const std::vector<Expr> one{t};
+      const std::vector<Expr>& factors = t.kind == Expr::Prod ? t.items : one;
+      double here = at;
+      for (const Expr& f : factors) here += addedBy(cells, f);
+      for (const Expr& f : factors) {
+        if (f.kind != Expr::Cellref) continue;
+        if (f.ref.name == voice) out->push_back(here);
+        else
+          for (const Cell& c : cells)
+            if (c.name == f.ref.name && isMixCell(c)) placesIn(cells, c, voice, here, out, depth + 1);
+      }
+    }
+  }
 }
 
 inline void refsOf(const Expr& e, std::vector<std::string>* out) {
@@ -135,6 +175,17 @@ inline Cell asPlayed(const std::vector<Cell>& cells, const Cell& voice) {
   for (const auto& [k, inst] : inherited(cells, voice)) {
     if (const Value* v = inst->param(k)) out.params.emplace_back(k, *v);
     if (const ParamCell* pc = inst->paramCell(k)) out.paramCells.emplace_back(k, *pc);
+    // (a mix's filter follows the note it is played at, not the voice's own place in it: program.ts Output.keyed)
+    if (k == "lpkey" || k == "hpkey" || k == "bpkey") {
+      std::vector<double> at;
+      placesIn(cells, *inst, voice.name, 0, &at);
+      Value v;
+      v.isNumber = true;
+      v.number = at.empty() ? 1 : std::pow(2.0, -at[0] / 12);
+      for (double x : at)
+        if (x != at[0]) v.number = NAN;  // (it has several: which one a note is at isn't told here, the planner refuses it)
+      if (v.number != 1) out.params.emplace_back(k.substr(0, 2) + "keyed", v);
+    }
   }
   return out;
 }
