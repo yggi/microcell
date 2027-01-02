@@ -611,6 +611,9 @@ class Stage {
       press.planned(true);  // (its moving parameters come with each cue)
       Pressed note;
       VoiceSpec spec;
+      wave::Points drawn;  // (a wave drawn by hand, with brackets or choices in it)
+      for (const Cell& c : cells)
+        if (wave::Points p; c.name == name && !c.param("s") && !wave::pointsOf(c, &p) && plan::Planner::waveOf(cells, c, &drawn)) press.drawnAs(&drawn);
       if (!press.press(cells, name, 0, &note, &spec)) return error_ = press.error(), false;
       auto s = std::make_unique<render::Synth>();
       if (!s->begin(spec, rate, master, stereo)) return error_ = "&" + name + ": the renderer refused its voice", false;

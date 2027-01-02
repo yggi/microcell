@@ -217,6 +217,10 @@ class Press {
   // such a voice is refused, as an instrument pressed alone has no piece to be keyed in.
   void places(const std::map<std::string, std::string>* p) { places_ = p; }
 
+  // The points of the voice's own waveform (plan.h waveOf), where its braid has steps wave.h doesn't read by itself; null:
+  // such a voice is refused.
+  void drawnAs(const wave::Points* p) { wave_ = p; }
+
   // A note's name in concert pitch, A4 440 (program.ts noteFrequency): C4, F#2, Bb-1.
   static bool noteFrequency(const std::string& name, double* hz) {
     static const int LETTERS[7] = {0, 2, -9, -7, -5, -4, -2};  // A B C D E F G, from A
@@ -247,7 +251,7 @@ class Press {
     return nullptr;
   }
   // (a cell with s=, or a cell looped at audio rate, loop=: its braid its waveform)
-  static bool isVoice(const Cell& c) { return c.param("s") || c.paramCell("s") || ((c.map.empty() || (c.map == "lin" && c.hasEnv)) && c.hasStep && c.step.whole && c.step.kind == Step::Rate); }
+  static bool isVoice(const Cell& c) { return c.param("s") || c.paramCell("s") || ((c.map.empty() || (c.map == "lin" && (c.hasEnv || c.step.perSecond >= 20))) && c.hasStep && c.step.whole && c.step.kind == Step::Rate); }
   bool ok() const { return error_.empty(); }
   bool fail(const std::string& why) {
     if (error_.empty()) error_ = why;
@@ -463,7 +467,7 @@ class Press {
     const Value* s = c.param("s");
     if (!s && !c.paramCell("s")) {
       std::string why;
-      if (!wave::harmonics(c, &spec->real, &spec->imag, &why)) return fail("&" + c.name + " as its own waveform: " + why);
+      if (!wave::harmonics(c, &spec->real, &spec->imag, &why, wave_)) return fail("&" + c.name + " as its own waveform: " + why);
       spec->braided = true;
     } else if (!s || s->isNumber || !sourceOf(s->text, &spec->source)) return fail("&" + c.name + " s=" + (s ? s->text : std::string()) + " is not profile 0");
     if (spec->noise() && !spec->seeded && places_)
@@ -540,6 +544,7 @@ class Press {
 
   const std::vector<Cell>* cells_ = nullptr;
   Cell played_;  // (a voice with what it takes from its instruments, instruments.h)
+  const wave::Points* wave_ = nullptr;  // (drawnAs)
   const std::map<std::string, std::string>* places_ = nullptr;
   std::string error_;
   bool planned_ = false;
