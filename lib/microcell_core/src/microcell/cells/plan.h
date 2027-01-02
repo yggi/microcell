@@ -249,6 +249,7 @@ class Planner {
       const ParamCell* lg = c.paramCell("legato");
       if (c.holes.empty() && !lg) continue;
       for (const Cell::Hole& h : c.holes) {
+        if (h.shapes) continue;
         double v;
         const bool built = constantOf(h.ref.name, &v, 0);
         if (built) v = std::round(v * 1e9) / 1e9;
@@ -357,62 +358,11 @@ class Planner {
       e->scanSteps = steps;
       cells_[c.name] = derived_.emplace("mode:" + c.name, std::move(e)).first->second.get();
     }
-    // (a generator whose numbers are read from cells, filled as the piece is built, declare.ts meters: a cell of one
-    // number, or one stepped each time the line comes round, the call filled with its entry each lap and the line the
-    // alternation of the laps, <[lap 0] [lap 1] …>@n, over the least common multiple of the moving cells' lengths)
-    for (const Cell& c : cells) {
-      if (!c.hasDeferred) continue;
-      const Cell::Deferred& d = c.deferredCall;
-      std::vector<std::vector<int>> values(d.reads.size());
-      long laps = 1;
-      for (size_t k = 0; k < d.reads.size(); k++) {
-        const Cell* r = find(d.reads[k].ref.name);
-        if (!r) return fail("&" + d.reads[k].ref.name + " is no cell of this piece");
-        double v;
-        if (!r->hasStep) {
-          if (!constantLine(r->name, &v)) return fail("&" + r->name + " is read as euclid(…)'s number: a cell that is one number");
-          values[k].push_back(static_cast<int>(std::floor(v + .5)));
-          continue;
-        }
-        const mc::cells::Step& st = r->step;
-        if (st.kind != mc::cells::Step::Driven || !st.cycle || st.driver.name != c.name || st.ratio != 1 || st.restart)
-          return fail("&" + r->name + " moves euclid(…)'s argument: it moves at the line's lap (step=cycle(&" + c.name + "))");
-        for (const Atom& a : r->braid) {
-          if (a.kind != Atom::Note || a.pitched || a.alter || a.subdivide != 1 || a.chancy) return fail("&" + r->name + " moves euclid(…)'s argument at its lap: each entry one number");
-          for (int i = 0; i < std::max(1, a.repeat) * a.elongate; i++) values[k].push_back(static_cast<int>(std::floor(a.value + .5)));
-        }
-        if (values[k].empty()) return fail("&" + r->name + " moves euclid(…)'s argument and holds no value");
-        if (values[k].size() > 1) laps = laps / swing::gcd(laps, static_cast<long>(values[k].size())) * static_cast<long>(values[k].size());
-      }
-      auto arg = [&](size_t i, long lap) { const int a = d.args[i]; return a >= 0 ? a : values[static_cast<size_t>(-1 - a)][static_cast<size_t>(lap) % values[static_cast<size_t>(-1 - a)].size()]; };
-      std::vector<std::vector<Atom>> braids;
-      for (long lap = 0; lap < laps; lap++) {
-        const int k = arg(0, lap), n = arg(1, lap), r = d.args.size() > 2 ? arg(2, lap) : 0;
-        if (!(n >= 1 && k >= 0 && k <= n)) return fail("&" + c.name + ": " + d.call + ", filled: 0 ≤ k ≤ n");
-        if (!braids.empty() && static_cast<int>(braids[0].size()) != n) return fail("&" + c.name + ": euclid(…)'s n can't move at its lap: a lap is its length");
-        braids.emplace_back();
-        Parser::euclid(k, n, r, &braids.back());
-      }
-      auto e = std::make_unique<Cell>(*cells_[c.name]);
-      e->hasDeferred = false;
-      e->braid.clear();
-      if (laps == 1) e->braid = braids[0];
-      else {
-        Atom alt;
-        alt.kind = Atom::Seq;
-        alt.alt = true;
-        alt.elongate = static_cast<int>(braids[0].size());
-        alt.layers.emplace_back();
-        for (auto& b : braids) {
-          Atom lap;
-          lap.kind = Atom::Seq;
-          lap.layers.push_back(b);
-          alt.layers[0].push_back(lap);
-        }
-        e->braid.push_back(alt);
-      }
-      cells_[c.name] = derived_.emplace("filled:" + c.name, std::move(e)).first->second.get();
-    }
+    // (a line whose numbers that shape it are read from cells: filled, once a lap where one moves there, compiler/laps.ts)
+    for (const Cell& c : cells)
+      if (c.hasDeferred && !filled(c)) return false;
+    for (const Cell& c : cells)
+      if (std::any_of(c.holes.begin(), c.holes.end(), [](const Cell::Hole& h) { return h.shapes; }) && !filled(c)) return false;
     // (what is built above from the keys held, a table turned or a number read from them, stays as built: laid again)
     rekeys_ = keyCells_[0] && keyCells_[1] && !touched_;
     // (what moves a clock or places a note that this planner doesn't lay yet: refused, never played wrong)
@@ -436,6 +386,11 @@ class Planner {
         // (a belt's spring, its damping and its grip: the cell's own clock follows its driver's through it, warpOf)
         if ((k == "belt" || k == "damping" || k == "slip") && !c.paramCell(k) && c.param(k) && c.param(k)->isNumber && belted(c)) continue;
         // (a meter's swing, and a cell of swing= alone that a meter's names: read where its taps are laid, swungTap)
+        // (a line's own, decision 156: read where its steps are placed, swungTap)
+        if (k == "swing" && leans(c)) {
+          if (!leanable(c)) return fail("&" + c.name + ": swing= on a line driven by another's swung rate, or on a meter that bends, is not laid by the planner yet");
+          continue;
+        }
         if (k == "swing" && (c.perBeat > 0 || (c.blank && !c.swing.empty()))) continue;
         if (k == "legato" && cells_[c.name]->hasLegato && !cells_[c.name]->paramCell(k)) continue;
         // (a voice's glide= as a number: its runs laid as one note each, laidNotes)
@@ -539,6 +494,218 @@ class Planner {
         if (isVoice(c) && !c.hasEnv && !isBody(c)) drones_.push_back(&c);
     }
     return ok();
+  }
+
+  // ---- a number that shapes a braid, read from a cell (compiler/built.ts, compiler/laps.ts; decisions 105, 143, 156)
+
+  // Is a cell read at the laps of `line`: stepped there, `step=cycle(&line)`, or a sum that reads one that is.
+  bool movesAtLap(const Cell& c, const std::string& line, int depth = 0) const {
+    if (c.hasStep) {
+      const mc::cells::Step& st = c.step;
+      return st.kind == mc::cells::Step::Driven && st.cycle && st.driver.name == line && st.ratio == 1 && !st.restart;
+    }
+    if (depth > 8 || !isMix(c) || c.braid[0].terms.size() != 1) return false;
+    std::vector<const Cell*> reads;
+    return readsOf(c.braid[0].terms[0], &reads) && std::any_of(reads.begin(), reads.end(), [&](const Cell* r) { return r != &c && movesAtLap(*r, line, depth + 1); });
+  }
+  // The cells a sum or a product of numbers and cells reads, in its order; false where it holds anything else.
+  bool readsOf(const Expr& e, std::vector<const Cell*>* out) const {
+    if (e.kind == Expr::Num) return true;
+    if (e.kind == Expr::Cmp) return false;
+    if (e.kind != Expr::Cellref) return std::all_of(e.items.begin(), e.items.end(), [&](const Expr& x) { return readsOf(x, out); });
+    const Cell* c = e.ref.moved() || !e.ref.slot.empty() || !e.ref.digit.empty() || e.hasLevel ? nullptr : find(e.ref.name);
+    if (c) out->push_back(c);
+    return c;
+  }
+  static long lcmOf(long a, size_t b) { return a / swing::gcd(a, static_cast<long>(b)) * static_cast<long>(b); }
+  // The values a number takes, one a lap of `line`, unrounded (laps.ts lapValues): a cell stepped there, its entries, or a
+  // sum of such cells and numbers, as many laps as they all take to come round. False, the piece refused, for anything else.
+  bool lapValues(const Cell& c, const std::string& line, std::vector<double>* out, int depth = 0) {
+    double v;
+    if (constantOf(c.name, &v, 0) || (!c.hasStep && !isMix(c) && constantLine(c.name, &v))) return *out = {v}, true;
+    const std::string what = "&" + c.name + " moves a number that shapes &" + line;
+    if (!movesAtLap(c, line)) return fail(what + ": it is one number, or moves at the line's lap (step=cycle(&" + line + "))");
+    out->clear();
+    if (c.hasStep) {
+      for (const Atom& a : c.braid) {
+        if (a.kind != Atom::Note || a.pitched || a.alter || a.subdivide != 1 || a.chancy || !a.countBy.empty() || !a.by.empty()) return fail(what + " at its lap: each entry one number");
+        for (int i = 0; i < std::max(1, a.repeat) * a.elongate; i++) out->push_back(a.value);
+      }
+      return !out->empty() || fail(what + " and holds no value");
+    }
+    const Expr& e = c.braid[0].terms[0];
+    std::vector<const Cell*> reads;
+    if (depth > 8 || !readsOf(e, &reads)) return fail(what + ": a sum of cells stepped there and numbers");
+    std::vector<std::vector<double>> values(reads.size());
+    long laps = 1;
+    for (size_t i = 0; i < reads.size(); i++) {
+      if (!lapValues(*reads[i], line, &values[i], depth + 1)) return false;
+      laps = lcmOf(laps, values[i].size());
+      if (laps > 4096) return fail(what + ": its laps come round after more than 4096");
+    }
+    for (long lap = 0; lap < laps; lap++) {
+      std::vector<double> xs;
+      for (const auto& vs : values) xs.push_back(vs[static_cast<size_t>(lap) % vs.size()]);
+      size_t k = 0;
+      out->push_back(worked(e, xs, &k).v);
+    }
+    return true;
+  }
+  // Values a lap as a number reads them (laps.ts heldValues): whole, within the place's least and most, and as few laps as
+  // they come round in.
+  static std::vector<int> heldValues(const std::vector<double>& values, double least, double most) {
+    std::vector<int> whole;
+    for (double v : values) whole.push_back(static_cast<int>(std::min(most, std::max(least, std::floor(v + .5)))));
+    for (size_t p = 1; p < whole.size(); p++) {
+      bool round = whole.size() % p == 0;
+      for (size_t i = 0; round && i < whole.size(); i++) round = whole[i] == whole[i % p];
+      if (round) {
+        whole.resize(p);
+        break;
+      }
+    }
+    return whole;
+  }
+  // A step's numbers filled for a lap, in it and in what its brackets hold.
+  static void fillStep(Atom& a, const std::map<std::pair<std::string, int>, std::vector<int>>& values, long lap) {
+    bool euclid = false;
+    for (const Atom::By& b : a.by) {
+      const std::vector<int>& vs = values.at({b.cell, b.place});
+      const int v = vs[static_cast<size_t>(lap) % vs.size()];
+      switch (b.place) {
+        case Atom::By::Repeat: a.repeat = v; break;
+        case Atom::By::Elongate: a.elongate = v; break;
+        case Atom::By::Slow: a.slow = v; break;
+        case Atom::By::Over: {
+          // (`4/&f`, filled `4/2`: a number's own fraction, no slowing)
+          const double value = a.layers[0][0].value / v;
+          a.kind = Atom::Note, a.held = false, a.value = value;
+          a.layers.clear();
+          break;
+        }
+        case Atom::By::Hits: a.euclidK = v, euclid = true; break;
+        case Atom::By::Parts: a.euclidN = v, euclid = true; break;
+        case Atom::By::Turned: a.euclidR = v, euclid = true; break;
+        case Atom::By::Right: a.shift = v; break;
+        case Atom::By::Left: a.shift = -v; break;
+        case Atom::By::At: a.pick.i = v; break;
+        case Atom::By::From: a.pick.from = v; break;
+        case Atom::By::To: a.pick.to = v; break;
+        case Atom::By::Every: a.pick.step = v; break;
+        case Atom::By::Degree: a.degree = v; break;
+        case Atom::By::Grid: a.transpose = v; break;
+      }
+    }
+    a.by.clear();
+    if (euclid) Parser::euclidOn(&a, std::min(a.euclidK, a.euclidN), a.euclidN, a.euclidR);
+    for (auto& layer : a.layers)
+      for (Atom& x : layer) fillStep(x, values, lap);
+  }
+  // (each number of a braid read from a cell: its values, and how many laps they take together)
+  bool valuesOf(const std::vector<Atom>& braid, const std::string& line, std::map<std::pair<std::string, int>, std::vector<int>>* values, long* laps) {
+    for (const Atom& a : braid) {
+      for (const Atom::By& b : a.by) {
+        if (values->count({b.cell, b.place})) continue;
+        const Cell* r = find(b.cell);
+        if (!r) return fail("&" + b.cell + " is no cell of this piece");
+        std::vector<double> got;
+        if (!lapValues(*r, line, &got)) return false;
+        const bool counts = b.place == Atom::By::Repeat || b.place == Atom::By::Elongate || b.place == Atom::By::Slow || b.place == Atom::By::Over;
+        const double least = counts || b.place == Atom::By::Parts ? 1 : b.place == Atom::By::Hits || b.place == Atom::By::Right || b.place == Atom::By::Left ? 0 : -1e9;
+        const std::vector<int> held = heldValues(got, least, counts ? 4096 : 1e9);
+        if (b.place == Atom::By::Every && std::count(held.begin(), held.end(), 0)) return fail("&" + line + ": a slice's step read from &" + b.cell + ": a whole number but 0");
+        *laps = lcmOf(*laps, held.size());
+        (*values)[{b.cell, b.place}] = held;
+      }
+      for (const auto& layer : a.layers)
+        if (!valuesOf(layer, line, values, laps)) return false;
+    }
+    return true;
+  }
+  static bool splices(const Atom& a) {
+    return a.kind == Atom::Cellref || a.kind == Atom::Mix ||
+           std::any_of(a.layers.begin(), a.layers.end(), [](const std::vector<Atom>& l) { return std::any_of(l.begin(), l.end(), splices); });
+  }
+  // A line filled, its laps as one (laps.ts joined): the alternation of them, `<[lap 0] [lap 1] …>@n`, where every lap is n
+  // steps, so the line comes round each lap; where their lengths differ, or a step splices a cell, one after another.
+  bool filled(const Cell& c) {
+    const Cell& now = *cells_[c.name];
+    std::map<std::pair<std::string, int>, std::vector<int>> values;
+    long laps = 1;
+    std::vector<std::vector<Atom>> braids;
+    if (c.hasDeferred) {
+      const Cell::Deferred& d = c.deferredCall;
+      std::vector<std::vector<int>> args;
+      for (size_t i = 0; i < d.args.size(); i++) {
+        const int a = d.args[i];
+        if (a >= 0) {
+          args.push_back({a});
+          continue;
+        }
+        const Ref& ref = d.reads[static_cast<size_t>(-1 - a)].ref;
+        const Cell* r = find(ref.name);
+        if (!r) return fail("&" + ref.name + " is no cell of this piece");
+        std::vector<double> got;
+        if (!lapValues(*r, c.name, &got)) return false;
+        args.push_back(heldValues(got, i == 0 ? 0 : i == 1 ? 1 : -1e9, 1e9));
+        laps = lcmOf(laps, args.back().size());
+      }
+      if (laps > 4096) return fail("&" + c.name + ": its laps come round after more than 4096");
+      const auto arg = [&](size_t i, long lap) { return args[i][static_cast<size_t>(lap) % args[i].size()]; };
+      for (long lap = 0; lap < laps; lap++) {
+        const int n = arg(1, lap);
+        if (n < 1 || n > 4096) return fail("&" + c.name + ": " + d.call + ", filled: a whole n from 1");
+        braids.emplace_back();
+        Parser::euclid(arg(0, lap), n, args.size() > 2 ? arg(2, lap) : 0, &braids.back());
+      }
+    } else {
+      if (!valuesOf(now.braid, c.name, &values, &laps)) return false;
+      if (laps > 4096) return fail("&" + c.name + ": its laps come round after more than 4096");
+      for (long lap = 0; lap < laps; lap++) {
+        braids.push_back(now.braid);
+        for (Atom& a : braids.back()) fillStep(a, values, lap);
+        if (laps == 1) break;
+        // (a slice that takes nothing this lap, `&x[:&r]` at 0, is left out: built.ts withoutEmpty)
+        std::vector<Atom> kept;
+        for (const Atom& a : braids.back()) {
+          const Cell* of = a.kind == Atom::Cellref && a.pick.kind == Pick::Slice ? find(a.ref.name) : nullptr;
+          if (!of || !pickIndices(static_cast<int>(of->braid.size()), a.pick).empty()) kept.push_back(a);
+        }
+        if (!kept.empty()) braids.back() = std::move(kept);
+      }
+    }
+    auto e = std::make_unique<Cell>(now);
+    e->hasDeferred = false;
+    e->braid.clear();
+    const auto lengthOf = [](const std::vector<Atom>& b) {
+      int n = 0;
+      for (const Atom& a : b) n += std::max(1, a.repeat) * a.elongate;
+      return n;
+    };
+    bool apart = false;
+    for (const auto& b : braids) apart = apart || lengthOf(b) != lengthOf(braids[0]) || std::any_of(b.begin(), b.end(), splices);
+    if (braids.size() == 1) e->braid = braids[0];
+    else if (apart)
+      for (const auto& b : braids) {
+        e->braid.insert(e->braid.end(), b.begin(), b.end());
+        e->joined.push_back(static_cast<int>(b.size()));
+      }
+    else {
+      Atom alt;
+      alt.kind = Atom::Seq;
+      alt.alt = true;
+      alt.elongate = lengthOf(braids[0]);
+      alt.layers.emplace_back();
+      for (auto& b : braids) {
+        Atom lap;
+        lap.kind = Atom::Seq;
+        lap.layers.push_back(b);
+        alt.layers[0].push_back(lap);
+      }
+      e->braid.push_back(alt);
+    }
+    cells_[c.name] = derived_.emplace("filled:" + c.name, std::move(e)).first->second.get();
+    return true;
   }
 
   // The keys held written anew into the cells `lay` was told of: what was read from them forgotten, all else kept. Call
@@ -993,12 +1160,22 @@ class Planner {
           lap.layers[0] = got;
         }
         c->braid.push_back(alt);
+      } else if (!base.joined.empty()) {
+        // (laps of differing length, one after another: each its own count)
+        size_t from = 0;
+        for (int n : base.joined) {
+          if (!count(std::vector<Atom>(b.begin() + static_cast<long>(from), b.begin() + static_cast<long>(from) + n), &c->braid)) return nullptr;
+          from += static_cast<size_t>(n);
+        }
       } else if (!count(b, &c->braid)) return nullptr;
     } else if (digit == "step") {
       if (!base.hasStep || base.blank) return nullptr;
       c->step = base.step;
-      for (const Atom& a : base.braid)
-        for (int k = 0; k < std::max(1, a.repeat); k++) c->braid.push_back(note(static_cast<double>(c->braid.size()), a.elongate, a.subdivide));
+      size_t lap = 0, in = 0, start = 0;
+      for (const Atom& a : base.braid) {
+        if (lap < base.joined.size() && in++ == static_cast<size_t>(base.joined[lap])) lap++, in = 1, start = c->braid.size();
+        for (int k = 0; k < std::max(1, a.repeat); k++) c->braid.push_back(note(static_cast<double>(c->braid.size() - start), a.elongate, a.subdivide));
+      }
     } else return nullptr;
     return derived_.emplace(key, std::move(c)).first->second.get();
   }
@@ -2057,7 +2234,7 @@ class Planner {
       if (m.first->hasStep) {
         Clock ck;
         if (!clock(*m.first, &ck)) return fail("&" + m.first->name + "'s clock (step=) is not read yet");
-        if (swingMoves(*m.first)) return fail("&" + m.first->name + ": a held term whose steps a swing moves is not read yet");
+        if (const SwungTap* t = swungTap(*m.first); swingMoves(*m.first) && !t->lean) return fail("&" + m.first->name + ": a held term whose steps a swing moves is not read yet");
       }
     }
     return true;
@@ -2177,6 +2354,7 @@ class Planner {
   bool swingMoves(const Cell& c) const {
     const SwungTap* t = swungTap(c);
     if (!t) return false;
+    if (t->lean) return t->lean != .5;
     if (t->bent) return true;
     for (long j = 0; j < t->tap.k; j++)
       if (std::fabs(t->tap.positions[j] - static_cast<double>(j) * t->tap.step) > 1e-12) return true;
@@ -2280,10 +2458,38 @@ class Planner {
     double rate = 1;  // line steps a tap step (a bent meter's: line steps a meter step)
     // (a bent meter, decision 080: its steps' starts over the bars its table spans, meter.ts bentSteps; k of them a span)
     bool bent = false;
+    double lean = 0;  // (a line's own swing, decision 156: its pairs leaned on its written time, `rate` line steps a step of it)
     std::vector<double> positions;
     double lap = 0;
     double chain = 1, perTap = 1, perSecond = 0;  // (the line's chain to its tap, the meter's steps a tap step, its steps a second)
   };
+  // A line with a swing= of its own (clocks.ts leaned, decision 156): each pair of its steps keeps its length, the second
+  // starting that share of the way through, on its driver's time before any swing.
+  static bool leans(const Cell& c) {
+    const Value* v = c.param("swing");
+    return c.hasStep && c.perBeat <= 0 && !c.paramCell("swing") && v && v->isNumber && !isVoice(c);
+  }
+  // (its driver's written time is its unswung clock's: not where a rate swings its own steps, or a meter bends)
+  bool leanable(const Cell& c) const {
+    const Cell* at = &c;
+    for (int depth = 0; depth < 8 && at && at->hasStep; depth++) {
+      if (at != &c && at->step.kind == mc::cells::Step::Rate && leans(*at)) return false;
+      if (at->hasBend) return false;
+      if (at->step.kind == mc::cells::Step::Tap) return !meter() || !meter()->hasBend;
+      if (at->step.kind != mc::cells::Step::Driven) break;
+      at = find(at->step.driver.name);
+    }
+    return true;
+  }
+  // clocking.ts leaning: where a step is played, in steps, and back.
+  static double leanTo(double share, double s) {
+    const double sw = std::min(.95, std::max(.05, share)), pair = std::floor(s / 2), f = s / 2 - pair;
+    return 2 * pair + 2 * (f < .5 ? (f / .5) * sw : sw + ((f - .5) / .5) * (1 - sw));
+  }
+  static double leanFrom(double share, double x) {
+    const double sw = std::min(.95, std::max(.05, share)), pair = std::floor(x / 2), f = x / 2 - pair;
+    return 2 * (pair + (f < sw ? (f / sw) * .5 : .5 + ((f - sw) / (1 - sw)) * .5));
+  }
   const SwungTap* swungTap(const Cell& c) const {
     touch(c);
     auto it = taps_.find(&c);
@@ -2292,8 +2498,25 @@ class Planner {
     std::optional<SwungTap> got;
     double rate = 1;
     const Cell* at = &c;
-    for (int depth = 0; depth < 8 && at && at->hasStep && !at->step.cycle; depth++) {
+    bool cycled = false;
+    for (int depth = 0; depth < 8 && at && at->hasStep; depth++) {
       const mc::cells::Step& st = at->step;
+      if (leans(*at)) {
+        SwungTap t;
+        t.lean = at->param("swing")->number;
+        t.rate = rate;
+        got = t;
+        break;
+      }
+      if (st.cycle) {
+        // (stepped as another comes round: on that one's own swing, if it has one; through a meter's, not read yet)
+        const Cell* d = st.kind == mc::cells::Step::Driven ? find(st.driver.name) : nullptr;
+        const double lap = !d ? 0 : d->blank ? 1 : flatLength(*d);
+        if (!(lap > 0)) break;
+        rate *= st.ratio / lap, cycled = true, at = d;
+        continue;
+      }
+      if (cycled && st.kind != mc::cells::Step::Driven) break;
       // (driven by a meter that bends, the main one or one of its own, `step=&clave:pulse`: through that meter's bend,
       // at its own rate, clocking.ts plainMap)
       if (at != &c && at->hasBend && at->perBeat > 0) {
@@ -2420,6 +2643,7 @@ class Planner {
   // steps (0: none).
   static double swungStep(const SwungTap& t, double s, double grid) {
     const double j = s / t.rate;
+    if (t.lean) return leanTo(t.lean, j) * t.rate;
     if (t.bent) {
       // (a meter step where its bend puts it, a helix by the span, ramped between: clocking.ts plainMap, lap.ts value)
       const double k = static_cast<double>(t.positions.size());
@@ -4222,6 +4446,10 @@ class Planner {
     const Line& l = *lp;
     const Value* gv = t.voice && t.kit.empty() && !t.gate ? t.voice->param("glide") : nullptr;
     const SwungTap* tap = swungTap(*t.line);
+    if (tap && tap->lean) {
+      // (a section's line, started again with it: its pairs leaned from there, not laid yet)
+      if (ck.size() != 1 || ck[0].t0 != 0 || ck[0].s0 != 0) return void(unlaid("&" + t.line->name + ": a line with a swing of its own, started again by a section, is not laid yet"));
+    }
     if (warp && ((gv && gv->isNumber && gv->number > 0) || tap || ck.size() != 1 || ck[0].t0 != 0 || ck[0].t1 != INFINITY || t.line->step.restart || t.selects.size()))
       return void(unlaid("&" + t.line->name + ": a line on a motor's clock that glides, swings, restarts or is switched is not laid yet"));
     if (gv && gv->isNumber && gv->number > 0) return glided(t, l, ck, gv->number, from, to, out);
@@ -4298,7 +4526,7 @@ class Planner {
           }
           if (at < lo - TIME_SLACK || at >= hi - TIME_SLACK) continue;
           if (std::isfinite(g.until)) dur = std::min(std::isfinite(dur) ? dur : s.len / g.rate * shareOwn, g.until - at);
-          if (const Step* d = thrown(*t.line, s, k, s.at, c.chosen, [&] { return begins(written, s.len); }, &room)) note(t, *d, at, g.rate, out, dur);
+          if (const Step* d = thrown(*t.line, s, k, s.at, c.chosen, [&] { return begins(written, s.len); }, &room)) note(t, *d, at, g.rate, out, dur, tap ? time(written) : NAN);
           }
         }
     }
@@ -4515,7 +4743,9 @@ class Planner {
       }
   }
 
-  void note(const Track& t, const Step& s, double at, double rate, std::vector<Note>& out, double dur = NAN) const {
+  // (`written`: where it is written, where a swing plays it elsewhere)
+  void note(const Track& t, const Step& s, double at, double rate, std::vector<Note>& out, double dur = NAN, double written = NAN) const {
+    written_ = std::isnan(written) ? at : written;
     std::vector<std::vector<int>> picks{{}};
     bool chords = false;
     if (!s.voice)
@@ -4625,7 +4855,7 @@ class Planner {
         for (const Cell* lc : t.levels) {
           double v;
           std::vector<Pt> moves;
-          if (factorSeries(*lc, "", at, at + n.dur, &moves, toned(s)) && !moves.empty()) {
+          if (factorSeries(*lc, "", at, at + n.dur, &moves, LEVEL | toned(s)) && !moves.empty()) {
             v = moves[0].v;
             level *= v;
             if (moves.size() > 1) under.push_back(std::move(moves));
@@ -4921,11 +5151,12 @@ class Planner {
   // `TONE`: read for a note of a chord, the which-th (`toned`): of each chord of levels, `[1,.5,.3]`, its own, paired as
   // written, the last for the notes past it (series.ts levelFor, decision 156); else a chord of levels is its loudest.
   // `CAPPED`: read for a parameter, a line of its own turning no faster than CV_LAPS laps a second (realize.ts capped).
-  enum : int { SHARE = 1, SIGNED = 2, UNSET = 4, CAPPED = 8, TONE = ~15 };
+  // `LEVEL`: a note's level, its first value read where the note is written (`written_`), before any swing (cells#287).
+  enum : int { SHARE = 1, SIGNED = 2, UNSET = 4, CAPPED = 8, LEVEL = 16, TONE = ~31 };
   static constexpr double CV_LAPS = 20;
-  static int toned(const Step& s) { return s.tones > 1 ? (s.tone + 1) << 4 : 0; }
+  static int toned(const Step& s) { return s.tones > 1 ? (s.tone + 1) << 5 : 0; }
   static bool hears(const Step& level, int how) {
-    const int tone = (how & TONE) >> 4;
+    const int tone = (how & TONE) >> 5;
     return !tone || level.tones < 2 || level.tone == std::min(tone - 1, level.tones - 1);
   }
   static double heldTo(double v, int how) {
@@ -4979,7 +5210,7 @@ class Planner {
   // (`how`: unset, NaN where none of its cells is set, series.ts levelSeries)
   bool valueSeries(const Expr& e, double from, double to, std::vector<Pt>* out, int how = 0, int depth = 0) const {
     std::vector<std::vector<Pt>> parts;
-    if (depth > 8 || !valueParts(e, from, to, &parts, how & TONE, depth)) return false;
+    if (depth > 8 || !valueParts(e, from, to, &parts, how & (TONE | LEVEL), depth)) return false;
     *out = joined(parts, [&](const std::vector<double>& v) {
       size_t k = 0;
       const Worked w = worked(e, v, &k);
@@ -5183,6 +5414,7 @@ class Planner {
     Seg g;
     // (on a bent meter, its steps where the bend places them: bentTime, and back; on a motor's, where it has turned to)
     const SwungTap* bent = nullptr;
+    const SwungTap* lean = nullptr;  // (a line's own swing, its pairs leaned)
     const Motion* warp = nullptr;
     // (a loop on a rate counted as cells counts it, its laps a second times its steps a lap: the same rounding)
     double laps = 0;
@@ -5193,14 +5425,23 @@ class Planner {
     double at(double k) const {
       k = (k + base) / slowed;
       if (bent) return bentTime(*bent, k);
+      if (lean) k = swungStep(*lean, k, 0);
       const double ideal = laps > 0 ? k / period / laps : rooted ? k / g.rel * g.unit / g.base : g.t0 + (k - g.s0) / g.rate;
       return warp ? warp->real(ideal) : ideal;
+    }
+    // (where a leaned line is written then, its pairs straight)
+    double writtenAt(double t) const {
+      Count plain = *this;
+      plain.lean = nullptr;
+      return plain.stepAt(t);
     }
     double stepAt(double t) const {
       t = std::max(0.0, t);
       if (bent) return bentStepAt(*bent, t) * slowed - base;
       if (warp) t = warp->nominal(t);
-      return (laps > 0 ? t * laps * period : rooted ? t * g.base / g.unit * g.rel : g.s0 + (t - g.t0) * g.rate) * slowed - base;
+      double s = laps > 0 ? t * laps * period : rooted ? t * g.base / g.unit * g.rel : g.s0 + (t - g.t0) * g.rate;
+      if (lean) s = leanFrom(lean->lean, s / lean->rate) * lean->rate;
+      return s * slowed - base;
     }
   };
   // A line whose ratchets cells count (`[1 .5]*&r`), laid over the laps [a, b) touches, one before and one after: each lap's
@@ -5254,10 +5495,12 @@ class Planner {
     n.bent = swungTap(c);
     if (n.bent && !n.bent->bent) n.bent = nullptr;
     if (n.bent) return read(n, from, to, out);
-    if (swingMoves(c)) return false;
+    const SwungTap* swung = swungTap(c);
+    if (swung && swung->lean) n.lean = swung;
+    else if (swingMoves(c)) return false;
     n.warp = warpOf(c);
     const auto& [good, ck] = laidClock(c, 0);
-    if (!good || ck.empty()) return false;
+    if (!good || ck.empty() || (n.lean && ck[0].off != Seg::Rests)) return false;
     if (ck[0].off != Seg::Rests && c.laps) return false;
     if (ck[0].off == Seg::Stands) {
       for (double t = from;;) {
@@ -5366,10 +5609,10 @@ class Planner {
   bool factorSeries(const Cell& written, const std::string& slot, double from, double to, std::vector<Pt>* out, int how = 0) const {
     if (!laying_ || reads_) return seriesRead(written, slot, from, to, out, how);  // (as valueAt)
     for (const KeptSeries& k : series_)
-      if (k.cell == &written && k.from == from && k.to == to && k.how == how && k.slot == slot) return *out = k.points, true;
+      if (k.cell == &written && k.from == from && k.to == to && k.how == how && k.slot == slot && (!(how & LEVEL) || k.written == written_)) return *out = k.points, true;
     if (!seriesRead(written, slot, from, to, out, how)) return false;
     KeptSeries& k = series_[seriesNext_++ % KEPT];
-    k.cell = &written, k.slot = slot, k.from = from, k.to = to, k.how = how, k.points = *out;
+    k.cell = &written, k.slot = slot, k.from = from, k.to = to, k.how = how, k.written = written_, k.points = *out;
     return true;
   }
   bool seriesRead(const Cell& written, const std::string& slot, double from, double to, std::vector<Pt>* out, int how) const {
@@ -5480,7 +5723,7 @@ class Planner {
       return true;
     }
     const auto sumOf = [&](const Expr& e, double a, double b, std::vector<Pt>* pts) {
-      if (!valueSeries(e, a, b, pts)) return false;
+      if (!valueSeries(e, a, b, pts, how & LEVEL)) return false;
       for (Pt& p : *pts) p.v = heldTo(p.v, how);
       return true;
     };
@@ -5513,7 +5756,7 @@ class Planner {
         return best == none ? how & UNSET ? static_cast<double>(NAN) : 0.0 : best;
       };
       bool ramp = false;
-      pts->push_back({a, level(c0, a, &ramp), false});
+      pts->push_back({a, level(how & LEVEL && n.lean && a == from && !sums ? n.writtenAt(written_) : c0, a, &ramp), false});
       if (!(b > a)) return true;
       std::vector<std::pair<double, double>> edges;  // (each the second, and the step)
       for (double lap = std::floor(c0 / n.period); lap * n.period < c1; lap++)
@@ -5572,7 +5815,7 @@ class Planner {
   struct KeptSeries {
     const Cell* cell = nullptr;
     std::string slot;
-    double from = 0, to = 0;
+    double from = 0, to = 0, written = 0;
     int how = 0;
     std::vector<Pt> points;
   };
@@ -5585,6 +5828,7 @@ class Planner {
     }
     ~Laying() { p.laying_--; }
   };
+  mutable double written_ = 0;  // (when the note being laid is written, before its line's swing: LEVEL)
   mutable int laying_ = 0;
   mutable KeptValue values_[KEPT];
   mutable KeptSeries series_[KEPT];

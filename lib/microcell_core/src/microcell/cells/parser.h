@@ -189,6 +189,14 @@ struct Expr {
 // cell spliced in (`&a`, `&a[::-1]`, `&bd:0:.4`) or a chord of numbers (`[0,2,4]`), each with its `!n` and `@n`.
 struct Atom {
   enum Kind : uint8_t { Note, Rest, Mix, Cellref, Chord, Choice, Seq };
+  // A number that shapes the step, read from a cell (decisions 105, 156): one number, filled as the piece is built, or one
+  // that moves at the line's lap, the line filled once a lap (Planner::shaped). Where it stands, and the cell; the number
+  // holds its placeholder meanwhile.
+  struct By {
+    enum Place : uint8_t { Repeat, Elongate, Slow, Over, Hits, Parts, Turned, Right, Left, At, From, To, Every, Degree, Grid } place;
+    std::string cell;
+  };
+  std::vector<By> by;
   Kind kind = Note;
   double value = 0;
   int alter = 0;
@@ -278,6 +286,7 @@ struct Cell {
     Ref ref;
     std::string form;
     double placeholder = 0;
+    bool shapes = false;  // (an Atom::By: no amount read at each step)
   };
   std::vector<Hole> holes;
   // A noise's n values from the seed (generators.ts parseNoise, decision 109): white(n), pink(n), brown(n, step), each
@@ -300,6 +309,7 @@ struct Cell {
   };
   bool hasDeferred = false;
   Deferred deferredCall;
+  std::vector<int> joined;  // its laps one after another, of differing length (compiler/laps.ts joined): the steps written in each
   int builtLine = 0;  // where it has holes: its line's number and text, as written (cells' `built`)
   std::string builtText;
   bool hasChance = false;  // chance=: what a bare `x?` drops by (cells: else .5)
@@ -402,6 +412,7 @@ class Parser {
  public:
   // euclid(k, n, r)'s steps, for a call the planner fills (declare.ts meters)
   static void euclid(int k, int n, int r, std::vector<Atom>* out) { euclidSteps(k, n, r, out); }
+  static void euclidOn(Atom* at, int k, int n, int r) { strikes(at, k, n, r); }
   // even(k, n, p)'s intervals, for a mode the planner reads from a cell (declare.ts modes)
   static void evenOf(int k, int n, int phase, std::vector<double>* steps) { evenSteps(k, n, phase, steps); }
   // Parses every line of `b` into `cells` (each line's cell, then its unnamed cells). False and `error()` where a line
@@ -646,35 +657,43 @@ class Parser {
   }
 
   // After `&name[`: a turn, `>>n` or `<<n`, or a pick, `i` or `from:to:step` (`$` first: as written), through its `]`.
-  bool pickOrTurn(const std::string& name, Pick* pick, int* shift) {
+  bool pickOrTurn(const std::string& name, Pick* pick, int* shift, std::vector<Atom::By>* by = nullptr) {
     const std::string what = "&" + name + "[…]";
       if (isMark(peek(), "<<") || isMark(peek(), ">>")) {
         const int dir = peek()->spelled == "<<" ? -1 : 1;
         i_++;
         double n = 1;
-        if (!isMark(peek(), "]") && (!number(&n) || n != std::floor(n) || n < 0)) { fail(what + ": a turn by a whole number written there"); return false; }
+        if (by && isCell(peek())) {
+          if (!shape("&x[<<n] \u00b7 &x[>>n]", 0, dir < 0 ? Atom::By::Left : Atom::By::Right, by)) return false;
+          n = 0;
+        } else if (!isMark(peek(), "]") && (!number(&n) || n != std::floor(n) || n < 0)) { fail(what + ": a turn by a whole number written there"); return false; }
         *shift = dir * static_cast<int>(n);
       } else {
         Pick& p = *pick;
         if (isMark(peek(), "$")) p.abs = true, i_++;
-        auto index = [&](bool* has, int* v) {
+        auto index = [&](bool* has, int* v, Atom::By::Place place) {
           double n;
           if (isMark(peek(), ":") || isMark(peek(), "]")) return true;
+          if (by && isCell(peek())) {
+            *has = true, *v = place == Atom::By::Every ? 1 : 0;
+            return shape("&x[i] \u00b7 &x[a:b:s] \u00b7 &x[$i]", 0, place, by);
+          }
           if (!number(&n) || n != std::floor(n)) return false;
           *has = true, *v = static_cast<int>(n);
           return true;
         };
         bool hasA = false;
         int a0 = 0;
-        if (!index(&hasA, &a0)) { fail(what + ": an index or a slice written as whole numbers; one left free is not read yet"); return false; }
+        if (!index(&hasA, &a0, Atom::By::At)) { fail(what + ": an index or a slice written as whole numbers; one left free is not read yet"); return false; }
         if (isMark(peek(), ":")) {
           i_++;
           p.kind = Pick::Slice, p.hasFrom = hasA, p.from = a0;
-          if (!index(&p.hasTo, &p.to)) { fail(what + ": a slice of whole numbers"); return false; }
+          if (by && !by->empty() && by->back().place == Atom::By::At) by->back().place = Atom::By::From;
+          if (!index(&p.hasTo, &p.to, Atom::By::To)) { fail(what + ": a slice of whole numbers"); return false; }
           if (isMark(peek(), ":")) {
             i_++;
             bool hasStep = false;
-            if (!index(&hasStep, &p.step) || (hasStep && p.step == 0)) { fail(what + ": a slice's step, a whole number but 0"); return false; }
+            if (!index(&hasStep, &p.step, Atom::By::Every) || (hasStep && p.step == 0)) { fail(what + ": a slice's step, a whole number but 0"); return false; }
             if (!hasStep) p.step = 1;
           }
         } else {
@@ -1629,7 +1648,7 @@ class Parser {
     if (d.reads.empty()) {
       if (freed) { fail("euclid(free(…), …) with no cell read is not read yet"); return; }
       const int k = d.args[0], n = d.args[1], r = d.args.size() > 2 ? d.args[2] : 0;
-      if (!(n >= 1 && k >= 0 && k <= n)) { fail("euclid(k, n): 0 ≤ k ≤ n"); return; }
+      if (!(n >= 1 && k >= 0)) { fail("euclid(k, n): k hits spread evenly over n steps (n or more: every step)"); return; }
       euclidSteps(k, n, r, &c.braid);
     } else {
       c.hasDeferred = true;
@@ -1639,7 +1658,7 @@ class Parser {
   }
   // euclid(k, n, r)'s n steps: a hit (0) or a rest each, turned right by r (generators.ts parseEuclid).
   static void euclidSteps(int k, int n, int r, std::vector<Atom>* out) {
-    const std::vector<bool> p = bjorklund(k, n);
+    const std::vector<bool> p = bjorklund(std::min(k, n), n);
     for (int j = 0; j < n; j++) {
       Atom a;
       a.kind = p[static_cast<size_t>((((j - r) % n) + n) % n)] ? Atom::Note : Atom::Rest;
@@ -1810,12 +1829,19 @@ class Parser {
     int euclid[3] = {0, 0, 0};
     bool struck = false;
     int slow = 0;
+    std::vector<Atom::By> shaped;  // (what shapes the step as a whole)
     if (isMark(peek(), "(") && touching(&line_->tokens[i_ - 1], peek())) {
       i_++;
       if (isWord(peek(), "even")) { fail("x(even(k, n, p)) is not read yet"); return; }
       int count = 0;
       for (;;) {
         double v;
+        if (count < 3 && isCell(peek())) {
+          if (!shape("x(k, n, r)", 1, static_cast<Atom::By::Place>(Atom::By::Hits + count), &shaped)) return;
+          euclid[count++] = 1;
+          if (isMark(peek(), ",")) { i_++; continue; }
+          break;
+        }
         if (count == 3 || !number(&v) || v != std::floor(v)) { fail("x(k, n, r): whole numbers"); return; }
         euclid[count++] = static_cast<int>(v);
         if (isMark(peek(), ",")) { i_++; continue; }
@@ -1823,11 +1849,12 @@ class Parser {
       }
       if (!isMark(peek(), ")") || count < 2) { fail("')' to close x(k, n, r)"); return; }
       i_++;
-      if (!(euclid[1] >= 1 && euclid[1] <= 1024 && euclid[0] >= 0 && euclid[0] <= euclid[1])) { fail("x(k, n, r): 0 ≤ k ≤ n"); return; }
+      if (!(euclid[1] >= 1 && euclid[1] <= 1024 && euclid[0] >= 0)) { fail("x(k, n, r): k hits spread evenly over n parts of the step (n or more: every part)"); return; }
+      euclid[0] = std::min(euclid[0], euclid[1]);
       struck = true;
     }
-    if (!modifiersAfter(at, &slow)) return;
-    if (!struck && !slow) return;
+    if (!modifiersAfter(at, &slow, &shaped)) return;
+    if (!struck && !slow) return void(at->by.insert(at->by.end(), shaped.begin(), shaped.end()));
     if (at->kind != Atom::Seq || at->held) {
       // (held bare in a subsequence of its own: the step's own counts and gain stay on it, outside)
       Atom inner = *at;
@@ -1845,15 +1872,17 @@ class Parser {
       outer.hasLevel = at->hasLevel, outer.level = at->level;
       *at = outer;
     }
+    at->by.insert(at->by.end(), shaped.begin(), shaped.end());
     if (slow) at->slow = slow;
-    if (struck) {
-      at->euclidK = euclid[0], at->euclidN = euclid[1], at->euclidR = euclid[2];
-      // (Bjorklund's pattern turned right by r: generators.ts bjorklund, braid.ts parseEuclidOn)
-      const std::vector<bool> p = bjorklund(euclid[0], euclid[1]);
-      const int n = euclid[1], r = euclid[2];
-      for (int j = 0; j < n; j++)
-        if (p[static_cast<size_t>((((j - r) % n) + n) % n)]) at->hits.push_back(j);
-    }
+    if (struck) strikes(at, euclid[0], euclid[1], euclid[2]);
+  }
+  // A step's euclid (braid.ts parseEuclidOn): Bjorklund's pattern turned right by r (generators.ts bjorklund).
+  static void strikes(Atom* at, int k, int n, int r) {
+    at->euclidK = k, at->euclidN = n, at->euclidR = r;
+    at->hits.clear();
+    const std::vector<bool> p = bjorklund(k, n);
+    for (int j = 0; j < n; j++)
+      if (p[static_cast<size_t>((((j - r) % n) + n) % n)]) at->hits.push_back(j);
   }
 
   // A noise's n values from a seed (generators.ts noiseValues, seeded.ts mulberry32 over a 32-bit FNV-1a of
@@ -1920,6 +1949,17 @@ class Parser {
     return out;
   }
 
+  static bool isCell(const At* a) { return a && a->t->kind == Token::Name; }
+  // A cell's name where a number that shapes a step would be (`x!&n`, `&x[&a:&b]`): noted as a hole, and on the step.
+  bool shape(const char* form, double placeholder, Atom::By::Place place, std::vector<Atom::By>* by) {
+    Atom::By b;
+    b.place = place;
+    if (!hole(form, placeholder, &b.cell)) return false;
+    cell_->holes.back().shapes = true;
+    by->push_back(b);
+    return true;
+  }
+
   // A cell's name where a step's number would be (`x*&r`, `x?&p`), noted as a hole of the cell being read: the cell.
   bool hole(const char* form, double placeholder, std::string* by) {
     if (!cell_) { fail(std::string(form) + " read from a cell here is not read yet"); return false; }
@@ -1932,7 +1972,7 @@ class Parser {
     return true;
   }
 
-  bool modifiersAfter(Atom* at, int* slow) {
+  bool modifiersAfter(Atom* at, int* slow, std::vector<Atom::By>* by) {
     bool seen[4] = {false, false, false, false};
     while (peek() && touching(&line_->tokens[i_ - 1], peek()) && peek()->t->kind == Token::Mark) {
       const std::string m = peek()->spelled;
@@ -1960,6 +2000,16 @@ class Parser {
         // (a ratchet read from a cell at each step, decision 143: its place holds 1 as the piece is built)
         if (!hole("x!n \u00b7 x@n \u00b7 x*n \u00b7 x/n", 1, &at->countBy)) return false;
         at->subdivide = 1;
+        continue;
+      }
+      if (isCell(peek()) && touching(&line_->tokens[i_ - 1], peek())) {
+        // (straight after a number, `4/&f`, it is filled as the number's own fraction, 4/2)
+        const At& before = line_->tokens[i_ - 2];
+        const bool own = which == 3 && at->kind == Atom::Note && isNumber(&before) && !by->size() && at->repeat * at->elongate * at->subdivide == 1 && !at->chancy && at->countBy.empty();
+        if (own) {
+          if (!shape("x!n \u00b7 x@n \u00b7 x*n \u00b7 x/n", 1, Atom::By::Over, by)) return false;
+        } else if (!shape("x!n \u00b7 x@n \u00b7 x*n \u00b7 x/n", 1, which == 0 ? Atom::By::Repeat : which == 1 ? Atom::By::Elongate : Atom::By::Slow, by)) return false;
+        if (which == 3) *slow = 1;
         continue;
       }
       double n;
@@ -2095,14 +2145,16 @@ class Parser {
       // &a[>>n], &a[<<n]: turned; &a[i], &a[from:to:step], `$` before them as written (scanner.ts ref)
       at->ref.name = a->spelled.substr(1);
       i_ += 2;
-      if (!pickOrTurn(at->ref.name, &at->pick, &at->shift)) return false;
+      if (!pickOrTurn(at->ref.name, &at->pick, &at->shift, &at->by)) return false;
     } else if (!ref(&at->ref)) return false;
     // moved: `^n` degrees, `^$n` grid steps (scanner.ts transposition), one per reference
     if ((isMark(peek(), "^") || isMark(peek(), "^$")) && touching(&line_->tokens[i_ - 1], peek())) {
       const bool grid = peek()->spelled == "^$";
       i_++;
-      double n;
-      if (!number(&n) || n != std::floor(n)) {
+      double n = 0;
+      if (isCell(peek())) {
+        if (!shape("&x^n \u00b7 &x^$n \u00b7 degree(&x, n)", 0, grid ? Atom::By::Grid : Atom::By::Degree, &at->by)) return false;
+      } else if (!number(&n) || n != std::floor(n)) {
         fail("&" + at->ref.name + (grid ? "^$n" : "^n") + " moves it by a whole number written there; another is profile 3");
         return false;
       }

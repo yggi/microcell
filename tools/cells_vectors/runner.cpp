@@ -384,7 +384,7 @@ std::string tree(const std::vector<mc::cells::Cell>& cells) {
             for (const Atom& x : l) ts += (ts.empty() ? "" : ",") + token(x);
             ls += (ls.empty() ? "" : ",") + ("[" + ts + "]");
           }
-          atom = "{\"kind\":\"seq\",\"layers\":[" + ls + "]" + (a.alt ? ",\"mode\":\"alt\"" : a.choose ? ",\"mode\":\"choose\"" : "") + (a.slow != 1 ? ",\"slow\":" + std::to_string(a.slow) : "");
+          atom = "{\"kind\":\"seq\",\"layers\":[" + ls + "]" + (a.alt ? ",\"mode\":\"alt\"" : a.choose ? ",\"mode\":\"choose\"" : "") + (a.slow != 1 || (a.held && !a.euclidN) ? ",\"slow\":" + std::to_string(a.slow) : "");
           if (a.euclidN) {
             std::string h;
             for (int x : a.hits) h += (h.empty() ? "" : ",") + std::to_string(x);
