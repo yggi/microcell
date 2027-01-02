@@ -1,13 +1,2 @@
 # Altered pieces (altered.ts) microcell lays another way than cells, each with the issue that holds it. A piece in no issue
 # fails the run, and so does one here that is laid as cells lays it again, or refused: take it off.
-2.073-helix      yggi/microcell#252  a choice on a helix with a restart
-2.185-noises     yggi/microcell#252  a held line alone, its notes started by a volume
-2.203-style      yggi/microcell#252  a chance in the line that moves a style
-2.301-digits     yggi/microcell#252  a bend of 0 written twice
-3.017-waveforms  yggi/microcell#248  a hand-drawn wave that holds
-3.071-waveforms  yggi/microcell#248  the same
-3.107-waveforms  yggi/microcell#248  a bracket in a hand-drawn wave
-3.189-digits     yggi/microcell#252  a bend of 0 written twice
-3.274-style      yggi/microcell#252  a style moved past its end
-3.382-noises     yggi/microcell#252  a held line alone, its notes started by a volume
-3.388-waveforms  yggi/microcell#248  turns in a hand-drawn wave
